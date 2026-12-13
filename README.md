@@ -8,4 +8,5 @@ Read the [research report](2f-model-research.md) for the numerical parity plan, 
 - [How DeePAQ and other metrics compare](2f-model-research.md#7-which-modern-alternatives-actually-beat-2f)
 - [PyTorch implementations and waveform gradients](2f-model-research.md#8-existing-pytorch-implementations-and-gradients)
 - [Annotated literature guide](2f-model-research.md#10-annotated-literature-guide)
+- [Panel feedback and the three follow-up experiments](2f-model-research.md#11-panel-review-of-the-expanded-report-and-follow-up-work)
 - [First reference-trace milestone](https://github.com/turian/2f-model/issues/1)
