@@ -176,3 +176,186 @@ REQUESTS FOR COORDINATOR
 **Principal remaining uncertainty:** Whether an authorized MATLAB or Octave runtime executing unversioned PQevalAudio Basic reproduces the AudioLabs CSV within `±0.0005`, alongside unresolved runtime, CC BY-NC-SA, and project licensing scope.
 
 </details>
+
+## TorchLean and the current plan
+
+Each reviewer received the full [current-at-review manuscript](https://github.com/turian/2f-model/blob/dc8ad7a8a7959b260fe286c35d1b11a68822b907/2f-model-research.md) and the same upstream evidence. The follow-up supplied the emitter dispatch, CI status, McGill signature and devbox receipts alongside the three independent replies. These are reviewer replies. Their proposals, suggested runtimes and time limits are judgments. The [report](2f-model-research.md#12-torchlean-maturity-and-the-next-smoke-test) records what was independently checked.
+
+### Claude Opus 5.5 xhigh on TorchLean
+
+<details><summary>Independent review</summary>
+
+**1. Maturity by layer**
+
+- **Project (observed).** It is active and MIT-licensed, with six tags in seven months. The StableHLO importer at HEAD is four days old and in no tag. The Python package is 0.1.0. Pin a SHA.
+- **Toolchain (documented).** Lean, Mathlib and FloatLib are pinned, so builds are reproducible in principle. No devbox manifest declares Lean, and it has not been built.
+- **Operators (documented).** rfft, complex128 as paired binary64 with restricted readers, and trunc/fix/log10 are present. Coverage looks plausible for this scorer but is untested.
+- **Importers (documented).** The ONNX fragment excludes DFT, Loop, Scan and bool/int data, so it cannot carry this scorer. The 15 StableHLO modules are upstream's own examples.
+- **Assurance (documented).** Emitted PyTorch is checked by differential tests, with no theorem about native execution. Interop CI skips unless `TORCHLEAN_REQUIRE_INTEROP=1`, so a green run proves nothing about interop.
+
+**Verdict:** a credible research library with immature interop. It should not be the canonical source.
+
+**2. Smoke test: go, with conditions**
+
+Run it after the McGill six-pair run finishes provisioning, and after a devbox manifest PR declares Lean/Lake and Python 3.12. Time-box it to one devbox day.
+
+- **Case.** Export three float64 kernels separately:
+  - K1: 2048-point rfft to power.
+  - K2: a four-frame unrolled recurrence from a fixed starting state.
+  - K3: the ADB tail, covering strict `>0.5`, `fix`, `nd=0`, `Qsum=0` and `log10`.
+- **Positive control.** One upstream example through the same capture, import, execute and emit path, with the interop flag set.
+- **Negative controls.** Mutants using `>=`, `floor`, or a float32 constant must be caught at `nextafter(0.5,±∞)`, at exactly 0.5, and at `edB=−2.5`.
+- **Pass.** Emitted code stays float64 with 1,025 bins and exact masks, integers and branches. FFT bins fall within a tolerance set in advance against an independent high-precision DFT.
+- **Stop.** Stop at the first unsupported, downcast or reformulated operation, at any need to patch TorchLean, or when the day runs out.
+- **What to do with the result.**
+  - Pass: keep K3 for a later interval certificate, but only after a measured branch ambiguity.
+  - Fail: record it on issue 1, and limit Lean to the scalar score theorem.
+  - Either way, the reference-first milestone is unchanged.
+
+**3. This plan**
+
+**Change:** §11 step 1 has no runtime contract and no branch for a miss ("Investigate any miss"; §1 says "Use MATLAB if available"). Suggested replacement text:
+
+> "Run on turian/devbox with the runtime its manifest declares (Octave pinned; MATLAB only if the operator approves a license). On any interior miss beyond ±0.0005, change no options; run AFsp C v9r0 on identical decoded samples and record both. Advance only when one runtime passes all six."
+
+**Retain:** the six pairs fixed before any run, with explicit handling of rounding ties.
+
+**4. Shared implementation and ONNX**
+
+My advice is unchanged: build Torch first, eager, on CPU in float64, and add adapters only when a second backend is scheduled. TorchLean's ONNX gaps say nothing about the ONNX format itself, but an ONNX Runtime float64 DFT still needs a measured run.
+
+One cheap design choice: keep complex values only in the rfft-to-power step, so any later export carries real float64 alone.
+
+**REQUESTS FOR COORDINATOR**
+
+1. The TorchLean file showing torch.export capture of float64 `rfft`, boolean comparisons and unrolled loops, and whether any CI job sets the interop flag.
+2. Which operations the "restricted downstream readers" of complex128 accept.
+3. Why the McGill provisioning stopped, and which oracle runtime devbox can declare.
+4. The Mathlib build and cache size on devbox.
+
+</details>
+
+<details><summary>After the source and devbox checks</summary>
+
+**Timing.** No Lean build minutes or cache size have been measured, so B's 90 minutes and C's 3 hours are guesses. Cap TorchLean at one devbox day, starting after a manifest PR declares Lean/Lake. TorchLean stays off the critical path.
+
+**Minimum smoke test.** Defer it until the oracle passes. Then run only the float64 score head and the ADB tail, with `TORCHLEAN_REQUIRE_INTEROP=1`. Drop rfft-through-emit, because `PyTorch.emit` has no rfft case; that refusal is source-based and expected.
+
+Label results this way:
+- **BLOCKED:** provisioning failed. The two earlier devbox runs are BLOCKED.
+- **STOPPED:** an unsupported operation or a refusal.
+- **SKIPPED:** a test without the interop flag. It counts as not run.
+- **FAIL:** a mask, branch, dtype or value mismatch beyond a tolerance set in advance.
+
+**Recommendation.** The reference-first milestone is unchanged: build Torch first and defer TorchLean.
+
+**Disagreements I retain.**
+- With A: AFsp C passing cannot advance the oracle gate.
+- With C: the anchor pair stays outside the frozen six.
+
+**First actionable test.** After a manifest PR declares a pinned Octave, run pair 1 through both the untouched McGill code and an instrumented copy. Pass means two things. The instrumented MOVs reprint identically under `%g`. The full-precision score matches the CSV within ±0.0005.
+
+**Evidence that would change this:**
+- Measured Lean/Mathlib build time on devbox.
+- Whether the Lean interpreter executes rfft.
+- The cause of the provisioning reset.
+
+</details>
+
+### Astra 6.3 xhigh on TorchLean
+
+<details><summary>Independent review</summary>
+
+## 1. TorchLean maturity
+
+**OBSERVED upstream.** TorchLean is a promising, actively developed research framework. Six source releases, pinned Lean/Mathlib 4.36.0 and FloatLib dependencies, and configured build, lint and test workflows justify an engineering experiment. The December StableHLO importer postdates v1.5. The optional Python bridge remains at 0.1.0, and framework tests can silently skip missing dependencies.
+
+**Documented capabilities.** ATen RFFT capture, paired binary64 complex components, truncation and `log10` make this scorer plausible. Restricted complex-value consumers remain a concern. The 15 recorded StableHLO examples establish specific interoperability successes. Graph capture, interpreter execution and PyTorch emission each need separate qualification. Differential testing of generated code leaves native execution equivalence unproved.
+
+**UNMEASURED.** This scorer’s FFT, indexed boundaries, recurrence, masks and exported gradients remain unverified. I would classify TorchLean as research-ready and production readiness for 2f as unresolved.
+
+## 2. Conditional go for a smoke test
+
+Finish the interrupted six-pair McGill checkpoint first. Once `turian/devbox` has a declared Lean/Lake workload, allow **90 minutes including setup**, pinned to `41562cf`, with required interoperability tests enabled.
+
+- **Positive control.** Capture, interpret and re-emit the float64 score head. Require `(10,1)` to reproduce approximately 83.501085689 and exercise both clipping limits.
+- **Minimal substantive case.** Add one ADB accumulator update with incoming count and sum. Inject the binary64 predecessor, exact value and successor of 0.5, signed fractional dB differences, and zero disturbance. Exercise both exceptional finalization branches.
+- **Negative control.** Mutate `>` to `>=` and require the equality fixture to fail. Replacing truncation with floor must fail on a negative fractional input.
+
+Require exact masks, counts, truncations and dtypes, plus predeclared numerical tolerances against independent calculations and eager Torch. Reject skipped tests. Record provisioning failure as BLOCKED. Stop at the deadline, unsupported lowering or semantic mismatch.
+
+Passing earns a subsequent real FFT-and-recurrence experiment after Torch parity. Failure parks TorchLean. Neither outcome changes the reference-first milestone.
+
+## 3. Most important manuscript correction
+
+**§9 and §11.1 need a more precise oracle acceptance rule.** McGill prints `%g` MOVs. Near ADBB = 3, six-significant-digit printing alone introduces up to approximately 0.000136 score uncertainty. Capture full-precision returned MOVs externally if available. Otherwise distinguish printed-output agreement from the instrumented calculation used for the CSV gate.
+
+Retain §11’s preregistered pairs and sample-verified physical crops.
+
+## 4. Shared implementation and ONNX
+
+Keep eager Torch first and narrow adapters when another consumer materializes. Explicitly distinguish ONNX’s DFT/Scan expressiveness from TorchLean’s current static importer exclusions. Direct ONNX deployment remains independently testable.
+
+## REQUESTS FOR COORDINATOR
+
+- Fetch McGill v1r0’s top-level return signature and MOV-printing statements.
+- Obtain the declared devbox toolchain availability and six-pair execution results, including full-precision MOV provenance.
+
+</details>
+
+<details><summary>After the source and devbox checks</summary>
+
+**Recommendation:** Keep milestone 1 reference-first, followed by eager CPU float64 Torch. Defer TorchLean, ONNX and additional backends.
+
+**First actionable test:** Once devbox declares an authorized runtime, run frozen McGill pair 1 both untouched and instrumented. Require identical `%g` output, capture full-precision `MOVB` before printing, and compare the derived score against the three-decimal CSV using the preregistered rounding rule. Extend unchanged to all six pairs. Both provisioning attempts were BLOCKED before runtime discovery. No numerical result exists.
+
+**TorchLean timing and minimum smoke:** Defer until McGill parity and declared Lean/Lake provisioning. Budget 90 minutes including setup, an unmeasured cap. At `41562cf`, directly exercise `PyTorch.emit` on valid float64 2048-point RFFT IR alongside a supported positive control with required interop enabled. Source inspection predicts refusal, which remains untested. Unsupported emission stops the experiment. Skips are inconclusive. Numerical failure requires executed outputs violating predefined tolerances.
+
+**Remaining disagreements:** AFsp cannot replace McGill, Octave requires compatibility qualification, and an anchor belongs outside the frozen six. I would reconsider full TorchLean export only after demonstrated RFFT emission with 1,025 independently validated bins.
+
+</details>
+
+### Gemini 4 Neon High on TorchLean
+
+<details><summary>Independent review</summary>
+
+**1. TorchLean Maturity Verdict**
+- **Lean/Mathlib core (early-stable research):** *Observed:* created May 11, MIT, releases `v1.0`–`v1.5` (no binaries), pinning Lean/Mathlib `4.36.0` and `FloatLib` (arXiv:2602.22631). Strength: active cadence and IEEE base. Limit: no theorem equates native execution to graph semantics.
+- **Python frontend & importers (alpha):** *Observed:* `pyproject` `0.1.0` (Python ≥3.12); Dec 9 StableHLO importer covers 15 upstream examples; `_structure.py` pairs binary64 `rfft`/`complex128` with restricted downstream readers; `_pointwise.py` has `trunc`/`fix`/`log10`; `onnx.py` excludes `DFT`/`Loop`/`Scan`/bool/int; interop tests skip unless `TORCHLEAN_REQUIRE_INTEROP=1`. *Hypothesis:* 2048-point `rfft` power spectra, loops, and bool/int masks hit unsupported gaps.
+- **Emission & devbox (unproven/unprovisioned):** *Documented:* `PyTorch.emit` relies on differential testing only; no evidence for this scorer's FFT, loops, masks, or gradients. *Observed:* `turian/devbox` manifests omit Lean/Lake; McGill's six-pair runtime is unverified.
+
+**2. Devbox Smoke Test: Defer**
+**Verdict: Defer** until McGill's six-pair gate passes on `turian/devbox` and a GitOps PR declares Lean/Lake in a devbox manifest. Effect on reference-first milestone: zero blocking delay; TorchLean stays off the critical path.
+- **Minimal case:** Two probes with `TORCHLEAN_REQUIRE_INTEROP=1`: (i) binary64 head plus 2-frame ADB threshold/`fix`/`log10`; (ii) 2048-point `rfft` into a 2-step recurrence.
+- **Controls:** *Positive:* interior `Pc`, `nd=0`, and `Qsum=0` matching eager Torch binary64. *Negative:* `Pc=0.5` vs next binary64 above `0.5`, mutated `fix`/sign, and an unsupported op failing loudly rather than skipping.
+- **Pass/fail & stop rule:** 3-hour devbox cap after manifest lands. Pass requires capture, exact mask/truncation parity, and `PyTorch.emit` differential match without rewrites. Stop immediately on toolchain failure, `rfft` reader blocks, or missing loop/bool/int lowering.
+- **Operator action:** *Pass:* scope proofs to the score bound or an observed branch flip. *Fail:* drop TorchLean capture/codegen; use plain Lean/`FloatLib` only if real branch disagreements occur.
+
+**3. Plan Feedback (Besides TorchLean)**
+- **Top change — Section 11 (Steps 1–2):** Step 1 omits a pinned devbox runtime/shim plan (MATLAB vs Octave `wavread`/`inline`) and any `Signals/anchor/` (`anker_mix`) pair; Step 2 prioritizes debugging unlicensed, mono-only `lsg1213/PEAQ_python` on float32 WAVs before our port. *Correction:* qualify the devbox oracle plus one `anker_mix` pair in Step 1, keep Seabass's `63.714` stereo pair as sole comparator, and proceed straight to Step 3 (clean-room staged CPU float64 Torch).
+- **Retain:** Section 2's staged, injected-input CPU float64 parity plan—exact masks/truncation, unclipped raw scores, and stage budgets before precision, batching, or GPU.
+
+**4. Shared Implementation & ONNX**
+TorchLean's alpha Python layer, restricted `rfft` readers, and missing soundness theorems reinforce staying **Torch-first** with thin adapters later (JAX next). *Observed:* `torchlean/onnx.py` excludes `DFT`/`Loop`/`Scan`/bool/int, blocking ONNX-to-TorchLean bridging; ONNX remains inference-only and deferred until a non-Python consumer exists.
+
+REQUESTS FOR COORDINATOR
+1. Failure cause and target runtime (MATLAB vs Octave shim) for interrupted McGill `turian/devbox` provisioning.
+2. Downstream ops permitted after `rfft` in `_structure.py`, and whether `PyTorch.emit` lowers float64 constants, loops, and bool/int masks.
+3. Whether JAX/TF or a non-Python ONNX consumer is required for Milestone 1.
+
+</details>
+
+<details><summary>After the source and devbox checks</summary>
+
+**Timing and plan:** Defer TorchLean until devbox provisioning works, `turian/devbox` declares Octave (with `wavread` shim) and Lean/Lake, and the six frozen McGill pairs pass. Keep Milestone 1 eager CPU float64 Torch-first; no ONNX, JAX, or TF consumer is required. Revise §11.1 to read full-precision `MOVB` via `PQavgMOVB` on saved `MOVC`, `Nchan`, and `Nwup` (or an instrumented copy), verifying untouched `%g` print parity before checking the AudioLabs CSV.
+
+**Minimum smoke test:** Drop `rfft` emission (`IR.lean` lacks an `rfft` case: source-based expected refusal). Run a 90-minute devbox test (`41562cf`, `TORCHLEAN_REQUIRE_INTEROP=1`) on the real float64 ADB tail and score head: capture, interpret, and `PyTorch.emit`, with `0.5`, `nextafter`, `fix`, and mutant controls.
+
+**Retained disagreements:** Reject Expert A promoting diagnostic AFsp C to oracle, Experts A and C probing `rfft` emission, and Expert C adding `anker_mix` inside frozen Step 1.
+
+**First actionable test:** Fix devbox provisioning, declare Octave, and run untouched versus instrumented `PQevalAudio` on the six frozen pairs. Classify provisioning aborts, unhandled-op refusals, or skipped checks as `BLOCKED`, distinct from numerical `FAIL`.
+
+REQUESTS FOR COORDINATOR
+- Devbox provisioning root cause, MATLAB availability, and measured devbox Lean build time.
+
+</details>
