@@ -24,3 +24,7 @@ compare-six:
 .PHONY: compare-existing
 compare-existing:
 	@go run ./experiments/six-pairs/run.go alternatives
+
+.PHONY: torchlean-smoke
+torchlean-smoke:
+	@go run ./experiments/torchlean/run.go
