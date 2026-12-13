@@ -1,2 +1,11 @@
 # 2f-model
-Research and correctness-first PyTorch port of the 2f perceptual audio quality score
+
+A correctness-first port of the AudioLabs 2f perceptual audio quality score to PyTorch. The project is at the research and reference-validation stage.
+
+Read the [research report](2f-model-research.md) for the numerical parity plan, published implementations, listening studies, and evidence about differentiability.
+
+- [What the score can measure](2f-model-research.md#5-what-the-score-can-measure)
+- [How DeePAQ and other metrics compare](2f-model-research.md#7-which-modern-alternatives-actually-beat-2f)
+- [PyTorch implementations and waveform gradients](2f-model-research.md#8-existing-pytorch-implementations-and-gradients)
+- [Annotated literature guide](2f-model-research.md#10-annotated-literature-guide)
+- [First reference-trace milestone](https://github.com/turian/2f-model/issues/1)
