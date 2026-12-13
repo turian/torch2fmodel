@@ -1,0 +1,62 @@
+{
+  "revisions": {
+    "PyEvalAudio": "f6850b207a15d5722ae988b1eb169e2f8a7ba68e",
+    "audioeval-rs": "bc70c427edd30b88ae4ff166aed37781fc072e0b"
+  },
+  "cases": [
+    {
+      "reference": "orig/wdrums_inst_sim_1.wav",
+      "test": "Algo14/wdrums_inst_sim_1.wav",
+      "target": "0.533"
+    },
+    {
+      "reference": "orig/wdrums_inst_sim_3.wav",
+      "test": "Algo9/wdrums_inst_sim_3.wav",
+      "target": "21.413"
+    },
+    {
+      "reference": "orig/female_inst_sim_4.wav",
+      "test": "Algo2/female_inst_sim_4.wav",
+      "target": "34.550"
+    },
+    {
+      "reference": "orig/wdrums_inst_sim_3.wav",
+      "test": "Algo7/wdrums_inst_sim_3.wav",
+      "target": "63.714"
+    },
+    {
+      "reference": "orig/nodrums_inst_sim_3.wav",
+      "test": "Algo8/nodrums_inst_sim_3.wav",
+      "target": "89.367"
+    },
+    {
+      "reference": "orig/female_inst_sim_1.wav",
+      "test": "orig/female_inst_sim_1.wav",
+      "target": "100.000"
+    }
+  ],
+  "sha256": {
+    "Algo14/wdrums_inst_sim_1.wav": "0d8df6089340c37392af465f2de8f4391570e04bf91b55a65d62ebc57368fe5c",
+    "orig/wdrums_inst_sim_1.wav": "c99a8d1af5c0d45ddef9a74dd9542476d6cdfc27daec68830ff8b6fa382e8e1f",
+    "Algo9/wdrums_inst_sim_3.wav": "40f4d34740fd138bb27e9a7fca8d1b6762f1dcff80eb6bfec7300fad1d28ea77",
+    "orig/wdrums_inst_sim_3.wav": "cf68438fd949adfa222c1fd20fac023161ef755df353fc09ca41ca27b0b98c48",
+    "Algo2/female_inst_sim_4.wav": "c408a3385d5c09935f2d9a6ede0feb0ec48ffc764c29a4c612b870871325527d",
+    "orig/female_inst_sim_4.wav": "24258f33819c9c2b4370bc04e69b72c3efc12a19750678ae7da35404f65b9c4c",
+    "Algo7/wdrums_inst_sim_3.wav": "afa9770d4627995e92c859d5cc7bb2dee92fd4975bbfdf03d762d39b1d4f5e42",
+    "Algo8/nodrums_inst_sim_3.wav": "54076a438ae02295ece8330a5e3138d94e6fb87b1a01cae348920204cf866ec2",
+    "orig/nodrums_inst_sim_3.wav": "15c7f5950bce5cc2a5d47e292e2c38cd6d3ae0f719907dabf9039671c5604c29",
+    "orig/female_inst_sim_1.wav": "7693a4175c2cd59b5867953ab07c8d4424575e45bca29c3cef7d6a1bb0bb8dd8",
+    "PyEvalAudio/Installation/PyEvalAudio/MOVs.py": "df44b895f31f395df7ab26b355a78bc3913a9c51c0359eafb8bf6a441ca94b1b",
+    "PyEvalAudio/Installation/PyEvalAudio/ODG.py": "93b13484eb2e361eafdb5673ca54d949c6b302b57aadf078f23f9691f36e5311",
+    "PyEvalAudio/Installation/PyEvalAudio/__init__.py": "36ee95bf6285dc3f32e6a3dd8d2b0045f3d2eef16d84abada29bc0a5ce767e77",
+    "PyEvalAudio/Installation/PyEvalAudio/critical_bands.py": "8d1b02924de7cb053cda4d574215fcf4626f37ba14a3cd022e6bf9df3577fc48",
+    "PyEvalAudio/Installation/PyEvalAudio/main.py": "2d8f7b7ca6ee913f141de195b5618cf276814a95f38afd8cf52318fd88d629fd",
+    "PyEvalAudio/Installation/PyEvalAudio/pattern_processing.py": "cd95046acaf160696b33917222e84da6650d2de352914c92cdd1ed0bf2ddf268",
+    "PyEvalAudio/Installation/PyEvalAudio/time_to_freq.py": "2488a7f1ca560b81a327a703575655def87138dde6ecf1478d7c081d11044c8d",
+    "PyEvalAudio/Installation/PyEvalAudio/utils.py": "76d3c2cbe66ebe4d2a760d8a6e8381688ae82eb72e4a5e55a09e4bd81b2ce0f8",
+    "audioeval-rs/crates/2f/src/constants.rs": "aff8f32ad9a9993164b89f6101aaacf944eb1f37c7ee0bf0585357b7064b309b",
+    "audioeval-rs/crates/2f/src/fast_pow.rs": "d2228542b5b9dfcf8c749282704e75198d820bcd4ad1160dc401ce44194807c7",
+    "audioeval-rs/crates/2f/src/lib.rs": "0a21d5e0e38a80d917c0a2cb937a1f173a9bb65548cc37e88e9fc09592e8f0b5",
+    "audioeval-rs/crates/2f/src/pow_table.rs": "b0ec68cf83e179a0b7702ab96f017c245e9d3239da2966d47d5d30cae2fec655"
+  }
+}

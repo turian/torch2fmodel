@@ -2,6 +2,7 @@
 .PHONY: help test verify check deploy
 
 help:
+	@$(info make compare-six and compare-existing run the upstream scorers using devbox data.)
 	@$(info make verify (or check) checks the report against published main after merge.)
 	@$(info make test and make deploy are unavailable while the project contains research only.)
 
@@ -15,3 +16,11 @@ test:
 
 deploy:
 	@$(error This research repository has no deployable service)
+
+.PHONY: compare-six
+compare-six:
+	@go run ./experiments/six-pairs/run.go
+
+.PHONY: compare-existing
+compare-existing:
+	@go run ./experiments/six-pairs/run.go alternatives

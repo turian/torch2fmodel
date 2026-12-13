@@ -1,0 +1,18 @@
+[package]
+name = "six-pair-probe"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "audioeval_2f"
+path = "upstream/lib.rs"
+
+[[bin]]
+name = "score-pcm"
+path = "score-pcm.rs"
+
+[dependencies]
+fearless_simd = "=1.2.0"
+num-complex = "=0.4.6"
+realfft = "=3.5.0"
