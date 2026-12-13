@@ -59,7 +59,7 @@
           "stage": "Lake build",
           "status": "FAILED",
           "seconds": 1769.2,
-          "output_tail": "✔ [13958/13960] Built TorchLean.NN.Trainer.Session:c.o (13s)\n✔ [13959/13960] Built FloatLib.Floats.Formats.BinaryInterchange.Conversion.Cast.ThroughFunction:c.o (259s)\nSome required targets logged failures:\n- TorchLean/torchlean_allocator\nerror: build failed"
+          "output_tail": "\u2714 [13958/13960] Built TorchLean.NN.Trainer.Session:c.o (13s)\n\u2714 [13959/13960] Built FloatLib.Floats.Formats.BinaryInterchange.Conversion.Cast.ThroughFunction:c.o (259s)\nSome required targets logged failures:\n- TorchLean/torchlean_allocator\nerror: build failed"
         },
         {
           "utc": "2026-12-13T19:59:56.145998+00:00",
@@ -94,7 +94,14 @@
             -0.75
           ]
         }
-      ]
+      ],
+      "requested_size": "2xlarge",
+      "worker_monitor": {
+        "job_cpu_percent_all_cpus": 90,
+        "vcpus_observed": 8,
+        "job_memory_peak_gib": 5.2,
+        "visible_memory_gib": 15.2
+      }
     },
     {
       "sha": "00b52417cb3ab03a9eb9f0e544214af2821bf406",
@@ -153,7 +160,7 @@
           "stage": "Lake build",
           "status": "TIME_BUDGET",
           "seconds": 1321.5,
-          "output_tail": "✔ [5557/5770] Built Mathlib.Analysis.Calculus.MeanValue (10s)\n✔ [5558/5770] Built Mathlib.Analysis.Calculus.ContDiff.Operations (17s)\n✔ [5562/5770] Built Mathlib.Analysis.Convex.SpecificFunctions.Basic (4.1s)\n✔ [5564/5776] Built Mathlib.MeasureTheory.Order.Lattice (2.7s)\n✔ [5565/5776] Built Mathlib.MeasureTheory.Measure.QuasiMeasurePreserving (4.3s)"
+          "output_tail": "\u2714 [5557/5770] Built Mathlib.Analysis.Calculus.MeanValue (10s)\n\u2714 [5558/5770] Built Mathlib.Analysis.Calculus.ContDiff.Operations (17s)\n\u2714 [5562/5770] Built Mathlib.Analysis.Convex.SpecificFunctions.Basic (4.1s)\n\u2714 [5564/5776] Built Mathlib.MeasureTheory.Order.Lattice (2.7s)\n\u2714 [5565/5776] Built Mathlib.MeasureTheory.Measure.QuasiMeasurePreserving (4.3s)"
         },
         {
           "utc": "2026-12-13T20:24:23.217168+00:00",
@@ -188,7 +195,23 @@
             -0.75
           ]
         }
-      ]
+      ],
+      "requested_size": "2xlarge",
+      "worker_monitor": {
+        "job_cpu_percent_all_cpus": 95,
+        "vcpus_observed": 8,
+        "job_memory_peak_gib": 3.7,
+        "visible_memory_gib": 15.2
+      }
     }
-  ]
+  ],
+  "larger_provisioning_attempt": {
+    "sha": "00b52417cb3ab03a9eb9f0e544214af2821bf406",
+    "size": "4xlarge",
+    "vm_type": "cpx62",
+    "job_dispatched": false,
+    "job_s": 0,
+    "result": "BLOCKED",
+    "receipt_sha256": "366bab4db069b810da0fa30b3f691f9da8c928fda82dd35af5970bbb2af8e9ec"
+  }
 }
