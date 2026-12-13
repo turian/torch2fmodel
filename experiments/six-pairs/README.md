@@ -39,3 +39,5 @@ Start from the ten WAVs in the same layout. In `DEVBOX_DATA_DIR/extras`, supply 
 | mcgill.tar.gz | [McGill PQevalAudio v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz) |
 
 The probe checks for Cargo and rustc, C/C++ build tools, the GStreamer tools and Octave in the devbox as needed. Each engine builds in a new temporary directory. The native executables use the original stereo WAVs. GstPEAQ uses its Basic element with console MOV output and the two audio pads. Zimtohrli's peaqb-fast and Shine's GstPEAQ count as the same DSP backends as their respective wrappers. The experiment records both the calculated raw score and the clipped score for programs returning printed features. The native loaders can have distinct sample conversion and channel aggregation conventions.
+
+For a follow-up on the opt-in workload, use one verified input directory containing the original `stage.py` output and the native `extras/` archives. When the pinned audioeval-rs sources are also staged, `make compare-existing` includes that Rust scorer alongside Sori and the expanded cohort in one job.

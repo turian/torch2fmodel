@@ -9,7 +9,7 @@ import sys
 import tarfile
 import tempfile
 
-from compare import DATA, HERE, MANIFEST, OUT, record, score
+from compare import DATA, HERE, MANIFEST, OUT, record, run_rust, score
 
 # For Git archives, verify the commit recorded by git archive at staging and extraction.
 GIT = {
@@ -48,6 +48,11 @@ def extract(name, tmp):
         root = tmp / folder
     with tarfile.open(path) as archive:
         archive.extractall(tmp, filter="data")
+    # A GitHub tarball wraps the same tree in one directory. Local git archive does not.
+    if name in GIT:
+        children = list(tmp.iterdir())
+        if len(children) == 1 and children[0].is_dir():
+            root = children[0]
     return root
 
 
@@ -155,11 +160,14 @@ def eaqual(tmp):
 
 
 def gst(tmp):
-    require("cc", "make", "pkg-config", "autoreconf", "gst-launch-1.0")
+    require("cc", "make", "pkg-config", "gtkdocize", "autoreconf", "gst-launch-1.0")
     root = extract("gstpeaq", tmp)
+    # doc/Makefile.am includes gtk-doc.make even when documentation is disabled.
+    cmd(["gtkdocize", "--copy"], root)
+    (root / "ChangeLog").touch()
     cmd(["autoreconf", "-fi"], root)
-    cmd(["./configure", "--prefix=" + str(tmp / "install")], root)
-    cmd(["make", "-j2"], root)
+    cmd(["./configure", "--disable-gtk-doc", "--prefix=" + str(tmp / "install")], root)
+    cmd(["make", "-C", "src", "-j2"], root)
     plugin = next((root / "src").rglob("libgstpeaq.so"))
     env = dict(os.environ, GST_PLUGIN_PATH=str(plugin.parent), GST_REGISTRY=str(tmp / "registry.bin"))
     def stream(path, pad):
@@ -187,10 +195,16 @@ def main():
         if name.endswith(".wav") and hashlib.sha256((DATA / name).read_bytes()).hexdigest() != digest:
             raise ValueError(f"Unexpected WAV bytes for {name}")
     record(git_revisions=GIT, source_archives=ARCHIVES, seabass_wheel="0.1.0")
+    engines = [("Seabass", seabass), ("sori", sori), ("peaqb-fast", peaqb),
+               ("peaqb-beta", lambda tmp: peaqb(tmp, "peaqb-beta")), ("AFsp-v9r0", afsp),
+               ("EAQUAL", eaqual), ("GstPEAQ", gst), ("McGill-MATLAB-v1r0-on-Octave", octave)]
+    if (DATA / "audioeval-rs").is_dir():
+        for name, digest in MANIFEST["sha256"].items():
+            if name.startswith("audioeval-rs/") and hashlib.sha256((DATA / name).read_bytes()).hexdigest() != digest:
+                raise ValueError(f"Unexpected Rust source bytes for {name}")
+        engines.insert(0, ("audioeval-rs", run_rust))
     failed = False
-    for name, run in [("Seabass", seabass), ("sori", sori), ("peaqb-fast", peaqb),
-                      ("peaqb-beta", lambda tmp: peaqb(tmp, "peaqb-beta")), ("AFsp-v9r0", afsp),
-                      ("EAQUAL", eaqual), ("GstPEAQ", gst), ("McGill-MATLAB-v1r0-on-Octave", octave)]:
+    for name, run in engines:
         with tempfile.TemporaryDirectory() as td:
             try:
                 run(Path(td))
