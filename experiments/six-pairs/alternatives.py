@@ -13,6 +13,7 @@ from compare import DATA, HERE, MANIFEST, OUT, record, run_rust, score
 
 # For Git archives, verify the commit recorded by git archive at staging and extraction.
 GIT = {
+    "mcgill-audioread": "362996fd5041c6bfdf9a5d31d5d137d9ce29d512",
     "sori": "ef86c13e9b3f8cbe82d945a5970c05d25c066a71",
     "peaqb-fast": "2fa1c8ddf6f4ee30a0ca206944fd7b180f059400",
     "gstpeaq": "7397e49f5ede2f2429fb78f6663784e548401fec",
@@ -97,10 +98,10 @@ def sori(tmp):
         score("sori", case, value, adb=adb, avg_mod_diff1=mod)
 
 
-def from_movs(name, case, adb, mod):
+def from_movs(name, case, adb, mod, basis="AudioLabs head applied to printed MOVs"):
     raw = 56.1345 / (1 + (-0.0282 * mod - 0.8628) ** 2) - 27.1451 * adb + 86.3515
     score(name, case, min(max(raw, 0.0), 100.0), raw=raw, adb=adb, avg_mod_diff1=mod,
-          basis="AudioLabs head applied to printed MOVs")
+          basis=basis)
 
 
 def printed_movs(name, root, command, env=None, summary_file=None):
@@ -177,13 +178,28 @@ def gst(tmp):
                  "console-output=true", *stream(r, "p.ref"), *stream(t, "p.test")], env)
 
 
+def octave_quote(path):
+    return "'" + str(path).replace("'", "''") + "'"
+
+
+def modern_mcgill(tmp):
+    require("octave")
+    root = extract("mcgill-audioread", tmp)
+    for case, ref, test in cases():
+        expr = (f"addpath(genpath({octave_quote(root)})); "
+                f"[odg,m]=PQevalAudio_fn({octave_quote(ref)},{octave_quote(test)}); "
+                "printf('RESULT %.17g %.17g\\n',m(5),m(7));")
+        result = output(["octave", "--quiet", "--no-gui", "--eval", expr], root)
+        row = next(line for line in result.splitlines() if line.startswith("RESULT "))
+        adb, mod = map(float, row.split()[1:])
+        from_movs("McGill-audioread-on-Octave", case, adb, mod, basis="AudioLabs head applied to returned MOVB")
+
+
 def octave(tmp):
     require("octave")
-    root = extract("mcgill", tmp)
+    root = extract("mcgill", tmp) / "PQevalAudio"
     def command(ref, test):
-        def quote(path):
-            return "'" + str(path).replace("'", "''") + "'"
-        expr = f"addpath(genpath({quote(root)})); PQevalAudio({quote(ref)},{quote(test)});"
+        expr = f"addpath(genpath({octave_quote(root)})); PQevalAudio({octave_quote(ref)},{octave_quote(test)});"
         return ["octave", "--quiet", "--no-gui", "--eval", expr]
     printed_movs("McGill-MATLAB-v1r0-on-Octave", root, command)
 
@@ -198,6 +214,8 @@ def main():
     engines = [("Seabass", seabass), ("sori", sori), ("peaqb-fast", peaqb),
                ("peaqb-beta", lambda tmp: peaqb(tmp, "peaqb-beta")), ("AFsp-v9r0", afsp),
                ("EAQUAL", eaqual), ("GstPEAQ", gst), ("McGill-MATLAB-v1r0-on-Octave", octave)]
+    if (DATA / "extras/mcgill-audioread.tar").is_file():
+        engines.append(("McGill-audioread-on-Octave", modern_mcgill))
     if (DATA / "audioeval-rs").is_dir():
         for name, digest in MANIFEST["sha256"].items():
             if name.startswith("audioeval-rs/") and hashlib.sha256((DATA / name).read_bytes()).hexdigest() != digest:

@@ -36,6 +36,7 @@ Start from the ten WAVs in the same layout. In `DEVBOX_DATA_DIR/extras`, supply 
 | eaqual.tar | [EAQUAL](https://github.com/spxnn/eaqual) |
 | peaqb-beta.tar.gz | [Original beta archive in the public mirror](https://github.com/ngtrphuong/peaq/blob/4c54fbb9e7080ce93fb83210163674a21dda94e8/peaqb-1.0.beta.tar.gz) |
 | afsp.tar.gz | [McGill AFsp release v9r0](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/AFsp/AFsp-v9r0.tar.gz) |
+| mcgill-audioread.tar | [Johan Holfelt’s modernized McGill fork](https://github.com/jholfelt/PEAQ/tree/362996fd5041c6bfdf9a5d31d5d137d9ce29d512), optional second Octave trial with returned full-precision features |
 | mcgill.tar.gz | [McGill PQevalAudio v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz) |
 
 The probe checks for Cargo and rustc, C/C++ build tools, the GStreamer tools and Octave in the devbox as needed. Each engine builds in a new temporary directory. The native executables use the original stereo WAVs. GstPEAQ uses its Basic element with console MOV output and the two audio pads. Zimtohrli's peaqb-fast and Shine's GstPEAQ count as the same DSP backends as their respective wrappers. The experiment records both the calculated raw score and the clipped score for programs returning printed features. The native loaders can have distinct sample conversion and channel aggregation conventions.
