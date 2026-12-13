@@ -14,6 +14,8 @@ func main() {
 	script := "experiments/six-pairs/compare.py"
 	if len(os.Args) == 2 && os.Args[1] == "alternatives" {
 		script = "experiments/six-pairs/alternatives.py"
+	} else if len(os.Args) == 2 && os.Args[1] == "sassec" {
+		script = "experiments/six-pairs/sassec.py"
 	}
 	cmd := exec.Command("python3", script)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr

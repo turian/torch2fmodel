@@ -2,7 +2,7 @@
 .PHONY: help test verify check deploy
 
 help:
-	@$(info make compare-six and compare-existing run the upstream scorers using devbox data.)
+	@$(info make compare-six and compare-existing run six pairs. make compare-sassec runs audioeval-rs on all 182.)
 	@$(info make verify (or check) checks the report against published main after merge.)
 	@$(info make test and make deploy are unavailable while the project contains research only.)
 
@@ -24,3 +24,7 @@ compare-six:
 .PHONY: compare-existing
 compare-existing:
 	@go run ./experiments/six-pairs/run.go alternatives
+
+.PHONY: compare-sassec
+compare-sassec:
+	@go run ./experiments/six-pairs/run.go sassec
