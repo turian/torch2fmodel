@@ -15,3 +15,7 @@ test:
 
 deploy:
 	@$(error This research repository has no deployable service)
+
+.PHONY: compare-six
+compare-six:
+	@go run ./experiments/six-pairs/run.go

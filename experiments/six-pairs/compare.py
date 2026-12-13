@@ -1,0 +1,114 @@
+"""Run two pinned upstream scorers on the same six normalized stereo PCM16 pairs."""
+import hashlib
+import json
+import math
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import wave
+
+HERE = Path(__file__).resolve().parent
+DATA = Path(os.environ["DEVBOX_DATA_DIR"])
+OUT = Path(os.environ["DEVBOX_OUT_DIR"])
+MANIFEST = json.loads((HERE / "inputs.json").read_text())
+
+
+def record(**fields):
+    line = json.dumps(fields, allow_nan=False)
+    print(line, flush=True)
+    with (OUT / "results.jsonl").open("a") as f:
+        f.write(line + "\n")
+
+
+def pcm(name):
+    with wave.open(str(DATA / name), "rb") as f:
+        if (f.getframerate(), f.getsampwidth(), f.getnchannels(), f.getcomptype()) != (48000, 2, 2, "NONE"):
+            raise ValueError(name)
+        return f.readframes(f.getnframes())
+
+
+def score(engine, case, value, **extra):
+    target = float(case["target"])
+    if not math.isfinite(value):
+        raise ValueError(f"{engine} produced {value}")
+    record(engine=engine, **case, score=value, difference=value-target, **extra)
+
+
+def pyeval():
+    import numpy as np
+    from PyEvalAudio import PEAQ
+
+    # Match the upstream SASSEC notebook: normalized float32, channels first, original sample rate.
+    def read(name):
+        return (np.frombuffer(pcm(name), dtype="<i2").reshape(-1, 2).T.astype(np.float32) / 32768)
+    model = PEAQ(mode="basic", Amax=1, verbose=False)
+    for case in MANIFEST["cases"]:
+        value = model.compute_2fmodel_from_waveform(x_T=read(case["test"]), x_R=read(case["reference"]))
+        score("PyEvalAudio", case, float(value))
+
+
+def run_python(tmp):
+    envdir = tmp / "venv"
+    python = str(envdir / "bin/python")
+    subprocess.run(["uv", "venv", "--python", "/usr/bin/python3", str(envdir)], check=True)
+    subprocess.run(["uv", "pip", "install", "--only-binary", ":all:", "--python", python,
+                    "--require-hashes", "-r", str(HERE / "requirements.lock")], check=True)
+    env = dict(os.environ, PYTHONPATH=str(DATA / "PyEvalAudio/Installation"), MPLBACKEND="Agg")
+    subprocess.run([python, str(HERE / "compare.py"), "pyeval"], check=True, env=env)
+
+
+def run_rust(tmp):
+    if not shutil.which("cargo") or not shutil.which("rustc"):
+        record(engine="audioeval-rs", status="BLOCKED", reason="cargo or rustc unavailable on devbox")
+        return
+    for tool in ["cargo", "rustc"]:
+        subprocess.run([tool, "--version"], check=True)
+    project = tmp / "rust"
+    project.mkdir()
+    for name in ["Cargo.toml", "Cargo.lock", "score-pcm.rs"]:
+        shutil.copyfile(HERE / name, project / name)
+    (project / "upstream").symlink_to(DATA / "audioeval-rs/crates/2f/src", target_is_directory=True)
+    config = project / ".cargo"
+    config.mkdir()
+    (config / "config.toml").write_text(
+        '[source.crates-io]\nreplace-with = "vendor"\n[source.vendor]\ndirectory = '
+        + json.dumps(str(DATA / "vendor")) + "\n")
+    subprocess.run(["cargo", "build", "--locked", "--offline", "--release"], cwd=project, check=True)
+    raw_files = {}
+    for name in sorted({c[k] for c in MANIFEST["cases"] for k in ("reference", "test")}):
+        raw = tmp / f"{len(raw_files)}.pcm"
+        raw.write_bytes(pcm(name))
+        raw_files[name] = raw
+    for case in MANIFEST["cases"]:
+        args = [project / "target/release/score-pcm", raw_files[case["reference"]], raw_files[case["test"]]]
+        value, raw, mod, adb = map(float, subprocess.check_output(args, text=True).split())
+        score("audioeval-rs", case, value, raw=raw, avg_mod_diff1=mod, adb=adb)
+
+
+def main():
+    for name, expected in MANIFEST["sha256"].items():
+        if hashlib.sha256((DATA / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"input hash mismatch: {name}")
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "results.jsonl").write_text("")
+    record(revisions=MANIFEST["revisions"])
+    failed = False
+    with tempfile.TemporaryDirectory() as td:
+        for name, run in [("audioeval-rs", run_rust), ("PyEvalAudio", run_python)]:
+            try:
+                run(Path(td))
+            except (OSError, subprocess.CalledProcessError, ValueError) as e:
+                record(engine=name, status="ERROR", detail=str(e))
+                failed = True
+    if failed:
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["pyeval"]:
+        pyeval()
+    else:
+        main()
