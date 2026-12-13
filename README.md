@@ -4,6 +4,7 @@ A correctness-first port of the AudioLabs 2f perceptual audio quality score to P
 
 Read the [research report](2f-model-research.md) for the numerical parity plan, published implementations, listening studies, and evidence about differentiability.
 
+- [TorchLean maturity, smoke-test design and the latest panel review](2f-model-research.md#12-torchlean-maturity-and-the-next-smoke-test)
 - [Expert advice on Lean, ONNX and multiple frameworks](2f-model-research.md#what-the-panel-recommended-about-generating-multiple-implementations)
 - [What the score can measure](2f-model-research.md#5-what-the-score-can-measure)
 - [How DeePAQ and other metrics compare](2f-model-research.md#7-which-modern-alternatives-actually-beat-2f)
