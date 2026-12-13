@@ -159,7 +159,7 @@ def main():
     tails = list(map(reference, rows))
     assert reference(rows[1], include_equality=True)[0] != tails[1][0]
     assert reference(rows[2], floor=True)[1] != tails[2][1]
-    event("equality and floor mutants", "DETECTED")
+    event("oracle fixture sensitivity", "PASS", changed_at_equality=True, changed_at_negative_fraction=True)
     constants = (0., 1., .5, 100., 56.1345, -.0282, -.8628, 27.1451, 86.3515)
     args = tuple(map(as_tensor, zip(*rows))) + tuple(as_tensor([v]*len(rows)) for v in constants)
     expected = list(zip(*tails))
@@ -168,14 +168,20 @@ def main():
     check(values, expected, {0, 1, 2})
     event("eager tail", "PASS", outputs=[x.tolist() for x in values])
     # The fixed RFFT graph is an independent source-emission question.
-    path = emit("rfft", "rfft")
-    if path is not None:
-        x = torch.zeros(2048, dtype=torch.float64)
-        x[0] = 1
-        y = emitted_outputs(path, (x,))
-        torch.testing.assert_close(y, torch.view_as_real(torch.fft.rfft(x)), rtol=1e-12, atol=1e-12)
-        event("emitted RFFT impulse", "PASS")
-    return checked("tail", tail, args, expected, {0, 1, 2})
+    rfft_ok = True
+    try:
+        path = emit("rfft", "rfft")
+        if path is not None:
+            x = torch.zeros(2048, dtype=torch.float64)
+            x[1] = 1
+            phase = [2 * math.pi * k / 2048 for k in range(1025)]
+            spectrum = as_tensor([(math.cos(w), -math.sin(w)) for w in phase])
+            torch.testing.assert_close(emitted_outputs(path, (x,)), spectrum, rtol=1e-12, atol=1e-12)
+            event("emitted RFFT shifted impulse", "PASS")
+    except Exception as exc:
+        rfft_ok = False
+        event("RFFT", "FAILED", error=repr(exc))
+    return checked("tail", tail, args, expected, {0, 1, 2}) and rfft_ok
 
 
 if __name__ == "__main__":

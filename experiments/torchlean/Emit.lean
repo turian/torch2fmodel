@@ -32,6 +32,6 @@ def main (args : List String) : IO UInt32 := do
     IO.ofExcept (fromArtifact artifact)
   IO.println "GRAPH_CHECKED"
   match PyTorch.emit ⟨graph, {}, #[], #[]⟩
-      { className := "Probe", dtypeExpr := "torch.float64", includeTrainingSkeleton := false } with
+      { className := "Probe", dtypeExpr := "torch.float64", includeTrainingSkeleton := false, nativeKernels := true } with
   | .ok code => IO.FS.writeFile target code; pure 0
   | .error msg => IO.eprintln msg; pure 2

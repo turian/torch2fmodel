@@ -15,6 +15,9 @@ func main() {
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
+		if failure, ok := err.(*exec.ExitError); ok {
+			os.Exit(failure.ExitCode())
+		}
 		os.Exit(1)
 	}
 }
