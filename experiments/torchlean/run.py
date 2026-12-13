@@ -118,13 +118,15 @@ def main():
                 checkout(root / ".lake/packages" / name, name, entry["url"], entry["rev"])
             env = dict(os.environ, PYTHONPATH=str(root / "python"), PATH=str(py.parent) + ":" + os.environ["PATH"])
             if ALLOCATOR:
+                proof = run("standalone Lean bounds proof", ["lean", HERE / "BoundsSpec.lean"], root,
+                            save_log="bounds-proof.log")
                 from allocator import diagnose
                 capture = worker.submit(lambda: python_install.result() and run(
                     "TorchLean Python capture", [py, HERE / "probe.py", "capture"], root, env,
                     save_log="capture.log"))
                 native = diagnose(root, work, DATA, OUT, record, run)
                 capture_ok = capture.result()
-                return 0 if capture_ok and native else 2
+                return 0 if proof and capture_ok and native else 2
             # The same venv can exercise eager Torch while the native checker compiles.
             def frontend():
                 if not python_install.result():
