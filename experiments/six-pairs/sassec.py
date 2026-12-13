@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import zipfile
 
+from boundary import rust_boundary
 from compare import DATA, MANIFEST, OUT, record, run_rust
 from stage import SASSEC
 
@@ -51,7 +52,8 @@ def main():
         record(source_revision=MANIFEST["revisions"]["audioeval-rs"], corpus_sha256=SASSEC,
                target_csv_sha256=REFERENCE_SHA256, pairs=len(cases))
         run_rust(root, cases=cases, audio_root=root)
-    rows = [json.loads(line) for line in result.read_text().splitlines()][1:]
+        rust_boundary(root)
+    rows = [r for r in map(json.loads, result.read_text().splitlines()) if "score" in r]
     if len(rows) != len(cases):
         raise ValueError("Incomplete result export")
     record(pairs=len(rows), matches=sum(r["matches_reference"] for r in rows),

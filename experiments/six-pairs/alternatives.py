@@ -9,6 +9,7 @@ import sys
 import tarfile
 import tempfile
 
+from boundary import octave_boundary
 from compare import DATA, HERE, MANIFEST, OUT, record, run_rust, score
 
 # For Git archives, verify the commit recorded by git archive at staging and extraction.
@@ -132,7 +133,9 @@ def peaqb(tmp, name="peaqb-fast"):
         if artifact.is_file() and artifact.suffix in {".o", ".lo", ".a", ".la"}:
             artifact.unlink()
     # The bundled 2003 FFTW sources predate the current default C dialect.
-    env = dict(os.environ, CC="cc -std=gnu89 -fcommon")
+    # The beta declares the pre-TLS errno symbol. Use the system header.
+    cc = "cc -std=gnu89 -fcommon" + (" -include errno.h" if name == "peaqb-beta" else "")
+    env = dict(os.environ, CC=cc)
     output(["./configure"], root, env)
     output(["make"], root, env)
     summary = root / "analized" if name == "peaqb-beta" else None
@@ -208,6 +211,7 @@ def modern_mcgill(tmp):
         row = next(line for line in result.splitlines() if line.startswith("RESULT "))
         adb, mod = map(float, row.split()[1:])
         from_movs("McGill-audioread-on-Octave", case, adb, mod, basis="AudioLabs head applied to returned MOVB")
+    octave_boundary(root, tmp)
 
 
 def octave(tmp):
