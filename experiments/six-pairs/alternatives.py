@@ -1,0 +1,202 @@
+"""Run public 2f and PEAQ programs against the frozen stereo files on devbox."""
+import hashlib
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+from compare import DATA, HERE, MANIFEST, OUT, record, score
+
+# For Git archives, verify the commit recorded by git archive at staging and extraction.
+GIT = {
+    "sori": "ef86c13e9b3f8cbe82d945a5970c05d25c066a71",
+    "peaqb-fast": "2fa1c8ddf6f4ee30a0ca206944fd7b180f059400",
+    "gstpeaq": "7397e49f5ede2f2429fb78f6663784e548401fec",
+    "eaqual": "827130680b4871f8eaeb03f3140588e8198bb506",
+}
+ARCHIVES = {
+    "peaqb-beta": ("8de997647fc283ac903d2e4415a7fa9ee2a7c69a70df6270adc268f2ce591752", "peaqb-1.0.beta"),
+    "afsp": ("5e9c257e301b34e1fef3130046dcf9df100ac2dcf42db138aba6d6dad619b36a", "AFsp-v9r0"),
+    "mcgill": ("3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a", "PQevalAudio-v1r0"),
+}
+
+
+def require(*tools):
+    missing = [tool for tool in tools if not shutil.which(tool)]
+    if missing:
+        raise FileNotFoundError("Missing tools: " + ", ".join(missing))
+
+
+def extract(name, tmp):
+    if name in GIT:
+        path = DATA / "extras" / (name + ".tar")
+        with path.open("rb") as f:
+            rev = subprocess.check_output(["git", "get-tar-commit-id"], stdin=f, text=True).strip()
+        if rev != GIT[name]:
+            raise ValueError("Unexpected source revision " + rev)
+        root = tmp
+    else:
+        digest, folder = ARCHIVES[name]
+        path = DATA / "extras" / (name + ".tar.gz")
+        with path.open("rb") as f:
+            if hashlib.file_digest(f, "sha256").hexdigest() != digest:
+                raise ValueError("Unexpected source archive " + name)
+        root = tmp / folder
+    with tarfile.open(path) as archive:
+        archive.extractall(tmp, filter="data")
+    return root
+
+
+def cmd(args, cwd, **kwargs):
+    return subprocess.run(args, cwd=cwd, check=True, timeout=600, **kwargs)
+
+
+def output(args, cwd, env=None):
+    result = cmd(args, cwd, text=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, env=env)
+    return result.stdout
+
+
+def cases():
+    for case in MANIFEST["cases"]:
+        yield case, DATA / case["reference"], DATA / case["test"]
+
+
+def seabass(tmp):
+    require("uv")
+    venv = tmp / "venv"
+    cmd(["uv", "venv", "--python", "/usr/bin/python3", venv], tmp)
+    py = venv / "bin/python"
+    cmd(["uv", "pip", "install", "--python", py, "--require-hashes", "--only-binary", ":all:",
+         "-r", HERE / "seabass.lock"], tmp)
+    cmd([py, HERE / "alternatives.py", "seabass-score"], tmp)
+
+
+def seabass_score():
+    from seabass.core.models.mms import estimated_mean_mushra_score_file
+    for case, ref, test in cases():
+        value, movs = estimated_mean_mushra_score_file(str(test), str(ref), _return_movs=True)
+        score("Seabass", case, float(value), adb=float(movs["adb"]), avg_mod_diff1=float(movs["avg_mod_diff1"]))
+
+
+def sori(tmp):
+    require("cargo", "rustc")
+    root = extract("sori", tmp)
+    shutil.copyfile(HERE / "sori.rs", root / "examples/compare_six.rs")
+    cmd(["cargo", "build", "--offline", "--release", "--example", "compare_six"], root)
+    for case, ref, test in cases():
+        value, adb, mod = map(float, output([root / "target/release/examples/compare_six", ref, test], root).split())
+        score("sori", case, value, adb=adb, avg_mod_diff1=mod)
+
+
+def from_movs(name, case, adb, mod):
+    raw = 56.1345 / (1 + (-0.0282 * mod - 0.8628) ** 2) - 27.1451 * adb + 86.3515
+    score(name, case, min(max(raw, 0.0), 100.0), raw=raw, adb=adb, avg_mod_diff1=mod,
+          basis="AudioLabs head applied to printed MOVs")
+
+
+def printed_movs(name, root, command, env=None):
+    for case, ref, test in cases():
+        result = output(command(ref, test), root, env)
+        def values(key):
+            hits = re.findall(r"^\s*" + key + r":\s*([^\s]+)\s*$", result, re.I | re.M)
+            return list(map(float, hits))
+        adbs, mods = values("ADBB"), values("AvgModDiff1B")
+        expected_counts = (1, 2) if name.startswith("peaqb-") else (1,)
+        if len(adbs) != len(mods) or len(adbs) not in expected_counts:
+            raise ValueError(f"{name} produced {len(adbs)} ADB and {len(mods)} modulation fields")
+        from_movs(name, case, sum(adbs) / len(adbs), sum(mods) / len(mods))
+
+
+def peaqb(tmp, name="peaqb-fast"):
+    require("cc", "make")
+    root = extract(name, tmp)
+    cmd(["./configure"], root)
+    cmd(["make", "-j2"], root)
+    printed_movs(name, root, lambda r, t: [root / "src/peaqb", "-r", r, "-t", t])
+
+
+def afsp(tmp):
+    require("cc", "make")
+    root = extract("afsp", tmp)
+    cmd(["make", "libtsp", "libAO"], root)
+    (root / "bin").mkdir(exist_ok=True)
+    cmd(["make"], root / "audio/PQevalAudio")
+    printed_movs("AFsp-v9r0", root, lambda r, t: [root / "bin/PQevalAudio", "-i", "0", r, t])
+
+
+def eaqual(tmp):
+    require("gcc", "g++", "make")
+    root = extract("eaqual", tmp)
+    snd = root / "src/libSndFile"
+    cmd(["sh", "configure"], snd)
+    cmd(["make"], snd)
+    (root / "bin").mkdir(exist_ok=True)
+    cmd(["make"], root / "build/unix")
+    report = root / "measure.txt"
+    for case, ref, test in cases():
+        report.unlink(missing_ok=True)
+        cmd([root / "bin/EAQUAL", "-fref", ref, "-ftest", test, "-silent", report], root)
+        lines = report.read_text().splitlines()
+        idx = next(i for i, line in enumerate(lines) if line.startswith("ODG\t"))
+        fields = dict(zip(lines[idx].split(), map(float, lines[idx + 1].split()), strict=True))
+        from_movs("EAQUAL", case, fields["ADB"], fields["AModD1"])
+
+
+def gst(tmp):
+    require("cc", "make", "pkg-config", "autoreconf", "gst-launch-1.0")
+    root = extract("gstpeaq", tmp)
+    cmd(["autoreconf", "-fi"], root)
+    cmd(["./configure", "--prefix=" + str(tmp / "install")], root)
+    cmd(["make", "-j2"], root)
+    plugin = next((root / "src").rglob("libgstpeaq.so"))
+    env = dict(os.environ, GST_PLUGIN_PATH=str(plugin.parent), GST_REGISTRY=str(tmp / "registry.bin"))
+    def stream(path, pad):
+        return ["filesrc", "location=" + str(path), "!", "wavparse", "!", "audioconvert", "!",
+                "audioresample", "!", "audio/x-raw,rate=48000,channels=2", "!", pad]
+    printed_movs("GstPEAQ", root, lambda r, t: ["gst-launch-1.0", "-q", "peaq", "name=p",
+                 "console-output=true", *stream(r, "p.ref"), *stream(t, "p.test")], env)
+
+
+def octave(tmp):
+    require("octave")
+    root = extract("mcgill", tmp)
+    def command(ref, test):
+        def quote(path):
+            return "'" + str(path).replace("'", "''") + "'"
+        expr = f"addpath(genpath({quote(root)})); PQevalAudio({quote(ref)},{quote(test)});"
+        return ["octave", "--quiet", "--no-gui", "--eval", expr]
+    printed_movs("McGill-MATLAB-v1r0-on-Octave", root, command)
+
+
+def main():
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "results.jsonl").write_text("")
+    for name, digest in MANIFEST["sha256"].items():
+        if name.endswith(".wav") and hashlib.sha256((DATA / name).read_bytes()).hexdigest() != digest:
+            raise ValueError(f"Unexpected WAV bytes for {name}")
+    record(git_revisions=GIT, source_archives=ARCHIVES, seabass_wheel="0.1.0")
+    failed = False
+    for name, run in [("Seabass", seabass), ("sori", sori), ("peaqb-fast", peaqb),
+                      ("peaqb-beta", lambda tmp: peaqb(tmp, "peaqb-beta")), ("AFsp-v9r0", afsp),
+                      ("EAQUAL", eaqual), ("GstPEAQ", gst), ("McGill-MATLAB-v1r0-on-Octave", octave)]:
+        with tempfile.TemporaryDirectory() as td:
+            try:
+                run(Path(td))
+            except Exception as e:
+                detail = str(e)
+                if isinstance(e, subprocess.CalledProcessError) and e.output:
+                    detail += "\n" + str(e.output)[-1000:]
+                record(engine=name, status="BLOCKED" if isinstance(e, FileNotFoundError) else "ERROR", detail=detail)
+                failed = True
+    return int(failed)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] == ["seabass-score"]:
+        seabass_score()
+    else:
+        sys.exit(main())

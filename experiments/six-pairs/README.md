@@ -21,3 +21,21 @@ op-agent run --env-file="$HOME/dev/devbox/op.cloud.env" -- devbox run \
 ```
 
 The Python lock targets CPython 3.13 on x86-64 Linux. Rust needs Cargo, a linker and rustc 1.89 or newer for the pinned SIMD dependency. Cargo builds offline. Each engine has an independent execution status. A missing tool produces a nonzero job exit while the other engine is still attempted. Individual numerical mismatches are observations in `results.jsonl` and the job log. A provisioning failure means neither engine started. Keep WAVs, vendored crates and upstream sources outside this repo.
+
+## Run the other released scorers
+
+`make compare-existing` runs the released Seabass wheel, Sori Metrics, peaqb-fast, the earlier peaqb beta, AFsp v9r0, EAQUAL, GstPEAQ Basic and McGill v1r0 under Octave. Each attempt has its own outcome. The PyEvalAudio and audioeval-rs measurements remain under `make compare-six`. Native feature-based comparators have the AudioLabs score head applied to their printed MOVs. Their precision can limit a borderline match. The Octave case is a compatibility experiment. The canonical MATLAB runtime and full-precision trace remain separate.
+
+Start from the ten WAVs in the same layout. In `DEVBOX_DATA_DIR/extras`, supply these source archives. For each Git source use `git -C <checkout> archive --format=tar --output=<absolute-path-to-extras>/<name>.tar <commit>`, with the revision from `GIT` in [alternatives.py](alternatives.py). Git archives are produced from the pinned upstream trees and the probe checks their recorded revisions. The original release archives in the table are verified by SHA-256. Rerun the devbox command above with a new output directory, the prepared inputs and `make compare-existing`.
+
+| Name | Upstream |
+| --- | --- |
+| sori.tar | [Sori Metrics](https://github.com/p14jeffwest/sori-metrics) |
+| peaqb-fast.tar | [PEAQ backend used by Zimtohrli](https://github.com/akinori-ito/peaqb-fast) |
+| gstpeaq.tar | [GstPEAQ](https://github.com/HSU-ANT/gstpeaq) |
+| eaqual.tar | [EAQUAL](https://github.com/spxnn/eaqual) |
+| peaqb-beta.tar.gz | [Original beta archive in the public mirror](https://github.com/ngtrphuong/peaq/blob/4c54fbb9e7080ce93fb83210163674a21dda94e8/peaqb-1.0.beta.tar.gz) |
+| afsp.tar.gz | [McGill AFsp release v9r0](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/AFsp/AFsp-v9r0.tar.gz) |
+| mcgill.tar.gz | [McGill PQevalAudio v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz) |
+
+The probe checks for Cargo and rustc, C/C++ build tools, the GStreamer tools and Octave in the devbox as needed. Each engine builds in a new temporary directory. The native executables use the original stereo WAVs. GstPEAQ uses its Basic element with console MOV output and the two audio pads. Zimtohrli's peaqb-fast and Shine's GstPEAQ count as the same DSP backends as their respective wrappers. The experiment records both the calculated raw score and the clipped score for programs returning printed features. The native loaders can have distinct sample conversion and channel aggregation conventions.

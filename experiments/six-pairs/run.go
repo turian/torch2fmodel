@@ -11,7 +11,11 @@ func main() {
 		fmt.Fprintln(os.Stderr, "This experiment requires devbox input and output directories.")
 		os.Exit(2)
 	}
-	cmd := exec.Command("python3", "experiments/six-pairs/compare.py")
+	script := "experiments/six-pairs/compare.py"
+	if len(os.Args) == 2 && os.Args[1] == "alternatives" {
+		script = "experiments/six-pairs/alternatives.py"
+	}
+	cmd := exec.Command("python3", script)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
