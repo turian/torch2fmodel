@@ -52,3 +52,5 @@ The full-corpus job also extracts the private boundary-search functions verbatim
 For a focused retry of `make compare-existing`, add `engines.json` to the input directory containing a JSON array of runner names, for example `["peaqb-beta","EAQUAL"]`. The probe records every selected name and refuses unknown names. Omitting the selection runs the usual cohort.
 
 For the separately labeled `McGill-v1r0-with-Octave-compat` trial, Octave supplies the two legacy WAV operations through `audioinfo` and `audioread` on signed PCM16, and two filename-case aliases. The original distribution's scoring source is unedited. Its original entry point runs with default options. The probe then calls the original reducer on the preserved global precursors with the original warm-up frame count, and checks both values against the program’s standard printout before reporting full precision. The unadapted attempt and the separate published audioread fork retain distinct names.
+
+Use `["McGill-audioread-boundary"]` to run just the McGill MATLAB boundary finder under GNU Octave on the same staggered stereo fixture.

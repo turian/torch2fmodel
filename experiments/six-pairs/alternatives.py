@@ -223,7 +223,11 @@ def modern_mcgill(tmp):
         row = next(line for line in result.splitlines() if line.startswith("RESULT "))
         adb, mod = map(float, row.split()[1:])
         from_movs("McGill-audioread-on-Octave", case, adb, mod, basis="AudioLabs head applied to returned MOVB")
-    octave_boundary(root, tmp)
+
+
+def mcgill_boundary(tmp):
+    require("octave")
+    octave_boundary(extract("mcgill-audioread", tmp), tmp)
 
 
 def compatible_mcgill(tmp):
@@ -266,7 +270,8 @@ def main():
                ("EAQUAL", eaqual), ("GstPEAQ", gst), ("McGill-MATLAB-v1r0-on-Octave", octave)]
     engines.append(("McGill-v1r0-with-Octave-compat", compatible_mcgill))
     if (DATA / "extras/mcgill-audioread.tar").is_file():
-        engines.append(("McGill-audioread-on-Octave", modern_mcgill))
+        engines.extend([("McGill-audioread-on-Octave", modern_mcgill),
+                        ("McGill-audioread-boundary", mcgill_boundary)])
     if (DATA / "audioeval-rs").is_dir():
         for name, digest in MANIFEST["sha256"].items():
             if name.startswith("audioeval-rs/") and hashlib.sha256((DATA / name).read_bytes()).hexdigest() != digest:
