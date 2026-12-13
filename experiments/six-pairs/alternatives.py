@@ -98,15 +98,22 @@ def from_movs(name, case, adb, mod):
           basis="AudioLabs head applied to printed MOVs")
 
 
-def printed_movs(name, root, command, env=None):
+def printed_movs(name, root, command, env=None, summary_file=None):
     for case, ref, test in cases():
-        result = output(command(ref, test), root, env)
+        if summary_file is None:
+            result = output(command(ref, test), root, env)
+        else:
+            summary_file.unlink(missing_ok=True)
+            with open(os.devnull, "w") as quiet:
+                cmd(command(ref, test), root, stdout=quiet)
+            result = summary_file.read_text()
+
         def values(key):
             hits = re.findall(r"^\s*" + key + r":\s*([^\s]+)\s*$", result, re.I | re.M)
             return list(map(float, hits))
         adbs, mods = values("ADBB"), values("AvgModDiff1B")
-        expected_counts = (1, 2) if name.startswith("peaqb-") else (1,)
-        if len(adbs) != len(mods) or len(adbs) not in expected_counts:
+        # Google's peaqb-fast wrapper averages every pair of printed fields.
+        if not adbs or len(adbs) != len(mods) or (name != "peaqb-fast" and len(adbs) != 1):
             raise ValueError(f"{name} produced {len(adbs)} ADB and {len(mods)} modulation fields")
         from_movs(name, case, sum(adbs) / len(adbs), sum(mods) / len(mods))
 
@@ -116,7 +123,8 @@ def peaqb(tmp, name="peaqb-fast"):
     root = extract(name, tmp)
     cmd(["./configure"], root)
     cmd(["make", "-j2"], root)
-    printed_movs(name, root, lambda r, t: [root / "src/peaqb", "-r", r, "-t", t])
+    summary = root / "analized" if name == "peaqb-beta" else None
+    printed_movs(name, root, lambda r, t: [root / "src/peaqb", "-r", r, "-t", t], summary_file=summary)
 
 
 def afsp(tmp):
