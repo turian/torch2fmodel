@@ -127,8 +127,14 @@ def printed_movs(name, root, command, env=None, summary_file=None):
 def peaqb(tmp, name="peaqb-fast"):
     require("cc", "make")
     root = extract(name, tmp)
-    cmd(["./configure"], root)
-    cmd(["make", "-j2"], root)
+    # The fast archive ships compiled FFTW objects. Rebuild them for the devbox.
+    for artifact in root.rglob("*"):
+        if artifact.is_file() and artifact.suffix in {".o", ".lo", ".a", ".la"}:
+            artifact.unlink()
+    # The bundled 2003 FFTW sources predate the current default C dialect.
+    env = dict(os.environ, CC="cc -std=gnu89 -fcommon")
+    output(["./configure"], root, env)
+    output(["make"], root, env)
     summary = root / "analized" if name == "peaqb-beta" else None
     printed_movs(name, root, lambda r, t: [root / "src/peaqb", "-r", r, "-t", t], summary_file=summary)
 
@@ -146,10 +152,19 @@ def eaqual(tmp):
     require("gcc", "g++", "make")
     root = extract("eaqual", tmp)
     snd = root / "src/libSndFile"
-    cmd(["sh", "configure"], snd)
-    cmd(["make"], snd)
+    # The public archive contains DOS shell scripts and 1990s host detection.
+    for path in snd.rglob("*"):
+        if path.is_file() and (path.suffix in {".sh", ".in"} or path.name in
+                               {"configure", "config.guess", "config.sub", "ltconfig",
+                                "install-sh", "missing", "mkinstalldirs"}):
+            path.write_bytes(path.read_bytes().replace(b"\r\n", b"\n"))
+    for name in ("config.guess", "config.sub"):
+        shutil.copyfile(Path("/usr/share/misc") / name, snd / name)
+    env = dict(os.environ, CC="gcc -std=gnu89")
+    output(["sh", "configure", "--disable-shared"], snd, env)
+    output(["make", "-C", "src"], snd, env)
     (root / "bin").mkdir(exist_ok=True)
-    cmd(["make"], root / "build/unix")
+    output(["make", "COMPILER=g++ -std=gnu++98"], root / "build/unix")
     report = root / "measure.txt"
     for case, ref, test in cases():
         report.unlink(missing_ok=True)
