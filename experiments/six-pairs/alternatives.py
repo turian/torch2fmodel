@@ -179,7 +179,7 @@ def eaqual(tmp):
     output(["sh", "configure", "--disable-shared"], snd, env)
     output(["make", "-C", "src"], snd, env)
     (root / "bin").mkdir(exist_ok=True)
-    output(["make", "COMPILER=g++ -std=gnu++98"], root / "build/unix")
+    output(["make", "COMPILER=g++ -std=gnu++98 -fpermissive"], root / "build/unix")
     report = root / "measure.txt"
     for case, ref, test in cases():
         report.unlink(missing_ok=True)
@@ -226,6 +226,25 @@ def modern_mcgill(tmp):
     octave_boundary(root, tmp)
 
 
+def compatible_mcgill(tmp):
+    require("octave")
+    root = extract("mcgill", tmp) / "PQevalAudio"
+    shims = tmp / "octave-compat"
+    shims.mkdir()
+    shutil.copyfile(HERE / "wavread.m", shims / "wavread.m")
+    shutil.copyfile(HERE / "mcgill_compat.m", shims / "mcgill_compat.m")
+    (shims / "PQModPatt.m").symlink_to(root / "Patt/PQmodPatt.m")
+    (shims / "PQSpreadCB.m").symlink_to(root / "CB/PQspreadCB.m")
+    for case, ref, test in cases():
+        expr = (f"addpath(genpath({octave_quote(root)})); addpath({octave_quote(shims)}); "
+                f"mcgill_compat({octave_quote(ref)},{octave_quote(test)});")
+        result = output(["octave", "--quiet", "--no-gui", "--eval", expr], root)
+        row = next(line for line in result.splitlines() if line.startswith("RESULT "))
+        adb, mod = map(float, row.split()[1:])
+        from_movs("McGill-v1r0-with-Octave-compat", case, adb, mod,
+                  basis="Original reducer replay on MOVC, both printed MOVs checked")
+
+
 def octave(tmp):
     require("octave")
     root = extract("mcgill", tmp) / "PQevalAudio"
@@ -245,6 +264,7 @@ def main():
     engines = [("Seabass", seabass), ("sori", sori), ("peaqb-fast", peaqb),
                ("peaqb-beta", lambda tmp: peaqb(tmp, "peaqb-beta")), ("AFsp-v9r0", afsp),
                ("EAQUAL", eaqual), ("GstPEAQ", gst), ("McGill-MATLAB-v1r0-on-Octave", octave)]
+    engines.append(("McGill-v1r0-with-Octave-compat", compatible_mcgill))
     if (DATA / "extras/mcgill-audioread.tar").is_file():
         engines.append(("McGill-audioread-on-Octave", modern_mcgill))
     if (DATA / "audioeval-rs").is_dir():
