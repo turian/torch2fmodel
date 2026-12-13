@@ -141,6 +141,23 @@ def main():
     control = Add()
     args = (as_tensor([1.25, -2., 0.]), as_tensor([.5, 2., -.75]))
     expected = [[1.75, 0., -.75]]
+    if mode == "capture":
+        from torchlean.export import export_torchlean_graph_json
+        path = OUT / "add-capture.json"
+        document = export_torchlean_graph_json(control, args, path, require_torch_export=True)
+        assert document == json.loads(path.read_text()) and document["frontend"] == "pytorch"
+        artifact = document["artifact"]
+        x, y, addition = artifact["nodes"]
+        assert artifact["format"] == "torchlean.ir"
+        assert (x["input"]["index"], y["input"]["index"]) == (0, 1)
+        assert addition["op"]["record"]["tag"] == "add" and addition["op"]["inputs"] == [[0, 0], [1, 0]]
+        assert artifact["outputs"] == [[2, 0]]
+        declared = document["declared_types"]
+        assert len(declared) == 3 and all(d["shape"] == [3] and d["dtype"] == "float64" for d in declared)
+        check(control(*args), expected, {0})
+        event("TorchLean Python capture of add", "PASS", dtype="float64", shape=[3], op="add",
+              torch_version=str(torch.__version__), eager_outputs=expected[0], capture_file=path.name)
+        return True
     if mode == "frontend":
         event("torch version", "OBSERVED", version=str(torch.__version__), device=str(args[0].device))
         eager = control(*args)
