@@ -17,7 +17,10 @@ HERE = Path(__file__).resolve().parent
 DATA = Path(os.environ["DEVBOX_DATA_DIR"])
 OUT = Path(os.environ["DEVBOX_OUT_DIR"])
 ALLOCATOR = (DATA / "allocator-only").is_file()
-if ALLOCATOR:
+PROOF_ONLY = (DATA / "proof-only").is_file()
+if PROOF_ONLY:
+    DEADLINE = time.time() + 120
+elif ALLOCATOR:
     DEADLINE = time.time() + 15 * 60
 else:
     deadline = datetime.fromisoformat((DATA / "stop-at.txt").read_text().strip())
@@ -99,6 +102,11 @@ def install_python(work, py):
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "setup.jsonl").write_text("")
+    if PROOF_ONLY:
+        version = run("lean version", ["lean", "--version"], HERE, required_text="4.36.0")
+        proof = run("standalone Lean bounds proof", ["lean", HERE / "BoundsSpec.lean"], HERE,
+                    save_log="bounds-proof.log")
+        return 0 if version and proof else 2
     os.environ.update(GIT_ALLOW_PROTOCOL="", GIT_TERMINAL_PROMPT="0", TORCHLEAN_REQUIRE_INTEROP="1",
                       CUDA_VISIBLE_DEVICES="", MATHLIB_NO_CACHE_ON_UPDATE="1")
     with tempfile.TemporaryDirectory() as directory:
