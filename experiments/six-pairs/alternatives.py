@@ -1,5 +1,6 @@
 """Run public 2f and PEAQ programs against the frozen stereo files on devbox."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
@@ -122,7 +123,9 @@ def printed_movs(name, root, command, env=None, summary_file=None):
         # Google's peaqb-fast wrapper averages every pair of printed fields.
         if not adbs or len(adbs) != len(mods) or (name != "peaqb-fast" and len(adbs) != 1):
             raise ValueError(f"{name} produced {len(adbs)} ADB and {len(mods)} modulation fields")
-        from_movs(name, case, sum(adbs) / len(adbs), sum(mods) / len(mods))
+        basis = ("AudioLabs head applied to mean of printed running MOVs" if name == "peaqb-fast"
+                 else "AudioLabs head applied to final printed MOVs")
+        from_movs(name, case, sum(adbs) / len(adbs), sum(mods) / len(mods), basis=basis)
 
 
 def peaqb(tmp, name="peaqb-fast"):
@@ -249,6 +252,18 @@ def main():
             if name.startswith("audioeval-rs/") and hashlib.sha256((DATA / name).read_bytes()).hexdigest() != digest:
                 raise ValueError(f"Unexpected Rust source bytes for {name}")
         engines.insert(0, ("audioeval-rs", run_rust))
+    # A retry can name a subset of the already enumerated public backends.
+    selection = DATA / "engines.json"
+    if selection.exists():
+        selected = json.loads(selection.read_text())
+        available = {name for name, _ in engines}
+        if (not isinstance(selected, list) or not selected or
+                any(not isinstance(name, str) or name not in available for name in selected) or
+                len(selected) != len(set(selected))):
+            raise ValueError("engines.json must list unique names of staged engines")
+        engines = [(name, run) for name, run in engines if name in selected]
+    record(project_revision=output(["git", "rev-parse", "HEAD"], HERE).strip(),
+           python=sys.version.split()[0], selected=[name for name, _ in engines])
     failed = False
     for name, run in engines:
         with tempfile.TemporaryDirectory() as td:
@@ -257,7 +272,10 @@ def main():
             except Exception as e:
                 detail = str(e)
                 if isinstance(e, subprocess.CalledProcessError) and e.output:
-                    detail += "\n" + str(e.output)[-1000:]
+                    lines = str(e.output).splitlines()
+                    diagnostics = [line for line in lines if re.search(
+                        r"error:|undefined reference|cannot find|not found|no such file", line, re.I)]
+                    detail += "\n" + "\n".join(diagnostics[:5] or lines[-8:])[:1400]
                 record(engine=name, status="BLOCKED" if isinstance(e, FileNotFoundError) else "ERROR", detail=detail)
                 failed = True
     return int(failed)
