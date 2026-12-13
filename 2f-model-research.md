@@ -505,16 +505,16 @@ The reviewers’ most consequential correction concerns how to compare the six s
 
 Each test file is paired with the original file of the same basename. These are 48 kHz, stereo, signed PCM16 files. The Seabass column transcribes its stored full-precision predictions, displayed here to six decimal places. The independent devbox comparison uses the same ten hash-identified files, retains both channels, decodes samples to float32 by dividing by 32768 and passes reference and test in each library’s declared order. [Official CSV](https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/ReferenceNumbers.csv.zip) · [Ten WAV hashes and pinned source digests](experiments/six-pairs/inputs.json)
 
-| Test file under Signals/ | AudioLabs | Seabass (published) |
-| --- | ---: | ---: |
-| Algo14/wdrums_inst_sim_1.wav | 0.533 | 0.531933 |
-| Algo9/wdrums_inst_sim_3.wav | 21.413 | 21.418056 |
-| Algo2/female_inst_sim_4.wav | 34.550 | 34.545279 |
-| Algo7/wdrums_inst_sim_3.wav | 63.714 | 64.435432 |
-| Algo8/nodrums_inst_sim_3.wav | 89.367 | 89.371070 |
-| orig/female_inst_sim_1.wav | 100.000 | 100.000000 |
+| Test file under Signals/ | AudioLabs | Seabass (published) | PyEvalAudio (devbox) |
+| --- | ---: | ---: | ---: |
+| Algo14/wdrums_inst_sim_1.wav | 0.533 | 0.531933 | 0.533084 |
+| Algo9/wdrums_inst_sim_3.wav | 21.413 | 21.418056 | 21.418230 |
+| Algo2/female_inst_sim_4.wav | 34.550 | 34.545279 | 34.549621 |
+| Algo7/wdrums_inst_sim_3.wav | 63.714 | 64.435432 | 64.435777 |
+| Algo8/nodrums_inst_sim_3.wav | 89.367 | 89.371070 | 89.371163 |
+| orig/female_inst_sim_1.wav | 100.000 | 100.000000 | 100.000000 |
 
-**Devbox execution status.** PyEvalAudio and audioeval-rs are both UNMEASURED on these six pairs at this writing. Two runs stopped before job dispatch during VM setup. The comparison code is committed and a recovery run is underway. The table above contains only values already published by AudioLabs and Seabass. [Execution record](https://github.com/turian/2f-model/issues/1) · [Comparison PR](https://github.com/turian/2f-model/pull/6)
+**MEASURED on devbox.** PyEvalAudio matched **three of six** at the preregistered criterion, including two of five interior pairs. The error on Algo7 was **+0.721777322994825**, exactly the maximum absolute error stored in the authors’ 182-case notebook. Seabass’s published prediction on the same row was within 0.000346 of PyEvalAudio, despite both missing AudioLabs by over 0.72. Their agreement is a reason to compare the features on this file. It does not establish a shared cause. The same job attempted audioeval-rs and recorded **BLOCKED** because Cargo or rustc was unavailable. The score job exited nonzero, exported the six Python scores successfully, and devbox confirmed teardown. The job ran at `e724b495c1c2` on Debian 13 under Python 3.13.5 using the committed wheel hashes. [Exact devbox output](experiments/six-pairs/results/pyeval-e724b49.jsonl) · [Experiment record](https://github.com/turian/2f-model/issues/1#issuecomment-7677421132)
 
 ### Other leads from the search
 
@@ -536,4 +536,4 @@ Run the available stereo implementations on the same six pairs before starting t
 | peaqb and peaqb-fast | The older beta writes a final feature summary to a file named `analized` and also prints per-frame running values. Use the final summary for the beta. For the fast fork, reproduce the averaging used by Google’s external 2f wrapper, preserving the raw result as well as a separately clipped score. The Google wrapper and its backend count once. [Beta release mirror](https://github.com/ngtrphuong/peaq/tree/4c54fbb9e7080ce93fb83210163674a21dda94e8) · [Google wrapper](https://github.com/google/zimtohrli/blob/bca3c9cdaa505b2c1c2c4ef083c514db9f5f1d94/install_external_metrics.sh) |
 | Public partial ports | The public Torch PEAQ was already exercised on its supported mono input in §8, including a backward attempt. Its channel handling precludes a like-for-like six-pair stereo comparison. faroit’s Python project wraps AFsp and labels itself currently nonworking. The underlying C library is covered above. SCOREQ and DeePAQ produce different trained scores and remain in the listening-study comparison. [Torch PEAQ](https://github.com/lsg1213/PEAQ_python) · [Python AFsp binding](https://github.com/faroit/peaq-python) |
 
-The proposed opt-in devbox `lean` workload would give the Rust scorers a compiler and Cargo and later run TorchLean’s pinned Lean 4.36.0 toolchain. TorchLean’s Lake manifest has 15 dependency entries, so a working `lean --version` alone would not establish that its experiment can run offline. The Lean 4.36.0 Linux x86-64 release archive is 607,649,028 bytes before extraction. The design starts with a tiny executable in each language and retains the existing job network permissions. [Devbox workload proposal](https://github.com/turian-2027/devbox/issues/1259) · [Lean release](https://github.com/leanprover/lean4/releases/tag/v4.36.0) · [TorchLean dependency lock](https://github.com/lean-dojo/TorchLean/blob/41562cf021e8419ecc57f18065d2d4485a5444a6/lake-manifest.json)
+The approved opt-in devbox `lean` workload is being implemented to give the Rust scorers a compiler and Cargo and later run TorchLean’s pinned Lean 4.36.0 toolchain. TorchLean’s Lake manifest has 15 dependency entries, so a working `lean --version` alone would not establish that its experiment can run offline. The Lean 4.36.0 Linux x86-64 release archive is 607,649,028 bytes before extraction. The design starts with a tiny executable in each language and retains the existing job network permissions. [Devbox implementation](https://github.com/turian-2027/devbox/issues/1260) · [Scope approval](https://github.com/turian-2027/devbox/issues/1259#issuecomment-7677457548) · [Lean release](https://github.com/leanprover/lean4/releases/tag/v4.36.0) · [TorchLean dependency lock](https://github.com/lean-dojo/TorchLean/blob/41562cf021e8419ecc57f18065d2d4485a5444a6/lake-manifest.json)

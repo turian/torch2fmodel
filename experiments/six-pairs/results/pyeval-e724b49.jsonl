@@ -1,0 +1,8 @@
+{"revisions": {"PyEvalAudio": "f6850b207a15d5722ae988b1eb169e2f8a7ba68e", "audioeval-rs": "bc70c427edd30b88ae4ff166aed37781fc072e0b"}}
+{"engine": "audioeval-rs", "status": "BLOCKED", "detail": "cargo or rustc unavailable on devbox"}
+{"engine": "PyEvalAudio", "reference": "orig/wdrums_inst_sim_1.wav", "test": "Algo14/wdrums_inst_sim_1.wav", "target": "0.533", "score": 0.5330841950466976, "difference": 8.419504669754385e-05, "matches_reference": true, "within_upstream_rust_tolerance": true}
+{"engine": "PyEvalAudio", "reference": "orig/wdrums_inst_sim_3.wav", "test": "Algo9/wdrums_inst_sim_3.wav", "target": "21.413", "score": 21.41822956325784, "difference": 0.005229563257838521, "matches_reference": false, "within_upstream_rust_tolerance": false}
+{"engine": "PyEvalAudio", "reference": "orig/female_inst_sim_4.wav", "test": "Algo2/female_inst_sim_4.wav", "target": "34.550", "score": 34.5496208480217, "difference": -0.0003791519782936348, "matches_reference": true, "within_upstream_rust_tolerance": true}
+{"engine": "PyEvalAudio", "reference": "orig/wdrums_inst_sim_3.wav", "test": "Algo7/wdrums_inst_sim_3.wav", "target": "63.714", "score": 64.43577732299482, "difference": 0.721777322994825, "matches_reference": false, "within_upstream_rust_tolerance": false}
+{"engine": "PyEvalAudio", "reference": "orig/nodrums_inst_sim_3.wav", "test": "Algo8/nodrums_inst_sim_3.wav", "target": "89.367", "score": 89.37116299809261, "difference": 0.004162998092610337, "matches_reference": false, "within_upstream_rust_tolerance": false}
+{"engine": "PyEvalAudio", "reference": "orig/female_inst_sim_1.wav", "test": "orig/female_inst_sim_1.wav", "target": "100.000", "score": 100.0, "difference": 0.0, "matches_reference": true, "within_upstream_rust_tolerance": true}
