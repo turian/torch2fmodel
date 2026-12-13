@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+from decimal import Decimal
 from pathlib import Path
 import shutil
 import subprocess
@@ -34,7 +35,10 @@ def score(engine, case, value, **extra):
     target = float(case["target"])
     if not math.isfinite(value):
         raise ValueError(f"{engine} produced {value}")
-    record(engine=engine, **case, score=value, difference=value-target, **extra)
+    delta = abs(Decimal.from_float(value) - Decimal(case["target"]))
+    match = value == 100 if case["reference"] == case["test"] else delta <= Decimal("0.0005")
+    record(engine=engine, **case, score=value, difference=value-target, matches_reference=match,
+           within_upstream_rust_tolerance=delta < Decimal("0.001"), **extra)
 
 
 def pyeval():
@@ -62,8 +66,7 @@ def run_python(tmp):
 
 def run_rust(tmp):
     if not shutil.which("cargo") or not shutil.which("rustc"):
-        record(engine="audioeval-rs", status="BLOCKED", reason="cargo or rustc unavailable on devbox")
-        return
+        raise FileNotFoundError("cargo or rustc unavailable on devbox")
     for tool in ["cargo", "rustc"]:
         subprocess.run([tool, "--version"], check=True)
     project = tmp / "rust"
@@ -100,6 +103,9 @@ def main():
         for name, run in [("audioeval-rs", run_rust), ("PyEvalAudio", run_python)]:
             try:
                 run(Path(td))
+            except FileNotFoundError as e:
+                record(engine=name, status="BLOCKED", detail=str(e))
+                failed = True
             except (OSError, subprocess.CalledProcessError, ValueError) as e:
                 record(engine=name, status="ERROR", detail=str(e))
                 failed = True
