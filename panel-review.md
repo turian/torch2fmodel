@@ -1,0 +1,178 @@
+# Expert feedback on the expanded literature and porting report
+
+All three reviewers received the [same manuscript](https://github.com/turian/2f-model/blob/1d25bb7b53f217899919ecafd245ed5a6933c429/2f-model-research.md) independently. Each subsequently received all three replies and the same source and waveform checks. The follow-up replies below supersede tentative claims in the first round. Their answers are reproduced as received.
+
+The [revised report and first experiment](2f-model-research.md#11-panel-review-of-the-expanded-report-and-follow-up-work) records the resulting changes and the six preselected cases.
+
+### Claude Opus 5.5 xhigh
+
+<details><summary>Full independent manuscript review</summary>
+
+# Panel review: porting the 2f-model to PyTorch
+
+## 1. Most consequential issue: the oracle is asserted, not established
+
+The Recommendation says "Port the April 2020 AudioLabs calibration paired with McGill PQevalAudio Basic v1r0." The manuscript never quotes which McGill program, version or options AudioLabs used to produce `ReferenceNumbers.csv`. It also never gives the sample rate and bit depth of the SASSEC WAVs that were scored.
+
+- **[judgment]** As far as I know, SASSEC 2007 was distributed at 16 kHz. If the SEBASS copies are not already at 48 kHz, an unstated resampler is part of the oracle.
+- **[author-measured]** Seabass misses the CSV by up to 0.72143. That miss fits a port defect equally well as a configuration mismatch. Yet §9 picks that row as the first divergence to trace.
+
+**Proposed wording:** "Target the April 2020 coefficients with a McGill PQevalAudio oracle. MATLAB v1r0 with default options is the *candidate* configuration. The supplement [does/does not] name the program and options, and the SASSEC files are [rate, bit depth]. Treat v1r0 as the oracle only after its unmodified run reproduces a preregistered set of interior CSV rows within ±0.0005."
+
+## 2. Retain: numerical parity and listener validity as separate deliverables
+
+- **§8 [author-measured]:** The CSV has only three-decimal scores. Seabass lands within the half-step on just 15 of 182 rows, and its AvgModDiff1B differs by up to 2.348. A matching score therefore cannot certify the features.
+- **Literature guide, Kastner Tables 7.13–14 [published]:** SASSEC was the set the coefficients were fitted on (r = 0.89). PEASS-DB transferred at only r = 0.64. Agreement on SASSEC shows replication, not perceptual validation.
+
+## 3. Next tasks, ranked
+
+**1. Oracle receipt.** Run it on a build box and post the result to [issue 1](https://github.com/turian/2f-model/issues/1).
+
+*Inputs:*
+- the v1r0 archive `3ea1d0d6…`
+- the runtime version and the diff of any compatibility shim
+- SHA-256 hashes and headers of the SASSEC WAVs
+- the full 10-second lsg1213 pair
+- five interior rows chosen before running (including `Algo7/wdrums_inst_sim_3.wav`), plus one identity pair
+
+*PASS only if all three hold:*
+- The unmodified and instrumented runs print identical `%g` MOVs.
+- Every preregistered row is within ±0.0005 of the CSV.
+- The lsg1213 pair reproduces 65.2213 / 3.06878 at printed precision.
+
+If the CSV rows fail with a shared sign or pattern, the oracle configuration is wrong, not the ports.
+
+**2. Torch boundary, frame-membership and score-head parity.** Require exact integer matches on synthetic fixtures, plus mutation tests.
+
+**3. ADB and modulation branches fed with recorded excitation.** Check exact masks, `fix` cells, and the `nd=0` and −0.5 branches.
+
+## 4. What would change my position
+
+**DeePAQ vs 2f for music.**
+- **[published]** 2f leads on pooled separation. DeePAQ leads on USAC/ODAQ coding.
+- I would rank DeePAQ ahead for separation only under these conditions: official weights with a verified hash, a mapping frozen on disjoint songs, and within-song Spearman beating 2f on GenSVS or the Bake-Off with a paired-bootstrap interval that excludes zero.
+
+**Using the exact 2f gradient as a loss.**
+- **[judgment]** Avoid it. Two problems are already measured: the score plateau up to m ≈ 31.97 and the jump at P = 0.5.
+- A third problem follows if the code computes `qc = abs(fix(e))/s`. Then the in-branch ADB gradient flows only through `s`, a step size that depends on the test level. So the dominant 27.1 × ADB term would reward shifting levels rather than shrinking the dB error.
+- I would change my view if a port that passes parity showed that small gradient steps improve exact 2f on held-out audio, and blinded listeners preferred the result over a multi-resolution STFT baseline.
+
+**Lean.** Defer everything beyond the score-head theorem. I would revisit once a real-audio frame falls within its propagated error budget of 0.5 on two backends.
+
+## REQUESTS FOR COORDINATOR
+1. The verbatim AudioLabs supplement text: which program, version, options and resampling were used to produce the CSV.
+2. The sample rate, bit depth and channel count of the SEBASS SASSEC WAVs as downloaded.
+3. The McGill v1r0 lines that compute `qc`, `s` and `L`. Confirm `abs(fix(e))/s` and that `s` depends on the test level.
+4. Where Seabass's MOV reference columns and lsg1213's 65.2213 / 3.06878 come from: which program and which options.
+
+</details>
+
+<details><summary>Follow-up after the source and WAV checks</summary>
+
+**Correct or retract.** Drop the 16 kHz resampling concern: all 182 members are PCM16, 48 kHz, stereo. The supplement names MATLAB PQevalAudio Basic, so AFsp C is a comparator, not a second candidate oracle. v1r0 remains only a *candidate*, because no version, options or reader is given. Remove lsg1213's 65.2213/3.06878 as a PASS gate, since nothing records which program produced it. "Mostly warm-up" becomes an untested hypothesis. On gradients, q = abs(fix(error))/s means the gradient can flow only through s. s depends on L, and so on test level, or is the constant 1e30. That is a possible route, not observed level-shifting.
+
+**Still standing.**
+- Pinned runtime, source, reader and WAV hashes.
+- Identical decoded samples across all evaluators, with float32 legacy-reader handling tested separately.
+- Unmodified and instrumented runs print identical MOVs.
+- The six preregistered rows fall within ±0.0005, with identity at 100.
+- Numeric confirmation of the 14 anchor→anker_mix pairs.
+- Parity comes before any gradient, DeePAQ or Lean work.
+
+**Principal uncertainty.** Nobody knows yet whether a MATLAB PQevalAudio Basic configuration that can be lawfully run reproduces the CSV. None has run, so a miss cannot yet separate oracle configuration from a port defect.
+
+</details>
+
+### Astra 6.3 xhigh
+
+<details><summary>Full independent manuscript review</summary>
+
+## 1. Most consequential omission
+
+The proposed first experiment lacks a sufficiently precise waveform contract. Section 9 says, “Start with the public Torch excerpt above,” but §8 identifies the original files as ten-second floating-point WAVs, while §1 reports that `EndS` appears unused and proposes validating the compatibility reader with PCM16 fixtures. Requesting a shorter endpoint could accidentally evaluate the entire recording. Converting the excerpt to PCM16 could introduce a different discrepancy.
+
+**Replace that instruction with the following wording.**
+
+> Create separate 33,792-sample WAVs from the original floating-point files, preserving the original sample representation. Record hashes and verify decoded samples and scaling across all three implementations before comparing features. Confirm the actual frame sequence independently of the requested endpoint. If McGill cannot read the original format, document that limitation and rerun all three implementations on identical, explicitly converted fixtures. Report that experiment separately from the original floating-point comparison.
+
+This is an unresolved compatibility risk. The manuscript establishes neither failure yet.
+
+## 2. Contribution worth retaining
+
+Keep the distinction between numerical replication and perceptual validation. Two observations make it unusually persuasive.
+
+- **Author measurement, §8.** The short-excerpt scores differ by 0.284751. From the reported rounded MOVs and published formula, approximately 0.026 points come from ADB and 0.259 from modulation. My calculation suggests prioritizing modulation membership and state on this fixture, despite ADB’s larger global sensitivity coefficient.
+- **Published evidence, §10.** Kastner’s dissertation distinguishes coefficient fitting on SASSEC from feature selection across pooled SEBASS. The other four datasets therefore test coefficient transfer while retaining development overlap. This materially qualifies the apparent independence of historical separation benchmarks.
+
+## 3. Ranked next tasks
+
+1. **Establish a reproducible McGill trace.** Use the short excerpt and full ten-second pair, synthetic active identity and distortion pairs, and the SASSEC drums discrepancy with published score 63.714. Pin runtime, source, reader and waveform hashes. Require identical decoded samples across evaluators, identical printed outputs between untouched and instrumented McGill, reproducible binary64 MOVs across repeated instrumented runs, and exact agreement on repeated frame indices and masks. Require identity 100 and drums within 0.0005 of publication for the external cross-check. Record any failure separately before claiming the published pairing reproduced.
+2. **Localize both existing ports’ first divergence.** Compare bounds, warm-up, excitation histories, modulation weights and detection decisions. Replay recorded intermediate inputs to distinguish upstream errors from reducer errors.
+3. **Implement eager CPU float64 Torch.** Advance through independently tested stages, then evaluate all 182 anchors. Defer optimization, additional backends and gradient modifications.
+
+## 4. What would change my position
+
+I would favor DeePAQ for music coding provisionally. Jiang’s published USAC2 music Spearman advantage, 0.774 versus 0.458, warrants testing. I would adopt it after a checkpoint-verified, independently calibrated comparison with a positive paired song-bootstrap confidence interval for within-song ranking improvement, including separate stereo and high-band results.
+
+For training, I would require controlled improvement over multi-resolution STFT under blinded listening. The author’s successful PAQM backward establishes computational feasibility alone. I would prioritize Lean once a recorded branch disagreement admits a useful, independently justified interval certificate.
+
+## REQUESTS FOR COORDINATOR
+
+- Fetch the original WAV format metadata and McGill reader compatibility results for those files.
+- Fetch the AudioLabs reference execution settings, if available, including preprocessing, runtime and boundary options.
+
+</details>
+
+<details><summary>Follow-up after the source and WAV checks</summary>
+
+**Corrections.** I retract the resampling concern. All 182 released SASSEC files are 48 kHz stereo PCM16. AudioLabs identifies Kabal’s MATLAB PQevalAudio Basic, but v1r0 defaults remain provisional. AFsp C is an independent comparator. I also withdraw the warm-up diagnosis and predicted optimizer behavior. Modulation explains approximately 0.258 points of the excerpt discrepancy, which prioritizes tracing that branch. The ADB formula establishes a possible local gradient through `s` only.
+
+**Acceptance criteria retained.** Pin source, runtime, options, reader and waveform hashes. Verify decoded samples, scaling and actual frame sequences for both float32 lengths. Require identical printed MOVs before and after instrumentation, reproducible binary64 traces and masks, all five preselected interior scores within ±0.0005, and identity at 100. Treat upstream printed MOVs as secondary cross-checks.
+
+**Principal uncertainty.** Can a legally runnable MATLAB configuration reproduce the published calibration? Even agreement across all 182 rows, after confirming the 14 directory mappings, would leave feature parity and perceptual validity independently unverified.
+
+</details>
+
+### Gemini 4 Neon High
+
+<details><summary>Full independent manuscript review</summary>
+
+**1. Most consequential overstatement and omission**
+Recommendation ¶1–2 commits to *"McGill PQevalAudio Basic v1r0"* (MATLAB) and calls *"a three-way comparison with McGill on a specific case where the two ports disagree"* (the 0.704 s `lsg1213`/Seabass slice) *"the most informative first experiment."* By the author's measurements (§1, §8), no McGill binary has run yet, MATLAB-vs-AFsp C agreement is unmeasured, and `lsg1213` hardcodes zero warm-up and mono input. On a 32-frame slice with a 24-hop delay, that gap mostly reflects a known warm-up bug. Meanwhile, Seabass misses 167/182 published SASSEC scores beyond `±0.0005` (max `0.72143` on stereo `Algo7/wdrums_inst_sim_3.wav`), while AudioLabs's McGill build remains unverified.
+
+*Proposed corrective wording (Recommendation ¶1–2):*
+> "Provisionally target AudioLabs's April 2020 calibration with McGill PQevalAudio Basic, first verifying whether MATLAB v1r0 or AFsp C v9r0 matches all 182 SASSEC scores within `±0.0005`. Start with an oracle-versus-Seabass stage trace on `Algo7/wdrums_inst_sim_3.wav` plus synthetic boundary/threshold cases; compare `lsg1213` only after fixing warm-up or running full-length audio."
+
+**2. Contribution worth retaining**
+In my judgment, the manuscript's sharpest contribution is separating **numerical parity**, **listener validity**, and **training-loss utility** via direct audits:
+- *Main manuscript (§8, author measurements):* `lsg1213` had a live `grad_fn` that crashed on `.backward()`, and an isolated probe showed a 1-ULP step past `P=0.5` drops the score from `100` to `83.5011`.
+- *Literature guide (§10, published comparisons and author measurement):* Kastner's dissertation (Table 7.13) documents SEBASS selection overlap and SASSEC fitting (RMSE `8.00` vs. transfer `10.58–15.90`), while *PESQetarian*, Asonitis et al., GenSVS, and the author's finite-gradient test on GPL-3.0 `torchpaqm` ground training-loss choices.
+
+**3. Ranked next three tasks (PyTorch fidelity first)**
+1. **Verify oracle and emit trace receipt (Milestone 1).**
+   *Inputs:* Pinned MATLAB v1r0 (`3ea1d0d6...`) and AFsp C v9r0 (`5e9c257e...`) in a clean build-box/CI runner (outside Git); 2 synthetic 48 kHz stereo pairs (identity; asymmetric onset, near-`P=0.5` frame); 5 SASSEC pairs including identity and `Algo7/wdrums_inst_sim_3.wav` vs. `ReferenceNumbers.csv` (`9aeeb2b5...`).
+   *Falsifiable pass criteria:* Unmodified and instrumented runs agree identically; one oracle matches all selected SASSEC scores within `±0.0005` (else stop and diagnose); binary64 traces (`bounds`, `Es`, `Ehs`, `Pc`, `Q`, `nd`, `Qsum`, both MOVs) isolate Seabass's first frame/band divergence.
+2. **Staged eager CPU float64 PyTorch port:** Clean-room code closed per stage on injected traces, then all 182 SASSEC anchors and stereo/polarity/boundary invariants.
+3. **Autograd audit and downstream gate:** Check interior gradients and safe `where` masking post-parity before benchmarking learned metrics or surrogates.
+
+**4. What would change my position**
+- **DeePAQ vs. 2f for music** *(judgment: keep 2f for parity/separation; DeePAQ for coding)*: Verified checkpoints with frozen out-of-sample mappings beating 2f by paired song bootstrap on ODAQ-Collection spatial, >12 kHz, and Bake-Off/GenSVS sets.
+- **2f gradient as loss** *(judgment: avoid exact-2f backprop)*: A smooth or STE surrogate beating MR-STFT/PAQM on both exact 2f and blinded listening without reward hacking.
+- **Lean** *(judgment: defer; no TorchLean codegen)*: An observed cross-backend binary64 flip near `P=0.5`/`fix` needing an interval certificate, plus verified TorchLean float64 RFFT+recurrence emission.
+
+REQUESTS FOR COORDINATOR
+1. Which McGill build (MATLAB v1r0 vs. AFsp C v9r0) and build-box runtime (MATLAB/Octave) can legally run offline against `ReferenceNumbers.csv`?
+2. Are SASSEC WAVs acquired, and what training-loss or license constraints (e.g., GPL-3.0) apply to `turian/2f-model`?
+3. Are official DeePAQ checkpoints obtainable from any mirror or author contact?
+
+</details>
+
+<details><summary>Follow-up after the source and WAV checks</summary>
+
+**Corrections and retractions:** I retract blaming warm-up for the excerpt gap; no trace proves it, and rounded MOVs put ~0.258 points in modulation versus ~0.026 in ADB. I drop SASSEC resampling concerns because all 182 WAVs are 48 kHz stereo PCM16. AFsp C is a comparator, not a candidate AudioLabs oracle (the supplement names MATLAB PQevalAudio Basic), and `lsg1213`'s reference values become a cross-check lacking an options receipt. `PQmovPD.m` confirms only a local `test_dB` gradient route via `s`, not optimizer behavior; unverified weights keep DeePAQ deferred.
+
+**Standing first acceptance criteria:** On a build host with pinned archive, runtime, shim diff, and WAV hashes: unmodified and instrumented MATLAB runs match at `%g` with repeatable binary64 traces, verified samples, 32768 scaling, and frame sequences; all six preregistered SASSEC cases match the CSV within `±0.0005`, followed by confirming the 14 `anchor`/`anker_mix` pairs.
+
+**Principal remaining uncertainty:** Whether an authorized MATLAB or Octave runtime executing unversioned PQevalAudio Basic reproduces the AudioLabs CSV within `±0.0005`, alongside unresolved runtime, CC BY-NC-SA, and project licensing scope.
+
+</details>

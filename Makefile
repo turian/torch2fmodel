@@ -2,7 +2,7 @@
 .PHONY: help test verify check deploy
 
 help:
-	@$(info make verify (or check) compares the local research report with the published GitHub blob.)
+	@$(info make verify (or check) checks the report against published main after merge.)
 	@$(info make test and make deploy are unavailable while the project contains research only.)
 
 verify:
