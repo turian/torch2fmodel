@@ -9,7 +9,7 @@ import sys
 import tarfile
 import tempfile
 
-from boundary import octave_boundary
+from boundary import octave_boundary, write_staggered_wav
 from compare import DATA, HERE, MANIFEST, OUT, record, run_rust, score
 
 # For Git archives, verify the commit recorded by git archive at staging and extraction.
@@ -149,6 +149,15 @@ def afsp(tmp):
     (root / "bin").mkdir(exist_ok=True)
     cmd(["make"], root / "audio/PQevalAudio")
     printed_movs("AFsp-v9r0", root, lambda r, t: [root / "bin/PQevalAudio", "-i", "0", r, t])
+    synthetic = write_staggered_wav(tmp)
+    info = output([root / "bin/PQevalAudio", "-i", "0", synthetic, synthetic], root)
+    bounds = re.search(r"PEAQ Data Boundaries: (\d+) \([^)]*\) - (\d+) ", info)
+    if bounds is None:
+        raise ValueError("Missing AFsp boundary report")
+    start, end = map(int, bounds.groups())
+    record(diagnostic="staggered stereo onset", implementation="AFsp-v9r0",
+           wav_sha256=hashlib.sha256(synthetic.read_bytes()).hexdigest(), start=start, end=end,
+           first_frame=start // 1024)
 
 
 def eaqual(tmp):

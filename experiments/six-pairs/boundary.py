@@ -1,6 +1,5 @@
 """Compare upstream boundary finders on a stereo input with staggered onsets."""
 import hashlib
-from pathlib import Path
 import struct
 import subprocess
 import wave
@@ -18,7 +17,8 @@ def write_staggered_wav(root):
 
 def octave_boundary(source, root):
     path = write_staggered_wav(root)
-    quoted = lambda p: "'" + str(p).replace("'", "''") + "'"
+    def quoted(p):
+        return "'" + str(p).replace("'", "''") + "'"
     expr = (f"addpath(genpath({quoted(source)})); w=PQwavFilePar({quoted(path)}); "
             "b=PQdataBoundary(w,2,0,w.Nframe); printf('RESULT %d %d\\n',b(1),b(2));")
     result = subprocess.check_output(["octave", "--quiet", "--no-gui", "--eval", expr], cwd=root, text=True)
