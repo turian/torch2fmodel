@@ -83,13 +83,16 @@ def emit(source, name):
                        capture_output=True, text=True)
     text = p.stdout + p.stderr
     if p.returncode:
-        if "GRAPH_CHECKED" in text and "has no PyTorch translation" in text:
+        if ("GRAPH_CHECKED" in text and "has no PyTorch translation" in text
+                and (name != "rfft" or "rfft has no pytorch translation" in text.lower())):
             status = "UNSUPPORTED"
         elif "probe adapter:" in text:
             status = "PROBE_ADAPTER_LIMIT"
         else:
             status = "ERROR"
         event(name + " emit", status, tail=text[-1200:])
+        if status == "ERROR" or (name == "rfft" and status != "UNSUPPORTED"):
+            raise RuntimeError(f"{name} emitter did not reach a supported outcome")
         return None
     assert "GRAPH_CHECKED" in text and path.is_file()
     event(name + " emit", "PASS")
