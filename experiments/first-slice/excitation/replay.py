@@ -15,6 +15,7 @@ import torch
 from twof.excitation import mcgill_excitation
 from twof.power import mcgill_frame_power
 from twof.temporal import temporal_spread
+from excitation.grouping import replay_grouping
 from temporal.fixture import write_signal
 from temporal.replay import load_trace
 
@@ -107,16 +108,24 @@ def single_bins(rows):
 
 def replay(path):
     rows = [line.split() for line in path.read_text().splitlines()]
-    power, gain, weighted, grouped, pitch, excitation = read_probe([r for r in rows if r[0] != "single"])
+    power, gain, weighted, grouped, pitch, excitation = read_probe([
+        r for r in rows if r[0] not in ("single", "basis")
+    ])
+    grouping = replay_grouping([r for r in rows if r[0] == "basis"])
     synthetic = single_bins([r for r in rows if r[0] == "single"])
     a, old_es, previous, filtered, patterns = load_trace(HERE.parent / "temporal/mcgill-v1r0.tsv")
     assert torch.equal(excitation, old_es)
-    result = {"single_bins_and_silence": synthetic}
+    result = {"single_bins_and_silence": synthetic, "grouping_basis": grouping}
     direct = mcgill_excitation(power)
     frames = read_frames()
-    via_fft = mcgill_excitation(mcgill_frame_power(frames))
+    pcm_power = mcgill_frame_power(frames)
     amp_limit = 16 * 11 * torch.finfo(frames.dtype).eps * 0.01 * frames.abs().sum(dim=-1, keepdim=True)
-    weighted_limit = gain * amp_limit * (2 * power.sqrt() + amp_limit)
+    power_limit = amp_limit * (2 * power.sqrt() + amp_limit)
+    result["pcm_fft_power"] = compare(pcm_power, power, power_limit)
+    observed_gain = mcgill_excitation(torch.ones_like(power[0, 0])).weighted_power
+    result["outer_middle_ear_gain"] = compare(observed_gain.expand_as(gain), gain, 2e-13 * gain)
+    via_fft = mcgill_excitation(pcm_power)
+    weighted_limit = gain * power_limit
     for stage, ref, frac in zip(direct._fields, (weighted, grouped, pitch, excitation),
                                 (2e-13, 5e-13, 5e-13, 2e-11), strict=True):
         result["native_power_" + stage] = compare(getattr(direct, stage), ref, frac * ref.abs())
