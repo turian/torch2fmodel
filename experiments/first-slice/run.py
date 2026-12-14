@@ -43,7 +43,7 @@ def stage(name, command, *, cwd=ROOT, env=None, expected_code=0, expected_text=N
             diagnostic = output[:10000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
             print(f"::error title=Lean check {name}::{diagnostic}", flush=True)
         print(output[-2500:], flush=True)
-    elif name == "torch-smoke" or os.environ.get("GITHUB_ACTIONS") == "true":
+    elif name in {"torch-smoke", "torch-reducers"} or os.environ.get("GITHUB_ACTIONS") == "true":
         print(output.rstrip(), flush=True)
     return ok
 
@@ -119,8 +119,10 @@ def formal_checks(work):
 
 
 def run_torch(python):
-    return stage("torch-smoke", [python, HERE / "torch_smoke.py"],
-                 env=dict(os.environ, PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES=""))
+    env = dict(os.environ, PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES="")
+    return (stage("torch-smoke", [python, HERE / "torch_smoke.py"], env=env)
+            and stage("torch-reducers", [python, ROOT / "research/upstream-mov-reductions/replay_torch.py"],
+                      env=env))
 
 
 def main():
