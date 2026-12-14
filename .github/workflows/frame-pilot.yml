@@ -41,3 +41,4 @@ jobs:
             -o "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" \
             https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
           "$RUNNER_TEMP/torch/bin/python" experiments/frame-pilot/pilot.py
+          "$RUNNER_TEMP/torch/bin/python" experiments/frame-pilot/block_law.py
