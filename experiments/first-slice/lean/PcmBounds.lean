@@ -238,18 +238,21 @@ private theorem firstWindow_before201 (n : Nat) (tail : Reference) :
       ((201, 0) :: tail))) = false
     rw [List.replicate_succ, List.replicate_succ, List.replicate_succ, List.replicate_succ] <;> rfl
 
+private def silentHopTail : Reference := List.replicate 1019 (0, 0)
+
+private def beforeLoud (silent : Nat) (tail : Reference) : Reference :=
+  List.replicate silent (0, 0) ++ ((201, 0) :: tail)
+
 /-- A 2048-sample reference with 201 at 1024–1028 first qualifies four samples before 1024. -/
 theorem five201At1024 :
-    (starts (List.replicate 1024 (0, 0) ++
-      (List.replicate 5 (201, 0) ++ List.replicate 1019 (0, 0)))).head? = some 1020 :=
+    (starts (beforeLoud 1024 (List.replicate 4 (201, 0) ++ silentHopTail))).head? = some 1020 :=
   (starts_head_some_iff _ _).2
-    (firstWindow_before201 1020 (List.replicate 4 (201, 0) ++ List.replicate 1019 (0, 0)))
+    (firstWindow_before201 1020 (List.replicate 4 (201, 0) ++ silentHopTail))
 
 /-- Moving the first 201 to 1028 puts the first qualifying window exactly at the hop. -/
 theorem single201At1028 :
-    (starts (List.replicate 1028 (0, 0) ++ ((201, 0) :: List.replicate 1019 (0, 0)))).head? =
-      some 1024 :=
-  (starts_head_some_iff _ _).2 (firstWindow_before201 1024 (List.replicate 1019 (0, 0)))
+    (starts (beforeLoud 1028 silentHopTail)).head? = some 1024 :=
+  (starts_head_some_iff _ _).2 (firstWindow_before201 1024 silentHopTail)
 
 #print axioms qualifies_exchange
 #print axioms starts_exchange
