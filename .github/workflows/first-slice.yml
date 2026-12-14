@@ -99,6 +99,7 @@ jobs:
       - name: Capture original modulation history and replay ordered PyTorch rows
         env:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
+          DEVBOX_OUT_DIR: ${{ runner.temp }}/results
           PYTHONPATH: .:experiments/first-slice
         run: |
           /usr/bin/python3 experiments/first-slice/modulation/oracle/capture.py "$RUNNER_TEMP/modulation"
