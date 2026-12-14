@@ -102,6 +102,109 @@ theorem starts_exchange (r : Reference) : starts (r.map exchange) = starts r :=
 theorem bounds_exchange (r : Reference) : bounds (r.map exchange) = bounds r :=
   congrArg endpoints (starts_exchange r)
 
+/-- The window at `i` qualifies, and every earlier window in the reference fails.
+This predicate can be applied to the output of any scanner on the same PCM. -/
+def FirstWindow (r : Reference) (i : Nat) : Prop :=
+  qualifies (r.drop i) = true ∧ ∀ j, j < i → qualifies (r.drop j) = false
+
+private theorem firstWindow_zero (r : Reference) :
+    FirstWindow r 0 ↔ qualifies r = true := by
+  simp [FirstWindow]
+
+private theorem firstWindow_succ (x : Stereo) (xs : Reference) (i : Nat) :
+    FirstWindow (x :: xs) (i + 1) ↔
+      qualifies (x :: xs) = false ∧ FirstWindow xs i := by
+  constructor
+  · rintro ⟨hit, earlier⟩
+    exact ⟨earlier 0 (Nat.zero_lt_succ i), hit,
+      fun j hj => earlier (j + 1) (Nat.succ_lt_succ hj)⟩
+  · rintro ⟨skip, hit, earlier⟩
+    refine ⟨hit, ?_⟩
+    intro j hj
+    cases j with
+    | zero => exact skip
+    | succ j => exact earlier j (Nat.lt_of_succ_lt_succ hj)
+
+private theorem scan_head_lower (r : Reference) (base k : Nat)
+    (found : (scan base r).head? = some k) : base ≤ k := by
+  induction r generalizing base with
+  | nil => simp [scan] at found
+  | cons x xs ih =>
+    cases h : qualifies (x :: xs) with
+    | false =>
+      have next : (scan (base + 1) xs).head? = some k := by
+        simpa [scan, h] using found
+      exact Nat.le_trans (Nat.le_succ base) (ih (base + 1) next)
+    | true =>
+      have eqn : base = k := by simpa [scan, h] using found
+      omega
+
+private theorem scan_head_firstWindow (r : Reference) (base i : Nat) :
+    (scan base r).head? = some (base + i) ↔ FirstWindow r i := by
+  induction r generalizing base i with
+  | nil => simp [scan, FirstWindow, qualifies, channelHit]
+  | cons x xs ih =>
+    cases h : qualifies (x :: xs) with
+    | false =>
+      cases i with
+      | zero =>
+        rw [firstWindow_zero]
+        constructor
+        · intro found
+          have next : (scan (base + 1) xs).head? = some base := by
+            simpa [scan, h] using found
+          have lower := scan_head_lower xs (base + 1) base next
+          omega
+        · intro hit
+          simp [h] at hit
+      | succ i =>
+        have step : (scan base (x :: xs)).head? = (scan (base + 1) xs).head? := by
+          simp [scan, h]
+        have shift : base + (i + 1) = (base + 1) + i := by omega
+        rw [step, shift, ih, firstWindow_succ]
+        simp [h]
+    | true =>
+      cases i with
+      | zero => simp [scan, h, firstWindow_zero]
+      | succ i =>
+        rw [firstWindow_succ]
+        constructor
+        · intro found
+          simp [scan, h] at found
+        · rintro ⟨skip, _⟩
+          simp [h] at skip
+
+/-- The first result characterizes the earliest qualifying complete window on any
+finite reference, including lists with multiple disjoint runs of activity. -/
+theorem starts_head_some_iff (r : Reference) (i : Nat) :
+    (starts r).head? = some i ↔ FirstWindow r i := by
+  simpa [starts] using scan_head_firstWindow r 0 i
+
+private theorem all_miss_cons (x : Stereo) (xs : Reference) :
+    (∀ i, qualifies ((x :: xs).drop i) = false) ↔
+      qualifies (x :: xs) = false ∧ ∀ i, qualifies (xs.drop i) = false := by
+  constructor
+  · intro misses
+    exact ⟨misses 0, fun i => misses (i + 1)⟩
+  · rintro ⟨skip, misses⟩ i
+    cases i with
+    | zero => exact skip
+    | succ i => exact misses i
+
+private theorem scan_head_none (r : Reference) (base : Nat) :
+    (scan base r).head? = none ↔ ∀ i, qualifies (r.drop i) = false := by
+  induction r generalizing base with
+  | nil => simp [scan, qualifies, channelHit]
+  | cons x xs ih =>
+    rw [all_miss_cons]
+    cases h : qualifies (x :: xs) <;> simp [scan, h, ih]
+
+/-- A silent or too-short reference has the same meaning as any other reference
+on which no channel has a qualifying window. -/
+theorem starts_head_none_iff (r : Reference) :
+    (starts r).head? = none ↔ ∀ i, qualifies (r.drop i) = false :=
+  scan_head_none r 0
+
 theorem signedMinimum : magnitude (-32768) = 32768 := by decide
 
 /-- Both individual sums equal 200. Pooling channels or admitting equality would accept. -/
@@ -123,6 +226,8 @@ theorem impulseBounds : bounds impulse = some (2, 10) := by decide
 #print axioms starts_exchange
 #print axioms bounds_exchange
 #print axioms fiveMagnitudeSum_le
+#print axioms starts_head_some_iff
+#print axioms starts_head_none_iff
 #print axioms signedMinimum
 #print axioms thresholdEquality
 #print axioms rightChannelHit
