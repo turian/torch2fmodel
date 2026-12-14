@@ -14,6 +14,7 @@ ROOT = HERE.parents[1]
 OUT = Path(os.environ["DEVBOX_OUT_DIR"]) if os.environ.get("DEVBOX_OUT_DIR") else None
 CARGO = ["cargo", "test", "--offline", "--locked"]
 LEAN = HERE / "lean/PcmBounds.lean"
+PAPER = ROOT / "research/publications-only"
 LOCK = HERE.parent / "torchlean/requirements.lock"
 
 
@@ -92,6 +93,7 @@ def formal_checks(work):
     return [
         stage("lean-version", ["lean", "--version"], expected_text="4.36.0"),
         stage("pcm-bounds", ["lean", "-DwarningAsError=true", LEAN]),
+        stage("paper-bounds", ["lean", "-DwarningAsError=true", PAPER / "PaperBounds.lean"]),
         stage("rust-version", ["rustc", "--version"]),
         stage("rust-boundaries", [*CARGO, "--manifest-path", HERE / "rust/Cargo.toml",
                                   "--", "--show-output"], env=env),
