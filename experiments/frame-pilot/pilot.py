@@ -70,7 +70,7 @@ def reductions(case):
         yield {**case, "length": last}
 
 
-def run(selected):
+def run(selected, *, full_corpus):
     with TemporaryDirectory() as temp:
         root = Path(temp)
         source, shims = install_mcgill_observer(root)
@@ -107,6 +107,7 @@ def run(selected):
                         observed=actual, native_control=read_native(mcgill_frames, pcm),
                         shrinking_calls=calls, replay_calls=1)
 
+        observed_rows = []
         timings = []
         retained_frames = 0
         faults = dict(mutants())
@@ -122,14 +123,18 @@ def run(selected):
             if any(fields):
                 emit("unexplained", **shrink(case, mcgill_frames, fields))
                 raise ValueError(f"Torch/McGill mismatch: {case['name']}")
+            observed_rows.append(dict(case=case, reference_wav_sha256=digest, expected=expected))
             for name, fn in faults.items():
                 fields = changed(expected, read_native(fn, pcm))
                 if any(fields) and name not in witnesses:
                     witnesses[name] = case, fields
         emit("timing", seed=SEED, cases=len(timings), octave_seconds=sum(timings),
              cases_per_minute=60 * len(timings) / sum(timings))
-        if len(selected) == 1:
+        if not full_corpus:
             return
+        frozen = [json.loads(line) for line in (HERE / "reference.jsonl").read_text().splitlines()]
+        if len(frozen) != 32 or observed_rows != frozen:
+            raise ValueError("The frozen PCM cases or native McGill observations have changed")
         if not retained_frames:
             raise ValueError("No actual stored frame reached the observer")
         if set(witnesses) != set(faults):
@@ -145,4 +150,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--replay", type=Path, help="JSON containing one sparse case")
     args = parser.parse_args()
-    run([json.loads(args.replay.read_text())] if args.replay else list(cases()))
+    run([json.loads(args.replay.read_text())] if args.replay else list(cases()),
+        full_corpus=args.replay is None)
