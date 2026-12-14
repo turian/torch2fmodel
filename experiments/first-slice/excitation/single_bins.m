@@ -21,4 +21,15 @@ for bin = [-1, 197, 198]
         fprintf(fid, '\n');
     end
 end
+% Supply unit power *after* ear weighting to expose the complete grouping map.
+% The first row is the separately measured response to zero weighted power.
+for bin = -1:1024
+    weighted = zeros(1, 1025);
+    if bin >= 0
+        weighted(bin + 1) = 1;
+    end
+    fprintf(fid, 'basis %d', bin);
+    fprintf(fid, ' %.17g', PQgroupCB(weighted, 'Basic'));
+    fprintf(fid, '\n');
+end
 assert(fclose(fid) == 0);

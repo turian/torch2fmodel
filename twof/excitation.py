@@ -31,6 +31,14 @@ def _spread(pitch, center):
     return (normalized.unsqueeze(-1) * transfer).pow(0.4).sum(dim=-2).pow(1 / 0.4)
 
 
+def _group_power(weighted, hz, low, high):
+    # Partial edge bins contribute by the fraction of their width in the band.
+    bin_width = 48000 / 2048
+    overlap = (torch.minimum(high[:, None], hz + bin_width / 2)
+               - torch.maximum(low[:, None], hz - bin_width / 2)).clamp_min(0)
+    return (weighted @ (overlap / bin_width).T).clamp_min(1e-12)
+
+
 def mcgill_excitation(power: torch.Tensor) -> Excitation:
     """Process calibrated CPU float64 power, one nonnegative spectrum per row.
 
@@ -53,9 +61,7 @@ def mcgill_excitation(power: torch.Tensor) -> Excitation:
     weighted = power * 10 ** (gain_db / 10)
 
     low, center, high = power.new_tensor(BANDS_HZ).unbind(dim=-1)
-    overlap = (torch.minimum(high[:, None], hz + bin_width / 2)
-               - torch.maximum(low[:, None], hz - bin_width / 2)).clamp_min(0)
-    grouped = (weighted @ (overlap / bin_width).T).clamp_min(1e-12)
+    grouped = _group_power(weighted, hz, low, high)
     internal_noise = 10 ** (0.1456 * (center / 1000).pow(-0.8))
     pitch = grouped + internal_noise
     unsmeared = _spread(pitch, center) / _spread(torch.ones_like(center), center)

@@ -11,6 +11,12 @@ Use the SHA-checked McGill v1r0 release and the same stereo PCM pair as the temp
 
 The fixed lookup tables and processing order target the behavior of the McGill Basic implementation at 48 kHz. A separate comparison to the publication is required before attributing its constants or behavior to BS.1387.
 
+### Grouping on every unit basis spectrum
+
+The same native replay calls the original `PQgroupCB` directly with unit weighted power in one bin at a time. It compares all 1,025 × 109 floored outputs with the grouping operation used in `mcgill_excitation`, and checks a separate silent spectrum. An independent interval calculation uses integer ticks of 1/4000 Hz for both the decimal table and FFT half-bin edges. It checks that every positive overlap at unit power is observable above the floor. The preregistered per-cell absolute tolerance is 2e-13 and floor membership must agree exactly. These checks exercise one coefficient at a time. The earlier waveform spectra exercise sums with multiple contributions.
+
+Changing one edge at a time in the Torch grouping function must affect exactly four bin/band cells across the three changes. The two gap corrections increase contributions at (40, 28) and (164, 66), and narrowing the historical overlap reduces contributions at (197, 70) and (198, 70). The replay also compares raw FFT powers on all four traced spectra with the calibrated-power error budget before weighting, and compares all 1,025 ear gains on an all-ones spectrum. [Preregistered criteria](https://github.com/turian-2027/2f-model/issues/68)
+
 ## How the check runs
 
 The original-McGill Blacksmith job regenerates six checkpoints in its working directory on each run, using a passive hook placed immediately after the original spreading calls. It then runs the Torch comparison in the same job. The independently frozen temporal fixture binds the end of this stage to two consecutive driver calls. Both signal streams belong to the left channel of one synthetic stereo pair. CI's PyTorch feature job runs the silence and derivative controls through `make test`.
