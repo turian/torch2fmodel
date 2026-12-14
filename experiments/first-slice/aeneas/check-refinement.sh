@@ -39,10 +39,10 @@ from pathlib import Path
 import sys
 source = Path(sys.argv[1])
 text = source.read_text()
-old = "sum > THRESHOLD"
+old = "\n    sum > THRESHOLD\n}"
 if text.count(old) != 1:
-    raise SystemExit("Expected exactly one strict threshold in the pinned crate")
-source.write_text(text.replace(old, "sum >= THRESHOLD"))
+    raise SystemExit("Expected exactly one five-sample comparison as a Rust tail expression")
+source.write_text(text.replace(old, old.replace(" > ", " >= ")))
 PY
 RUNNER_TEMP="$work/mutant" bash "$work/mutant/aeneas/extract.sh" five_sample_hit
 changed="$work/mutant/pcm-aeneas/five_sample_hit"
