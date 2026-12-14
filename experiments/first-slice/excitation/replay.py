@@ -17,10 +17,9 @@ from temporal.replay import load_trace
 HERE = Path(__file__).resolve().parent
 
 
-def read_probe(path):
+def read_probe(rows):
     starts = (0, 1024)
     widths = (1025, 1025, 1025, 109, 109, 109)
-    rows = [line.split() for line in path.read_text().splitlines()]
     keys = [(i, s, k) for i in starts for s in range(2) for k in range(1, 7)]
     if [tuple(map(int, row[:3])) for row in rows] != keys:
         raise ValueError("Expected six uniquely ordered stages on four native spectra")
@@ -71,11 +70,44 @@ def gradient_and_floor():
     return dict(autograd=analytic, centered=finite)
 
 
+def single_bins(rows):
+    bins = (-1, 197, 198)
+    if [(label, int(b), int(k)) for label, b, k, *_ in rows] != [
+        ("single", b, k) for b in bins for k in range(1, 5)
+    ]:
+        raise ValueError("Missing or misordered single-bin witnesses")
+    power = torch.zeros((3, 1025), dtype=torch.float64)
+    power[1, 197] = power[2, 198] = 1024
+    actual = mcgill_excitation(power)
+    results = {}
+    for k, (name, tol) in enumerate(zip(actual._fields, (2e-13, 5e-13, 5e-13, 2e-11), strict=True)):
+        ref = torch.tensor([[float(x) for x in row[3:]] for row in rows[k::4]], dtype=torch.float64)
+        results[name] = compare(getattr(actual, name), ref, tol * ref.abs())
+    assert (actual.band_power[0] == 1e-12).all() and (actual.pitch_pattern[0] > 1e-12).all()
+
+    # Only band 70 is changed. Compute the wrong band's power under the
+    # published upper edge, using the single active bin and group floor.
+    wrong = []
+    for row, b in enumerate(bins[1:], 1):
+        width = 48000 / 2048
+        lo = (b - 0.5) * width
+        hi = (b + 0.5) * width
+        fraction = max(0, min(4616.482, hi) - max(4452.890, lo)) / width
+        wrong.append(max(1e-12, actual.weighted_power[row, b].item() * fraction))
+    native70 = torch.tensor([float(row[3 + 70]) for row in rows[1::4][1:]], dtype=torch.float64)
+    assert ((torch.tensor(wrong, dtype=torch.float64) - native70).abs() > 5e-13 * native70).all()
+    results['native_band_70'] = native70.tolist()
+    results['published_edge_control'] = wrong
+    return results
+
+
 def replay(path):
-    power, gain, weighted, grouped, pitch, excitation = read_probe(path)
+    rows = [line.split() for line in path.read_text().splitlines()]
+    power, gain, weighted, grouped, pitch, excitation = read_probe([r for r in rows if r[0] != "single"])
+    synthetic = single_bins([r for r in rows if r[0] == "single"])
     a, old_es, previous, filtered, patterns = load_trace(HERE.parent / "temporal/mcgill-v1r0.tsv")
     assert torch.equal(excitation, old_es)
-    result = {}
+    result = {"single_bins_and_silence": synthetic}
     direct = mcgill_excitation(power)
     frames = read_frames()
     via_fft = mcgill_excitation(mcgill_frame_power(frames))

@@ -15,7 +15,15 @@ The fixed lookup tables and processing order target the behavior of the McGill B
 
 The original-McGill Blacksmith job regenerates six checkpoints in its working directory on each run, using a passive hook placed immediately after the original spreading calls. It then runs the Torch comparison in the same job. The independently frozen temporal fixture binds the end of this stage to two consecutive driver calls. Both signal streams belong to the left channel of one synthetic stereo pair. CI's PyTorch feature job runs the silence and derivative controls through `make test`.
 
-The 109 lower edges, centres and upper edges in `twof/_basic_bands.py` are the tabulated frequencies from McGill v1r0's `PQCB('Basic')`. In particular, neighbouring bands at 933.113/933.119 Hz and 3853.348/3853.817 Hz have gaps. Bands at 4643.482/4616.482 Hz overlap. Sharing one array of adjacent edges would change three bin allocations. Whether these values agree with the publication is a separate question. [McGill release](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/)
+The 109 lower edges, centres and upper edges in `twof/_basic_bands.py` are the tabulated frequencies from McGill v1r0's `PQCB('Basic')`. Three neighbouring boundaries in this table differ from ITU-R BS.1387-1 Table 6 (November 2001, PDF pages 37–38). Band indices start at zero. Kabal's v2 technical report §2.6 describes fractional bin overlaps. [McGill release](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/) · [ITU-R BS.1387-1, Table 6](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=38) · [Kabal §2.6](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf#page=11)
+
+| Bands | McGill preceding upper / following lower (Hz) | Printed shared boundary (Hz) |
+|---|---:|---:|
+| 28 / 29 | 933.113 / 933.119 | 933.119 |
+| 65 / 66 | 3853.348 / 3853.817 | 3853.348 |
+| 70 / 71 | 4643.482 / 4616.482 | 4616.482 |
+
+The first two pairs leave gaps and the last counts part of two FFT bins in both bands. Preserving the historical table is necessary for McGill replication. The discrepancy by itself gives no estimate of its effect on listening-test predictions.
 
 ### Additional single-bin experiment preregistration
 

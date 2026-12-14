@@ -109,6 +109,9 @@ def main():
         elif receipt != (HERE / "mcgill-v1r0.tsv").read_text():
             raise ValueError("McGill per-band trace differs from the committed fixture")
         if args.excitation:
+            subprocess.run(["octave", "--quiet", "--no-gui", "--norc",
+                            HERE.parent / "excitation/single_bins.m"],
+                           env=dict(env, MCGILL_SOURCE=str(source)), check=True, timeout=60)
             shutil.copyfile(tmp / "excitation.txt", args.excitation)
         print(json.dumps({"preserved_all_mov_precursors": True, "full_precision_movs": movs(plain),
                           "frame_starts": [0, 1024], "signals": ["reference", "test"],
