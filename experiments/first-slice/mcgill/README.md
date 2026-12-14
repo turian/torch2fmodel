@@ -16,6 +16,20 @@ The long cases also run the unedited `PQevalAudio` with the reference as both in
 
 The original loop updates the filters from file frame 0 and stores precursors from the first retained frame onward. With default delay overlap, the number of pre-roll frames equals the first absolute retained index. The modulation reducer subsequently skips `max(0, 24 − pre-roll)` retained frames. Both counts in the result are source derivations. The eight- and nine-sample files exercise only the sample boundary helper. Neither has enough audio for a retained analysis frame under the default end rule.
 
+## Reading aligned waveforms in Torch
+
+Pass the channel-first decoded PCM16 reference to `twof.mcgill_read_plan` at 48 kHz. Apply the resulting plan to both streams in order. Each read yields 2,048 PCM-count samples per channel and identifies how many came from the file. The test stream can also use float64 PCM-count amplitudes for autograd. Both streams must have the same shape and start at file sample zero.
+
+```python
+plan = mcgill_read_plan(reference)
+for ref, deg in zip(plan.reads(reference), plan.reads(test), strict=True):
+    precursors = update_both_ear_models(ref.samples, deg.samples)
+    if ref.retained_relative >= 0:
+        store(ref.absolute_frame, precursors)
+```
+
+Here `update_both_ear_models` and `store` stand for the caller's state update and storage. Early reads have a negative retained-relative index. Each retained read exposes its modulation eligibility. ADB contribution depends on the resulting detection probability. On the 65,536-sample sustained witness, a retained-only loop loses the test-only disturbance in the first 1,024 samples. An unpadded unfold also misses the 64th read, which contains 1,024 samples from each stream followed by 1,024 zeros. [Original read trace](../results/mcgill-trace-49228900211.json) · [Temporal state at samples 0 and 1,024](../temporal/mcgill-v1r0.tsv)
+
 ## Prepare the input for a warm worker
 
 This run requires an existing warm devbox with Octave and saved-data transfer, together with a controller that enforces warm-only dispatch. The installed controller at `8e5d17d0d1ee` provisions the `native-audio` workload cold. GitHub Actions can also execute the same five inputs on a Blacksmith runner. The worker uses the original [McGill release archive](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz) and reuses the SHA-256 check and PCM16 WAV compatibility shim from the [six-pair experiment](../../six-pairs/README.md). It adds the same two filename-case aliases outside the extracted source.
