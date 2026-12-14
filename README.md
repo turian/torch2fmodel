@@ -2,6 +2,26 @@
 
 A correctness-first PyTorch port of the April 2020 AudioLabs 2f calibration for McGill's Basic auditory model. Use `twof.features(reference, test)` for the two unrounded features and `twof.score(reference, test)` for the raw and clipped scores. The [waveform API](experiments/first-slice/waveform/README.md) accepts aligned, channel-first 48 kHz PCM on CPU. The reference uses signed int16 counts. The test also accepts continuous float64 amplitudes in the same units. On six historical waveform pairs, all 2,748 retained frame indices and detection decisions matched McGill, and the largest raw-score difference was 1.43 × 10⁻¹⁴ points. [Six-pair receipt](https://github.com/turian-2027/2f-model/pull/119#issuecomment-7699931820)
 
+## Score equal-length clips together
+
+Give each pair its own row in tensors shaped `[batch, channels, samples]`. Use
+48 kHz, one or two channels, and the same device for both tensors. Reference
+samples use signed int16 PCM counts. Test samples can also use float64 PCM counts
+for waveform gradients.
+
+```python
+import twof
+
+result = twof.score_batch(reference=ref_pcm16.to(device), test=test_pcm.to(device))
+scores = result.clipped  # [batch], on the input device
+```
+
+`device` can be `"cpu"` or `"cuda"`. Each reference determines its own frame
+schedule on CPU. Scoring runs in float64 on the input device. Use
+`twof.features_batch` for the two unrounded features. The optional
+`chunk_frames` argument (default 16) bounds the number of frames per spectral
+tile. Autograd retains information across tiles when the test requires gradients.
+
 ## Implementation status
 
 Audited December 14, 2026 at [`29f2faa`](https://github.com/turian-2027/2f-model/commit/29f2faa9c6ce8ee2af83c8dc0a78bb3457adda2e). The McGill rows target historical replication at 48 kHz. The publication row targets a separately frozen interpretation of complete five-sample windows. Each evidence link identifies the revision or job that established the result. [Finish lines and warning signs](research/next-port-and-fuzzing.md#finish-lines-and-warning-signs) · [Roadmap for a trustworthy native PyTorch 2f-model](https://github.com/turian-2027/2f-model/issues/74)
