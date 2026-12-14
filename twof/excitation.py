@@ -39,6 +39,10 @@ def _group_power(weighted, hz, low, high):
     return (weighted @ (overlap / bin_width).T).clamp_min(1e-12)
 
 
+def _internal_noise(center):
+    return 10 ** (0.1456 * (center / 1000).pow(-0.8))
+
+
 def mcgill_excitation(power: torch.Tensor) -> Excitation:
     """Process calibrated CPU float64 power, one nonnegative spectrum per row.
 
@@ -65,7 +69,6 @@ def mcgill_excitation(power: torch.Tensor) -> Excitation:
 
     low, center, high = power.new_tensor(BANDS_HZ).unbind(dim=-1)
     grouped = _group_power(weighted, hz, low, high)
-    internal_noise = 10 ** (0.1456 * (center / 1000).pow(-0.8))
-    pitch = grouped + internal_noise
+    pitch = grouped + _internal_noise(center)
     unsmeared = _spread(pitch, center) / _spread(torch.ones_like(center), center)
     return Excitation(weighted, grouped, pitch, unsmeared)
