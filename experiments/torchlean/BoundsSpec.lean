@@ -25,9 +25,9 @@ theorem firstActive_append (xs ys : List (Option Nat)) :
     | none => exact ih
     | some _ => rfl
 
-theorem laterBlocksPreserveStart (prefix suffix : List (Option Nat)) (s : Nat)
-    (hit : firstActive prefix = some s) :
-    firstActive (prefix ++ suffix) = some s := by
+theorem laterBlocksPreserveStart (pre rest : List (Option Nat)) (s : Nat)
+    (hit : firstActive pre = some s) :
+    firstActive (pre ++ rest) = some s := by
   rw [firstActive_append, hit]
 
 -- The known stereo counterexample at the block-candidate interface.

@@ -368,7 +368,7 @@ The quoted “Expert A/B/C” follow-up labels denote Astra, Opus and Neon respe
 
 ### Gemini 4 Neon on the first implementation
 
-<details><summary>Final reply at high effort</summary>
+<details><summary>Final reply, high effort requested</summary>
 
 **Receipt confirmed:** Received §§12–15, including **Google Anneal** (alpha scalar MIR-to-Lean verifier) and the **Invariant DB 48-paraphrase subset** (60.4%/85.4%/89.6% recall@1/3/5; card retrieval, not McGill truth).
 
@@ -390,7 +390,7 @@ The quoted “Expert A/B/C” follow-up labels denote Astra, Opus and Neon respe
 
 ### Claude Opus 5.5 on the first implementation
 
-<details><summary>Final reply at high effort</summary>
+<details><summary>Final reply, high effort requested</summary>
 
 **Receipt confirmed.** I received §§12–15 in full, including the Google Anneal discussion (alpha status, the pointer-free scalar profile, the five-scalar PCM16 experiment) and the Invariant DB benchmark. Its 60.4/85.4/89.6% recall at ranks 1, 3 and 5 applies only to the 48-paraphrase subset. On the full 87-fixture split the figures are 59.8/80.5%.
 
@@ -435,7 +435,7 @@ The quoted “Expert A/B/C” follow-up labels denote Astra, Opus and Neon respe
 
 ### GPT-6.3 Astra on the first implementation
 
-<details><summary>Final reply at high effort</summary>
+<details><summary>Final reply, high effort requested</summary>
 
 **Final recommendation:** Build an eager binary64 PyTorch scorer, retain Rust as an independent comparator, and use standalone Lean to formalize the first demonstrated algorithmic disagreement.
 
@@ -458,5 +458,248 @@ I received the complete discussion of Anneal and Invariant DB, including the 48-
 **Strongest dissent:** Excitation and modulation drift could matter more to training than boundary correctness. Prioritize trace acquisition over extending the proof.
 
 **Follow-up finding:** The eight-to-nine-sample counterexample invalidates unconditional prefix stability. Both starts nevertheless map to frame zero, demonstrating that even exact frame-index agreement can conceal a boundary defect. Retain sample-level assertions independently.
+
+</details>
+
+## Publications, McGill defects and process
+
+Neon, Opus 5.5 and Astra 6.3 each received a new, identical research brief on the stereo and frame question, with high effort requested on their subscription CLIs. The second round added the actual 2001 boundary and channel clauses, results from PADP, the project’s open tooling question and anonymized first-round replies. The panel considered a publications-only reading independent of McGill. The text below records advice. In the source, a boundary check has an explicit applicability condition. General conformance, perceptual superiority, and the historical AudioLabs runtime are unverified. References in the replies to a changed ODG should be understood as a request to measure **the 2f MOVs and raw/clipped 2f output** for this project; PEAQ ODG is a separate output. The five devbox controller receipts are [available here](experiments/torchlean/results/allocator-retry.json). The applicability and availability of the full ITU conformance inputs here require separate verification. [Proposed process and test cases](2f-model-research.md#preliminary-plan-and-first-smoke-tests)
+
+### Neon on formalizing publications and finding McGill defects
+
+<details><summary>Initial stereo and frame assessment</summary>
+
+**What “correct” means.** Separate three targets without crowning any a standard: (1) *empirical replication* of historical McGill PQevalAudio calibrated to AudioLabs’ 2020 2f weights (profile `2f-mcgill-v1r0`); (2) *normative conformance* to ITU-R BS.1387-1 clauses (distinct from Kabal’s 2003 explanatory report); (3) *perceptual validity* on listening tests (**observed**: no evidence yet favors alternate stereo rules).
+
+**Four separate layers.**
+- *Sample boundaries*: v1r0 scans reference-only 2048-sample blocks (hop 2044), taking per-block max of active channel starts (**observed**), vs global-earliest or global-max.
+- *FFT-frame inclusion*: `floor(start/1024)` (**observed** code) vs earliest 2048/hop-1024 frame containing `start` (Kabal text).
+- *Filter initialization*: pre-start frames update filter state while discarding precursors (**observed**).
+- *True stereo MOV reduction*: downstream stereo aggregation, kept orthogonal to boundaries.
+
+When report and code disagree, freeze exact code behavior in `2f-mcgill-v1r0`, log the divergence, and isolate report/ITU variants in separate named profiles—never silently “fix” McGill.
+
+**First two PRs (devbox-only via `devbox run` + `make verify`).**
+- *PR 1*: Cross-engine waveform-stage trace harness (McGill Octave/AFsp C, Rust, minimal PyTorch) running **proposed experiments**: positive smokes (SASSEC 182; L/R-swap invariance), negative smokes (≤200 silence rejection; ref/test swap non-symmetry), and discriminators—`L=0, R=1504, amp=400` (**hand prediction**: McGill `1500` vs global-any `0`), synced `1500` (`floor=1` vs frame `0`), 32768-sample staggered reproducer (**observed** Rust `4092/f3` vs McGill `0/f0`), and 8→9 partial-block append.
+- *PR 2*: Eager native PyTorch `2f-mcgill-v1r0` matched to waveform-stage traces and SASSEC 182, plus raw-sample Lean 4 boundary proofs compiled on devbox.
+
+**Formal spec, refutable theorem, proof boundary.** Define `mcgill_start(L,R)` on PCM16 sequences (not pre-summarized blocks), conditioning prefix stability on an earliest complete active block. Prove L/R-swap invariance; state **refutable theorem** `mcgill_start(L,R) = min(first(L), first(R))`, refuted by `(L=0, R=1504)` (**hand prediction**, unexecuted; **formal proof** unmeasured on devbox). Proof stops at discrete index/frame arithmetic; float FFTs, filter numerics, WAV I/O, Torch parity, and perceptual validity require empirical tests.
+
+**Adjudication, versioning, critique.** Adjudicate McGill defects by thresholds: source contradiction or explicit BS.1387-1 violation, ≥2 independent implementations agreeing, plus measurable 2f deltas and significant held-out listening gains. Never mutate `2f-mcgill-v1r0`; publish any competing metric under a new versioned profile only after refitting 2f weights on unclipped multi-corpus listening data. *Critique*: Rust matching SASSEC 182 despite `4092` vs `0` shows SASSEC under-tests staggered boundaries, making “McGill bug” claims premature. Normative BS.1387-1 text, real-corpus deltas, or listening gains would change this verdict.
+
+REQUESTS FOR COORDINATOR
+1. Normative ITU-R BS.1387-1 boundary/framing clauses.
+2. AudioLabs 2020 supplement’s exact McGill version/runtime.
+3. Failure logs for the 5 blocked devbox dispatches.
+
+</details>
+
+<details><summary>Final process and tooling recommendation</summary>
+
+**Spec format: English primary, Lean secondary.** Keep the normative spec in English (equations, BS.1387-1 citations, float tolerances) because prose captures intent, ambiguity, and calibration assumptions. Use standalone Lean 4 only for small discrete kernels. A Lean kernel proof covers only discrete invariants inside the formal model (window indexing, L/R symmetry, complete-block prefix stability, frame bounds)—never prose faithfulness, WAV I/O, float DSP, Torch/Rust parity, or perception.
+
+When English is ambiguous, log: quoted clause (BS.1387-1 §5.2.4.4 vs Kabal §5.1), candidate readings, profile assignment (`2f-mcgill-v1r0` vs `bs1387-1`), and a discriminating vector.
+
+**Ordered plan (roles, freeze/unblind, deliverables, stop criteria):**
+1. **First—unblock devbox:** Fix the 5-preflight, 0-worker-second failure. Stop: `devbox run` passes a smoke check.
+2. **Freeze blind spec:** The publications-only agent (reads only BS.1387-1, Kabal, 2f papers; no code/notes) writes the English spec, ambiguity log, and adversarial vectors; **freeze** by commit hash before unblinding.
+3. **Unblind & trace oracle:** A harness agent reads the frozen spec, McGill v1r0/Octave, and Rust on devbox, emitting stage traces, SASSEC 182, and ITU §7 checks. Stop: every split is reproduced and classified.
+4. **Production Torch & Rust verification:** Build eager PyTorch `2f-mcgill-v1r0` stage-by-stage against traces, retaining Rust as independent verifier. Add optional backends or BS.1387-1 variants as separate versioned profiles only after Torch parity.
+5. **Bounded Lean:** Add raw-sample boundary/framing proofs only after discrete rules stabilize on devbox; stop before floats.
+6. **Challenge set:** Mono PADP (12 ODAQ items) cannot resolve stereo; add a stereo boundary challenge set to measure ODG deltas before any listening study or refit.
+
+**Falsification & bugs:** Independent builds of the frozen spec plus adversarial tests (staggered channels, overlap edges, pre-roll) falsify spec clarity when compliant builds diverge. *Normative bug*: violates explicit BS.1387-1 text (§5.2.4.4 first-hit-any-channel contradicts McGill’s block-max and Rust’s global-max). *Replication bug*: breaks pinned v1r0. *Variation*: stays within clause silence (e.g., warmup).
+
+**Differences & biggest miss:** Unlike Experts A–C (starting with traces/early Lean), this gates on devbox repair and pre-unblind freeze. Biggest miss: unknown AudioLabs 2020 runtime provenance and unmeasured real-world stereo listener sensitivity.
+
+REQUESTS FOR COORDINATOR
+1. Devbox preflight failure logs.
+2. ITU §7 conformance vector availability.
+
+</details>
+
+### Opus 5.5 on formalizing publications and finding McGill defects
+
+<details><summary>Initial stereo and frame assessment</summary>
+
+**Panelist reply: what "correct" means, first PRs, smoke tests, defect adjudication**
+
+**What "correct" can mean.** There are three separate targets, and none should be called "the standard":
+- **(a) McGill v1r0 behaviour.** This is the calibration target, because the April 2020 2f parameters were fit against it.
+- **(b) The normative BS.1387-1 text.**
+- **(c) Perceptual validity.**
+
+Only (a) is reproducible today. A "corrected" score is a different metric that needs a re-fit of the 2f parameters. Name the profile `2f-mcgill-v1r0` as a *replication* profile, pinned to a source hash and runtime. That pin is a hypothesis about the AudioLabs runtime, not a fact about it.
+
+**Critique of the hypothesis.** OBSERVED: Rust matches all 182 scores but disagrees with McGill on boundaries. That shows Rust diverges from McGill, not that McGill is buggy. The 182 matches are weak evidence because of three-decimal rounding and clipping.
+
+HAND PREDICTION: the 1504 case gives both McGill and Rust the value 1500, so it does not separate them. Add a case with right first active at 4600. McGill would stop in block 0 and give 0, Rust would give about 4596, and earliest-any-channel would give 0.
+
+**PR1 (devbox).** Run McGill under Octave as a trace oracle that emits:
+- start and end samples,
+- frame indices,
+- per-frame filter state,
+- MOVs.
+
+Add synthetic fixtures. Smoke cases:
+- Amplitude 41 qualifies (sum 205 > 200); amplitude 40 does not (sum exactly 200).
+- The 2044/2048 block-overlap edge.
+- An all-silent file.
+- A 4-sample file, where the partial window applies.
+- L/R swap, which should give an equal start sample.
+
+**PR2.** Eager PyTorch implementation of the boundary and frame stages only, differential-tested against the PR1 traces. MOVs come later.
+
+**Formal definition and theorem.** Model the reference as per-channel hit offsets per block. Define `start = max{hit_c(b*)}`, where `b*` is the first block with any hit.
+
+Refutable theorem: once the earliest *complete* active block exists, appending samples does not change `start`. The 8→9 sample case must fall outside the premise.
+
+Proof stops at block summaries. It does not cover PCM decoding, the audioread fork, float FFT, or filters.
+
+**Each stage handled separately:**
+- **Sample boundaries:** the code's block-local max versus the report's first group.
+- **FFT-frame inclusion.** HAND-DERIVED: sample 1500 lies in frames 0 and 1. Kabal's reading gives frame 0; `floor` gives frame 1. The end formula also looks like it may not pick the last frame that contains the end sample; trace it.
+- **Filter warm-up:** vary sub-threshold pre-roll content and check whether the MOVs move.
+- **Stereo MOV reduction:** the per-channel averaging order. Do not assume mono equals L=R stereo.
+
+**If the report and the code disagree:** the code defines the profile. Kabal's reading becomes a named variant, and the issue quotes both sources.
+
+**Defect thresholds.** Call something a "defect" only when it contradicts quoted normative BS.1387-1 text. Agreement between McGill and AFsp does not count as independent because they share ancestry. Call it "score-relevant" only if it changes the 3-decimal ODG of at least one real item. Call it "perceptual" only with listener data.
+
+**Before publishing a competing score:**
+- a distinct name,
+- a semver profile with source hashes,
+- a re-fit of the 2f parameters,
+- the SASSEC correlation delta reported with confidence intervals,
+- MEASURED/UNMEASURED labels, tracked in GitHub issues.
+
+**What would change my verdict:**
+- the normative stereo-boundary clause,
+- results on the ITU conformance items,
+- AudioLabs' actual runtime,
+- listener data on start-aligned items.
+
+**REQUESTS FOR COORDINATOR**
+1. BS.1387-1 normative text on data boundary and stereo.
+2. Whether v1r0 excludes non-hitting channels from the block max.
+3. The EndMin derivation for the end-frame formula.
+4. The availability of ITU conformance vectors.
+
+</details>
+
+<details><summary>Final process and tooling recommendation</summary>
+
+**Spec language: English is normative, Lean covers only the discrete layer.** Write an English spec with numbered clauses. The source texts (BS.1387-1 and Kabal) are English, and the float, FFT and filter stages are tested empirically, not proven. Lean formalizes only the integer layer: the Q window, block search, start/end selection and frame mapping, all over raw PCM16 sample lists rather than block summaries.
+
+**Ordered plan:**
+
+0. **Unblock devbox.**
+   - Stop criterion: one job records nonzero worker seconds.
+   - Until then, every result below is UNMEASURED.
+1. **Blind spec, written by the publications-only agent.**
+   - Inputs: BS.1387-1, Kabal, the 2f paper and the AudioLabs supplement. No code, no prior findings.
+   - Deliverable: SPEC-blind plus an ambiguity register. Each entry records the quoted clause, the candidate readings, the chosen default with its reason, and one fixture that tells the readings apart.
+   - Freeze it by commit before the agent sees anything else.
+2. **McGill trace oracle, built by a separate agent.**
+   - Octave traces for the fixtures and for SASSEC.
+   - Freeze these too.
+3. **Unblind.**
+   - Diff the blind spec against the traces.
+   - Map each difference to a register entry. Code behaviour becomes `2f-mcgill-v1r0`; the text reading becomes `bs1387-1-text`.
+   - Neither profile is declared the standard.
+4. **Production eager Torch, once the boundary and frame stages match the traces exactly.**
+   - Declare float tolerances before comparing the later stages.
+5. **Rust, re-derived from the frozen spec only.**
+   - It acts as a differential tester, not as an oracle.
+6. **Lean.**
+   - Prove L/R-swap invariance and prefix stability under the complete-active-block premise.
+   - Refute "McGill start = earliest any-channel" with a concrete witness.
+   - Kernel proof covers: the definitions satisfy the theorems.
+   - Kernel proof does not cover: that the definitions match McGill, Torch or listeners. Only fixture differential tests bridge that gap.
+7. **Other backends** only after all of the above.
+
+**Bug versus variation:**
+
+| Classification | Condition |
+|---|---|
+| Bug | An implementation disagrees with its own declared profile: any integer-stage difference, a float stage beyond its declared tolerance, or a violated proven invariant. |
+| Variation | A difference between profiles that traces to a registered ambiguity. |
+| Candidate McGill nonconformance | Contradicts a quoted normative clause. |
+| Score-relevant | Changes the ODG of a real item. |
+
+**Critique of other experts:**
+- The 1504 case gives Rust and McGill the same start (both 1500). It only separates them from earliest-any (0). HAND PREDICTION.
+- Under §5.2.4.4 ("stops on first ... in any corresponding channel"), earliest-any may *be* the normative reading. That makes 1504 a candidate McGill nonconformance with unknown score impact.
+- Expert B's 4600 case does separate Rust (about 4596) from McGill (0).
+- I disagree with Expert C on two points: putting Lean in PR2 is premature, and Lean should come after the spec freeze.
+
+**PADP belongs only in a perceptual hold-out.** It is mono, has 9 and 8 listeners, and its rank results sit near ties. It is not evidence for either profile.
+
+**Where I differ from the others:** devbox first and the blind-spec freeze before any harness PR.
+
+**Biggest miss:** the blind agent and McGill read the same ambiguous English, so they can share a misreading. AudioLabs' actual runtime may also not be v1r0. Finally, filter warm-up and stereo MOV averaging, which likely dominate score effects, get no proofs.
+
+**REQUESTS FOR COORDINATOR:** the controller preflight failure logs.
+
+</details>
+
+### Astra 6.3 on formalizing publications and finding McGill defects
+
+<details><summary>Initial stereo and frame assessment</summary>
+
+**Adopt `2f-mcgill` as a versioned replication profile.** Correctness has four distinct targets: historical score reproduction, executable McGill compatibility, conformity to a specified standard edition, and prediction of human judgments. Success on one establishes none of the others.
+
+### First two PRs
+
+1. **Reference harness and fixtures.** Pin source revisions, Octave adapters, PCM conversion, offsets and the April 2020 head. Export per-channel window hits, block decisions, retained frame indices, initialization history, channel-specific precursors, reduced MOVs and unclipped scores. Preserve Rust as an independent comparator. The 182 rounded matches are observed regression evidence with limited discriminatory power.
+2. **Native eager PyTorch boundary and framing implementation.** Compare stage traces against the harness before porting downstream processing. Run every check exclusively on devbox.
+
+Executable smoke fixtures, with hand-predicted outcomes pending execution:
+
+- Five samples of 40 fail. Change one to 41 and expect a hit. Test-only activity must leave reference boundaries unchanged.
+- Left active from zero and right from 1504 at amplitude 400 predicts McGill start 1500 versus earliest-channel start zero. Swap both signals’ channels and require equivalent decisions.
+- Repeat the known staggered case, expecting McGill zero versus observed Rust 4092.
+- Both channels starting qualification at 1500 predict retained frame 1 under McGill versus first containing frame 0. Exercise the trailing boundary independently.
+- Compare warmed and cold filter traces using a pre-retention transient. Check asymmetric stereo MOV reduction separately against source equations and intermediate values.
+
+### Formalize the disagreement
+
+Define \(Q_c(i)=\sum_{j=0}^{4}|x_c[i+j]|>200\) on complete reference windows. McGill selects the maximum defined channel minimum in the earliest successful 2044-stride block. Specify partial tails and reverse anchoring separately. Encode retained indices using the supplied floor formulas, independently of initialization.
+
+**Refutable theorem:** appending samples preserves the forward start once the earliest successful block is complete. Prove from waveform indexing through block selection in Lean. The existing summary-level candidate remains unchecked and establishes neither waveform equivalence nor perceptual validity.
+
+### Adjudication and publication
+
+[Kabal §5.1](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf) supports a competing interpretation. Preserve reproduced discrepancies as fixtures. Require an applicable historical normative clause and reproducible counterexample before alleging nonconformance. Shared ancestry weakens corroboration. Independent implementations and historical runtime traces could change attribution.
+
+Publish alternatives under separate experimental versions. Freeze the head for paired ablations, then recalibrate on disjoint listening data and require held-out improvement with uncertainty estimates before claiming perceptual superiority.
+
+### REQUESTS FOR COORDINATOR
+
+Fetch BS.1387-1 clauses covering boundaries, frame alignment, initialization and stereo MOV aggregation, plus any AudioLabs runtime provenance.
+
+</details>
+
+<details><summary>Final process and tooling recommendation</summary>
+
+**Write the specification in English first. Use Lean to settle precise, consequential questions that survive independent review.** Maintain separate versioned specifications for McGill replication and the historical ITU interpretation.
+
+### Ordered plan
+
+1. **Freeze the blind reading first.** The publications-only agent writes a clause-indexed English specification, mathematical definitions, worked examples and an ambiguity register. Give it no implementation results. Independently, a source reader documents v1r0 behavior and a test designer commits adversarial fixtures with predicted outcomes. Freeze all three artifacts before exchanging them.
+
+2. **Unblind and reconcile.** Record each disagreement with its citation, competing executable interpretations, smallest distinguishing waveform, expected intermediate values and unresolved assumptions. Separate sample detection, overlapping FFT-frame inclusion, filter initialization and stereo MOV reduction. Preserve ambiguity where the text permits multiple readings.
+
+3. **PR1 — executable evidence.** Build the pinned Octave trace harness and fixture suite. Run exclusively on devbox. Include threshold equality, staggered onset, reverse boundaries, partial blocks, warmed versus cold filters, and asymmetric channels that distinguish default averaging from equations (79)–(80). Stop when discrepancies are reproducible and localized.
+
+4. **PR2 — production eager PyTorch.** Implement the replication profile incrementally against frozen traces. Have an independent Rust author implement the publications-derived rules without reading Torch. Compare intermediate values before rounded scores. Add other backends only for demonstrated performance, portability or independent verification needs.
+
+5. **Bounded standalone Lean experiment.** Prove forward-start prefix stability when the earliest successful block is complete, starting from PCM sequences. A kernel-checked proof establishes that proposition for its encoded definitions. It cannot certify transcription fidelity, runtime equivalence, floating-point behavior or listening quality. Existing proof status remains UNMEASURED. Stop if formalization produces no additional discrimination beyond executable tests.
+
+### Verdict
+
+Section 5.2.4.4 makes the predicted within-block maximum a credible McGill defect candidate. Reproduce the counterexample before declaring a clause violation. Section 7 conformance remains untested. Underspecified initialization choices remain implementation variations.
+
+I differ from the consensus by freezing independent interpretations before implementation. The biggest remaining risk is shared misunderstanding of the publications. Reserve a blinded stereo challenge set for perceptual adjudication and independently validate any recalibrated competing profile. PADP’s mono results cannot resolve stereo behavior.
 
 </details>
