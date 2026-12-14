@@ -12,16 +12,29 @@
 | Change a scoring stage or a numerical comparison | [Stage evidence](README.md#implementation-status) and [the port plan](research/next-port-and-fuzzing.md) |
 | Interpret the publications or change a formal claim | [Publication-derived specification](research/publications-only/spec.md) and [Rust extraction and proof scope](experiments/first-slice/aeneas/README.md) |
 
-## Scoring and verification
+## Development and review
 
-- **DO: Reproduce the pinned McGill v1r0 Basic behavior for the historical PyTorch port.** Keep a publication-derived interpretation separately named when it differs.
-- **DO: Compare each ported stage with the original on the same inputs.** Frame lists are ordered and can expose differences that matching rounded scores conceal.
-- **DO: Name the implementation and input domain a proof covers.** The extraction connects a Lean theorem to the modeled Rust function. The corresponding PyTorch path has its own evidence.
+- **Start with the decision.** Which product requirement or formal-methods learning goal does this serve? What would change if it failed? Choose the simplest sufficient check and a stopping point. Budget the two goals independently.
+- **Define the claim.** Name its authority, inputs, units, indexing, state and exceptional cases. Reproduce pinned McGill v1r0 Basic behavior in the historical PyTorch profile. Give a differing publication interpretation or proposed correction its own name.
+- **Ask what could still pass.** What evidence would falsify the claim? Could a wrong implementation pass? Which assumptions remain unchecked, and does the evidence cover the code we use? For a consequential experiment, freeze a distinguishing prediction, tolerance, control and budget before inspecting the result.
+- **Keep stages observable.** Start with readable eager CPU float64 for numerical stages. Compare decoded samples and units, ordered coordinates and shapes, initialization and padding, then states, branch decisions, features, raw score and clipped score. Replay the first divergence on identical operands and preserve a minimized witness.
+- **Check composition and numerical decisions.** Exercise the actual caller and carry state across frame boundaries, including preroll. Require exact discrete decisions and stage-specific numerical budgets elsewhere. Test ties and adjacent representable values. Check for nonfinite arithmetic before clipping.
+- **Run backward for gradient claims.** Compare a directional derivative on a fixed branch and verify that deliberately detaching the relevant link breaks the check. A claim about training utility or listeners needs its own evidence.
+- **Challenge the oracle.** Name shared code, constants and data. For ambiguous publications, freeze independent readings before comparing them. Select fixtures for the behavior they distinguish and reserve fresh challenge inputs. For a mutation, demonstrate changed behavior on a concrete input, then restore and recheck. Examine a surviving mutant for equivalence, domain and observability.
+- **Review the theorem statement first.** Explain it in English, test whether meaningful inputs satisfy its hypotheses, and identify its callers, axioms and trusted tools. Distinguish a checked example, a universal mathematical result and a refinement of extracted Rust. Test the link to the product wherever it remains outside the theorem.
+- **Evaluate tools on real work.** Record what a trial establishes beyond existing checks, and the effort to author, review and repair it. Stop when the decision is settled or the trial budget is reached. Keep educational tool trials off the product's critical path.
 
 ## Where things run
 
-- **DO: Run builds, tests and lint on Blacksmith CI or an existing warm devbox.** Use the [Makefile](Makefile) for the available entry points. `make verify` checks publication of the research report; the computational jobs exercise the scorer.
+- **Run builds, tests and lint on Blacksmith CI or an existing warm devbox.** Use the [Makefile](Makefile) for available entry points. `make verify` checks publication of the research report; the computational jobs exercise the scorer.
+- **Make a regression gate fail on a wrong result.** Verify expected rows, order and multiplicity when they matter. Report blocked, unsupported, skipped or unmeasured work explicitly. Link the tested commit, input hashes, configuration and result. Preserve diagnostic values when hashes cannot explain a difference, subject to source permissions.
 
 ## Git and review
 
-- **DO: Have a separate, named Claude Opus subagent judge each PR at the commit being merged.** Run the [Loom judge process](https://github.com/2AMLogic/loom/blob/3d42b09cd181756addc2e977a4b07f13d00c49ca/defaults/.agents/skills/loom-judge/SKILL.md) directly in the session. Record the verdict and check results on the PR.
+- **Keep each PR focused.** Link its requirement and the evidence appropriate to the change. Keep changing implementation status in the [README](README.md#implementation-status) and link historical findings to their receipts.
+- **Use a separate, named Claude Opus subagent to judge the exact commit.** Run the [Loom judge process](https://github.com/2AMLogic/loom/blob/3d42b09cd181756addc2e977a4b07f13d00c49ca/defaults/.agents/skills/loom-judge/SKILL.md) directly in the session. Read the requirement and diff, check executed CI and review threads, and recheck the head before recording the verdict.
+
+## Definition of done
+
+- The normal entry point implements the stated behavior. Relevant controls distinguish it from a plausible error.
+- The evidence supports the claim at its stated scope. Record remaining assumptions or limitations and the independent review.
