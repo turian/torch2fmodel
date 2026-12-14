@@ -2,14 +2,24 @@ name: McGill band-edge sensitivity
 
 on:
   pull_request:
-    paths:
+    paths: &inputs
       - '.github/workflows/band-edge-impact.yml'
       - 'experiments/band-edge-impact/measure.py'
+      - 'experiments/first-slice/mcgill/trace.py'
+      - 'experiments/first-slice/mcgill/trace.m'
+      - 'experiments/first-slice/mcgill/eof.py'
+      - 'experiments/first-slice/mcgill/probe.py'
+      - 'experiments/first-slice/results/mcgill-trace-49228900211.json'
+      - 'experiments/six-pairs/alternatives.py'
+      - 'experiments/six-pairs/boundary.py'
+      - 'experiments/six-pairs/compare.py'
+      - 'experiments/six-pairs/stage.py'
+      - 'experiments/six-pairs/inputs.json'
+      - 'experiments/six-pairs/mcgill_compat.m'
+      - 'experiments/six-pairs/wavread.m'
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/band-edge-impact.yml'
-      - 'experiments/band-edge-impact/measure.py'
+    paths: *inputs
   workflow_dispatch:
 
 permissions:

@@ -192,6 +192,8 @@ def anchors(tmp, source, shims):
             raise ValueError(f"Archive difference for {ref}/{test}: {error}")
         result = {"reference": ref, "test": test, "bounds": row["bounds"],
                   "stored_frames": row["stored_frames"],
+                  "driver_reads": row["driver_reads"],
+                  "averager_warmup_argument": row["averager_warmup_argument"],
                   "instrumented": [row["adb"], row["avg_mod_diff1"]],
                   "instrumented_bits": row["feature_bits"], "original_reducer_bits": original,
                   "raw": row["raw"], "difference_vs_archive": error, "start_intervention": intervention}
@@ -205,20 +207,24 @@ def anchors(tmp, source, shims):
     return [trace for trace, _ in results]
 
 
+def prepare_observer(tmp):
+    source = extract("mcgill", tmp) / "PQevalAudio"
+    shims = tmp / "shims"
+    shims.mkdir()
+    for name in ("wavread.m", "mcgill_compat.m"):
+        shutil.copyfile(SIX_PAIRS / name, shims / name)
+    (shims / "PQModPatt.m").symlink_to(source / "Patt/PQmodPatt.m")
+    (shims / "PQSpreadCB.m").symlink_to(source / "CB/PQspreadCB.m")
+    shutil.copyfile(HERE / "PQtraceState.m", shims / "PQtraceState.m")
+    shutil.copyfile(HERE / "capture_reductions.m", shims / "capture_reductions.m")
+    instrument(source, shims)
+    return source, shims
+
+
 def main():
-    shims_files = ("wavread.m", "mcgill_compat.m")
     with tempfile.TemporaryDirectory() as directory:
         tmp = Path(directory)
-        source = extract("mcgill", tmp) / "PQevalAudio"
-        shims = tmp / "shims"
-        shims.mkdir()
-        for name in shims_files:
-            shutil.copyfile(SIX_PAIRS / name, shims / name)
-        (shims / "PQModPatt.m").symlink_to(source / "Patt/PQmodPatt.m")
-        (shims / "PQSpreadCB.m").symlink_to(source / "CB/PQspreadCB.m")
-        shutil.copyfile(HERE / "PQtraceState.m", shims / "PQtraceState.m")
-        shutil.copyfile(HERE / "capture_reductions.m", shims / "capture_reductions.m")
-        instrument(source, shims)
+        source, shims = prepare_observer(tmp)
         result = {"provenance": {
             "mcgill_archive_sha256": ARCHIVES["mcgill"][0], "sassec_archive_sha256": SASSEC,
             "git_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE,

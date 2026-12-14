@@ -55,6 +55,8 @@ jobs:
         run: python3 experiments/first-slice/run.py --formal-only
       - name: Check the McGill first-block selection model
         run: lean -DwarningAsError=true experiments/frame-pilot/McGillBlock.lean
+      - name: Prove exact FFT-bin overlap geometry and check native witness numerators
+        run: lean -DwarningAsError=true experiments/first-slice/excitation/BandGeometry.lean
       - name: Compare 32 shared PCM fixtures in Rust and executable Lean
         run: python3 experiments/paper-replay/replay.py
 
@@ -91,8 +93,26 @@ jobs:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
           DEVBOX_OUT_DIR: ${{ runner.temp }}/results
         run: /usr/bin/python3 experiments/first-slice/power/original.py
+      - name: Capture native band detection and stereo pooling
+        env:
+          DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
+          DEVBOX_OUT_DIR: ${{ runner.temp }}/results
+        run: /usr/bin/python3 experiments/first-slice/detection/capture.py "$RUNNER_TEMP/detection.tsv"
       - *install-torch
       - name: Compare four PCM spectra through native temporal outputs
         env:
           PYTHONPATH: .:experiments/first-slice
         run: python experiments/first-slice/excitation/replay.py "$RUNNER_TEMP/excitation.txt"
+      - name: Compare per-band detection branches and independently pooled Pc and Qc
+        env:
+          PYTHONPATH: .:experiments/first-slice
+        run: python experiments/first-slice/detection/replay.py "$RUNNER_TEMP/detection.tsv"
+      - name: Capture original modulation history and replay ordered PyTorch rows
+        env:
+          DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
+          DEVBOX_OUT_DIR: ${{ runner.temp }}/results
+          PYTHONPATH: .:experiments/first-slice
+        run: |
+          /usr/bin/python3 experiments/first-slice/modulation/oracle/capture.py "$RUNNER_TEMP/modulation"
+          python experiments/first-slice/modulation/replay.py "$RUNNER_TEMP/modulation"
+          python experiments/first-slice/modulation/gradient.py
