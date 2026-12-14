@@ -21,7 +21,7 @@ def reverseSlice (s : Slice I16) : Slice I16 :=
 private theorem fiveSampleHit_reverse (a b c d e : Int) :
     PcmBounds.fiveSampleHit e d c b a = PcmBounds.fiveSampleHit a b c d e := by
   simp only [PcmBounds.fiveSampleHit, PcmBounds.fiveMagnitudeSum, Nat.add_assoc,
-    Nat.add_comm, Nat.add_left_comm]
+    Nat.add_comm]
 
 set_option maxHeartbeats 2000000 in
 /-- Reflection reorders the five absolute values without changing their sum. -/
