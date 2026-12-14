@@ -17,7 +17,7 @@ theorem complete_window_in_block (length b i : Nat) :
   unfold block
   omega
 
-private def combine (f : Nat → Nat → Nat) : Option Nat → Option Nat → Option Nat
+def combine (f : Nat → Nat → Nat) : Option Nat → Option Nat → Option Nat
   | some x, some y => some (f x y)
   | some x, none => some x
   | none, y => y
@@ -29,7 +29,7 @@ def onset := combine fromBoth
 
 def paperOnset := combine min
 
-private def member (b : Nat) : Option Nat → Option Nat
+def member (b : Nat) : Option Nat → Option Nat
   | none => none
   | some i => if block i = b then some i else none
 
