@@ -11,7 +11,7 @@ from twof import waveform
 from verify import mixed_fixture
 
 
-def observed(reference, test, *, batched, device):
+def observed(reference, test, *, batched, device, active):
     records = {}
     provider = batch if batched else waveform
     temporal_name = "_temporal_spread" if batched else "temporal_spread"
@@ -21,7 +21,7 @@ def observed(reference, test, *, batched, device):
 
     def save(name, value, both_streams):
         if batched:
-            value = value[:, 0] if both_streams else value[0]
+            value = value[:, active] if both_streams else value[active]
         records.setdefault(name, []).append(value.detach())
 
     def observe_temporal(es, *args):
@@ -41,20 +41,23 @@ def observed(reference, test, *, batched, device):
         reference = reference.to(device)
         test = test.to(device)
     else:
-        reference, test = reference[0], test[0]
+        reference, test = reference[active], test[active]
     test = test.detach().requires_grad_()
-    with patch.object(provider, temporal_name, observe_temporal), patch.object(provider, modulation_name, observe_modulation):
-        features = (twof.features_batch if batched else twof.features)(reference, test)
-    head = twof.score_from_features(*features)
+    with patch.object(provider, temporal_name, observe_temporal), patch.object(provider, modulation_name, observe_modulation), \
+            patch.object(provider, "score_from_features", wraps=provider.score_from_features) as calibrate:
+        head = (twof.score_batch if batched else twof.score)(reference, test)
+    calibrate.assert_called_once()
+    modulation_value, adb_value = calibrate.call_args.args
+    position = active if batched else 0
     gradients = {}
-    for name, value in (("AvgModDiff1B", features.avg_mod_diff_1b), ("ADBB", features.adb_b), ("raw", head.raw)):
-        grad, = torch.autograd.grad(value.flatten()[0], test, retain_graph=name != "raw")
+    for name, value in (("AvgModDiff1B", modulation_value), ("ADBB", adb_value), ("raw", head.raw)):
+        grad, = torch.autograd.grad(value.flatten()[position], test, retain_graph=name != "raw")
         if batched:
-            if grad[1].count_nonzero().item():
+            if grad[1-active].count_nonzero().item():
                 raise ValueError(f"{name} gradient leaked into neighboring example")
-            grad = grad[0]
+            grad = grad[active]
         gradients[name] = grad.detach().cpu()
-    return ({k: torch.stack(v).cpu() for k, v in records.items()}, gradients, head.raw.flatten()[0].item())
+    return ({k: torch.stack(v).cpu() for k, v in records.items()}, gradients, head.raw.flatten()[position].item())
 
 
 def asymmetric():
@@ -67,10 +70,10 @@ def asymmetric():
     return reference, reference.double() * gains + disturbance
 
 
-def compare(label, reference, test, device):
-    single, scalar_grads, scalar_score = observed(reference, test, batched=False, device=device)
-    multi, batched_grads, batch_score = observed(reference, test, batched=True, device=device)
-    report = dict(fixture=label, device=device, scalar_raw=scalar_score, batch_raw=batch_score,
+def compare(label, reference, test, device, active=0):
+    single, scalar_grads, scalar_score = observed(reference, test, batched=False, device=device, active=active)
+    multi, batched_grads, batch_score = observed(reference, test, batched=True, device=device, active=active)
+    report = dict(fixture=label, device=device, active=active, scalar_raw=scalar_score, batch_raw=batch_score,
                   branch_changes={}, gradients={})
     for name, cpu in single.items():
         actual = multi[name][:len(cpu)]
@@ -88,15 +91,28 @@ def compare(label, reference, test, device):
                                          index=[a.item() for a in index], scalar=baseline[index].item(),
                                          batch=actual[index].item())
     if label == "sustained":
-        direction = test[0, 0, :1024]
+        direction = test[active, 0, :1024]
         report["preroll_derivative"] = [(g["raw"][0, :1024] * direction).sum().item()
                                         for g in (scalar_grads, batched_grads)]
+    # Keep the historical full-vector trial visible even where absolute-value
+    # ties cause different backend subgradients. Preserve its original budget.
+    report["full_gradient_trial"] = "FAIL" if report["gradients"]["raw"]["failed"] else "PASS"
     print(json.dumps(report, allow_nan=False), flush=True)
-    if label == "asymmetric":
-        if report["branch_changes"] or report["gradients"]["raw"]["failed"] or not (0 < scalar_score < 100):
+    if label == "sustained":
+        if report["gradients"]["ADBB"]["failed"]:
+            raise ValueError("Sustained ADB gradient changed")
+        if report["full_gradient_trial"] == "FAIL" and not (
+            report["gradients"]["AvgModDiff1B"]["failed"] and
+            report["branch_changes"].keys() & {"modulation difference", "envelope change"}
+        ):
+            raise ValueError("Sustained gradient diverged without the observed modulation sign difference")
+    else:
+        if (report["branch_changes"] or any(g["failed"] for g in report["gradients"].values())
+                or not (0 < scalar_score < 100 and 0 < batch_score < 100)):
             raise ValueError("Asymmetric fixture failed its fixed-branch full-gradient trial")
-        if not scalar_grads["raw"].count_nonzero():
-            raise ValueError("Asymmetric fixture has a zero reference gradient")
+        for name, gradient in scalar_grads.items():
+            if gradient.abs().max().item() <= 1e-10:
+                raise ValueError(f"Asymmetric {name} reference gradient is inside the absolute tolerance")
 
 
 def main():
@@ -106,7 +122,9 @@ def main():
     torch.set_num_threads(1)
     ref, test = mixed_fixture()
     compare("sustained", ref[:2], test[:2], args.device)
-    compare("asymmetric", *asymmetric(), args.device)
+    ref, test = asymmetric()
+    compare("asymmetric", ref, test, args.device)
+    compare("asymmetric", ref.flip(0), test.flip(0), args.device, active=1)
 
 
 if __name__ == "__main__":
