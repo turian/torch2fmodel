@@ -145,8 +145,7 @@ private theorem scan_head_firstWindow (r : Reference) (base i : Nat) :
         rw [firstWindow_succ]
         constructor
         · intro found
-          have eqn : base = base + (i + 1) := by simpa [scan, h] using found
-          omega
+          simp [scan, h] at found
         · rintro ⟨skip, _⟩
           simp [h] at skip
 
