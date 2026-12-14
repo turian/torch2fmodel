@@ -15,7 +15,9 @@ theorem pcm_magnitude_refines (sample : I16) :
   have castValue : (IScalar.cast .I32 sample).val = sample.val :=
     IScalar.val_mod_pow_greater_numBits .I32 sample (by decide)
   unfold pcm_start.pcm_magnitude
-  step* <;> simp_all <;> scalar_tac +split
+  step*
+  simp_all
+  scalar_tac +split
 
 /-- For every five Rust i16 arguments the extracted computation succeeds and
 returns exactly the Bool used by the independent publications scanner. -/
