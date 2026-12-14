@@ -1,4 +1,8 @@
 """Compare the frequency-spreading port with four native frame/signal spectra."""
+
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Disable -O and PYTHONOPTIMIZE.")
+
 import argparse
 import json
 from pathlib import Path

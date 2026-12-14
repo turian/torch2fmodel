@@ -58,7 +58,8 @@ def run_rows(command, paths, **kwargs):
 
 def main():
     pilot = list(cases())
-    assert len(pilot) == 32
+    if len(pilot) != 32:
+        raise ValueError(f"Expected 32 pilot cases, got {len(pilot)}")
     # Losing the active channel is a harmful mapping change. Swapping channels
     # leaves the either-channel predicate unchanged.
     controls = [
@@ -92,9 +93,11 @@ def main():
             print(json.dumps(dict(name=path.stem, pcm_sha256=hashlib.sha256(data).hexdigest(),
                                   rust_hit=hit, lean_bounds=selection[0],
                                   lean_enabled=selection[1], lean_disabled=selection[2])))
-        assert rust[-3:] == [[0, 0, 4], [0, 0, 4], None]
-        assert lean[-3] == lean[-2] == [[0, 4], [-1024, 0], [-1024, 0]]
-        assert lean[-1] == [None, [], [-1024, 0]]
+        if rust[-3:] != [[0, 0, 4], [0, 0, 4], None]:
+            raise ValueError(f"Unexpected Rust channel-control results: {rust[-3:]}")
+        active = [[0, 4], [-1024, 0], [-1024, 0]]
+        if lean[-3:] != [active, active, [None, [], [-1024, 0]]]:
+            raise ValueError(f"Unexpected Lean channel-control results: {lean[-3:]}")
 
 
 if __name__ == "__main__":

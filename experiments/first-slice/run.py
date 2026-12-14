@@ -1,5 +1,8 @@
 """Run the pinned first-slice checks and retain independent receipts on CI or devbox."""
 
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Disable -O and PYTHONOPTIMIZE.")
+
 import json
 import os
 from pathlib import Path
