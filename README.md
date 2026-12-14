@@ -1,6 +1,6 @@
 # 2f-model
 
-A correctness-first port of the AudioLabs 2f perceptual audio quality score to PyTorch. The first implementation computes the [PyTorch score from two supplied features](twof/score.py). The [first-slice checks](experiments/first-slice/README.md) exercise calibration, feature gradients and stereo boundary conventions. Waveform-to-score extraction is still in development.
+A correctness-first port of the AudioLabs 2f perceptual audio quality score to PyTorch. Native Torch now exposes [McGill frame selection](twof/frames.py), [calibrated spectral power on a supplied frame](twof/power.py), [temporal spreading from supplied band excitation](twof/temporal.py) and the [score from two supplied features](twof/score.py). The [implementation plan and measured comparisons](research/next-port-and-fuzzing.md#implementation-and-verification) identify the next waveform stage. The [first-slice checks](experiments/first-slice/README.md) exercise calibration, feature gradients and stereo boundary conventions. Waveform-to-score extraction is still in development.
 
 Pull requests run the first-slice checks through GitHub Actions on Blacksmith. Devbox runs use already-provisioned warm workers. [Warm-worker availability](https://github.com/turian-2027/devbox/issues/1271)
 

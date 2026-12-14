@@ -2,13 +2,45 @@
 
 **All three reviewers chose native McGill frame selection as the first PyTorch PR.** It would take actual decoded PCM as input and return two inspectable quantities before any spectral or perceptual arithmetic can hide a difference. The original McGill driver already gives us both inclusive sample endpoints and the absolute frame indices it stored. In one measured interior case the project’s publication reading retained frames 6–12, McGill retained 7–11, and Seabass retained 7–10. These are small enough outputs to compare exactly and explain by hand. [Four-implementation study](../experiments/upstream-paper/README.md) · [Existing McGill observation hook](../experiments/upstream-paper/matrix.py)
 
-## What the existing work establishes
+## Implementation and verification
+
+### Frame selection and the shared corpus
+
+**Native Torch matched the original McGill driver on every tested input.** `twof.mcgill_frames(reference)` takes decoded CPU PCM16 in channel-first order. It returns inclusive zero-based sample endpoints and a tensor of absolute retained frame indices. The first twelve synthetic probes matched. Across the six SASSEC pairs, all twelve endpoints and all 2,748 stored frame indices matched. Those pairs contain five distinct reference waveforms. [Port and merged-main verification](https://github.com/turian-2027/2f-model/pull/50#issuecomment-7696816592)
+
+The follow-up froze a seeded generator of 32 distinct sparse stereo WAVs before observing the new outputs. Native Torch reproduced both McGill endpoints and the entire stored frame list for every clip. Twenty-two clips produced at least one stored frame. For this pilot we used Python’s standard library to generate the corpus and a bounded reducer to shrink witnesses; the proposed Hypothesis versus Rust proptest comparison remains unmeasured. Thirty-two original-Octave invocations took 17.765 seconds in the first run and 21.213 seconds in the second. These timings exclude setup and shrinking and apply to these short signals. [Pilot and frozen observations](https://github.com/turian-2027/2f-model/pull/49) · [First Blacksmith measurement](https://github.com/turian-2027/2f-model/actions/runs/49258255552/job/151545359223)
+
+All three seeded faults disagreed with original McGill and survived reduction and independent replay. The inclusive-threshold variant kept three extra frames. Dropping the right channel lost the single retained frame on a right-only input. An upper endpoint shifted by one gave [0, 1] on a one-sample, full-scale-positive clip, against McGill’s [0, 0]. Both frame lists were empty. Thus [0, 0] can also be a genuine endpoint pair on short input. Scorers returning only a frame list would conceal this particular error. [Reduced fixtures](../experiments/frame-pilot/reference.jsonl)
+
+### Where the publication reading differs
+
+Native Rust and the executable frozen Lean definitions processed the same 32 decoded stereo inputs. The Rust lower endpoint and its first covering frame agreed with the independently checked expectation on all 26 hits and six no-hit outcomes. Lean also evaluated the high endpoint and both gate modes, including a signed grid starting at −1,024 samples. The replay includes right-only, swapped-channel and lost-channel controls. The compiled Rust executable and Lean’s `--run` evaluator exercise the input representation on these cases. The earlier theorem covers all aligned inputs for the lower endpoint under its extraction assumptions. [Cross-language replay](https://github.com/turian-2027/2f-model/pull/52) · [Actual Rust and Lean rows](https://github.com/turian-2027/2f-model/actions/runs/49269620372/job/151584209895)
+
+The two scientific questions give different counts on identical operands. We joined the measured McGill and Lean rows by case and checked the hashes of both the interleaved PCM bytes and the WAV containing them. For six clips with no qualifying window we aligned Lean’s absent bound with McGill’s observed [0, 0]. For comparing frame membership, we expressed Lean’s signed sample starts as zero-origin frame indices and restricted **both** observed lists to complete 2,048-sample frames on the same 1,024-sample hop.
+
+| Comparison, 32 inputs | Cases that disagreed |
+| --- | ---: |
+| Torch versus original McGill on endpoints or stored frames | 0 |
+| McGill versus the paper reading on the lower endpoint | 8 |
+| McGill versus the paper reading on the upper endpoint, including agreement on absence | 0 |
+| McGill versus the paper reading on the complete-frame list | 16 |
+| Complete-frame list differed despite identical sample endpoints | 12 |
+
+For example, `pilot-01` has 6,149 samples per channel. Both readings yield inclusive bounds [2040, 4103]. McGill stores frames 1–3; the paper overlap rule keeps frames 0–4, all of them complete. Padding cannot account for that difference. All eight differing lower endpoints occur in the deliberately staggered two-channel input family. These frequencies describe the generator’s choices; the pilot has no listener labels or population sampling. [All 32 paired observations](framing-profile-comparison.tsv)
+
+### From one decoded frame to calibrated spectral power
+
+`twof.power.mcgill_frame_power(frame)` takes 2,048 CPU float64 samples in PCM-count units and returns 1,025 calibrated power bins. The trace used the degraded left channel at sample zero of the existing 65,536-sample fixture. The original Octave routine received exactly that frame, bypassing file reads and frame selection. All 1,025 Torch bins met their predeclared per-bin bounds. The largest absolute difference was 1.1921 × 10⁻⁷ in power units. A one-sample misalignment violated the comparison as intended. A weighted sum of the bins had directional derivative 1,247,642,596.8688152 by autograd and 1,247,642,596.8687744 by centered differences. This tests a derivative with respect to floating sample amplitudes for that fixed frame. [Power stage and controls](https://github.com/turian-2027/2f-model/pull/51) · [Measured Torch replay](https://github.com/turian-2027/2f-model/actions/runs/49273098237/job/151596150505)
+
+**Next port milestone.** Connect the measured power bins to the existing unsmeared excitation (`Es`) trace on this same frame and stream. Capture checkpoints for outer/middle-ear weighting, critical-band grouping, internal noise and frequency spreading from the original driver. Compare each stage in CPU float64, then feed the reproduced `Es` sequence to the already tested temporal state update. This closes a gap between two existing traces. Waveform-to-score gradients, the complete two-feature extractor, and listener validity each remain separate. [Existing downstream inputs and outputs](../experiments/first-slice/temporal/README.md)
+
+## Starting evidence at the panel review
 
 The PyTorch package computes a score and its gradients from supplied features. The score head reproduces six archived McGill rows and 182 archived Rust rows against the published rounding criterion. It also replays two successive temporal-spreading frames from supplied excitation. Its current FFT control uses an unwindowed signal. Waveform feature extraction and waveform-to-score derivatives still need their own evidence. [PyTorch results and limits](../experiments/first-slice/README.md) · [Two-frame state and derivative check](../experiments/first-slice/temporal/README.md)
 
 The new Rust/Lean result gives the publication comparison a strong starting point. For every aligned pair of decoded PCM16 channels, the extracted Rust scanner agrees with the frozen paper reading’s inclusive **first** sample, or agrees that there is no hit. It also returns the first covering frame on its stated grid. A separate proof checks channel-swap symmetry. File decoding, the high endpoint and all the other retained frames have separate proof obligations. The blinding exercise also found real gaps in the spec, including a missing gate switch and the assumptions required by the spectrum equations. [Rust theorem and control](../experiments/first-slice/aeneas/paper/README.md) · [Four blind semantic comparisons](publications-round-trip/README.md)
 
-## The first PyTorch PR
+## Original acceptance criteria for the first PyTorch PR
 
 Implement McGill Basic v1r0 frame selection for aligned 48 kHz PCM16. Preserve reference-channel identities, widen samples before taking magnitudes, and record both inclusive sample endpoints and the ordered absolute retained frame indices. Record silence using the pinned driver’s observed convention. Include a test changing only the test waveform, so an accidental dependence on it can be seen. Compare with the original driver on the 12 frozen probes. Also replay the six archived pairs, which contain five distinct reference signals. When an archive contains only limits, capture the actual frame list from McGill before treating it as expected. [Frozen probes](../experiments/upstream-paper/predictions.json) · [Six-pair record](../experiments/first-slice/mcgill/sassec-start.md)
 
