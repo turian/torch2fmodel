@@ -5,6 +5,7 @@ import torch
 
 from ._basic_bands import BANDS_HZ
 from .excitation import _internal_noise
+from .temporal import mcgill_retention
 
 
 class ModulationState(NamedTuple):
@@ -54,8 +55,7 @@ def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None)
 
     center = es.new_tensor(BANDS_HZ)[:, 1]
     frames_per_second = 48000 / 1024
-    tau = 0.008 + (100 / center) * (0.050 - 0.008)
-    retention = torch.exp(-1 / (frames_per_second * tau))
+    retention = mcgill_retention(center, 0.050)
     update = 1 - retention
     compressed = es.pow(0.3)
     difference = (compressed - previous.compressed).abs()

@@ -9,6 +9,12 @@ class TemporalSpread(NamedTuple):
     filtered: torch.Tensor
 
 
+def mcgill_retention(center_hz: torch.Tensor, tau_100: float) -> torch.Tensor:
+    """Retention per Basic band for a time constant of tau_100 seconds at 100 Hz."""
+    tau = 0.008 + (100 / center_hz) * (tau_100 - 0.008)
+    return torch.exp(-1 / ((48000 / 1024) * tau))
+
+
 def temporal_spread(excitation: torch.Tensor, previous: torch.Tensor,
                     retention: torch.Tensor) -> TemporalSpread:
     """Update Ef and emit Ehs from supplied unsmeared excitation Es.
