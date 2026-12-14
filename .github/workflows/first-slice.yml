@@ -94,6 +94,7 @@ jobs:
       - name: Capture native band detection and stereo pooling
         env:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
+          DEVBOX_OUT_DIR: ${{ runner.temp }}/results
         run: /usr/bin/python3 experiments/first-slice/detection/capture.py "$RUNNER_TEMP/detection.tsv"
       - *install-torch
       - name: Compare four PCM spectra through native temporal outputs
