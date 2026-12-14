@@ -1,0 +1,61 @@
+name: Original McGill waveform census
+
+on:
+  pull_request:
+    paths: &inputs
+      - '.github/workflows/original-mcgill-182.yml'
+      - 'experiments/original-mcgill-182/**'
+      - 'experiments/band-edge-impact/measure.py'
+      - 'experiments/first-slice/mcgill/trace.*'
+      - 'experiments/first-slice/mcgill/eof.py'
+      - 'experiments/first-slice/mcgill/probe.py'
+      - 'experiments/first-slice/results/sassec-reducer-arms.json'
+      - 'experiments/six-pairs/inputs.json'
+      - 'experiments/six-pairs/*.py'
+      - 'experiments/six-pairs/*.m'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+    inputs:
+      full:
+        description: Recompute all 182 waveforms on one worker
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  census:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 75
+    env:
+      DEVBOX_DATA_DIR: ${{ github.workspace }}/.original-inputs
+      DEVBOX_OUT_DIR: ${{ github.workspace }}/.original-results
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Octave and stage the original sources and corpus
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          mkdir -p "$DEVBOX_DATA_DIR/extras"
+          curl -fsSL --retry 2 -o "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" \
+            https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          curl -fsSL --retry 2 -o "$DEVBOX_DATA_DIR/SASSEC.zip" \
+            https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
+          curl -fsSL --retry 2 -o "$RUNNER_TEMP/targets.zip" \
+            https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/ReferenceNumbers.csv.zip
+          unzip -p "$RUNNER_TEMP/targets.zip" ReferenceNumbers.csv > "$DEVBOX_DATA_DIR/ReferenceNumbers.csv"
+      - name: Check six anchors before expanding the original-driver census
+        env:
+          FULL: ${{ inputs.full }}
+        run: |
+          args=()
+          if [[ "$FULL" == true ]]; then args+=(--full); fi
+          /usr/bin/python3 experiments/original-mcgill-182/census.py \
+            --checkpoint "$DEVBOX_OUT_DIR/results.jsonl" "${args[@]}"
