@@ -1,0 +1,43 @@
+name: McGill native frame differential pilot
+on:
+  pull_request:
+    paths:
+      - 'twof/frames.py'
+      - 'experiments/frame-pilot/**'
+      - 'experiments/upstream-paper/matrix.py'
+      - '.github/workflows/frame-pilot.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'twof/frames.py'
+      - 'experiments/frame-pilot/**'
+      - 'experiments/upstream-paper/matrix.py'
+      - '.github/workflows/frame-pilot.yml'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Octave and CPU Torch
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
+          "$RUNNER_TEMP/torch/bin/python" -m pip install --only-binary=:all: \
+            'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
+      - name: Replay 32 native decisions, shrink witnesses, and challenge the three mutants
+        env:
+          DEVBOX_DATA_DIR: ${{ runner.temp }}/data
+          DEVBOX_OUT_DIR: ${{ runner.temp }}/out
+        run: |
+          mkdir -p "$DEVBOX_DATA_DIR/extras" "$DEVBOX_OUT_DIR"
+          curl --fail --silent --show-error --location --retry 2 \
+            -o "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" \
+            https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          "$RUNNER_TEMP/torch/bin/python" experiments/frame-pilot/pilot.py

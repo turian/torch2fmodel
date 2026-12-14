@@ -61,7 +61,7 @@ def stage(fixtures):
     return hashes
 
 
-def run_mcgill(tmp, fixtures):
+def install_mcgill_observer(tmp):
     source = extract("mcgill", tmp) / "PQevalAudio"
     driver = (source / "PQevalAudio.m").read_text()
     # Keep the upstream boundary detector, its grid, actual audio reads, ear updates,
@@ -79,23 +79,31 @@ def run_mcgill(tmp, fixtures):
     shutil.copyfile(SIX / "wavread.m", shims / "wavread.m")
     (shims / "PQModPatt.m").symlink_to(source / "Patt/PQmodPatt.m")
     (shims / "PQSpreadCB.m").symlink_to(source / "CB/PQspreadCB.m")
+    return source, shims
+
+
+def observe_mcgill(source, shims, folder):
+    command = ["octave", "--quiet", "--no-gui", "--norc", "--path", str(shims), "--eval",
+               "PQboundsObservation(getenv('REF'),getenv('TEST'));"]
+    p = subprocess.run(command, cwd=source, env=dict(os.environ, REF=str(folder / "reference.wav"),
+                       TEST=str(folder / "test.wav")), capture_output=True, text=True, timeout=120)
+    if p.returncode:
+        raise RuntimeError(f"{folder.name}: {p.stderr[-2000:]}")
+    bounds = re.findall(r"^PEAQ Data Boundaries: (\d+) \([^)]+\) - (\d+) ", p.stdout, re.M)
+    if len(bounds) != 1:
+        raise ValueError(f"Missing McGill sample bounds for {folder.name}")
+    limits = list(map(int, bounds[0]))
+    frames = list(map(int, re.findall(r"^STORED (\d+)$", p.stdout, re.M)))
+    return {"bounds": limits, "frames": frames, "status": "observed",
+            "details": {"no_hit_sentinel": limits == [0, 0]}}
+
+
+def run_mcgill(tmp, fixtures):
+    source, shims = install_mcgill_observer(tmp)
     out = {}
     for case in PAPER["cases"]:
         name = case["id"]
-        command = ["octave", "--quiet", "--no-gui", "--norc", "--path", str(shims), "--eval",
-                   "PQboundsObservation(getenv('REF'),getenv('TEST'));"]
-        folder = fixtures / name
-        p = subprocess.run(command, cwd=source, env=dict(os.environ, REF=str(folder / "reference.wav"),
-                           TEST=str(folder / "test.wav")), capture_output=True, text=True, timeout=120)
-        if p.returncode:
-            raise RuntimeError(f"{name}: {p.stderr[-2000:]}")
-        bounds = re.findall(r"^PEAQ Data Boundaries: (\d+) \([^)]+\) - (\d+) ", p.stdout, re.M)
-        if len(bounds) != 1:
-            raise ValueError(f"Missing McGill sample bounds for {name}")
-        limits = list(map(int, bounds[0]))
-        frames = list(map(int, re.findall(r"^STORED (\d+)$", p.stdout, re.M)))
-        out[name] = {"bounds": limits, "frames": frames, "status": "observed",
-                     "details": {"no_hit_sentinel": limits == [0, 0]}}
+        out[name] = observe_mcgill(source, shims, fixtures / name)
     return out
 
 
