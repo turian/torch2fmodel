@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -Eeuo pipefail
+set -euo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 support=$(dirname "$here")
 pure="$support/../lean"
@@ -37,12 +37,25 @@ verify_window() {
 compile "$pure" PcmBounds "$work"
 compile "$here" Frame "$work"
 verify_window "$original"
-# Run the optional scanner composition after the required mutation and restoration.
+# A failing composition still leaves the independent Rust and Lean controls observable.
+set +e
+(
+  set -e
+  compile "$support/borrowed" Boundary "$original"
+  compile "$here" Complete "$original"
+  grep -Fx "'FirstSlice.Window.complete_body' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+  compile "$here" Public "$original"
+  for theorem in public_first public_none; do
+    grep -Fx "'FirstSlice.Window.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+  done
+)
+composition_status=$?
+set -e
 
 mkdir -p "$work/control/aeneas" "$work/control/rust"
 cp "$support/extract.sh" "$work/control/aeneas/"
 cp "$support/../rust/Cargo.toml" "$support/../rust/Cargo.lock" "$work/control/rust/"
-cp -R "$support/../rust/src" "$work/control/rust/"
+cp -R "$support/../rust/src" "$support/../rust/tests" "$work/control/rust/"
 rust="$work/control/rust/src/lib.rs"
 python3 - "$rust" <<'PY'
 from pathlib import Path
@@ -57,6 +70,19 @@ if body.count(target) != 1:
     raise SystemExit("Expected one fifth read in full_window_hit")
 source.write_text(text[:start] + body.replace(target, "channel[4],") + text[end:])
 PY
+# Run the repo's previously frozen differential case unchanged on the same Rust source.
+scanner=borrowed_onset_matches_independent_windows_and_frames
+native_check() {
+  cargo test --manifest-path "$work/control/rust/Cargo.toml" --locked --offline --test differential "$scanner" -- --exact
+}
+if native_check > "$work/native-mutant.log" 2>&1; then
+  echo "::notice title=Existing Rust comparator::The frozen native differential test accepted the mutant."
+else
+  cat "$work/native-mutant.log"
+  grep -Eq "^test $scanner .*FAILED$" "$work/native-mutant.log"
+  grep -Fq 'assertion' "$work/native-mutant.log"
+  echo "::notice title=Existing Rust comparator::The frozen native differential test detected the mutant."
+fi
 rebuild_control() {
   RUNNER_TEMP="$work/control" bash "$work/control/aeneas/extract.sh" publications_start
   control="$work/control/pcm-aeneas/publications_start"
@@ -86,15 +112,9 @@ PY
 
 # Restore the original bytes, regenerate in the same staging crate, and rerun the theorem.
 cp "$support/../rust/src/lib.rs" "$rust"
+native_check
 rebuild_control
 cmp "$original/PcmStart.lean" "$control/PcmStart.lean"
 verify_window "$control"
 echo "The restored Rust produced identical Lean and passed the original window theorem again."
-support_for "$original"
-compile "$support/borrowed" Boundary "$original"
-compile "$here" Complete "$original"
-grep -Fx "'FirstSlice.Window.complete_body' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
-compile "$here" Public "$original"
-for theorem in public_first public_none; do
-  grep -Fx "'FirstSlice.Window.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
-done
+exit "$composition_status"

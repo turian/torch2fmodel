@@ -15,7 +15,6 @@ theorem full_window_hit_refines (ch : Slice I16) (i : Usize)
   unfold pcm_start.full_window_hit
   simp [hits, complete]
   step*
-  simp_all
 
 #print axioms full_window_hit_refines
 
