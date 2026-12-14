@@ -23,7 +23,7 @@ Audited December 14, 2026 at [`29f2faa`](https://github.com/turian-2027/2f-model
 
 Pull requests run the first-slice checks through GitHub Actions on Blacksmith. Devbox runs use already-provisioned warm workers. [Warm-worker availability](https://github.com/turian-2027/devbox/issues/1271)
 
-**The Rust scorer audioeval-rs ran on all 182 SASSEC waveform pairs.** Its 168 interior scores met the 0.0005 published-rounding tolerance and its 14 identities scored exactly 100. The Torch calibration row above starts from supplied features. [Merged waveform regression](https://github.com/turian-2027/2f-model/pull/99#issuecomment-7699506232)
+**SASSEC waveform coverage.** The original McGill driver ran on all 182 ordered pairs. Its clipped scores met 168/168 published interior targets within 0.0005 and 14/14 identity targets exactly. Native PyTorch and audioeval-rs each met 168/168 and 14/14 on fresh waveform runs. Across all 182 pairs, Torch agreed with the original on both decoded PCM hashes and every clipping decision. The largest raw-score difference was 2.14 × 10⁻¹⁴ points. [Original McGill study](https://github.com/turian-2027/2f-model/issues/106) · [Native PyTorch comparison](https://github.com/turian-2027/2f-model/issues/105#issuecomment-7699649682) · [Rust waveform regression](https://github.com/turian-2027/2f-model/pull/99#issuecomment-7699506232)
 
 Start with the [tool-by-tool go/no-go register for the two equal goals](formal-methods-trials.md), the [preliminary plan and smoke tests](2f-model-research.md#preliminary-plan-and-first-smoke-tests), the [frozen publications-only specification](research/publications-only/spec.md), and the [three experts on tooling and process](panel-review.md#publications-mcgill-defects-and-process).
 
