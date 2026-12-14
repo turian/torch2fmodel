@@ -13,11 +13,14 @@ python3 experiments/six-pairs/stage.py /path/to/SASSEC.zip /path/to/PyEvalAudio 
 ## Run on devbox
 
 ```sh
+twof_src="$(git rev-parse --show-toplevel)"
+twof_revision="$(git -C "$twof_src" rev-parse HEAD)"
+cd "$HOME/dev/devbox"
 op-agent run --env-file="$HOME/dev/devbox/op.cloud.env" -- devbox run \
-  -src "$PWD" -workload python -size small -warm 0 \
-  -expect os=debian-13,tool=python3,tool=uv \
+  -src "$twof_src" -workload lean -size small -cold -warm 0 \
+  -expect os=debian-13,tool=python3,tool=uv,tool=rustc,tool=cargo \
   -data-in /path/to/new-inputs -data-out /path/to/new-results \
-  "turian/2f-model@$(git rev-parse HEAD)" -- make compare-six
+  "turian/2f-model@$twof_revision" -- make compare-six
 ```
 
 The Python lock targets CPython 3.13 on x86-64 Linux. Rust needs Cargo, a linker and rustc 1.89 or newer for the pinned SIMD dependency. Cargo builds offline. Each engine has an independent execution status. A missing tool produces a nonzero job exit while the other engine is still attempted. Individual numerical mismatches are observations in `results.jsonl` and the job log. A provisioning failure means neither engine started. Keep WAVs, vendored crates and upstream sources outside this repo.
@@ -26,7 +29,7 @@ The Python lock targets CPython 3.13 on x86-64 Linux. Rust needs Cargo, a linker
 
 `make compare-existing` runs the released Seabass wheel, Sori Metrics, peaqb-fast, the earlier peaqb beta, AFsp v9r0, EAQUAL, GstPEAQ Basic and McGill v1r0 under Octave. Each attempt has its own outcome. The PyEvalAudio and audioeval-rs measurements remain under `make compare-six`. Native feature-based comparators have the AudioLabs score head applied to their printed MOVs. Their precision can limit a borderline match. The Octave case is a compatibility experiment. The canonical MATLAB runtime and full-precision trace remain separate.
 
-Start from the ten WAVs in the same layout. In `DEVBOX_DATA_DIR/extras`, supply these source archives. For each Git source use `git -C <checkout> archive --format=tar --output=<absolute-path-to-extras>/<name>.tar <commit>`, with the revision from `GIT` in [alternatives.py](alternatives.py). Git archives are produced from the pinned upstream trees and the probe checks their recorded revisions. The original release archives in the table are verified by SHA-256. Rerun the devbox command above with a new output directory, the prepared inputs and `make compare-existing`.
+Start from the ten WAVs in the same layout. In `DEVBOX_DATA_DIR/extras`, supply these source archives. For each Git source use `git -C <checkout> archive --format=tar --output=<absolute-path-to-extras>/<name>.tar <commit>`, with the revision from `GIT` in [alternatives.py](alternatives.py). Git archives are produced from the pinned upstream trees and the probe checks their recorded revisions. The original release archives in the table are verified by SHA-256. Use the same controller command, the prepared inputs and a fresh output directory per run. Select `-workload lean` for Rust, and `-workload native-audio -expect os=debian-13,tool=python3,tool=octave` for the C, C++, GStreamer and Octave trials. In the latter command replace the entire original `-expect` value. Dispatch `make compare-existing` and select runners in `engines.json` as described below.
 
 | Name | Upstream |
 | --- | --- |
@@ -36,8 +39,21 @@ Start from the ten WAVs in the same layout. In `DEVBOX_DATA_DIR/extras`, supply 
 | eaqual.tar | [EAQUAL](https://github.com/spxnn/eaqual) |
 | peaqb-beta.tar.gz | [Original beta archive in the public mirror](https://github.com/ngtrphuong/peaq/blob/4c54fbb9e7080ce93fb83210163674a21dda94e8/peaqb-1.0.beta.tar.gz) |
 | afsp.tar.gz | [McGill AFsp release v9r0](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/AFsp/AFsp-v9r0.tar.gz) |
+| mcgill-audioread.tar | [Johan Holfelt’s modernized McGill fork](https://github.com/jholfelt/PEAQ/tree/362996fd5041c6bfdf9a5d31d5d137d9ce29d512), optional second Octave trial with returned full-precision features |
 | mcgill.tar.gz | [McGill PQevalAudio v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz) |
 
 The probe checks for Cargo and rustc, C/C++ build tools, the GStreamer tools and Octave in the devbox as needed. Each engine builds in a new temporary directory. The native executables use the original stereo WAVs. GstPEAQ uses its Basic element with console MOV output and the two audio pads. Zimtohrli's peaqb-fast and Shine's GstPEAQ count as the same DSP backends as their respective wrappers. The experiment records both the calculated raw score and the clipped score for programs returning printed features. The native loaders can have distinct sample conversion and channel aggregation conventions.
 
 For a follow-up on the opt-in workload, use one verified input directory containing the original `stage.py` output and the native `extras/` archives. When the pinned audioeval-rs sources are also staged, `make compare-existing` includes that Rust scorer alongside Sori and the expanded cohort in one job.
+
+## Full audioeval-rs comparison
+
+After audioeval-rs cleared the six pairs, use `make compare-sassec` on the Rust-enabled devbox with a fresh output directory. In a new input directory place the same `audioeval-rs/` and `vendor/` as above, the exact published `ReferenceNumbers.csv`, and the chunks from `split -b 80m SASSEC.zip /path/to/full-input/SASSEC.part-`. The job reconstructs and verifies the complete archive against its original hash, verifies the CSV hash and scorer source, and evaluates every pair in CSV order. It maps the CSV's `anchor/` to the corpus's `anker_mix/` only when reading the ZIP. All 182 rows retain both MOVs, the raw score, the clipped score and both tolerance checks. The 14 original-vs-original cases must equal 100.
+
+The full-corpus job also extracts the private boundary-search functions verbatim from the pinned Rust file and runs them on a synthetic stereo WAV. The focused Octave comparison called the McGill fork’s boundary finder on the same generated bytes. Rust selected frame 3 and McGill selected frame 0. The left channel is constant at PCM16 level 400. The right starts at sample 4096 with the same level. This tests whether the implementations select the same first analysis frame for asymmetric stereo onsets. It is a feature-path test, independent of the 182 published scores.
+
+For a focused retry of `make compare-existing`, add `engines.json` to the input directory containing a JSON array of runner names, for example `["peaqb-beta","EAQUAL"]`. The probe records every selected name and refuses unknown names. Omitting the selection runs the usual cohort.
+
+For the separately labeled `McGill-v1r0-with-Octave-compat` trial, Octave supplies the two legacy WAV operations through `audioinfo` and `audioread` on signed PCM16, and two filename-case aliases. The original distribution's scoring source is unedited. Its original entry point runs with default options. The probe then calls the original reducer on the preserved global precursors with the original warm-up frame count, and checks both values against the program’s standard printout before reporting full precision. The unadapted attempt and the separate published audioread fork retain distinct names. For the two complete Octave trials on a small VM, give each invocation a fresh output directory, `-timeout 60m` and its own one-element selection: `["McGill-v1r0-with-Octave-compat"]` or `["McGill-audioread-on-Octave"]`. Running both sequentially in the same native batch reached the deadline during the repeat.
+
+Use `["McGill-audioread-boundary"]` to run just the McGill MATLAB boundary finder under GNU Octave on the same staggered stereo fixture.

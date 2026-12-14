@@ -24,8 +24,8 @@ def record(**fields):
         f.write(line + "\n")
 
 
-def pcm(name):
-    with wave.open(str(DATA / name), "rb") as f:
+def pcm(name, audio_root=DATA):
+    with wave.open(str(audio_root / name), "rb") as f:
         if (f.getframerate(), f.getsampwidth(), f.getnchannels(), f.getcomptype()) != (48000, 2, 2, "NONE"):
             raise ValueError(name)
         return f.readframes(f.getnframes())
@@ -64,7 +64,9 @@ def run_python(tmp):
     subprocess.run([python, str(HERE / "compare.py"), "pyeval"], check=True, env=env)
 
 
-def run_rust(tmp):
+def run_rust(tmp, cases=None, audio_root=DATA):
+    if cases is None:
+        cases = MANIFEST["cases"]
     if not shutil.which("cargo") or not shutil.which("rustc"):
         raise FileNotFoundError("cargo or rustc unavailable on devbox")
     for tool in ["cargo", "rustc"]:
@@ -81,11 +83,11 @@ def run_rust(tmp):
         + json.dumps(str(DATA / "vendor")) + "\n")
     subprocess.run(["cargo", "build", "--locked", "--offline", "--release"], cwd=project, check=True)
     raw_files = {}
-    for name in sorted({c[k] for c in MANIFEST["cases"] for k in ("reference", "test")}):
+    for name in sorted({c[k] for c in cases for k in ("reference", "test")}):
         raw = tmp / f"{len(raw_files)}.pcm"
-        raw.write_bytes(pcm(name))
+        raw.write_bytes(pcm(name, audio_root))
         raw_files[name] = raw
-    for case in MANIFEST["cases"]:
+    for case in cases:
         args = [project / "target/release/score-pcm", raw_files[case["reference"]], raw_files[case["test"]]]
         value, raw, mod, adb = map(float, subprocess.check_output(args, text=True).split())
         score("audioeval-rs", case, value, raw=raw, avg_mod_diff1=mod, adb=adb)

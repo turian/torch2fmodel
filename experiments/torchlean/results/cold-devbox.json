@@ -1,0 +1,217 @@
+{
+  "experiment_started_utc": "2026-12-13T18:54:23Z",
+  "experiment_cutoff_utc": "2026-12-13T20:24:23Z",
+  "runs": [
+    {
+      "sha": "fc023a635164935c241d9182b020dab424f0b24c",
+      "devbox_commit": "eaab9529141c6b51c621ee0b9e045650a3874672",
+      "workload": "lean",
+      "image": "debian-13",
+      "vm_type": "cpx42",
+      "location": "fsn1",
+      "job_exit": 2,
+      "job_s": 1796,
+      "start": "2026-12-13T19:10:09.773403Z",
+      "finished": "2026-12-13T20:01:01.612397Z",
+      "teardown": "PASS",
+      "receipt_sha256": "09810dc84c540e2386869c83a5cf5e77fda7e5267b02e48c2c735cabd059baf1",
+      "exports_sha256": {
+        "setup.jsonl": "aefef072a2c3e2edbb74a8bcce004cca8cf895f9e72764d7c1af8850a383688d",
+        "probes.jsonl": "556513c0e2e5e51f36c93523bb9ff6fcd8c18cedf955f1ec71c99617fce24186"
+      },
+      "pinned_source_revisions_checked_out": 16,
+      "source_revisions_verified_with_full_strict_git_fsck": 0,
+      "stages": [
+        {
+          "utc": "2026-12-13T19:30:24.911051+00:00",
+          "stage": "lean version",
+          "status": "PASS",
+          "seconds": 0.1,
+          "version": "Lean (version 4.36.0, x86_64-unknown-linux-gnu, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)"
+        },
+        {
+          "utc": "2026-12-13T19:30:24.975565+00:00",
+          "stage": "lake version",
+          "status": "PASS",
+          "seconds": 0.1,
+          "version": "Lake version 5.0.0-src+611c117 (Lean version 4.36.0)"
+        },
+        {
+          "utc": "2026-12-13T19:30:24.992953+00:00",
+          "stage": "venv",
+          "status": "PASS",
+          "seconds": 0.0
+        },
+        {
+          "utc": "2026-12-13T19:30:42.293812+00:00",
+          "stage": "PyTorch installation",
+          "status": "PASS",
+          "seconds": 17.3
+        },
+        {
+          "utc": "2026-12-13T19:30:50.055917+00:00",
+          "stage": "PyTorch frontend",
+          "status": "PASS",
+          "seconds": 7.8
+        },
+        {
+          "utc": "2026-12-13T19:59:56.144572+00:00",
+          "stage": "Lake build",
+          "status": "FAILED",
+          "seconds": 1769.2,
+          "output_tail": "\u2714 [13958/13960] Built TorchLean.NN.Trainer.Session:c.o (13s)\n\u2714 [13959/13960] Built FloatLib.Floats.Formats.BinaryInterchange.Conversion.Cast.ThroughFunction:c.o (259s)\nSome required targets logged failures:\n- TorchLean/torchlean_allocator\nerror: build failed"
+        },
+        {
+          "utc": "2026-12-13T19:59:56.145998+00:00",
+          "stage": "TorchLean capture and emit",
+          "status": "SKIPPED",
+          "reason": "setup or eager control incomplete"
+        }
+      ],
+      "probes": [
+        {
+          "stage": "torch version",
+          "status": "OBSERVED",
+          "version": "2.13.0+cu130",
+          "device": "cpu"
+        },
+        {
+          "stage": "eager control",
+          "status": "PASS",
+          "outputs": [
+            1.75,
+            0.0,
+            -0.75
+          ]
+        },
+        {
+          "stage": "torch.export control",
+          "status": "PASS",
+          "graph": "graph():\n    %x : [num_users=1] = placeholder[target=x]\n    %y : [num_users=1] = placeholder[target=y]\n    %add : [num_users=1] = call_function[target=torch.ops.aten.add.Tensor](args = (%x, %y), kwargs = {})\n    return (add,)",
+          "outputs": [
+            1.75,
+            0.0,
+            -0.75
+          ]
+        }
+      ],
+      "requested_size": "2xlarge",
+      "worker_monitor": {
+        "job_cpu_percent_all_cpus": 90,
+        "vcpus_observed": 8,
+        "job_memory_peak_gib": 5.2,
+        "visible_memory_gib": 15.2
+      }
+    },
+    {
+      "sha": "00b52417cb3ab03a9eb9f0e544214af2821bf406",
+      "devbox_commit": "4f66744908718accc0a95fdb692e80064a74f1b7",
+      "workload": "lean",
+      "image": "debian-13",
+      "vm_type": "cpx42",
+      "location": "fsn1",
+      "job_exit": 2,
+      "job_s": 1361.2,
+      "start": "2026-12-13T19:41:36.154337Z",
+      "finished": "2026-12-13T20:25:33.618073Z",
+      "teardown": "PASS",
+      "receipt_sha256": "5f9ce64a4042ed70de0a4c68693d02cc0b1c519f36d3187d2f4d2741f98a490a",
+      "exports_sha256": {
+        "setup.jsonl": "c74083db113f29c062b6bfd9cdd3806ce9ec759db4aeaa76fa11697fd3bc180c",
+        "probes.jsonl": "556513c0e2e5e51f36c93523bb9ff6fcd8c18cedf955f1ec71c99617fce24186"
+      },
+      "pinned_source_revisions_checked_out": 16,
+      "source_revisions_verified_with_full_strict_git_fsck": 16,
+      "stages": [
+        {
+          "utc": "2026-12-13T20:02:15.101862+00:00",
+          "stage": "venv",
+          "status": "PASS",
+          "seconds": 0.0
+        },
+        {
+          "utc": "2026-12-13T20:02:16.061020+00:00",
+          "stage": "lean version",
+          "status": "PASS",
+          "seconds": 0.1,
+          "version": "Lean (version 4.36.0, x86_64-unknown-linux-gnu, commit 611c117bfaf7b7ae1cfcf246ce6fba31e8f509e9, Release)"
+        },
+        {
+          "utc": "2026-12-13T20:02:16.178747+00:00",
+          "stage": "lake version",
+          "status": "PASS",
+          "seconds": 0.1,
+          "version": "Lake version 5.0.0-src+611c117 (Lean version 4.36.0)"
+        },
+        {
+          "utc": "2026-12-13T20:02:34.917914+00:00",
+          "stage": "PyTorch installation",
+          "status": "PASS",
+          "seconds": 19.8
+        },
+        {
+          "utc": "2026-12-13T20:02:47.461515+00:00",
+          "stage": "PyTorch frontend",
+          "status": "PASS",
+          "seconds": 12.5
+        },
+        {
+          "utc": "2026-12-13T20:24:23.216078+00:00",
+          "stage": "Lake build",
+          "status": "TIME_BUDGET",
+          "seconds": 1321.5,
+          "output_tail": "\u2714 [5557/5770] Built Mathlib.Analysis.Calculus.MeanValue (10s)\n\u2714 [5558/5770] Built Mathlib.Analysis.Calculus.ContDiff.Operations (17s)\n\u2714 [5562/5770] Built Mathlib.Analysis.Convex.SpecificFunctions.Basic (4.1s)\n\u2714 [5564/5776] Built Mathlib.MeasureTheory.Order.Lattice (2.7s)\n\u2714 [5565/5776] Built Mathlib.MeasureTheory.Measure.QuasiMeasurePreserving (4.3s)"
+        },
+        {
+          "utc": "2026-12-13T20:24:23.217168+00:00",
+          "stage": "TorchLean capture and emit",
+          "status": "SKIPPED",
+          "reason": "setup or eager control incomplete"
+        }
+      ],
+      "probes": [
+        {
+          "stage": "torch version",
+          "status": "OBSERVED",
+          "version": "2.13.0+cu130",
+          "device": "cpu"
+        },
+        {
+          "stage": "eager control",
+          "status": "PASS",
+          "outputs": [
+            1.75,
+            0.0,
+            -0.75
+          ]
+        },
+        {
+          "stage": "torch.export control",
+          "status": "PASS",
+          "graph": "graph():\n    %x : [num_users=1] = placeholder[target=x]\n    %y : [num_users=1] = placeholder[target=y]\n    %add : [num_users=1] = call_function[target=torch.ops.aten.add.Tensor](args = (%x, %y), kwargs = {})\n    return (add,)",
+          "outputs": [
+            1.75,
+            0.0,
+            -0.75
+          ]
+        }
+      ],
+      "requested_size": "2xlarge",
+      "worker_monitor": {
+        "job_cpu_percent_all_cpus": 95,
+        "vcpus_observed": 8,
+        "job_memory_peak_gib": 3.7,
+        "visible_memory_gib": 15.2
+      }
+    }
+  ],
+  "larger_provisioning_attempt": {
+    "sha": "00b52417cb3ab03a9eb9f0e544214af2821bf406",
+    "size": "4xlarge",
+    "vm_type": "cpx62",
+    "job_dispatched": false,
+    "job_s": 0,
+    "result": "BLOCKED",
+    "receipt_sha256": "366bab4db069b810da0fa30b3f691f9da8c928fda82dd35af5970bbb2af8e9ec"
+  }
+}
