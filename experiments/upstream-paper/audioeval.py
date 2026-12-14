@@ -9,6 +9,7 @@ import argparse
 import json
 import re
 import subprocess
+import tarfile
 import tempfile
 from pathlib import Path
 
@@ -24,15 +25,17 @@ def build_example(source, scratch):
     if revision != REVISION:
         raise ValueError(f"Expected audioeval-rs {REVISION}, received {revision}")
 
-    # Check out the committed contents, regardless of the input working tree.
+    # Works with the workflow's single-commit detached shallow fetch. Read only
+    # committed files, leaving both the supplied checkout and its index intact.
     checkout = scratch / "upstream"
+    checkout.mkdir()
+    archive = scratch / "source.tar"
     subprocess.run(
-        ["git", "clone", "--quiet", "--local", "--no-checkout", source, checkout],
+        ["git", "-C", source, "archive", "--format=tar", "--output", archive, REVISION],
         check=True,
     )
-    subprocess.run(
-        ["git", "-C", checkout, "checkout", "--quiet", "--detach", REVISION], check=True
-    )
+    with tarfile.open(archive) as committed:
+        committed.extractall(checkout, filter="data")
     lib = checkout / "crates/2f/src/lib.rs"
     code = lib.read_text()
     # Each insertion only prints existing upstream state. In particular, a frame
