@@ -53,9 +53,9 @@ theorem first_in_block (p : Nat → Prop) (hit : Option Nat) (b : Nat)
   | none => exact fun j h => first j h.2
   | some i =>
     by_cases same : block i = b
-    · simp only [member, if_pos same, First]
+    · simp only [member, ite_eq_left same, First]
       exact ⟨⟨same, first.1⟩, fun j h => first.2 j h.2⟩
-    · simp only [member, if_neg same, First]
+    · simp only [member, ite_eq_right same, First]
       intro j h
       have ordered := first.2 j h.2
       have before := early i rfl
@@ -80,7 +80,7 @@ theorem onset_eq_byWinningBlock (left right : Option Nat) :
             Nat.min_eq_left (Nat.le_of_lt order), Nat.min_eq_left le]
         · have before : block r ≤ block l := by omega
           have le : r ≤ l := by unfold block at order same; omega
-          simp [onset, fromBoth, byWinningBlock, combine, member, same, Ne.symm same,
+          simp [onset, fromBoth, byWinningBlock, combine, member, same,
             Nat.min_eq_right before, Nat.min_eq_right le]
 
 private theorem both_delay (l r : Nat) :
