@@ -6,6 +6,7 @@ import unittest
 
 from compare import DATA, HERE, score_matches
 from sassec import check_results, published_cases
+from torch_sassec import ENGINE, compare_original, original_rows
 
 ARCHIVE = HERE / "results/sassec-182-79007e9.jsonl"
 
@@ -20,6 +21,30 @@ class PublishedScoreRegression(unittest.TestCase):
         summary = check_results(ARCHIVE, self.cases)
         self.assertEqual((summary["pairs"], summary["matches"]), (182, 182))
         self.assertEqual(sum(r["reference"] == r["test"] for r in self.rows), 14)
+
+    def test_native_waveform_export(self):
+        result = HERE / "results/sassec-native-torch.jsonl"
+        check_results(result, self.cases, engine=ENGINE)
+        original = original_rows(self.cases)
+        for line in result.read_text().splitlines():
+            row = json.loads(line)
+            if "score" in row:
+                pair = (row["reference"], row["test"])
+                if pair in original:
+                    compare_original(pair, dict(row, clipped=row["score"]), original[pair])
+
+    def test_other_engine_cannot_claim_the_rust_measurement(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected scorer or pair"):
+            check_results(ARCHIVE, self.cases, engine="twof-mcgill-v1r0")
+
+    def test_wrong_mov_cannot_hide_behind_an_unchanged_score(self):
+        original = original_rows(self.cases)
+        pair = (self.rows[0]["reference"], self.rows[0]["test"])
+        expected = original[pair]
+        compare_original(pair, expected, expected)
+        wrong_adb = dict(expected, adb=expected["adb"] + 0.1)
+        with self.assertRaisesRegex(ValueError, "adb native Torch"):
+            compare_original(pair, wrong_adb, expected)
 
     def test_corrupt_exports(self):
         identity = next(i for i, r in enumerate(self.rows) if r["reference"] == r["test"])
