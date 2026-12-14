@@ -79,3 +79,7 @@ jobs:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
           DEVBOX_OUT_DIR: ${{ runner.temp }}/results
         run: /usr/bin/python3 experiments/first-slice/temporal/capture.py
+      - name: Capture calibrated McGill spectral power
+        env:
+          DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
+        run: /usr/bin/python3 experiments/first-slice/power/original.py
