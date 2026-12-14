@@ -8,6 +8,7 @@ from pathlib import Path
 
 import torch
 
+from excitation.domain import check_stage_domains
 from excitation.replay import gradient_and_floor
 from excitation.wave_gradient import replay_wave_gradient
 from mcgill.replay_frames import frozen_probes
@@ -136,6 +137,7 @@ def main():
     print(json.dumps({
         "torch": str(torch.__version__),
         "calibration": values,
+        "stage_domains": check_stage_domains(),
         "matching_mcgill_frame_probes": frozen_probes(),
         "feature_replays": [
             replay_features("native-retry-ef65456.jsonl", "McGill-v1r0-with-Octave-compat", 6),
