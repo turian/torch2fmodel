@@ -5,11 +5,11 @@ ref = getenv('TRACE_REFERENCE');
 test = getenv('TRACE_TEST');
 mode = getenv('TRACE_MODE');
 
-if strcmp(mode, 'anchor')
-  original = evalc('mcgill_compat(ref, test);');
-  pair = regexp(original, 'RESULT (\S+) (\S+)', 'tokens', 'once');
-  assert(numel(pair) == 2);
-  before = str2double(pair);
+if strcmp(mode, 'original')
+  printed = evalc('before = mcgill_compat(ref, test);');
+  result.feature_bits = cellstr(num2hex(before(:)));
+  printf('TRACE_RESULT %s\n', jsonencode(result));
+  return;
 endif
 
 printed = evalc('[mov, warm, grid, reads] = PQtraceAudio(ref, test);');
@@ -21,9 +21,7 @@ if !strcmp(mode, 'bounds')
   result.adb = mov(5);
   result.avg_mod_diff1 = mov(7);
   assert(all(isfinite([result.adb result.avg_mod_diff1])));
-  if strcmp(mode, 'anchor')
-    assert(isequal(before, [result.adb, result.avg_mod_diff1]));
-  endif
+  result.feature_bits = cellstr(num2hex([result.adb; result.avg_mod_diff1]));
   result.averager_warmup_argument = warm;
   result.driver_reads = reads; % [reference sample, test sample, retained-relative frame]
   result.modulation = MOVC.MDiff.Mt1B;
@@ -32,8 +30,5 @@ if !strcmp(mode, 'bounds')
   result.qc = MOVC.PD.Qc;
   assert(rows(MOVC.MDiff.Mt1B) == 2 && columns(MOVC.MDiff.Mt1B) == numel(result.pc));
   assert(numel(result.pc) == sum(reads(:,3) >= 0));
-endif
-if strcmp(mode, 'anchor')
-  result.uninstrumented = before;
 endif
 printf('TRACE_RESULT %s\n', jsonencode(result));

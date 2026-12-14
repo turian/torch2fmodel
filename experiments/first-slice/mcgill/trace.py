@@ -1,4 +1,5 @@
 """Observe McGill v1r0 on six real anchor pairs and synthetic stereo counterexamples."""
+from concurrent.futures import ThreadPoolExecutor
 import hashlib
 import json
 import os
@@ -6,12 +7,11 @@ from pathlib import Path
 import shutil
 import struct
 import subprocess
-import sys
 import tempfile
 import wave
 import zipfile
 
-from probe import HERE, SIX_PAIRS, extract
+from probe import ARCHIVES, HERE, SIX_PAIRS, extract
 from compare import DATA, MANIFEST, OUT
 from stage import SASSEC
 
@@ -49,13 +49,13 @@ def run(source, shims, reference, test, mode):
         env=dict(os.environ, TRACE_REFERENCE=str(reference), TRACE_TEST=str(test), TRACE_MODE=mode),
         cwd=source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=420)
     if result.returncode:
-        raise RuntimeError(f"{reference.name}/{test.name}, {mode}:\n{result.stdout[-5000:]}")
+        raise RuntimeError(f"{reference} and {test}, {mode}:\n{result.stdout[-5000:]}")
     lines = [line.removeprefix("TRACE_RESULT ") for line in result.stdout.splitlines()
              if line.startswith("TRACE_RESULT ")]
     if len(lines) != 1:
         raise ValueError(f"{mode}: expected exactly one Octave result")
     row = json.loads(lines[0])
-    if mode != "bounds":
+    if mode not in ("bounds", "original"):
         row["raw"] = (56.1345 / (1 + (-0.0282 * row["avg_mod_diff1"] - 0.8628) ** 2)
                       - 27.1451 * row["adb"] + 86.3515)
     return row
@@ -136,19 +136,28 @@ def anchors(tmp, source, shims):
                 (tmp / name).parent.mkdir(exist_ok=True)
                 (tmp / name).write_bytes(content)
 
-    results = []
-    for case in MANIFEST["cases"]:
+    def compare_pair(case):
         ref, test = case["reference"], case["test"]
         archived = expected[ref, test]
+        original = run(source, shims, tmp / ref, tmp / test, "original")["feature_bits"]
         row = run(source, shims, tmp / ref, tmp / test, "anchor")
+        if original != row["feature_bits"]:
+            repeat = run(source, shims, tmp / ref, tmp / test, "original")["feature_bits"]
+            raise ValueError(f"Binary64 ADB/AvgModDiff1 differ for {ref}/{test}: "
+                             f"untouched {original}, instrumented {row['feature_bits']}, "
+                             f"untouched repeat {repeat}")
         error = {k: row[k] - archived[k] for k in ("avg_mod_diff1", "adb", "raw")}
         if any(abs(e) > 1e-12 for e in error.values()):
             raise ValueError(f"Archive difference for {ref}/{test}: {error}")
-        results.append({"reference": ref, "test": test, "bounds": row["bounds"],
-                        "instrumented": [row["adb"], row["avg_mod_diff1"]],
-                        "unmodified": row["uninstrumented"], "raw": row["raw"],
-                        "difference_vs_archive": error})
-    return results
+        result = {"reference": ref, "test": test, "bounds": row["bounds"],
+                  "instrumented": [row["adb"], row["avg_mod_diff1"]],
+                  "instrumented_bits": row["feature_bits"], "original_reducer_bits": original,
+                  "raw": row["raw"], "difference_vs_archive": error}
+        print(json.dumps({"anchor": result}, allow_nan=False), flush=True)
+        return result
+
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        return list(pool.map(compare_pair, MANIFEST["cases"]))
 
 
 def main():
@@ -163,13 +172,18 @@ def main():
         (shims / "PQModPatt.m").symlink_to(source / "Patt/PQmodPatt.m")
         (shims / "PQSpreadCB.m").symlink_to(source / "CB/PQspreadCB.m")
         instrument(source, shims)
-        result = {"sparse": sparse(tmp, source, shims), "anchors": anchors(tmp, source, shims),
-                  "sustained": sustained(tmp, source, shims)}
+        result = {"provenance": {
+            "mcgill_archive_sha256": ARCHIVES["mcgill"][0], "sassec_archive_sha256": SASSEC,
+            "git_revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE,
+                                                     text=True).strip(),
+            "octave": subprocess.check_output(["octave", "--version"], text=True).splitlines()[0]}}
+        print(json.dumps({"provenance": result["provenance"]}), flush=True)
+        for key, probe in (("sparse", sparse), ("sustained", sustained), ("anchors", anchors)):
+            result[key] = probe(tmp, source, shims)
+            print(json.dumps({key: result[key]}, allow_nan=False), flush=True)
         out = OUT / "mcgill-frame-trace.json"
         OUT.mkdir(parents=True, exist_ok=True)
         out.write_text(json.dumps(result, allow_nan=False) + "\n")
-        for key, value in result.items():
-            print(json.dumps({key: value}, allow_nan=False), flush=True)
 
 
 if __name__ == "__main__":
