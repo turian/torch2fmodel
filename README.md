@@ -7,7 +7,7 @@ A correctness-first PyTorch port of the April 2020 AudioLabs 2f calibration for 
 From a checkout, install into your PyTorch environment with `python -m pip install .`.
 For development use `python -m pip install -e .`. The import name is `twof`.
 
-Pass one aligned 48 kHz pair as CPU tensors shaped `[channels, samples]`. Keep the reference as decoded signed PCM16. The test can be PCM16 or float64 in the same PCM-count units. For a model output normalized by 32,768, multiply by 32,768 in float64 and keep the result in [−32,768, 32,767]. This preserves the gradient through the test input.
+Pass one aligned 48 kHz pair as CPU tensors shaped `[channels, samples]`. Keep the reference as decoded signed PCM16. The test can be PCM16 or float64 in the same PCM-count units. For a model output in signed PCM16 normalized units, −1 maps to −32,768 counts and the largest supported positive value is 32,767/32,768. A model that can emit +1 needs an explicit upstream range policy. Scaling in float64 preserves gradients through the estimate.
 
 The example adds a disturbance to the first 1,024 left-channel samples of a known stereo fixture.
 
@@ -21,12 +21,13 @@ The example adds a disturbance to the first 1,024 left-channel samples of a know
 >>> reference[:, :1504] = 0
 >>> test = reference.to(torch.float64)
 >>> test[0, :1024] = pulse(7, 22000)[:1024]
->>> test = test.requires_grad_()
->>> result = twof.score(reference=reference, test=test, sample_rate=48_000)
+>>> estimate = (test / 32768).requires_grad_()  # stand-in for a normalized model output
+>>> test_counts = estimate.to(torch.float64) * 32768
+>>> result = twof.score(reference=reference, test=test_counts, sample_rate=48_000)
 >>> round(result.clipped.item(), 3)
 57.233
 >>> result.raw.backward()
->>> bool(torch.isfinite(test.grad).all() and test.grad.abs().max() > 0)
+>>> bool(torch.isfinite(estimate.grad).all() and estimate.grad.abs().max() > 0)
 True
 
 ```
