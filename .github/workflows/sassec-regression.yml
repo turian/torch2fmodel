@@ -10,6 +10,7 @@ on:
       - 'experiments/first-slice/results/sassec-start-49235425984.json'
       - 'experiments/original-mcgill-182/results.jsonl'
       - 'experiments/six-pairs/results/sassec-182-79007e9.jsonl'
+      - 'experiments/six-pairs/results/sassec-native-torch.jsonl'
       - 'experiments/six-pairs/inputs.json'
       - 'experiments/six-pairs/compare.py'
       - 'experiments/six-pairs/boundary.py'
