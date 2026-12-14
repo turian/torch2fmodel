@@ -1,6 +1,6 @@
 # 2f-model
 
-A correctness-first PyTorch port of the April 2020 AudioLabs 2f calibration for McGill's Basic auditory model. The port computes a score from supplied features and reproduces selected waveform stages on CPU. Computing both features from an entire waveform pair remains in development.
+A correctness-first PyTorch port of the April 2020 AudioLabs 2f calibration for McGill's Basic auditory model. Use `twof.features(reference, test)` for the two unrounded features and `twof.score(reference, test)` for the raw and clipped scores. The [waveform API](experiments/first-slice/waveform/README.md) accepts aligned, channel-first 48 kHz PCM on CPU. The reference uses signed int16 counts. The test also accepts continuous float64 amplitudes in the same units.
 
 ## Implementation status
 
