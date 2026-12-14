@@ -4,7 +4,9 @@ here=$(cd "$(dirname "$0")" && pwd)
 support=$(dirname "$here")
 pure="$support/../lean"
 work=$(mktemp -d "$RUNNER_TEMP/pcm-window.XXXXXX")
-original="$RUNNER_TEMP/pcm-aeneas/publications_start"
+# Check every dependency of the upper endpoint against a single freshly generated module.
+entry=publications_end_from_reversed
+original="$RUNNER_TEMP/pcm-aeneas/$entry"
 backend_path=$LEAN_PATH
 log="$work/proof.log"
 
@@ -55,6 +57,10 @@ set +e
   compile "$support/paper" Representation "$original"
   compile "$support/paper" PaperPublic "$original"
   grep -Fx "'FirstSlice.PaperRepresentation.public_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+  compile "$GITHUB_WORKSPACE/research/publications-only" UpperEndpoint "$original"
+  compile "$support/paper" ReversePublic "$original"
+  compile "$support/paper" End "$original"
+  grep -Fx "'FirstSlice.PaperRepresentation.public_end_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
 )
 composition_status=$?
 set -e
@@ -91,8 +97,8 @@ else
   echo "::notice title=Existing Rust comparator::The frozen native differential test detected the mutant."
 fi
 rebuild_control() {
-  RUNNER_TEMP="$work/control" bash "$work/control/aeneas/extract.sh" publications_start
-  control="$work/control/pcm-aeneas/publications_start"
+  RUNNER_TEMP="$work/control" bash "$work/control/aeneas/extract.sh" "$entry"
+  control="$work/control/pcm-aeneas/$entry"
   compile "$control" PcmStart "$control"
 }
 rebuild_control

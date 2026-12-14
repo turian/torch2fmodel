@@ -95,6 +95,8 @@ def formal_checks(work):
         stage("pcm-bounds", ["lean", "-DwarningAsError=true", LEAN]),
         stage("paper-bounds", ["lean", "-DwarningAsError=true", f"--root={PAPER}",
                                "-o", work / "PaperBounds.olean", PAPER / "PaperBounds.lean"]),
+        stage("paper-upper-endpoint", ["lean", "-DwarningAsError=true", PAPER / "UpperEndpoint.lean"],
+              env=dict(os.environ, LEAN_PATH=str(work))),
         stage("paper-frame-policy", ["lean", "-DwarningAsError=true", PAPER / "PaperFramePolicy.lean"],
               env=dict(os.environ, LEAN_PATH=str(work))),
         stage("paper-spectrum", ["lean", "-DwarningAsError=true", PAPER / "PaperSpectrum.lean"]),

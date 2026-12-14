@@ -8,6 +8,7 @@ on:
       - 'experiments/first-slice/aeneas/**'
       - 'experiments/first-slice/lean/PcmBounds.lean'
       - 'research/publications-only/PaperBounds.lean'
+      - 'research/publications-only/UpperEndpoint.lean'
       - 'experiments/first-slice/rust/src/**'
       - 'experiments/first-slice/rust/Cargo.*'
   push:
@@ -17,6 +18,7 @@ on:
       - 'experiments/first-slice/aeneas/**'
       - 'experiments/first-slice/lean/PcmBounds.lean'
       - 'research/publications-only/PaperBounds.lean'
+      - 'research/publications-only/UpperEndpoint.lean'
       - 'experiments/first-slice/rust/src/**'
       - 'experiments/first-slice/rust/Cargo.*'
 
@@ -68,7 +70,7 @@ jobs:
         id: translate
         run: |
           status=0
-          for entry in five_sample_hit publications_start mcgill_start; do
+          for entry in five_sample_hit publications_start publications_end_from_reversed mcgill_start; do
             bash experiments/first-slice/aeneas/extract.sh "$entry" || status=1
           done
           exit "$status"
@@ -97,7 +99,7 @@ jobs:
         run: |
           cd "$AENEAS_BACKEND"
           status=0
-          for entry in five_sample_hit publications_start mcgill_start; do
+          for entry in five_sample_hit publications_start publications_end_from_reversed mcgill_start; do
             dir="$RUNNER_TEMP/pcm-aeneas/$entry"
             if test -s "$dir/PcmStart.lean"; then
               if lake env lean -DwarningAsError=true --root="$dir" -o "$dir/PcmStart.olean" "$dir/PcmStart.lean"; then

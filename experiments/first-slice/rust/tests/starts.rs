@@ -1,6 +1,6 @@
 use pcm_start::{
     LengthMismatch, McGillStart, Start, five_sample_hit, mcgill_start, pcm_magnitude,
-    publications_start,
+    publications_end_from_reversed, publications_start,
 };
 
 fn start(sample: usize, frame: usize) -> Start {
@@ -112,4 +112,20 @@ fn reject_mismatched_lengths_in_both_orders() {
         assert_eq!(publications_start(a, b), Err(LengthMismatch));
         assert_eq!(mcgill_start(a, b), Err(LengthMismatch));
     }
+}
+
+#[test]
+fn reversed_search_reports_original_inclusive_end() {
+    // Original-time right pulses at 0 and 7, followed by seven quiet samples.
+    // The first and last qualifying windows start at 0 and 7; the end is 11.
+    let left = [0; 15];
+    let mut right = [0; 15];
+    right[0] = 201;
+    right[7] = 201;
+    assert_eq!(publications_start(&left, &right), Ok(Some(start(0, 0))));
+    right.reverse();
+    assert_eq!(publications_end_from_reversed(&left, &right), Ok(Some(11)));
+    assert_eq!(publications_end_from_reversed(&left, &left), Ok(None));
+    assert_eq!(publications_end_from_reversed(&right[..4], &left[..4]), Ok(None));
+    assert_eq!(publications_end_from_reversed(&[], &left), Err(LengthMismatch));
 }

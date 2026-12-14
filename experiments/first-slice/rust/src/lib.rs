@@ -1,7 +1,7 @@
-//! Forward boundary search on two reference channels in signed PCM16 counts.
+//! Boundary search on two reference channels in signed PCM16 counts.
 //! Sample and FFT frame indices are zero-based. Both profiles assume the first
-//! reference sample is sample zero. These functions compute onset and its grid
-//! alignment. A complete set of retained frames also depends on the end bound.
+//! reference sample is sample zero. The publications profile also exposes the
+//! inclusive high sample using borrowed input supplied in reverse time order.
 
 #![forbid(unsafe_code)]
 
@@ -82,6 +82,20 @@ pub fn publications_start(left: &[i16], right: &[i16]) -> Result<Option<Start>, 
         i += 1;
     }
     Ok(None)
+}
+
+/// Inclusive original-time end of the last complete qualifying window. Each
+/// input slice must already be in reverse chronological order. Both share one
+/// time axis. This function does not copy or modify either slice.
+pub fn publications_end_from_reversed(
+    left: &[i16],
+    right: &[i16],
+) -> Result<Option<usize>, LengthMismatch> {
+    match publications_start(left, right) {
+        Ok(Some(hit)) => Ok(Some(left.len() - 1 - hit.sample)),
+        Ok(None) => Ok(None),
+        Err(mismatch) => Err(mismatch),
+    }
 }
 
 fn mcgill_channel_start(channel: &[i16], begin: usize, end: usize) -> Option<usize> {
