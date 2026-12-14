@@ -463,7 +463,7 @@ I received the complete discussion of Anneal and Invariant DB, including the 48-
 
 ## Publications, McGill defects and process
 
-Neon, Opus 5.5 and Astra 6.3 each received a new, identical research brief on the stereo and frame question, with high effort requested on their subscription CLIs. The second round added the actual 2001 boundary and channel clauses, results from PADP, the project’s open tooling question and anonymized first-round replies. The panel considered a publications-only reading independent of McGill. The text below records advice. In the source, a boundary check has an explicit applicability condition. General conformance, perceptual superiority, and the historical AudioLabs runtime are unverified. References in the replies to a changed ODG should be understood as a request to measure **the 2f MOVs and raw/clipped 2f output** for this project; PEAQ ODG is a separate output. The five devbox controller receipts are [available here](experiments/torchlean/results/allocator-retry.json). The applicability and availability of the full ITU conformance inputs here require separate verification. [Proposed process and test cases](2f-model-research.md#preliminary-plan-and-first-smoke-tests)
+Neon, Opus 5.5 and Astra 6.3 each received a new, identical research brief on the stereo and frame question, with high effort requested on their subscription CLIs. The second round added the actual 2001 boundary and channel clauses, results from PADP, the project’s open tooling question and anonymized first-round replies. The panel considered a publications-only reading independent of McGill. The text below records advice. In the source, a boundary check has an explicit applicability condition. The same-block 1504 case is a source-derived prediction. General conformance, perceptual superiority, and the historical AudioLabs runtime are unverified. References in the replies to a changed ODG should be understood as a request to measure **the 2f MOVs and raw/clipped 2f output** for this project; PEAQ ODG is a separate output. The five devbox controller receipts are [available here](experiments/torchlean/results/allocator-retry.json). The applicability and availability of the full ITU conformance inputs here require separate verification. [Proposed process and test cases](2f-model-research.md#preliminary-plan-and-first-smoke-tests)
 
 ### Neon on formalizing publications and finding McGill defects
 
@@ -701,5 +701,393 @@ Fetch BS.1387-1 clauses covering boundaries, frame alignment, initialization and
 Section 5.2.4.4 makes the predicted within-block maximum a credible McGill defect candidate. Reproduce the counterexample before declaring a clause violation. Section 7 conformance remains untested. Underspecified initialization choices remain implementation variations.
 
 I differ from the consensus by freezing independent interpretations before implementation. The biggest remaining risk is shared misunderstanding of the publications. Reserve a blinded stereo challenge set for perceptual adjudication and independently validate any recalibrated competing profile. PADP’s mono results cannot resolve stereo behavior.
+
+</details>
+
+## Tool trials under the equal learning and porting objectives
+
+Each seat received a fresh blind brief stating that learning Rust and Lean formal methods carries equal weight with the port. The follow-up shared all initial replies, documented compiler and input types, available measurements, the unknown devbox recovery time and a proposed split of 8 shared, 16 formal-methods and 16 Torch hours. All three subscriptions returned both replies at the high-effort setting requested. This round reviewed the proposed **experiments**, not a new implementation. The panel recommends trials; their recommendations do not constitute operator approval of a production tool or time budget. [Decision register](formal-methods-trials.md)
+
+The current Rust scanner takes per-channel normalized samples, calls the start finder separately for each channel, and uses the whole-file maximum. The measured 4092 result is consistent with that path. A complete census of real onset patterns and partial active blocks across all 182 audio pairs is still pending. In the verbatim replies below, references to an “oracle” mean a comparator for its named profile. A blocked devbox does not license local kernel execution. A MIR receipt does not by itself verify the linked native binary. Earlier-stage experiment rows need the trace outputs named in the register before any full-score claim.
+
+### Neon on the tool trials
+
+<details><summary>Initial candidate matrix</summary>
+
+### Preliminary Sequence & First 3 Experiments
+Run **Stage 0 now (no workers needed)**: freeze the publications-only spec + ambiguity ledger (`replication` vs `publications` profiles) and lock the 5-mutation suite. Once devbox workers return, authorize three bounded experiments in parallel/sequence:
+1. **Exp 1 (Lean 4/Lake oracle — Ped + Prod):** Compile the Lean PCM/block-summary specs, prove full-block prefix stability and the partial-block counterexample, and emit fixtures for `1504` (`1500` vs `0`) and later-channel (`4092` vs `0`).
+2. **Exp 2 (Eager PyTorch + stage traces — Prod):** Implement eager `float64` PyTorch 2f (binary64 RFFT, ordered recurrence, strict masks, two input lengths, finite-diff + backward gradient controls) and diff stage traces against McGill/Rust under mutations.
+3. **Exp 3 (Rust-to-Lean vs SMT bake-off — Ped):** Run **Charon+Aeneas**, **Verus**, and **Kani** on the identical Rust onset scanner (6 eng-h each, ex-setup).
+
+---
+
+### Common Benchmark & Anti-Gaming Protocol
+Use a **two-tier onset benchmark** (BS.1387-1 Annex 2 §5.2.4.4: stereo PCM, 2048-block / 2044-hop, 5-sample `|x|` sum > 200):
+- **Tier A (Scalar kernel):** 5-sample window sum, threshold, `i16::MIN` overflow safety. Exposes SMT/arithmetic ergonomics without penalizing pointer-free tools.
+- **Tier B (Borrowed-slice stereo scanner):** Both `replication` (McGill max-channel-in-block) and `publications` (first-channel) profiles, proving full-block prefix stability, partial-block non-stability, and exact fixture divergence (`1504`, `4092`).
+
+**Rules:** Zero `sorry`/`admit`/unchecked `unsafe` in Tier A/B; explicit assumption ledger (PCM scaling, binary64, trusted kernel/SMT). **Mandatory mutations** (each must fail proof or differential check): (1) hop `2044→2048`, (2) `>200→>=200`, (3) swap `max↔min` or drop a channel, (4) window `+5→+4`, (5) `i16::MIN` abs overflow. **Anti-false-pass:** Separate 2h devbox setup cap—toolchain failure = `BLOCKED`, never a method loss; skipping Tier B or verifying a hand-transcribed unlinked model caps at `PARTIAL`.
+
+---
+
+### Candidate Matrix (Caps = eng-h ex-setup; Ped = pedagogical, Prod = production)
+
+| Candidate | Go / No-Go (Ped / Prod) | Smallest Matched Trial & Cap | Pass / Falsifier / Retain on Stop |
+|---|---|---|---|
+| **Pub-only freeze + ambiguity ledger** | **GO** (Ped+Prod) | Lock 2 profiles + 2 fixtures (2h, offline) | Pass: zero unlabelled McGill vs paper diffs. Falsifier: hidden divergence in trace. Retain: ledger + fixtures. |
+| **McGill/Rust/Torch traces + mutations** | **GO** (Prod+Ped) | Stage dumps on 2 lengths + 5 mutations (6h) | Pass: parity within tolerance; all mutations caught. Falsifier: unlocated score drift. Retain: diff harness. |
+| **Cedar VGD (pattern only)** | **GO** (Ped+Prod) | Co-evolve Lean spec + differential fuzzing (4h) | Pass: finds ≥1 spec/code mismatch cleanly. Falsifier: high harness overhead. Retain: fuzz drivers. |
+| **Journey reports + LeanCov** | **COND** (Prod) | Wire after Exp 1–2 into `make verify` (3h) | Pass: reproducible coverage + ClickHouse receipt. Falsifier: flaky/unmaintained. Retain: verify script. |
+| **Translation validation; Perceptual holdout** | **COND** (Prod) | Post-parity only: IR check (4h); holdout set (3h) | Pass: zero regression on unseen audio / lowered graph. Falsifier: overfit calibration. Retain: holdout set. |
+| **C-GRiD (TLA+/TLC); Invariant DB mining** | **NO-GO** | None | Wrong domain (concurrency vs deterministic DSP) and insufficient codebase corpus. Retain: nothing. |
+| **Core Lean 4 / Lake spec + theorem** | **GO** (Ped+Prod) | Tier A+B + prefix theorem on devbox (6h) | Pass: kernel-checked theorem + executable oracle matches fixtures. Falsifier: proof debt blocks iteration. Retain: spec + tests. |
+| **Charon + Aeneas** | **GO** (Ped / No Prod) | Extract Tier A+B Rust scanner to Lean + prove (6h) | Pass: clean extraction + Tier B theorem without hand-edits. Falsifier: slice/loop translation blocks. Retain: Lean spec + notes. |
+| **hax Lean** | **COND** (Ped) | Fallback only if Aeneas blocks on Tier B (4h) | Pass: extracts where Aeneas stalls. Falsifier: noisier Lean output than Aeneas. Retain: comparison log. |
+| **Verus (SMT); Kani/CBMC (bounded)** | **GO** (Ped; Kani Prod if Rust) | Tier A+B specs (Verus 6h) + bounded harness (Kani 3h) | Pass: proves Tier A+B / catches all 5 mutations. Falsifier: quantifier timeouts (Verus) or state blowup (Kani). Retain: Rust specs/harnesses. |
+| **Google Anneal alpha** | **COND** (Ped only) | Tier A scalar MIR + trust receipt only (3h) | Pass: clean scalar receipt. Falsifier: alpha breakage or zero insight over Verus. Retain: scalar MIR benchmark. |
+| **Creusot/Why3; RefinedRust/Rocq; Dafny; Gobra/Perennial; Cedar DSL** | **NO-GO** | None | Creusot duplicates Verus/Aeneas with Why3 overhead; others leave Rust/Lean axis and dilute learning. |
+| **FloatLib** | **COND** (Ped/Prod) | Later: 1 isolated binary64 rounding lemma (4h) | Pass: meaningful bound on one filter/RFFT step. Falsifier: proof effort >> empirical error check. Retain: lemma. |
+| **SciLean; TorchLean; lean-mlir/tiny IR; lean-unique; lean-bincheck/AsmVerify** | **NO-GO** | None | TorchLean failed 2× on 2xlarge; SciLean/lean-unique immature; MLIR/binary proofs solve a non-bottleneck. |
+| **Native eager PyTorch** | **GO** (Prod) | Full 2f binary64 port, 2 lengths, RFFT, recurrence, masks, gradcheck (12h) | Pass: matches McGill scores + passes finite-diff/mask grad checks. Falsifier: unacceptable speed or unfixable autograd instability. Retain: product code. |
+| **Rust core (oracle vs shipped FFI)** | **GO oracle / NO-GO FFI** | Keep existing Rust as differential oracle; defer FFI (0h now) | Revisit FFI only if PyTorch ordered recurrence fails latency target. Retain: oracle binary. |
+| **Thin adapters (Keras 3/manual) vs Ivy / ONNX / StableHLO** | **COND adapters / NO-GO others** | Defer until PyTorch parity | Ivy brittle on recurrences; ONNX/StableHLO struggle with dynamic lengths, `float64` RFFT, and autograd. |
+
+---
+
+### Rust-to-Lean Without Shipping Rust?
+**Yes—run one capped (6h) Charon+Aeneas trial strictly for pedagogy**, even if PyTorch ships alone. Ownership-to-pure-functional extraction on a real borrowed-slice scanner teaches lessons standalone Lean cannot; isolate it completely from the product critical path.
+
+### Awaiting Experiment, Top Risk & Strongest Dissent
+- **Awaits experiment:** Score impact of `replication` vs `publications` onset divergence; PyTorch recurrence latency/gradient stability; Aeneas vs Verus learning-per-hour.
+- **Most serious risk:** Formalizing the onset slice across three tools while devbox workers are stalled could crowd out end-to-end PyTorch waveform parity and score calibration.
+- **Strongest dissent:** *Product-first dissent*—drop Exp 3 entirely (no Rust-to-Lean or Verus) and pair Lean 4 solely with PyTorch differential testing, since Rust won't ship. Reject *only* because Rust+Lean learning is an explicit co-equal goal; if priorities shift, cut Exp 3 first.
+
+### REQUESTS FOR COORDINATOR
+1. Expected ETA for devbox worker capacity returning (>0 worker-seconds) so setup caps can be scheduled.
+2. Whether full-waveform reference fixtures + McGill intermediate stage dumps already exist for PyTorch binary64 parity and gradient checks.
+
+</details>
+
+<details><summary>Final priority and learning gate</summary>
+
+**Allocation objections (8h shared, 16h FM, 16h Torch; setup separate):** Uncapped setup hides version-pin drag (Lean 4.36.0 vs verifier sets, Rust 2024, no devbox ETA)—cap setup at 4h/tool (else `BLOCKED`). Without Octave stage dumps, 8h shared must census 182 AudioLabs pairs for partial blocks and align reference columns before Torch spends 16h unanchored. Require differential equivalence between the owned PCM16 Rust function and `audioeval-rs` (`AsRef<[f32]>`, `f64`) to avoid proving an isolated toy.
+
+**Most informative go/no-go:**
+- **Shared:** Whether partial-block or profile onset differences shift published AudioLabs feature columns.
+- **FM:** Kernel-checked Lean 4.36.0 `Std` spec plus one Aeneas slice refinement killing mutations and matching `audioeval-rs`.
+- **Torch:** Eager `float64` parity on two lengths against AudioLabs columns and 6 McGill MOV pairs, passing finite-diff gradients.
+
+**Priorities:** **Yes—learning justifies one capped Rust-to-Lean trial even if no Rust ships**, off Torch's critical path. Do offline shared work now; parallelize Lean+Aeneas and Torch once devbox returns. **Contingent:** hax (Aeneas fallback), Verus/Kani (SMT/bounded contrast), Anneal (Tier-A scalar MIR receipt only; v2 slices incomplete), FloatLib (post-parity), TorchLean (parked). **Negative results are useful** if separated from setup `BLOCKED`, bounding idiom and toolchain limits.
+
+</details>
+
+### Opus 5.5 on the tool trials
+
+<details><summary>Initial candidate matrix</summary>
+
+# Panel reply: tooling bake-off for the dual objective (formal-methods learning + faithful Torch port)
+
+## Recommended first authorizations
+
+1. **E1: Core Lean 4/Lake executable spec over raw PCM.** Cap: 12 eng-h.
+   - Write both profiles as executable Lean: **Publications** (first qualifying 5-sample sum, any channel) and **McGill replication** (2048-sample blocks advancing by 2044, maximum channel start in the first active block).
+   - Prove T1–T5 (below). Needs only Lean core and Lake, so no TorchLean.
+   - It can start while workers are down, because the kernel check is light.
+2. **E2: Rust-to-Lean via Charon+Aeneas on the actual Rust scanner, with hax as a matched sibling.** Caps: Aeneas 16 eng-h, hax 8 eng-h.
+   - Prove the extracted function refines E1's McGill profile.
+   - **Do this even if no Rust ships.** Rust already serves as the independent oracle, and the E1 spec is reused. Learning to verify Rust is half the objective, and a Rust shipping decision does not change that.
+3. **E3: Product gate.** Cap: 20 eng-h.
+   - Build an independent McGill/Rust/Torch stage-trace harness with mutation and negative controls.
+   - Use two input lengths, binary64 RFFT, ordered recurrence and strict masks.
+   - Keep an ambiguity ledger keyed by profile.
+   - This is the faithful-port track and runs in parallel.
+
+**Optional add-on: Kani, 4 eng-h.** Bounded checks for i16 overflow and for equivalence of the scalar predicate. It is a cheap contrast to the Lean proofs.
+
+## Common challenge: a two-tier scanner
+
+- **Tier A (warm-up): the scalar 5-sample PCM16 predicate.** Every tool must clear it. It is too easy to discriminate between tools on its own.
+- **Tier B (the real comparison): a borrowed-slice stereo scanner over `&[i16]` per channel.** This tier exposes the differences: slices, loops, indexing, `abs(i16::MIN)`, block advance, channel max/first, and partial blocks.
+
+A tool that passes only Tier A has **not** passed the challenge. Record that as scope, not as success.
+
+**Required theorems**
+- **T1:** The Publications profile is equivalent to its declarative "least index" definition.
+- **T2:** The McGill block scan refines its declarative definition.
+- **T3:** There is a divergence witness: on the later-channel fixture the outputs are 4092 vs 0, and the 1504 onset gives 1500 vs 0. Proven by `decide` or eval.
+- **T4:** Prefix stability holds whenever the active block is fully determined. Also show a counterexample for a partial block under suffix append.
+- **T5:** There is no overflow; the sum is computed in i32 or wider.
+
+**Accepted assumptions**
+- Integer PCM, n ≥ 1 channels, and channels of equal length.
+- The Charon/Aeneas/hax trusted computing base.
+- No floats in this challenge.
+
+**Mutations that must kill the proof**
+- `>` changed to `≥`
+- window of 4 or 6 instead of 5
+- advance 2048 instead of 2044
+- min channel instead of max
+- any-block instead of first-active-block
+- boundary off-by-one
+- abs overflow on `i16::MIN`
+- partial block treated as determined
+
+A proof that survives a mutation is vacuous for that property.
+
+**Protections against a false "pass"**
+- Freeze theorem statements (with a hash) before any proving starts.
+- Require `#print axioms` to show only the declared list, with no `sorry`.
+- Require a positive control (the unmutated code passes) and the mutation kill matrix.
+- Require the extracted Rust to be the same function that matches the 182 scores, or one differentially tested against it.
+- Count a setup failure as BLOCKED, never as FAIL, and track it under a separate setup cap of 4 h.
+
+## Candidate matrix
+
+| Candidate | Decision | Smallest trial / observable pass | Falsifier | Retain if stopped |
+|---|---|---|---|---|
+| Publications freeze + ambiguity ledger | GO (prod) | Each ambiguity has both readings, a fixture and an owner | An entry without a fixture | Ledger |
+| Stage traces + mutations | GO (prod, E3) | Every injected mutation is detected at its stage | A mutation passes the traces | Harness and fixtures |
+| Cedar-style verification-guided development | GO as a pattern (Lean model + differential tests) | E1 + E3 combined | Spec and implementation diverge without detection | The method |
+| C-GRiD / TLA+ / TLC | PARK | Only if a stateful streaming scanner appears | — | — |
+| Invariant DB mining | PARK | It can only suggest candidates for T-lemmas | Noisy invariants | — |
+| Journey reports / LeanCov | GO for reports; LeanCov conditional on it existing and running | Report shows the theorem-to-code map | Uncovered branches go unreported | Report generator |
+| Translation validation | GO later, per stage of the Torch port | Stage equivalence within declared tolerance | — | Validators |
+| Perceptual holdout | GO post-port (prod only) | Holdout scores track McGill | Overfitting to the 182 | Holdout set |
+| Core Lean 4 | GO (E1) | T1–T5 kernel-checked | Any theorem needs an undeclared axiom | Spec |
+| Aeneas / hax | GO (E2) | Tier B refinement proof | Extraction requires rewriting the scanner into code nobody runs | Extracted model, gap notes |
+| Anneal alpha | CONDITIONAL: Tier A only, with trust receipts | Scalar proof plus receipt | Receipt does not match the binary | Receipt format |
+| Verus | Optional SMT contrast, 8 eng-h | Tier B proof | SMT timeouts | Notes |
+| Kani / CBMC | GO (add-on) | Bounded checks for T5 and Tier A | — | Harnesses |
+| Creusot / Why3 | PARK (one SMT tool is enough; pick Verus) | — | — | — |
+| RefinedRust / Rocq, Dafny | PARK (off the Rust+Lean axis) | — | — | — |
+| Gobra / Perennial, Cedar policy tooling | NO-GO (not relevant here) | — | — | — |
+| FloatLib | PARK until an RFFT or filterbank stage is targeted | — | — | — |
+| SciLean, lean-mlir, tiny IR | PARK | — | — | — |
+| TorchLean | NO-GO now; retry only after a worker sizing proof | Two failures were setup, not method | — | Failure logs |
+| lean-unique, lean-bincheck / AsmVerify | PARK (learning stretch, no product need) | — | — | — |
+| Native eager PyTorch | GO (the product) | E3 passes on two lengths, gradients finite and checked | — | — |
+| Rust as tested oracle | GO | — | — | — |
+| Rust as shipped core with FFI and backward | NO-GO now (custom autograd, gradients unmeasured) | — | — | — |
+| Keras 3 / thin adapters, ONNX, StableHLO / IREE | PARK until a deployment target exists (they won't preserve binary64 or ordered-recurrence guarantees) | — | — | — |
+| Ivy source generation | NO-GO | — | — | — |
+
+## Pedagogical success vs production adoption
+
+- **Pedagogical success:** T1–T5 kernel-checked, plus one Rust-to-Lean refinement on Tier B, with a mutation kill matrix.
+- **Production adoption:** E3 green on the Torch port against **both** profiles and a perceptual holdout. A Lean proof never substitutes for score-level fidelity.
+
+## Awaiting experiment
+
+- Which profile is the product default. McGill is the calibration anchor; Publications is the candidate.
+- Aeneas vs hax.
+- Anneal's coverage of slices.
+- Whether TorchLean is feasible at all.
+
+## Most serious risk in this recommendation
+
+Aeneas or hax may reject the real scanner's idioms (iterators, `chunks`). We would then prove an "extraction-friendly" rewrite that nobody runs. Mitigation: require differential identity with the scorer that matches the 182 scores, and record the rewrite as a gap.
+
+## Strongest dissent
+
+Onset detection is the easy, low-impact corner. The fidelity risk lies in the float numerics (RFFT, filterbank, recurrence), where Lean proofs are impractical today. Formal work may eat port time while looking productive.
+
+Counter: hard caps, E3 running in parallel, and FloatLib queued as the next formal target once E1 and E2 land.
+
+## REQUESTS FOR COORDINATOR
+
+- Current worker availability and sizing for the Lean, Aeneas and hax builds.
+- Whether the Rust scanner uses iterators, `chunks` or `unsafe`, and its edition.
+- The pinned Lean toolchain version, and whether the uncompiled raw-PCM Lean candidate targets it.
+- What the 182 fixtures cover: channel counts, lengths, and whether any have partial active blocks.
+- Anneal alpha's documented scope for slices and its trust-receipt format.
+
+</details>
+
+<details><summary>Final priority and learning gate</summary>
+
+# Panelist reply: dual-objective tooling bake-off
+
+## One fact that changes the plan
+
+On the later-channel fixture, Rust returns 4092 and McGill returns 0. **Rust is therefore not the McGill profile on that case.** Its per-channel scan plus whole-file maximum looks like a third behaviour that the 182 rounded scores never exercise. The ledger should carry three profiles: **Publications**, **McGill-replication** and **Rust-as-built**. The 182 matches give no evidence about onset.
+
+audioeval-rs takes `f32` channels with `f64` sums. The proposed owned PCM16 function is a new artifact. Its bridge to the crate holds only on PCM16-representable `f32` inputs, where conversion and summation are exact, and only if tested there.
+
+## Sequence
+
+0. **Now, with no workers.** Freeze and hash the theorem statements and the three-profile ledger, and hand-derive the expected outputs for each fixture. Write the mutation table.
+1. **First worker minutes.** Kernel-check the frozen Lean candidate against 4.36.0 with Std only. Census the 182 pairs for profile-discriminating onsets and partial active blocks.
+2. Run the three authorized tracks below in parallel. Setup is capped separately: two attempts or 3 h per tool, whichever comes first. Exceeding it is BLOCKED, never FAIL. TorchLean's two failures and the five zero-second dispatches are BLOCKED. They are not evidence about any method.
+
+## Common challenge
+
+The common challenge is the **borrowed-slice stereo scanner**, with the scalar five-sample predicate as Tier A.
+
+**Required proof coverage**
+
+| Tier | What must be proved |
+|---|---|
+| A | Widened `\|x\|` including −32768; strict `>200` |
+| B | Each profile equals its declarative "least index / block rule" reference; fixture witnesses 4092/0 and 1500/0 by `decide`; suffix stability only for a fully determined active block, plus a partial-block counterexample |
+
+**Accepted assumptions:** equal-length channels, n ≥ 1, the tool's trusted base, and `#print axioms` showing only the declared list.
+
+**Mutations that each must break a proof or a check**
+
+- `>` changed to `≥`
+- window of 4 or 6 instead of 5
+- hop 2048 instead of 2044
+- max changed to min
+- any block instead of the first active block
+- missing widening
+- partial block treated as final
+
+**False-pass guards**
+
+- Tier-A-only work scores PARTIAL.
+- A hand-rewritten scanner that is not differentially tied to the owned function scores PARTIAL.
+- A surviving mutation means the proof is vacuous for that property.
+
+## Candidate matrix
+
+Caps are engineering-hours excluding setup.
+
+| Candidate | Ped / Prod | Trial and cap | Pass / falsifier / retain |
+|---|---|---|---|
+| Publications freeze + ledger, three profiles | GO / GO | Shared, 3 h | Every divergence has a fixture and a profile label; retain the ledger |
+| Stage traces with mutation controls | GO / GO | Shared, 5 h; Rust stage plus published MOV columns (no Octave dumps exist) | All mutations detected; retain the harness |
+| Core Lean 4/Lake | GO / GO (as oracle) | 6 h, Tier A+B | Kernel-checked with clean axioms; retain the spec |
+| Charon+Aeneas | GO / — | 6 h, Tier B on the owned PCM16 scanner | Extraction runs unmodified and the refinement is proved; retain the unsupported-idiom list |
+| hax Lean | COND / — | 4 h, only on the Aeneas fixture | Same bar; a comparison log is useful even if negative |
+| Kani | GO / COND | Uses the remaining FM hours | Bounded equivalence, n ≤ ~16, between the owned PCM16 function and audioeval-rs on the exact-`f32` domain; this is the cheapest real bridge |
+| Anneal alpha | COND / — | 3 h, Tier A plus receipt | Slices are out of v1 scope by design; not a Tier B verdict |
+| Verus | Later / — | 6 h | SMT contrast |
+| Creusot, RefinedRust, Dafny, Gobra/Perennial, Cedar policy tooling | PARK | — | Each is off the Rust-Lean axis or redundant with another tool |
+| Cedar verification-guided development | GO as a method | Used inside the Lean and traces tracks | — |
+| TLA+/TLC, Invariant DB | PARK | — | The stateful streaming property is already covered by the Lean suffix theorem |
+| Journey reports / LeanCov | COND | After the tracks land, if LeanCov actually runs | — |
+| Translation validation | COND | Per Torch stage after parity | — |
+| Perceptual holdout | Post-parity, Prod only | — | — |
+| FloatLib | Next formal target | One recurrence or RFFT error lemma | — |
+| SciLean, TorchLean, lean-mlir, tiny IR, lean-unique, bincheck | PARK | Retry TorchLean only with sized, isolated workers | — |
+| Native eager PyTorch | GO (product) | 16 h vertical slice | See Torch result below |
+| Rust | Oracle GO / shipped FFI+backward NO-GO now | — | — |
+| Adapters, Keras 3, Ivy, ONNX, StableHLO/IREE | PARK | Until a deployment target exists | Each must re-pass binary64 and the two-length checks |
+
+## The proposed 8/16/16 allocation
+
+Accept it, with three objections:
+
+- The 16 Torch hours buy a **vertical slice**, not a port. Without per-stage McGill dumps, "faithful" can only be judged at the MOV columns.
+- Ring-fence the setup budget. Otherwise worker outages will silently consume formal-methods time.
+- Do not let the formal track gate the Torch track.
+
+## Most informative go/no-go result per track
+
+- **Shared:** the census. If no item among the 182 discriminates the profiles, then the profile choice cannot be settled from that corpus. It needs synthetic or holdout data.
+- **Formal methods:** whether Aeneas extracts the *unmodified* owned slice scanner and closes the Tier B refinement. A negative result is useful: retain the idiom gap list.
+- **Torch:** binary64 reproduction of the published MOV columns at two input lengths, or the first divergence localized against Rust stage traces. Onset must also show zero or stop-gradient behaviour while gradcheck passes elsewhere.
+
+## Strongest dissent and my top risk
+
+**Strongest dissent:** onset is a low-impact corner. The real fidelity risk sits in the RFFT, filterbank and recurrence numerics, where proofs are expensive.
+
+**My top risk:** the bridge. A clean Lean proof about the owned PCM16 function could be read as verifying audioeval-rs. Only the Kani or differential tie on the exact domain licenses that claim, and only for that domain.
+
+## Final judgment
+
+Authorize three tracks:
+
+1. The shared freeze, three-profile ledger and census.
+2. Core Lean plus Aeneas on the borrowed-slice scanner, with Kani as the bridge to the real crate.
+3. An eager binary64 PyTorch vertical slice graded at the MOV columns.
+
+**Yes, do a real Rust-to-Lean exercise even if no Rust ships.** Turning ownership and slices into a theorem, and learning exactly where that correspondence stops, is the Rust half of the learning goal. Standalone Lean cannot teach it. Score it pedagogically, and claim nothing about production.
+
+**Contingent tools:**
+
+- hax, if Aeneas stalls.
+- Anneal, Tier A only.
+- Verus, as a later contrast.
+- FloatLib, as the next formal target.
+- TorchLean, only with sized workers.
+
+Negative results are useful if they are attributed correctly: a method failure, an idiom gap or BLOCKED. Pedagogical success means kernel-checked Tier B, a mutation-kill matrix and an honest trust inventory. Production adoption requires Torch parity on the 182 MOVs, a profile chosen on discriminating evidence, and a perceptual holdout.
+
+## REQUESTS FOR COORDINATOR
+
+- Whether the 4092 result comes from audioeval-rs's whole-file maximum, which would make Rust a distinct profile.
+- Census results once workers return.
+
+</details>
+
+### Astra 6.3 on the tool trials
+
+<details><summary>Initial candidate matrix</summary>
+
+## Recommendation
+
+**Yes, try Rust-to-Lean even if no Rust ships.** Learning how a real Rust program becomes a theorem, and where that correspondence ends, is independently valuable. Give that experiment its own success criterion and budget.
+
+Authorize three experiments first, with **32 engineering-hours total**, excluding installation and worker queues. All execution stays on devbox. While workers are unavailable, prepare specifications, fixtures, proof obligations and mutation expectations.
+
+| First experiment | Cap | Observable success | Stop and retain |
+|---|---:|---|---|
+| Independent publications freeze, ambiguity ledger and executable comparison | 8h | Freeze predictions before examining implementation traces. Explain both onset discrepancies under explicitly named profiles. Mutations demonstrate sensitivity. | If publications leave multiple interpretations, retain competing readings and discriminating fixtures. |
+| Lean 4/Lake plus Rust extraction bake-off | 14h | Kernel-check a substantive standalone theorem, then attempt the same obligation through Aeneas and hax. Record exactly what each establishes. | Stop an individual route after its allocation. Retain proof, generated definitions, unsupported constructs and trust inventory. |
+| Native eager PyTorch vertical slice | 10h | Compare intermediate values at two lengths through onset, binary64 RFFT, one ordered recurrence and strict masking. Exercise gradients independently. | At first unexplained divergence, retain minimized inputs and stage traces. No whole-port claim. |
+
+## Common challenge
+
+Use a **borrowed-slice stereo scanner**, with the scalar five-sample PCM16 predicate as its entrance test. Scalar arithmetic alone conceals most differences between verification tools.
+
+Require widened magnitude arithmetic including −32768, strict `>200`, bounds safety, earliest qualifying window per channel, selection of the first active block, and the specified channel reduction. Prove equivalence to a simple declarative reference for arbitrary admissible inputs. Prove suffix stability only once the decisive block is fully determined. Specify incomplete blocks separately.
+
+Accept explicit input/layout bounds and documented library semantics. Inventory axioms, extraction assumptions, solver reliance and generated-code correspondence. Reject unexplained assumptions, admitted obligations and proofs over a replacement implementation presented as extraction.
+
+Mutate `>` to `≥`, magnitude widening, channel minimum/maximum, stride 2044, final window inclusion and partial-block handling. Require counterexamples or failed obligations for applicable mutations. Include the 4092/0 and 1500/0 distinctions. **Bounded evidence earns bounded credit.** Setup failures earn no methodological verdict.
+
+## Remaining candidate matrix
+
+Caps below are proposed follow-up engineering-hours per trial.
+
+| Candidate | Decision and smallest trial | Pass / falsifier / retained value |
+|---|---|---|
+| Lean 4/Lake, Charon+Aeneas, hax Lean | **Go**, split first proof budget 6/4/4h | Standalone scanner theorem, then actual Rust correspondence. Scalar-only success is educational partial credit. Retain comparative proof burden and shared dependencies. |
+| Anneal | **Go second**, 3h scalar MIR | Check arithmetic and trust receipts. Park scanner adoption if slice support prevents correspondence. Retain MIR example. |
+| Verus, Kani/CBMC, Creusot/Why3 | **Go second**, 4/3/4h | Verus and Creusot attempt scanner invariants. Kani finds seeded bugs within declared bounds. Stop on vacuity or excessive modeling. Retain contracts and witnesses. |
+| RefinedRust/Rocq, Dafny, Gobra/Perennial, Cedar policy tooling | **Park**, 0h | Reconsider for unsafe Rust, independent algorithm specification, Go concurrency or authorization respectively. None currently addresses the principal learning gap efficiently. |
+| Cedar verification-guided development | **Go**, 2h | Apply its obligation-first workflow to one recurrence. Keep it if it exposes a defect or missing contract. Otherwise retain the checklist. |
+| C-GRiD with TLA+/TLC, Invariant DB | **Conditional**, 3h each | Model streaming append behavior or mine trace invariants. Require a novel counterexample or independently validated invariant. Retain witnesses. |
+| Journey reports, coverage/LeanCov, translation validation | **Go**, 4h combined initially | Reproduce profile-specific traces and expose seeded divergence or unexercised branches. Retain reusable reports. Coverage alone cannot establish correctness. |
+| FloatLib, SciLean, TorchLean | **Conditional**, 4h each | Try one numerical bound, derivative identity or operator correspondence respectively. Retain local lemmas. Resume TorchLean only with functioning workers and isolated dependency setup. |
+| Tiny Lean IR, lean-mlir/SSA, lean-unique, binary validation | **Park** | Reopen if lowering or compiled-code trust becomes a demonstrated problem. Start with one operation before experimental compiler or lean-bincheck/AsmVerify work. |
+| Rust executable / shipped FFI core | **Go / park** | Keep an independent oracle. Require measured performance need and backward parity before shipping. |
+| Thin adapters, Keras 3, Ivy, ONNX, StableHLO/IREE | **Park pending demand**, 4h per contender | Prefer thin adapters first. Require the same two-length numerical and applicable gradient checks before adopting abstraction, generation, export or compilation. |
+| Perceptual holdout | **Go after waveform parity** | Compare frozen profiles on unseen judgments. Retain uncertainty and subgroup results even if inconclusive. |
+
+**Strongest dissent.** The scanner could become an absorbing formal-methods exercise while the consequential errors live in spectral arithmetic, recurrence and gradients. I would enforce the proof budget and move the next challenge to a numerical recurrence regardless of scanner progress.
+
+Keep McGill replication as the provisional calibration baseline. Publications fidelity, perceptual superiority, production verifier choice and Rust deployment remain open. The 182 rounded matches establish none of those independently.
+
+</details>
+
+<details><summary>Final priority and learning gate</summary>
+
+**Authorize the proposed 8 + 16 + 16 engineering-hours**, with setup separately capped and worker starvation recorded as BLOCKED. Begin the independent freeze immediately.
+
+| Track | Single most informative go/no-go result |
+|---|---|
+| Shared, 8h | Frozen profiles correctly predict both discrepancy fixtures, and independent traces localize seeded mutations. Retain the ambiguity ledger and counterexamples regardless. |
+| Formal, 16h | Kernel-check a meaningful Lean theorem and demonstrate actual Rust-to-Lean refinement through Charon+Aeneas. Use the scalar predicate as admission, then attempt the owned PCM16 scanner. Record partial coverage and assumptions explicitly. |
+| Torch, 16h | Demonstrate two-length waveform-stage agreement through binary64 RFFT, ordered recurrence and strict masks, with independent gradient controls. Retain the earliest minimized divergence. |
+
+**Yes, learning justifies Rust-to-Lean even if no Rust ships.** A failed extraction that identifies a concrete semantic limitation is valuable. It does not invalidate formal verification.
+
+Reserve hax for a matched comparison, Anneal for scalar trust receipts, and Kani for bounded counterexamples. Defer other frameworks and deployment decisions.
+
+**Strongest dissent:** The scanner may be formally interesting yet perceptually immaterial. Protect the Torch allocation and measure score impact before expanding scanner proofs.
 
 </details>
