@@ -322,31 +322,31 @@ def scoreRetainedBounds (scope : NumeratorScope) (frames : List (Timed (Frame Ra
 section Witnesses
 
 example : avgModDiff1B
-    ([⟨⟨2,1⟩,⟨8,9⟩⟩, ⟨⟨2,1⟩,⟨8,9⟩⟩] : List (Stereo (Weighted Rat))) = some 5 := by decide
+    ([⟨⟨2,1⟩,⟨8,9⟩⟩, ⟨⟨2,1⟩,⟨8,9⟩⟩] : List (Stereo (Weighted Rat))) = some 5 := by decide +kernel
 
-example : avgModDiff1B ([⟨⟨2,0⟩,⟨8,9⟩⟩] : List (Stereo (Weighted Rat))) = none := by decide
+example : avgModDiff1B ([⟨⟨2,0⟩,⟨8,9⟩⟩] : List (Stereo (Weighted Rat))) = none := by decide +kernel
 
 example : poolBands ([⟨⟨2/5,0⟩,⟨0,3⟩⟩, ⟨⟨0,2⟩,⟨2/5,1⟩⟩] : List (Stereo (Detection Rat))) =
-    ⟨16/25,5⟩ := by decide
+    ⟨16/25,5⟩ := by decide +kernel
 
-example : adb .detectedFrames ([⟨1/2,9⟩] : List (Detection Rat)) = some (.number 0) := by decide
+example : adb .detectedFrames ([⟨1/2,9⟩] : List (Detection Rat)) = some (.number 0) := by decide +kernel
 
-example : adb .detectedFrames ([⟨3/5,0⟩] : List (Detection Rat)) = some (.number (-1/2)) := by decide
+example : adb .detectedFrames ([⟨3/5,0⟩] : List (Detection Rat)) = some (.number (-1/2)) := by decide +kernel
 
 example : adb .detectedFrames ([⟨3/5,2⟩, ⟨2/5,1⟩] : List (Detection Rat)) =
-    some (.log10 2) := by decide
+    some (.log10 2) := by decide +kernel
 
 example : adb .allValidFrames ([⟨3/5,2⟩, ⟨2/5,1⟩] : List (Detection Rat)) =
-    some (.log10 3) := by decide
+    some (.log10 3) := by decide +kernel
 
 example : (modulationEligible 0 40, modulationEligible 40 63, modulationEligible 40 64) =
-    (true, false, true) := by decide
+    (true, false, true) := by decide +kernel
 
 example : reduce .allValidFrames ([] : List (Timed (Frame Rat))) =
-    (none, some (.number 0)) := by decide
+    (none, some (.number 0)) := by decide +kernel
 
 example : reduce .detectedFrames ([⟨0, false, ⟨none, ⟨3/5,0⟩⟩⟩] : List (Timed (Frame Rat))) =
-    (none, some (.number (-1/2))) := by decide
+    (none, some (.number (-1/2))) := by decide +kernel
 
 /-- The two switches vary independently with otherwise identical inputs.
 A counter makes the number of performed history updates observable. -/
@@ -355,20 +355,20 @@ private def historyWitness (history clock : Origin) : List (Nat × Bool) :=
     (fun s v => (s + v, s + v))
   rows.map fun row => (row.observation, row.modulationEligible)
 
-example : historyWitness .fileStart .fileStart = [(41, true)] := by decide
-example : historyWitness .fileStart .firstRetained = [(41, false)] := by decide
-example : historyWitness .firstRetained .fileStart = [(1, true)] := by decide
-example : historyWitness .firstRetained .firstRetained = [(1, false)] := by decide
+example : historyWitness .fileStart .fileStart = [(41, true)] := by decide +kernel
+example : historyWitness .fileStart .firstRetained = [(41, false)] := by decide +kernel
+example : historyWitness .firstRetained .fileStart = [(1, true)] := by decide +kernel
+example : historyWitness .firstRetained .firstRetained = [(1, false)] := by decide +kernel
 
 example : ((firstBand .zeroPredecessor (1/2 : Rat) (1/2) 1 1).memory.filtered,
     (firstBand .zeroFilteredAtFirstIndex (1/2 : Rat) (1/2) 1 1).memory.filtered) =
-    (1/2, 0) := by decide
+    (1/2, 0) := by decide +kernel
 
-example : rawScore (686/141 : Rat) 1 = 1745473/20000 := by decide
+example : rawScore (686/141 : Rat) 1 = 1745473/20000 := by decide +kernel
 
-example : clip100 (rawScore (0 : Rat) 0) = 100 := by decide
+example : clip100 (rawScore (0 : Rat) 0) = 100 := by decide +kernel
 
-example : clip100 (rawScore (0 : Rat) 9) = 0 := by decide
+example : clip100 (rawScore (0 : Rat) 9) = 0 := by decide +kernel
 
 end Witnesses
 end PaperFeatures
