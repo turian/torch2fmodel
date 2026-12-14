@@ -9,7 +9,7 @@ import zipfile
 
 import torch
 
-from twof import mcgill_frames
+from twof import mcgill_frames, mcgill_read_plan
 
 
 HERE = Path(__file__).resolve().parent
@@ -44,6 +44,44 @@ def frozen_probes():
     return len(originals)
 
 
+def decode_pcm(content, digest, name):
+    if hashlib.sha256(content).hexdigest() != digest:
+        raise ValueError(f"WAV hash mismatch: {name}")
+    with wave.open(io.BytesIO(content)) as wav:
+        if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) != (48000, 2, 2):
+            raise ValueError(f"Expected stereo 48 kHz PCM16: {name}")
+        pcm = torch.frombuffer(bytearray(wav.readframes(wav.getnframes())), dtype=torch.int16)
+    return pcm.reshape(-1, 2).T
+
+
+def check_reads(reference, test, row, stored, name):
+    plan = mcgill_read_plan(reference)
+    if plan.bounds != tuple(row["bounds"]) or plan.warmup_frames != row["averager_warmup_argument"]:
+        raise AssertionError(f"{name}: bounds or warmup differ from the original")
+    observed, retained, eligible, padded = [], [], [], []
+    for ref, deg in zip(plan.reads(reference), plan.reads(test), strict=True):
+        observed.append([ref.sample_start, deg.sample_start, ref.retained_relative])
+        if ref.retained_relative >= 0:
+            retained.append(ref.absolute_frame)
+        if ref.modulation_eligible:
+            eligible.append(ref.absolute_frame)
+        for read, source in ((ref, reference), (deg, test)):
+            physical = source[:, read.sample_start:read.sample_start + 2048]
+            n = physical.shape[1]
+            if (read.physical_samples != n or read.samples.shape != (source.shape[0], 2048)
+                    or not torch.equal(read.samples[:, :n], physical) or read.samples[:, n:].any()):
+                raise AssertionError(f"{name}: PCM or zero padding differs at {read.sample_start}")
+        if ref.physical_samples < 2048:
+            padded.append([ref.absolute_frame, 2048 - ref.physical_samples])
+    if observed != row["driver_reads"] or retained != stored:
+        raise AssertionError(f"{name}: ordered reads or retained sequence differ from McGill")
+    # PQavgMOVB skips Ndel retained rows, using the driver's observed Nwup.
+    if eligible != stored[max(0, 24 - row["averager_warmup_argument"]):]:
+        raise AssertionError(f"{name}: modulation eligibility uses the wrong clock")
+    return {"reads": len(observed), "stored": len(retained), "warmup": plan.warmup_frames,
+            "modulation_eligible": len(eligible), "padded_frames_and_zero_counts": padded}
+
+
 def anchor_replay():
     traces = json.loads((Path(os.environ["DEVBOX_OUT_DIR"]) / "mcgill-frame-trace.json").read_text())
     manifest = json.loads((EXPERIMENTS / "six-pairs/inputs.json").read_text())
@@ -53,17 +91,11 @@ def anchor_replay():
     corpus = Path(os.environ["DEVBOX_DATA_DIR"]) / "SASSEC.zip"
     with zipfile.ZipFile(corpus) as archive:
         for row in traces["anchors"]:
-            name = row["reference"]
-            content = archive.read("SASSEC/Signals/" + name)
-            if hashlib.sha256(content).hexdigest() != manifest["sha256"][name]:
-                raise ValueError(f"Reference hash mismatch: {name}")
-            with wave.open(io.BytesIO(content)) as wav:
-                if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) != (48000, 2, 2):
-                    raise ValueError(f"Expected stereo 48 kHz PCM16: {name}")
-                pcm = torch.frombuffer(bytearray(wav.readframes(wav.getnframes())), dtype=torch.int16)
-            check(pcm.reshape(-1, 2).T, row["bounds"], row["stored_frames"], name)
-            print(json.dumps({"reference": name, "test": row["test"], "bounds": row["bounds"],
-                              "matching_stored_frames": len(row["stored_frames"])}))
+            reference, test = (decode_pcm(archive.read("SASSEC/Signals/" + name), manifest["sha256"][name], name)
+                               for name in (row["reference"], row["test"]))
+            check(reference, row["bounds"], row["stored_frames"], row["reference"])
+            stats = check_reads(reference, test, row, row["stored_frames"], row["test"])
+            print(json.dumps({"reference": row["reference"], "test": row["test"], **stats}))
 
 
 if __name__ == "__main__":
