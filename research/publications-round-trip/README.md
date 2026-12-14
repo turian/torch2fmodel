@@ -19,7 +19,7 @@ Both reader roles started in separate fresh conversations without the project hi
 >
 > This account is from memory of my actions. The translations were blind to the comparison material, but the four modules were not isolated from one another in separate sessions.
 
-The second reader's two verdicts each include its input disclosure. The [archived inputs](inputs) contain the exact stripped Lean and intended English it takes to repeat this exercise. The corresponding A/B partners are the four back-translations linked in the table.
+The second reader's two verdicts each include its input disclosure. The [archived inputs](inputs) preserve the stripped Lean given to the translator and the intended English used by the comparator. The corresponding A/B partners are the four back-translations linked in the table.
 
 The [input and output hashes](packet-hashes.json) record the review freezes and disclose the A/B key after the verdicts. Names and declarations were retained in the Lean inputs; comments and docstrings were removed so they could not supply the original English. The English comparison inputs preserved the domain statements, stripped link destinations where applicable and removed final exposure notes. Neutral labels withheld the direction of translation, although technical wording could still suggest a document's origin. The post-review boundary companion was compared with its own written acceptance criteria; the earlier bounds verdict remains the record of the original gap. For the features and frame-policy modules the subsequent elaboration repairs affected proof scripts; the reviewed statements are the frozen statements.
 

@@ -2,7 +2,7 @@
 
 ## What the panel concluded after the measurements
 
-All three reviewers returned to the same evidence packet after the Rust mutation and restoration, the six start-frame interventions, the first four-implementation boundary run and the blinded English comparisons. The packet also gave them every first-round response, the generated Rust window and loop declarations and the requested frame-grid data. The later upstream MOV reduction measurements were still pending. [All three follow-up replies](https://github.com/turian-2027/2f-model/pull/33#issuecomment-7692503797) · [Completed experiment summaries](formal-methods-trials.md#follow-up-on-the-borrowed-scanner-and-frame-selection) · [Blinded comparison](research/publications-round-trip/README.md)
+All three reviewers returned to the same evidence packet after the Rust mutation and restoration, the six start-frame interventions, the first four-implementation boundary run and the blinded English comparisons. The packet also gave them every first-round response, the generated Rust window and loop declarations and the requested frame-grid data. When the panel met, the later upstream MOV reduction measurements and the translator’s detailed read disclosure were still pending. The translator subsequently confirmed that it read the assigned declarations and its own drafts on a shared filesystem. [All three follow-up replies](https://github.com/turian-2027/2f-model/pull/33#issuecomment-7692503797) · [Completed experiment summaries](formal-methods-trials.md#follow-up-on-the-borrowed-scanner-and-frame-selection) · [Blinded comparison](research/publications-round-trip/README.md)
 
 | Reviewer | Decision and reason | Proposed next check |
 | --- | --- | --- |

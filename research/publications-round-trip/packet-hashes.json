@@ -15,7 +15,8 @@
         "B": "f4d53f7b346513f930669d09556a0f99a8d2afa1976c24377133757292c1f51b"
       },
       "lean_input": "inputs/module-1.lean.txt",
-      "intended_english_input": "inputs/1-B.txt"
+      "intended_english_input": "inputs/1-B.txt",
+      "frozen_source_url": "https://github.com/turian-2027/2f-model/blob/68a921c33b9aa064972b028e36e310fc595cde0e/research/publications-only/PaperBounds.lean"
     },
     {
       "pair": 2,
@@ -32,7 +33,8 @@
         "B": "85516376efdb47841e052a142ba582f06d110e4bb841e82940e152bd5f834000"
       },
       "lean_input": "inputs/module-2.lean.txt",
-      "intended_english_input": "inputs/2-A.txt"
+      "intended_english_input": "inputs/2-A.txt",
+      "frozen_source_url": "https://github.com/turian-2027/2f-model/blob/0170927ce0bca1322cb9e77dc89b3385635bf361/research/publications-only/PaperSpectrum.lean"
     },
     {
       "pair": 3,
@@ -49,7 +51,8 @@
         "B": "07ed64abf8f9c7f0989c5d298f1ff53c9e3389630afc709706716f95f70e8706"
       },
       "lean_input": "inputs/module-3.lean.txt",
-      "intended_english_input": "inputs/3-A.txt"
+      "intended_english_input": "inputs/3-A.txt",
+      "frozen_source_url": "https://github.com/turian-2027/2f-model/blob/1074ed34569e53645f14802a342c8c4825a1f8a7/research/publications-only/PaperFeatures.lean"
     },
     {
       "pair": 4,
@@ -66,7 +69,8 @@
         "B": "a5eb5e657af402a3e1c85de9394bc7a7c0c701ef974ca25b3cc54745f3c7f7dc"
       },
       "lean_input": "inputs/module-4.lean.txt",
-      "intended_english_input": "inputs/4-B.txt"
+      "intended_english_input": "inputs/4-B.txt",
+      "frozen_source_url": "https://github.com/turian-2027/2f-model/blob/c76dbedbb170a4b3038ab103f5a3973d2b38845e/research/publications-only/PaperFramePolicy.lean"
     }
   ],
   "earlier_feature_requirements_input_sha256": "d22bf548d7c643c1766d5a0b6c0283b8b5d2ba21fbd7efaae374fb9691dd9a35",
