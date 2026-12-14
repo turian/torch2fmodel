@@ -40,7 +40,11 @@ def _overlap_weights(hz, low, high):
 
 
 def _group_power(weighted, hz, low, high):
-    return (weighted @ _overlap_weights(hz, low, high)).clamp_min(1e-12)
+    return _apply_grouping(weighted, _overlap_weights(hz, low, high))
+
+
+def _apply_grouping(weighted, overlap):
+    return (weighted @ overlap).clamp_min(1e-12)
 
 
 def _internal_noise(center):
@@ -87,7 +91,7 @@ def _excitation_constants(device):
 
 def _excitation(power, constants):
     weighted = power * constants.gain
-    grouped = (weighted @ constants.overlap).clamp_min(1e-12)
+    grouped = _apply_grouping(weighted, constants.overlap)
     pitch = grouped + constants.internal_noise
     unsmeared = _spread(pitch, constants.center) / constants.normalization
     return Excitation(weighted, grouped, pitch, unsmeared)
