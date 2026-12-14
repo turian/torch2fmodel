@@ -63,6 +63,13 @@ def frame(lines, label, number):
             raise ValueError("Original McGill direct fixture failed the opposite-winner/−2.5 prediction")
         receipt["band0"] = [dict(zip(("ref", "test", "edb", "level", "s", "truncated", "p", "q"), row.tolist()))
                             for row in native[:, 0, :]]
+    if label == "louder":
+        wrong = 1 - 0.5 ** ((signed[0, 0] / sensitivity[0, 0]) ** 6)
+        if not ((signed[:, 0] > 0).all() and 20.44 < level[0, 0] < 20.46
+                and level[1, 0] < 0 and sensitivity[1, 0] == 1e30
+                and 0.64 < probability[0, 0] < 0.66 and (wrong - probability[0, 0]) > 0.07):
+            raise ValueError("The native positive-dB probe must distinguish exponent four from six")
+        receipt["wrong_exponent_probability"] = wrong.item()
     return receipt
 
 
@@ -71,6 +78,7 @@ def replay(path):
     wave = [frame(lines, "wave", number) for number in (1, 2)]
     features = read_row(lines, ["F"], 2)
     direct = frame(lines, "direct", 0)
+    louder = frame(lines, "louder", 0)
     threshold = []
     for k, second in enumerate((0., 2**-53, 2**-52)):
         operand, pc, qc = read_row(lines, ["T", str(k)], 3)
@@ -86,7 +94,7 @@ def replay(path):
         threshold.append(dict(second=second, pc=pc, qc=qc, detected=pc > 0.5))
     if next(lines, None) is not None:
         raise ValueError("Unexpected extra rows in native detector trace")
-    return dict(wave=wave, features=features, direct=direct, pool=threshold, compared_band_rows=654)
+    return dict(wave=wave, features=features, direct=direct, louder=louder, pool=threshold, compared_band_rows=872)
 
 
 if __name__ == "__main__":
