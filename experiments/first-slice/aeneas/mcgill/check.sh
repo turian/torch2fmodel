@@ -45,3 +45,9 @@ export LEAN_PATH="$mutant:$work:$backend"
 lean -DwarningAsError=true --root="$mutant" -o "$mutant/PcmStart.olean" "$mutant/PcmStart.lean"
 compile "$here" LastWindowMutant | tee "$work/negative.log"
 grep -F "'FirstSlice.Historical.drops_last_window' depends on axioms:" "$work/negative.log"
+# Regenerating the unmodified control in the same staging crate must restore the
+# exact module against which complete_channel_first was checked above.
+cp "$support/../rust/src/lib.rs" "$work/control/rust/src/lib.rs"
+RUNNER_TEMP="$work/control" bash "$work/control/aeneas/extract.sh" "$entry"
+cmp "$original/PcmStart.lean" "$mutant/PcmStart.lean"
+echo "Restored Rust regenerated the byte-identical historical entry module."

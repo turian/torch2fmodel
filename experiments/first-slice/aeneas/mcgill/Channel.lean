@@ -33,7 +33,7 @@ theorem complete_channel_first (ch : Slice I16) (start stop : Usize)
           simp [FirstIn, lower, fits, h]
           exact prior
         | false =>
-          rw [if_neg (by decide : ¬(false = true))]
+          rw [ite_eq_right (by decide : ¬(false = true))]
           step with UScalar.add_spec as ⟨next, nextEq⟩
           have advance : inv next ∧ stop.val - next.val < stop.val - i.val := by
             refine ⟨⟨by omega, by omega, ?_⟩, by omega⟩
