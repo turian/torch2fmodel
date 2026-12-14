@@ -100,6 +100,10 @@ def formal_checks(work):
         rust_mutant(work, "stride-mutant", "const STRIDE: usize = BLOCK - (WINDOW - 1);",
                     "const STRIDE: usize = BLOCK;",
                     "four_sample_overlap_preserves_the_only_qualifying_window"),
+        rust_mutant(work, "frame-hop-mutant",
+                    "let frame = if hop == 0 { 0 } else { hop - 1 };", "let frame = hop;",
+                    "distinguish_the_first_loud_sample_from_the_first_qualifying_window",
+                    suite="differential", witness="the isolated impulse must retain the preceding frame"),
         *matched_mutations(work),
     ]
 
