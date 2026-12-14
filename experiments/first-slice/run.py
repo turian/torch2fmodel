@@ -72,8 +72,15 @@ def matched_mutations(work):
         ("matched-ignore-right", "full_window_hit(left, i) || full_window_hit(right, i)",
          "full_window_hit(left, i)", scanner, "case=right-only-start-0"),
     ]
-    return [rust_mutant(work, name, before, after, test, suite="differential", witness=witness)
-            for name, before, after, test, witness in cases]
+    results = [rust_mutant(work, name, before, after, test, suite="differential", witness=witness)
+               for name, before, after, test, witness in cases]
+    # Revert the threshold edit and recheck the same test with its existing Cargo target.
+    threshold_crate = work / "matched-threshold"
+    shutil.copyfile(HERE / "rust/src/lib.rs", threshold_crate / "src/lib.rs")
+    results.append(stage("matched-threshold-restored",
+                         [*CARGO, "--test", "differential", scalar, "--", "--exact"],
+                         cwd=threshold_crate, expected_text=f"test {scalar} ... ok"))
+    return results
 
 
 def formal_checks(work):
