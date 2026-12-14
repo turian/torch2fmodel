@@ -1,0 +1,380 @@
+{
+  "run": "https://github.com/turian-2027/2f-model/actions/runs/49235425984/job/151469028246",
+  "pull_request_head": "6a20316c123daab47b6e80ebbde7db6dafa8ec49",
+  "runner": [
+    "blacksmith-4vcpu-ubuntu-2404"
+  ],
+  "completed_at": "2026-12-14T07:35:45Z",
+  "provenance": {
+    "mcgill_archive_sha256": "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+    "sassec_archive_sha256": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+    "git_revision": "8395616629eeaad271cae45ac35f942f88ebca6f",
+    "octave": "GNU Octave, version 8.4.0"
+  },
+  "exposed_count": 2,
+  "raw_score_changed_count": 2,
+  "cases": [
+    {
+      "reference": "orig/wdrums_inst_sim_1.wav",
+      "test": "Algo14/wdrums_inst_sim_1.wav",
+      "bounds": [
+        3343,
+        477693
+      ],
+      "historical_frames_inclusive": [
+        3,
+        465
+      ],
+      "earliest_overlap_frames_inclusive": [
+        2,
+        465
+      ],
+      "added_frames": [
+        2
+      ],
+      "added_pooled_detection": [
+        {
+          "frame": 2,
+          "pc": 1,
+          "qc": 2467.6071669741214
+        }
+      ],
+      "read_frames": 466,
+      "first_absolute_modulation_frame": 24,
+      "filter_history_sha256": "6a0e651743c47c6962639c5e864a5f78e61e9ef864133bc4353f482ae8773d90",
+      "shared_precursors_sha256": "73c59f7855a4877d79ee036b28f095024d711e69b2f048e03be508400023212a",
+      "historical": {
+        "adb": 3.215174979623756,
+        "avg_mod_diff1": 186.57353792894202,
+        "raw": 0.5330841950467118,
+        "feature_bits": [
+          "4009b8ada8e33645",
+          "4067525a6c36fa4a"
+        ],
+        "clipped": 0.5330841950467118
+      },
+      "earliest_overlap": {
+        "adb": 3.215648019916612,
+        "avg_mod_diff1": 186.57353792894202,
+        "raw": 0.520243468993101,
+        "feature_bits": [
+          "4009b9a5ab47e97c",
+          "4067525a6c36fa4a"
+        ],
+        "clipped": 0.520243468993101
+      },
+      "delta_earliest_minus_historical": {
+        "adb": 0.0004730402928561084,
+        "avg_mod_diff1": 0.0,
+        "raw": -0.012840726053610751,
+        "clipped": -0.012840726053610751
+      }
+    },
+    {
+      "reference": "orig/wdrums_inst_sim_3.wav",
+      "test": "Algo9/wdrums_inst_sim_3.wav",
+      "bounds": [
+        0,
+        479997
+      ],
+      "historical_frames_inclusive": [
+        0,
+        467
+      ],
+      "earliest_overlap_frames_inclusive": [
+        0,
+        467
+      ],
+      "added_frames": [],
+      "added_pooled_detection": [],
+      "read_frames": 468,
+      "first_absolute_modulation_frame": 24,
+      "filter_history_sha256": "2f92434712cd5334aad9243630ce7c5aadf39da4067e79196feb14f1a0e5656e",
+      "shared_precursors_sha256": "239458f2fa664cee6b51c6a232ad61bfe4665608864fb8f01d0199dbd28d9b54",
+      "historical": {
+        "adb": 2.6229447494832434,
+        "avg_mod_diff1": 69.4836510202329,
+        "raw": 21.412896624267248,
+        "feature_bits": [
+          "4004fbca74f1f6ab",
+          "40515ef42368a4f3"
+        ],
+        "clipped": 21.412896624267248
+      },
+      "earliest_overlap": {
+        "adb": 2.6229447494832434,
+        "avg_mod_diff1": 69.4836510202329,
+        "raw": 21.412896624267248,
+        "feature_bits": [
+          "4004fbca74f1f6ab",
+          "40515ef42368a4f3"
+        ],
+        "clipped": 21.412896624267248
+      },
+      "delta_earliest_minus_historical": {
+        "adb": 0.0,
+        "avg_mod_diff1": 0.0,
+        "raw": 0.0,
+        "clipped": 0.0
+      }
+    },
+    {
+      "reference": "orig/female_inst_sim_4.wav",
+      "test": "Algo2/female_inst_sim_4.wav",
+      "bounds": [
+        15786,
+        477638
+      ],
+      "historical_frames_inclusive": [
+        15,
+        465
+      ],
+      "earliest_overlap_frames_inclusive": [
+        14,
+        465
+      ],
+      "added_frames": [
+        14
+      ],
+      "added_pooled_detection": [
+        {
+          "frame": 14,
+          "pc": 1,
+          "qc": 195.59798814063234
+        }
+      ],
+      "read_frames": 466,
+      "first_absolute_modulation_frame": 24,
+      "filter_history_sha256": "8fb7ca20fdf829b1cd5844a6acb39ad26fc0a195b42f7a97ef0535fae785ca91",
+      "shared_precursors_sha256": "8858579cc1a1f8f798b96a16114ad6c3daecdb6c041f97c60d534c136ed2af0b",
+      "historical": {
+        "adb": 2.376227840632782,
+        "avg_mod_diff1": 34.979957671896656,
+        "raw": 34.5496208480217,
+        "feature_bits": [
+          "40030283bdfae666",
+          "40417d6f40c42156"
+        ],
+        "clipped": 34.5496208480217
+      },
+      "earliest_overlap": {
+        "adb": 2.37605300556519,
+        "avg_mod_diff1": 34.979957671896656,
+        "raw": 34.554366763415004,
+        "feature_bits": [
+          "400302281403b850",
+          "40417d6f40c42156"
+        ],
+        "clipped": 34.554366763415004
+      },
+      "delta_earliest_minus_historical": {
+        "adb": -0.00017483506759230494,
+        "avg_mod_diff1": 0.0,
+        "raw": 0.004745915393300493,
+        "clipped": 0.004745915393300493
+      }
+    },
+    {
+      "reference": "orig/wdrums_inst_sim_3.wav",
+      "test": "Algo7/wdrums_inst_sim_3.wav",
+      "bounds": [
+        0,
+        479997
+      ],
+      "historical_frames_inclusive": [
+        0,
+        467
+      ],
+      "earliest_overlap_frames_inclusive": [
+        0,
+        467
+      ],
+      "added_frames": [],
+      "added_pooled_detection": [],
+      "read_frames": 468,
+      "first_absolute_modulation_frame": 24,
+      "filter_history_sha256": "97c4863b6f73d2d463b2fc97390fd9cdf06de047b8c11c92229edcfe4b24c76f",
+      "shared_precursors_sha256": "af7aed58834c8c42b954f4d515ebbd8270c58022f6c49070926b4785cbb526b3",
+      "historical": {
+        "adb": 1.6044412650963251,
+        "avg_mod_diff1": 15.421218440499583,
+        "raw": 63.71351528966149,
+        "feature_bits": [
+          "3ff9abca9a9f10b9",
+          "402ed7a9f184d5ee"
+        ],
+        "clipped": 63.71351528966149
+      },
+      "earliest_overlap": {
+        "adb": 1.6044412650963251,
+        "avg_mod_diff1": 15.421218440499583,
+        "raw": 63.71351528966149,
+        "feature_bits": [
+          "3ff9abca9a9f10b9",
+          "402ed7a9f184d5ee"
+        ],
+        "clipped": 63.71351528966149
+      },
+      "delta_earliest_minus_historical": {
+        "adb": 0.0,
+        "avg_mod_diff1": 0.0,
+        "raw": 0.0,
+        "clipped": 0.0
+      }
+    },
+    {
+      "reference": "orig/nodrums_inst_sim_3.wav",
+      "test": "Algo8/nodrums_inst_sim_3.wav",
+      "bounds": [
+        94,
+        479997
+      ],
+      "historical_frames_inclusive": [
+        0,
+        467
+      ],
+      "earliest_overlap_frames_inclusive": [
+        0,
+        467
+      ],
+      "added_frames": [],
+      "added_pooled_detection": [],
+      "read_frames": 468,
+      "first_absolute_modulation_frame": 24,
+      "filter_history_sha256": "1972ebffa97b3d85941531164ec9374b01a9b9fbeefcdb64750a924402ff8fd6",
+      "shared_precursors_sha256": "055ed25890e3de28a8498a25b9fc2cbb8f8a12ce8acfae2628a74d8355b9a3f3",
+      "historical": {
+        "adb": 0.8601615533127062,
+        "avg_mod_diff1": 7.085174983298738,
+        "raw": 89.36741104705987,
+        "feature_bits": [
+          "3feb8671859825f5",
+          "401c57381c5ed25b"
+        ],
+        "clipped": 89.36741104705987
+      },
+      "earliest_overlap": {
+        "adb": 0.8601615533127062,
+        "avg_mod_diff1": 7.085174983298738,
+        "raw": 89.36741104705987,
+        "feature_bits": [
+          "3feb8671859825f5",
+          "401c57381c5ed25b"
+        ],
+        "clipped": 89.36741104705987
+      },
+      "delta_earliest_minus_historical": {
+        "adb": 0.0,
+        "avg_mod_diff1": 0.0,
+        "raw": 0.0,
+        "clipped": 0.0
+      }
+    },
+    {
+      "reference": "orig/female_inst_sim_1.wav",
+      "test": "orig/female_inst_sim_1.wav",
+      "bounds": [
+        60,
+        440688
+      ],
+      "historical_frames_inclusive": [
+        0,
+        429
+      ],
+      "earliest_overlap_frames_inclusive": [
+        0,
+        429
+      ],
+      "added_frames": [],
+      "added_pooled_detection": [],
+      "read_frames": 430,
+      "first_absolute_modulation_frame": 24,
+      "filter_history_sha256": "3dc50a2329d7e47a7d3031ac063ac63fa9e477904c9d13392cddd3776cc5490e",
+      "shared_precursors_sha256": "3252c652151e2a0ac1fe4fc1bf031e6e8473d691c26e1f03b5c7f82a4789501f",
+      "historical": {
+        "adb": 0,
+        "avg_mod_diff1": 0,
+        "raw": 118.53089282462454,
+        "feature_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ],
+        "clipped": 100.0
+      },
+      "earliest_overlap": {
+        "adb": 0,
+        "avg_mod_diff1": 0,
+        "raw": 118.53089282462454,
+        "feature_bits": [
+          "0000000000000000",
+          "0000000000000000"
+        ],
+        "clipped": 100.0
+      },
+      "delta_earliest_minus_historical": {
+        "adb": 0,
+        "avg_mod_diff1": 0,
+        "raw": 0.0,
+        "clipped": 0.0
+      }
+    }
+  ],
+  "synthetic_positive_control": {
+    "reference_sha256": "cf1df2c384e47ebb64096b5d11a3950128d8216250fd9a25fe2bca950ed7fbbd",
+    "test_sha256": "4afc4431a6e9e147df43bdf97250ba7f6feca0422b909176fbc1c08f9c807de3",
+    "start_intervention": {
+      "bounds": [
+        1500,
+        65535
+      ],
+      "historical_frames_inclusive": [
+        1,
+        63
+      ],
+      "earliest_overlap_frames_inclusive": [
+        0,
+        63
+      ],
+      "added_frames": [
+        0
+      ],
+      "added_pooled_detection": [
+        {
+          "frame": 0,
+          "pc": 1,
+          "qc": 3296.10174044914
+        }
+      ],
+      "read_frames": 64,
+      "first_absolute_modulation_frame": 24,
+      "filter_history_sha256": "165a8d8d396dcb99e59cfa3c7da43fc93416443d0785600960b51c920d03c9a5",
+      "shared_precursors_sha256": "abda550a89de38a46766db1a6fa415f83e5d8895d20c9a88eea0648998d144a3",
+      "historical": {
+        "adb": 2.258164647488983,
+        "avg_mod_diff1": 3.714800321449183e-05,
+        "raw": 57.23275430556346,
+        "feature_bits": [
+          "400210b8a06f96a2",
+          "3f0379ebabdd2bf4"
+        ],
+        "clipped": 57.23275430556346
+      },
+      "earliest_overlap": {
+        "adb": 2.845316704428676,
+        "avg_mod_diff1": 3.714800321449183e-05,
+        "raw": 41.2944530047298,
+        "feature_bits": [
+          "4006c335678244f0",
+          "3f0379ebabdd2bf4"
+        ],
+        "clipped": 41.2944530047298
+      },
+      "delta_earliest_minus_historical": {
+        "adb": 0.5871520569396926,
+        "avg_mod_diff1": 0.0,
+        "raw": -15.938301300833658,
+        "clipped": -15.938301300833658
+      }
+    }
+  }
+}
