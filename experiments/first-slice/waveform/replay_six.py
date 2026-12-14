@@ -97,26 +97,31 @@ def check_case(name, reference, test, native, published=None):
         features = twof.features(reference, test, sample_rate=48000)
     if len(captures) != 1:
         raise RuntimeError(f"Expected one observed waveform extraction, got {len(captures)}")
-    row_errors = compare_rows(captures[0], native)
     adb, modulation = (decode(word) for word in native["feature_bits"])
-    check_scalar(features.adb_b.item(), adb, 1e-9, "ADBB")
-    check_scalar(features.avg_mod_diff_1b.item(), modulation, 1e-8, "AvgModDiff1B")
 
     score = twof.score(reference, test, sample_rate=48000)
     actual, clipped = score.raw.item(), score.clipped.item()
     raw = native["raw"]
     expected_clip = min(100., max(0., raw))
-    check_scalar(actual, raw, 4e-8, "Raw 2f")
-    check_scalar(clipped, expected_clip, 4e-8, "Clipped 2f")
-    if ((actual <= 0, actual >= 100) != (raw <= 0, raw >= 100)
-            or (expected_clip != raw and expected_clip != clipped)
-            or (published is not None and f"{clipped:.3f}" != published)):
-        raise ValueError(f"Clipping or published rounding differs, Torch {score}, native {raw}, published {published}")
-    result = {"case": name, "frames": len(native["frames"]), "max_abs_precursor_errors": row_errors,
+    result = {"case": name, "frames": len(native["frames"]),
               "native_modulation": modulation, "torch_modulation": features.avg_mod_diff_1b.item(),
               "native_adb": adb, "torch_adb": features.adb_b.item(),
               "native_raw": raw, "torch_raw": actual, "native_clipped": expected_clip, "torch_clipped": clipped}
-    print("WAVEFORM_PARITY " + json.dumps(result, allow_nan=False), flush=True)
+    try:
+        result["max_abs_precursor_errors"] = compare_rows(captures[0], native)
+        check_scalar(features.adb_b.item(), adb, 1e-9, "ADBB")
+        check_scalar(features.avg_mod_diff_1b.item(), modulation, 1e-8, "AvgModDiff1B")
+        check_scalar(actual, raw, 4e-8, "Raw 2f")
+        check_scalar(clipped, expected_clip, 4e-8, "Clipped 2f")
+        if ((actual <= 0, actual >= 100) != (raw <= 0, raw >= 100)
+                or (expected_clip != raw and expected_clip != clipped)
+                or (published is not None and f"{clipped:.3f}" != published)):
+            raise ValueError(f"Clipping or published rounding differs, Torch {score}, native {raw}, published {published}")
+    except ValueError as exc:
+        result["first_mismatch"] = str(exc)
+        raise
+    finally:
+        print("WAVEFORM_PARITY " + json.dumps(result), flush=True)
     return captures[0].plan
 
 
@@ -188,7 +193,11 @@ def main():
     trace = json.loads((RESULTS / "mcgill-trace-49228900211.json").read_text())
     failures = []
     with torch.inference_mode():
-        synthetic(trace["sustained"])
+        try:
+            synthetic(trace["sustained"])
+        except ValueError as exc:
+            failures.append(f"synthetic: {exc}")
+            print(f"WAVEFORM_MISMATCH {failures[-1]}", flush=True)
         for name, reference, test, expected, published in real_cases(args.archive, trace["anchors"]):
             try:
                 check_case(name, reference, test, expected, published)
