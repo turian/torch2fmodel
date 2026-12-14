@@ -34,6 +34,41 @@ True
 
 `result.raw` is the calibrated score before clipping. Use `result.clipped` for the reported quality score on the 0–100 scale, where higher is better. For evaluation alone, use `torch.no_grad()`. For the two underlying features, call `twof.features(reference=reference, test=test)` and read `.avg_mod_diff_1b` and `.adb_b`.
 
+## Score equal-length clips together
+
+Give each pair its own row in tensors shaped `[batch, channels, samples]`. Use
+48 kHz, one or two channels, and the same device for both tensors. Reference
+samples use signed int16 PCM counts. Test samples can also use float64 PCM counts
+for waveform gradients.
+
+```python
+import torch
+import twof
+
+device = "cuda" if torch.cuda.is_available() else "cpu"
+samples = torch.arange(32768, device=device, dtype=torch.float64)
+tones = torch.tensor([440., 660.], device=device, dtype=torch.float64)
+phase = 2 * torch.pi * tones[:, None] * samples / 48000
+reference = (12000 * phase.sin()).round().to(torch.int16)[:, None, :]
+test = (0.7 * reference.double()).requires_grad_()
+result = twof.score_batch(reference=reference, test=test, chunk_frames=8)
+print(result.raw, result.clipped)  # two [batch] tensors on device
+result.raw.sum().backward()         # test.grad has shape [2, 1, 32768]
+```
+
+`device` can be `"cpu"` or `"cuda"`. Each reference determines its own frame
+schedule on CPU. Scoring runs in float64 on the input device. Use
+`twof.features_batch` for the two unrounded features. The optional
+`chunk_frames` argument (default 16) bounds the number of frames per spectral
+tile. Autograd retains information across tiles when the test requires gradients.
+The historical scorer contains absolute values and maxima. On a sustained
+fixture, the A100 and standalone CPU returned the same raw score and the same
+derivative along the tested preroll disturbance. Roundoff changed which side
+of an absolute-value tie some bands occupied, producing a largest samplewise
+gradient difference of 2.16 × 10⁻⁶ or less. On an asymmetric fixture with
+matching branch decisions, the largest raw-score gradient difference was
+4.75 × 10⁻²⁰ or less. [A100 gradient measurements](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715480172)
+
 ## Implementation status
 
 Audited December 14, 2026 at [`29f2faa`](https://github.com/turian-2027/2f-model/commit/29f2faa9c6ce8ee2af83c8dc0a78bb3457adda2e). The McGill rows target historical replication at 48 kHz. The publication row targets a separately frozen interpretation of complete five-sample windows. Each evidence link identifies the revision or job that established the result. [Finish lines and warning signs](research/next-port-and-fuzzing.md#finish-lines-and-warning-signs) · [Roadmap for a trustworthy native PyTorch 2f-model](https://github.com/turian-2027/2f-model/issues/74)

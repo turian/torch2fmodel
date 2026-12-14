@@ -54,8 +54,12 @@ def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None)
             _check_field(field, es.shape)
 
     center = es.new_tensor(BANDS_HZ)[:, 1]
-    frames_per_second = 48000 / 1024
     retention = mcgill_retention(center, 0.050)
+    return _modulation(es, previous, retention, 100 * _internal_noise(center).pow(0.3))
+
+
+def _modulation(es, previous, retention, noise_weight):
+    frames_per_second = 48000 / 1024
     update = 1 - retention
     compressed = es.pow(0.3)
     difference = (compressed - previous.compressed).abs()
@@ -65,8 +69,8 @@ def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None)
 
     ref, test = pattern.unbind(0)
     diff = (test - ref).abs() / (1 + ref)
-    modulation = (100 / 109) * diff.cumsum(-1)[:, -1]
+    modulation = (100 / 109) * diff.cumsum(-1)[..., -1]
     ref_average = average[0]
-    relative_level = ref_average / (ref_average + 100 * _internal_noise(center).pow(0.3))
-    weight = relative_level.cumsum(-1)[:, -1]
+    relative_level = ref_average / (ref_average + noise_weight)
+    weight = relative_level.cumsum(-1)[..., -1]
     return ModulationFrame(modulation, weight, pattern, ModulationState(compressed, change, average))

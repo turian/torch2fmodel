@@ -25,6 +25,13 @@ def mcgill_frame_power(frame: torch.Tensor) -> torch.Tensor:
         raise ValueError("Expected CPU frames ending in 2048 samples")
     if frame.numel() == 0:
         return frame[..., :1025].square()
-    window = torch.hann_window(2048, periodic=False, dtype=frame.dtype, device=frame.device)
-    spectrum = torch.fft.rfft(frame * (window * _calibration_gain()), dim=-1, norm="backward")
+    return _frame_power(frame, _calibrated_window(frame.device))
+
+
+def _calibrated_window(device):
+    return torch.hann_window(2048, periodic=False, dtype=torch.float64, device=device) * _calibration_gain()
+
+
+def _frame_power(frame, window):
+    spectrum = torch.fft.rfft(frame * window, dim=-1, norm="backward")
     return spectrum.real.square() + spectrum.imag.square()

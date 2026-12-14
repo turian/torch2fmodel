@@ -1,10 +1,16 @@
 name: PyTorch waveform score on six native anchors
 on:
   workflow_dispatch:
+    inputs:
+      full_batch_study:
+        description: Compare the batch over 182 pairs and measure CPU throughput and memory
+        type: boolean
+        default: false
   pull_request:
     paths: &inputs
       - '.github/workflows/waveform-score.yml'
       - 'twof/**'
+      - 'experiments/batch/**'
       - 'experiments/first-slice/waveform/**'
       - 'experiments/first-slice/temporal/fixture.py'
       - 'experiments/first-slice/temporal/mcgill-v1r0.tsv'
@@ -42,3 +48,25 @@ jobs:
         run: PYTHONPATH=. /usr/bin/time -v python experiments/first-slice/waveform/replay_six.py "$RUNNER_TEMP/SASSEC.zip"
       - name: Compare local derivatives through the public waveform score
         run: PYTHONPATH=.:experiments/first-slice python experiments/first-slice/waveform/gradient.py
+      - name: Compare gradients on asymmetric waveforms and diagnose branch ties
+        run: PYTHONPATH=.:experiments/first-slice python experiments/batch/probe_gradients.py --device cpu
+      - name: Compare fixed-length batch outputs, discrete decisions and gradients to standalone CPU
+        run: PYTHONPATH=.:experiments/first-slice python experiments/batch/verify.py --device cpu
+      - name: Compare 182 batched CPU pairs to the historical feature and score receipts
+        if: ${{ !cancelled() && inputs.full_batch_study }}
+        env:
+          PYTHONPATH: .:experiments/first-slice:experiments/batch
+        run: |
+          curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/targets.zip" \
+            https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/ReferenceNumbers.csv.zip
+          unzip -p "$RUNNER_TEMP/targets.zip" ReferenceNumbers.csv > "$RUNNER_TEMP/ReferenceNumbers.csv"
+          python - "$RUNNER_TEMP" <<'PYTHON'
+          import sys
+          from pathlib import Path
+          from verify import retained_rows
+          from corpus import verify_corpus
+          verify_corpus(Path(sys.argv[1]), "cpu", retained_rows)
+          PYTHON
+      - name: Time batch and independent CPU forward and backward on the same inputs
+        if: ${{ !cancelled() && inputs.full_batch_study }}
+        run: PYTHONPATH=.:experiments/first-slice /usr/bin/time -v python experiments/batch/timing.py --device cpu
