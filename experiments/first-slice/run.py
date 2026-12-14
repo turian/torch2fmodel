@@ -1,4 +1,4 @@
-"""Run the pinned first-slice checks and retain independent receipts on devbox."""
+"""Run the pinned first-slice checks and retain independent receipts on CI or devbox."""
 
 import json
 import os
@@ -34,7 +34,7 @@ def stage(name, command, *, cwd=ROOT, env=None, expected_code=0, expected_text=N
     print(json.dumps(row), flush=True)
     if not ok:
         print(output[-2500:], flush=True)
-    elif name == "torch-smoke":
+    elif name == "torch-smoke" or os.environ.get("GITHUB_ACTIONS") == "true":
         print(output.rstrip(), flush=True)
     return ok
 
@@ -66,8 +66,19 @@ def formal_checks(work):
     ]
 
 
+def run_torch(python):
+    return stage("torch-smoke", [python, HERE / "torch_smoke.py"],
+                 env=dict(os.environ, PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES=""))
+
+
 def main():
     torch_only = sys.argv[1:] == ["--torch-only"]
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        if torch_only:
+            return 0 if run_torch(sys.executable) else 1
+        if sys.argv[1:] == ["--formal-only"]:
+            with tempfile.TemporaryDirectory() as directory:
+                return 0 if all(formal_checks(Path(directory))) else 1
     data_dir = os.environ.get("DEVBOX_DATA_DIR")
     # Plain jobs get the controller's checkout and scratch paths, without transfer directories.
     if OUT is None or not data_dir:
@@ -88,8 +99,7 @@ def main():
             ready = stage("torch-install", ["uv", "pip", "install", "--python", python,
                           "--only-binary", ":all:", "--require-hashes", "-r", LOCK])
         if ready:
-            ready = stage("torch-smoke", [python, HERE / "torch_smoke.py"],
-                          env=dict(os.environ, PYTHONPATH=str(ROOT), CUDA_VISIBLE_DEVICES=""))
+            ready = run_torch(python)
         return 0 if ready and all(results) else 1
 
 

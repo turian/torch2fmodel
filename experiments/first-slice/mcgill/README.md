@@ -16,7 +16,7 @@ The original loop updates the filters from file frame 0 and stores precursors fr
 
 ## Prepare the input for a warm worker
 
-This run requires an existing warm devbox with Octave and saved-data transfer, together with a controller that enforces warm-only dispatch. The installed controller at `8e5d17d0d1ee` provisions the `native-audio` workload cold. Execution is pending a compatible warm route. The worker uses the original [McGill release archive](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz) and reuses the SHA-256 check and PCM16 WAV compatibility shim from the [six-pair experiment](../../six-pairs/README.md). It adds the same two filename-case aliases outside the extracted source.
+This run requires an existing warm devbox with Octave and saved-data transfer, together with a controller that enforces warm-only dispatch. The installed controller at `8e5d17d0d1ee` provisions the `native-audio` workload cold. GitHub Actions can also execute the same five inputs on a Blacksmith runner. The worker uses the original [McGill release archive](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz) and reuses the SHA-256 check and PCM16 WAV compatibility shim from the [six-pair experiment](../../six-pairs/README.md). It adds the same two filename-case aliases outside the extracted source.
 
 ```sh
 twof_run=$(mktemp -d)

@@ -1,6 +1,6 @@
 # First implementation and checks
 
-**Execution is pending a compatible warm worker.** The [devbox issue](https://github.com/turian-2027/devbox/issues/1271) records the controller limitation and pool inventory.
+The [GitHub Actions workflow](../../.github/workflows/first-slice.yml) runs three independent checks on Blacksmith Ubuntu 24.04 x86-64 runners. The PyTorch job uses the pinned 2.13.0 CPU wheel, the formal job uses Rust 1.96.0 and Lean 4.36.0, and the reference job runs the digest-checked McGill release under Octave. Each job writes its numerical results or proof output to its log. The warm devbox recipe is also available below.
 
 The first public function accepts two already-computed, same-shape CPU float64 tensors. For example, `twof.score_from_features(avg_mod_diff_1b, adb_b).clipped` returns the April 2020 AudioLabs score in [0, 100]. The same call exposes the raw score. Only the two-feature head participates in autograd in this slice.
 
