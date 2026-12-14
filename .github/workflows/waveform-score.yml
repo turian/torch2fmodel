@@ -20,6 +20,9 @@ jobs:
   waveform:
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
+    env:
+      OMP_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +35,8 @@ jobs:
           echo "$RUNNER_TEMP/torch/bin" >> "$GITHUB_PATH"
           curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/SASSEC.zip" \
             https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
+      - name: Exercise the public waveform input and empty-result contracts
+        run: PYTHONPATH=. python experiments/first-slice/waveform/contract.py
       - name: Compare waveform inputs, ordered precursor rows, features and scores
         run: PYTHONPATH=. python experiments/first-slice/waveform/replay_six.py "$RUNNER_TEMP/SASSEC.zip"
       - name: Compare local derivatives through the public waveform score
