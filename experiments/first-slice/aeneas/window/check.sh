@@ -51,6 +51,10 @@ set +e
   for theorem in public_first public_none public_aligned; do
     grep -Fx "'FirstSlice.Window.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
   done
+  compile "$GITHUB_WORKSPACE/research/publications-only" PaperBounds "$original"
+  compile "$support/paper" Representation "$original"
+  compile "$support/paper" PaperPublic "$original"
+  grep -Fx "'FirstSlice.PaperRepresentation.public_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
 )
 composition_status=$?
 set -e
