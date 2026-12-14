@@ -1,0 +1,52 @@
+name: External bounds against publication clauses
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/upstream-paper.yml'
+      - 'experiments/upstream-paper/**'
+      - 'experiments/six-pairs/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/upstream-paper.yml'
+      - 'experiments/upstream-paper/**'
+      - 'experiments/six-pairs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  compare:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install CPU analysis tools
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave python3-matplotlib python3-scipy python3-numba
+          rustup toolchain install 1.96.0 --profile minimal
+          echo 'RUSTUP_TOOLCHAIN=1.96.0' >> "$GITHUB_ENV"
+      - name: Stage pinned upstream sources
+        run: |
+          mkdir -p "$RUNNER_TEMP/engines" "$RUNNER_TEMP/data/extras"
+          cd "$RUNNER_TEMP/engines"
+          while read -r name repo sha; do
+            git init -q "$name"
+            git -C "$name" fetch --quiet --depth=1 "https://github.com/$repo.git" "$sha"
+            git -C "$name" checkout -q --detach FETCH_HEAD
+          done <<'SOURCES'
+          rust valadaptive/audioeval-rs bc70c427edd30b88ae4ff166aed37781fc072e0b
+          py peladeaucome/PyEvalAudio f6850b207a15d5722ae988b1eb169e2f8a7ba68e
+          seabass kwatcharasupat/2f-model 1e4623ed42d0756f41da81a2193624b6e2e0c225
+          SOURCES
+          curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/data/extras/mcgill.tar.gz" \
+            https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+      - name: Compare retained absolute frames and native bounds
+        run: |
+          DEVBOX_DATA_DIR="$RUNNER_TEMP/data" DEVBOX_OUT_DIR="$RUNNER_TEMP" \
+            /usr/bin/python3 experiments/upstream-paper/matrix.py "$RUNNER_TEMP/engines" "$RUNNER_TEMP/results.json"
