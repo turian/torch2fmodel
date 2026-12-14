@@ -6,6 +6,10 @@ f = fixtures.(args{3});
 if isfield(f, 'x')
   x = f.x;
   w = f.w;
+  if isempty(x)
+    % JSON carries no channel dimension for an empty matrix.
+    x = w = zeros(2, 0);
+  endif
   p = zeros(1, columns(x));
   q = p;
   mov_index = 7;  % AvgModDiff1B

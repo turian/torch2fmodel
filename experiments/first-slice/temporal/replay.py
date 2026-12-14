@@ -1,4 +1,8 @@
 """Replay all captured McGill bands and test one cross-frame derivative."""
+
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Disable -O and PYTHONOPTIMIZE.")
+
 from fractions import Fraction
 import json
 import math

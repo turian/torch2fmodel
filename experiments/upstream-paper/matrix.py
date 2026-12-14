@@ -1,6 +1,8 @@
 """Compare independently frozen publication decisions with pinned upstream observations."""
+from collections import Counter
 import hashlib
 from importlib.metadata import version
+from itertools import zip_longest
 import json
 import os
 from pathlib import Path
@@ -15,8 +17,6 @@ import wave
 HERE = Path(__file__).resolve().parent
 SIX = HERE.parent / "six-pairs"
 sys.path.insert(0, str(SIX))
-from alternatives import ARCHIVES, extract
-from compare import MANIFEST
 
 PAPER = json.loads((HERE / "predictions.json").read_text())
 SEABASS = "1e4623ed42d0756f41da81a2193624b6e2e0c225"
@@ -52,7 +52,9 @@ def stage(fixtures):
         bounds = [hits[0], hits[-1] + 4] if hits else None
         keep = [k for k in range((len(ref) - 2048) // 1024 + 1)
                 if bounds and k * 1024 <= bounds[1] and bounds[0] < k * 1024 + 2048]
-        if bounds != case["bounds"] or ([keep[0], keep[-1]] if keep else None) != case["complete_frames"]:
+        window = case["complete_frames"]
+        wanted = list(range(window[0], window[1] + 1)) if window else []
+        if bounds != case["bounds"] or keep != wanted:
             raise ValueError(f"Frozen decision disagrees with literal candidate in {name}")
         folder = fixtures / name
         folder.mkdir()
@@ -62,6 +64,8 @@ def stage(fixtures):
 
 
 def install_mcgill_observer(tmp):
+    from alternatives import extract
+
     source = extract("mcgill", tmp) / "PQevalAudio"
     driver = (source / "PQevalAudio.m").read_text()
     # Keep the upstream boundary detector, its grid, actual audio reads, ear updates,
@@ -187,14 +191,20 @@ def compare(case, row):
         result["frame_grid"] = "no frame selection returned"
         return result
     stop = (PAPER["samples_per_channel"] - 2048) // 1024
-    complete = {k for k in frames if 0 <= k <= stop}
+    complete = [k for k in frames if 0 <= k <= stop]
     window = case["complete_frames"]
-    wanted = set(range(window[0], window[1] + 1)) if window else set()
-    result["missing_complete"] = sorted(wanted - complete)
-    result["extra_complete"] = sorted(complete - wanted)
+    wanted = list(range(window[0], window[1] + 1)) if window else []
+    observed_counts, expected_counts = Counter(complete), Counter(wanted)
+    result["missing_complete"] = sorted((expected_counts - observed_counts).elements())
+    result["extra_complete"] = sorted((observed_counts - expected_counts).elements())
     result["outside_complete_grid"] = [k for k in frames if k < 0 or k > stop]
     if complete != wanted:
         result["frame_grid"] = "different complete frames"
+        for position, (expected_frame, observed_frame) in enumerate(zip_longest(wanted, complete)):
+            if expected_frame != observed_frame:
+                result["first_complete_difference"] = dict(position=position, expected=expected_frame,
+                                                           observed=observed_frame)
+                break
     elif result["outside_complete_grid"]:
         result["frame_grid"] = "complete frames match; extra finite-file candidate"
     else:
@@ -203,6 +213,9 @@ def compare(case, row):
 
 
 def main():
+    from alternatives import ARCHIVES
+    from compare import MANIFEST
+
     engines = Path(sys.argv[1]).resolve()
     out = Path(sys.argv[2]).resolve()
     pins = {"rust": MANIFEST["revisions"]["audioeval-rs"], "py": MANIFEST["revisions"]["PyEvalAudio"],
@@ -223,8 +236,10 @@ def main():
         rows = {"McGill": mcgill, "audioeval-rs": json.loads(rust_out.read_text()),
                 "PyEvalAudio": py, "Seabass": bass}
         # A broken adapter that observes no frames must never pass as a measurement.
+        complete_control = list(range((PAPER["samples_per_channel"] - 2048) // 1024 + 1))
+        with_padded_end = complete_control + [len(complete_control)]
         for engine, results in rows.items():
-            if (set(results) != set(hashes) or results["continuous"]["frames"][:15] != list(range(15))
+            if (set(results) != set(hashes) or results["continuous"]["frames"] not in (complete_control, with_padded_end)
                     or not results["tail"]["frames"] or results["tail"]["frames"][0] <= 0):
                 raise ValueError(f"Incomplete matrix or failed active control for {engine}")
         report = {"paper": PAPER["publication_freeze"], "pins": pins,

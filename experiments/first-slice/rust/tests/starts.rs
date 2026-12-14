@@ -131,6 +131,19 @@ fn reversed_search_reports_original_inclusive_end() {
 }
 
 #[test]
+fn delaying_one_channel_across_a_block_edge_moves_the_historical_onset_earlier() {
+    let mut left = vec![0; 16384];
+    left[2048..12288].fill(400);
+    for (onset, expected, right_hit) in [(4091, start(4087, 3), Some(4087)), (4092, start(2044, 1), None)] {
+        let mut right = vec![0; left.len()];
+        right[onset..12288].fill(400);
+        assert_eq!(mcgill_start(&left, &right), Ok(McGillStart::Hit {
+            start: expected, block_start: 2044, left_start: Some(2044), right_start: right_hit,
+        }));
+    }
+}
+
+#[test]
 fn inclusive_upper_remap_at_threshold() {
     let mut left = [201, 0, 0, 0, 0, 0];
     left.reverse();

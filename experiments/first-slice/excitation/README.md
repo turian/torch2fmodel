@@ -11,6 +11,12 @@ Use the SHA-checked McGill v1r0 release and the same stereo PCM pair as the temp
 
 The fixed lookup tables and processing order target the behavior of the McGill Basic implementation at 48 kHz. A separate comparison to the publication is required before attributing its constants or behavior to BS.1387.
 
+### Grouping on every unit basis spectrum
+
+The same native replay calls the original `PQgroupCB` directly with unit weighted power in one bin at a time. It compares all 1,025 × 109 floored outputs with the grouping operation used in `mcgill_excitation`, and checks a separate silent spectrum. An independent interval calculation uses integer ticks of 1/4000 Hz for both the decimal table and FFT half-bin edges. It checks that every positive overlap at unit power is observable above the floor. The preregistered per-cell absolute tolerance is 2e-13 and floor membership must agree exactly. These checks exercise one coefficient at a time. The earlier waveform spectra exercise sums with multiple contributions.
+
+Changing one edge at a time in the Torch grouping function must affect exactly four bin/band cells across the three changes. The two gap corrections increase contributions at (40, 28) and (164, 66), and narrowing the historical overlap reduces contributions at (197, 70) and (198, 70). The replay also compares raw FFT powers on all four traced spectra with the calibrated-power error budget before weighting, and compares all 1,025 ear gains on an all-ones spectrum. [Preregistered criteria](https://github.com/turian-2027/2f-model/issues/68)
+
 ## How the check runs
 
 The original-McGill Blacksmith job regenerates six checkpoints in its working directory on each run, using a passive hook placed immediately after the original spreading calls. It then runs the Torch comparison in the same job. The independently frozen temporal fixture binds the end of this stage to two consecutive driver calls. Both signal streams belong to the left channel of one synthetic stereo pair. CI's PyTorch feature job runs the silence and derivative controls through `make test`.
@@ -28,3 +34,11 @@ The first two pairs leave gaps and the last counts part of two FFT bins in both 
 ### Additional single-bin experiment preregistration
 
 Starting from known all-zero power or a single bin of power 1024 at zero-based bin 197 or 198, compare all four Torch stages against the individual unmodified Octave reference routines with the same direct-power tolerances above. Require every silent band to reach exactly the floor and acquire positive internal noise. On **both** active probes, require a deliberate change from McGill band's 70 upper edge to the published 4616.482 Hz to violate the direct grouped-power tolerance in that band. These extra stimuli enter after the FFT. The whole-driver trace above exercises the audio path.
+
+## Which spectra the historical spreading formula supports
+
+`mcgill_excitation` accepts finite nonnegative CPU float64 powers whose computed one-sided sum per 1,025-bin spectrum is at most **2³⁵**. This bound covers physically calibrated PCM16 with headroom and excludes large injected spectra that can overflow or make the native geometric sum divide by zero.
+
+For the unnormalized 2,048-point DFT, Parseval bounds the one-sided power sum by the two-sided sum, `2048 × Σ(g × w[j] × x[j])²`. Here `g` is the calibration gain, `w` the symmetric Hann window and `|x[j]| ≤ 32768`. The squared window sum is 3 × 2047 / 8 < 768. The calibration offset `d` is between zero and one half. Concavity gives sin(πd) ≥ 2d, so the peak factor sin(πd) / (πd(1−d²)) ≥ 2/π. Substitution in the [native gain formula](../../../twof/power.py) gives g < 0.004. The power sum is at most 2048 × 768 × (0.004 × 32768)² < 2.703 × 10¹⁰. The API limit is about 27% higher. This derivation concerns the mathematical transform. The native replay separately checks the binary64 frontend.
+
+The outer-ear power gain is at most 10^(6.5/10) < 4.5. Each single band's overlap weights are in [0,1], including the historical noncontiguous boundaries. The group floor is 10⁻¹² and internal noise is less than 10 (the lowest center is 91.708 Hz). Each pitch is therefore at most 4.5 × 2³⁵ + 10 on the accepted domain. Its upward spreading coefficient is below 10^(−0.6) × (4.5 × 2³⁵ + 10)^0.05 < 0.911. The tighter PCM16 power bound gives 0.901 as an upper bound. This margin lets the port keep the original `(1−uᵐ)/(1−u)` expression. The program checks the input budget before ear weighting.

@@ -31,13 +31,22 @@ def _spread(pitch, center):
     return (normalized.unsqueeze(-1) * transfer).pow(0.4).sum(dim=-2).pow(1 / 0.4)
 
 
+def _group_power(weighted, hz, low, high):
+    # Partial edge bins contribute by the fraction of their width in the band.
+    bin_width = 48000 / 2048
+    overlap = (torch.minimum(high[:, None], hz + bin_width / 2)
+               - torch.maximum(low[:, None], hz - bin_width / 2)).clamp_min(0)
+    return (weighted @ (overlap / bin_width).T).clamp_min(1e-12)
+
+
 def mcgill_excitation(power: torch.Tensor) -> Excitation:
     """Process calibrated CPU float64 power, one nonnegative spectrum per row.
 
     Leading dimensions enumerate independent frames or channels. The final
     axis is the 1,025 one-sided bins of a 2,048-point transform at 48 kHz.
-    The numerical contract is calibrated PCM power in the native model's
-    finite domain, including its geometric-series division in spreading.
+    The sum of the one-sided powers in each spectrum must be at most 2**35.
+    This budget admits calibrated PCM16 frames and bounds the geometric
+    spreading coefficient below one (see the excitation experiment README).
     """
     if not isinstance(power, torch.Tensor) or power.dtype != torch.float64:
         raise TypeError("Excitation requires float64 calibrated spectral power")
@@ -45,6 +54,8 @@ def mcgill_excitation(power: torch.Tensor) -> Excitation:
         raise ValueError("Expected CPU spectra ending in 1025 bins")
     if not torch.isfinite(power).all() or (power < 0).any():
         raise ValueError("Power must be finite and nonnegative")
+    if (power.sum(dim=-1) > 2**35).any():
+        raise ValueError("Total calibrated power per spectrum must be at most 2**35")
 
     bin_width = 48000 / 2048
     hz = torch.arange(1025, dtype=power.dtype, device=power.device) * bin_width
@@ -53,9 +64,7 @@ def mcgill_excitation(power: torch.Tensor) -> Excitation:
     weighted = power * 10 ** (gain_db / 10)
 
     low, center, high = power.new_tensor(BANDS_HZ).unbind(dim=-1)
-    overlap = (torch.minimum(high[:, None], hz + bin_width / 2)
-               - torch.maximum(low[:, None], hz - bin_width / 2)).clamp_min(0)
-    grouped = (weighted @ (overlap / bin_width).T).clamp_min(1e-12)
+    grouped = _group_power(weighted, hz, low, high)
     internal_noise = 10 ** (0.1456 * (center / 1000).pow(-0.8))
     pitch = grouped + internal_noise
     unsmeared = _spread(pitch, center) / _spread(torch.ones_like(center), center)
