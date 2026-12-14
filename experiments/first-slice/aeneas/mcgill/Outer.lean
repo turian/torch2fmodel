@@ -42,7 +42,7 @@ private theorem choose_spec (al ar : Option Usize) :
     cases ar with
     | none => simp [choose, Later, Values]
     | some y =>
-      unfold choose
+      dsimp only [choose]
       split
       · have le : y.val ≤ x.val := by scalar_tac
         simp [Later, Values, Nat.max_eq_left le]
@@ -59,7 +59,6 @@ private theorem block_end (l : Slice I16) (b remaining : Usize)
   split
   · have fits : b.val + 2048 ≤ l.val.length := by scalar_tac
     step*
-    omega
   · have last : l.val.length ≤ b.val + 2048 := by scalar_tac
     simp [Nat.min_eq_right last, lenEq]
 
@@ -94,7 +93,7 @@ theorem public_blocks (l r : Slice I16) (aligned : l.len = r.len)
       (BlockReport l r)
     · intro b cursor
       obtain ⟨grid, valid, beforeL, beforeR⟩ := cursor
-      unfold pcm_start.mcgill_start_loop.body
+      dsimp only [pcm_start.mcgill_start_loop.body]
       split
       · have inside : b.val < l.val.length := by scalar_tac
         step with UScalar.sub_spec as ⟨remaining, remEq⟩
@@ -112,7 +111,11 @@ theorem public_blocks (l r : Slice I16) (aligned : l.len = r.len)
           have missL : FirstIn l b.val (min (b.val + 2048) l.val.length) none := edge ▸ hL
           have missR : FirstIn r b.val (min (b.val + 2048) r.val.length) none := by
             simpa only [equal, ←edge] using hR
-          unfold pcm_start.STRIDE
+          have stride : pcm_start.STRIDE ⦃ k => k.val = 2044 ⦄ := by
+            unfold pcm_start.STRIDE pcm_start.WINDOW pcm_start.BLOCK
+            step*
+          apply WP.spec_bind stride
+          intro strideVal strideEq
           split
           · have span : l.val.length ≤ b.val + 2044 := by scalar_tac
             have lastL := extend_quiet l _ _ beforeL missL span

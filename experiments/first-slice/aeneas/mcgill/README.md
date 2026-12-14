@@ -1,7 +1,15 @@
-# McGill single-channel search
+# Historical McGill forward search
 
 The historical Rust driver calls `mcgill_channel_start` once per channel in each visited block. The contract here covers every decoded signed PCM16 slice and any valid half-open sample range of at least five samples. A result of `some k` means that the complete five-sample absolute-magnitude sum strictly exceeds 200 at absolute sample index `k`, and all earlier candidate starts in the range missed. A result of `none` means every complete window missed. The postcondition also requires the modeled Rust function to succeed.
 
 The extraction uses the real `mcgill_start` entry point. `complete_channel_first` checks its generated channel helper and reuses the proved five-read gate. A loop invariant counts one valid cursor at a time and remembers that every earlier candidate missed. CI regenerates a second module from Rust with the inclusive loop guard made strict. On the six signed samples `[0,0,0,0,0,201]` and subrange `[1,6)`, that changed helper returns absence despite the qualifying window at 1. The negative witness proves an actual violation of the same postcondition.
 
-The next proof obligation is how the outer historical loop chooses and combines the two channel outcomes on the winning block. Its short-block branch and the production Torch selector require separate evidence. [Historical framing proof scope](https://github.com/turian-2027/2f-model/issues/83)
+## Stereo block traversal
+
+The public theorem `FirstSlice.Historical.public_refines` concerns the extracted owned Rust entry point `mcgill_start` on equal-length decoded PCM16 channel slices of **at least five samples**. For each channel, consider its earliest complete five-sample window with a magnitude sum over 200. The winning block is the earliest occupied 2,044-stride block. Within that block, take the later of its available first-channel starts. The Rust result reports the absolute onset sample, its integer hop index, the block start and the first qualifying start of each channel in that block. The result tag distinguishes a true hit at zero from silence. Where an onset exists, the historical onset can delay the earliest complete channel start by at most 2,043 samples. [Independent block rule and its tight PCM example](../../../frame-pilot/McGillBlock.lean) · [Full refinement scope](https://github.com/turian-2027/2f-model/issues/83)
+
+The loop invariant excludes all complete hits in earlier blocks. One subtle case occurs when the file contains at least five samples but the outer stride still exposes a trailing block of only one to four samples. The real Rust short branch sums those magnitudes. Reaching this block entails that the file's last complete window already missed. That complete window includes the remaining samples, so the trailing sum cannot exceed the threshold.
+
+The stereo mutation changes the real Rust choice from the later start to the earlier. On a six-sample stereo fixture the two local hits stay at 0 and 1 in block zero, while the onset changes from 1 to 0. The checked outer theorem must fail on the new translation. Restoring Rust must reproduce the original witness and generated Lean module.
+
+The model starts with signed samples, trusts the pinned Rust-to-Lean extraction and its primitive semantics, and proves the historical *forward* result. Unequal lengths, files shorter than five samples, WAV decoding, the backward scan, Torch execution and the complete retained-frame list have separate contracts.

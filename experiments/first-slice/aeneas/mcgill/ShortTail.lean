@@ -26,14 +26,17 @@ private theorem budget_of_miss (ch : Slice I16) (stop : Nat)
   let k := stop - 5
   have full : k + 5 ≤ ch.val.length := by dsimp [k]; omega
   change Window.hits ch k = false at miss
-  simp only [Window.hits, dif_pos full, PcmBounds.fiveSampleHit, decide_eq_false_iff_not,
-    PcmBounds.fiveMagnitudeSum] at miss
+  unfold Window.hits at miss
+  rw [dite_eq_left full] at miss
+  unfold PcmBounds.fiveSampleHit at miss
+  have bound := of_decide_eq_false miss
+  unfold PcmBounds.fiveMagnitudeSum at bound
   have eq0 : stop - 5 = k := rfl
   have eq1 : stop - 4 = k + 1 := by dsimp [k]; omega
   have eq2 : stop - 3 = k + 2 := by dsimp [k]; omega
   have eq3 : stop - 2 = k + 3 := by dsimp [k]; omega
   have eq4 : stop - 1 = k + 4 := by dsimp [k]; omega
-  simp (disch := omega) only [tailSum, eq0, eq1, eq2, eq3, eq4, magAt, dif_pos,
+  simp (disch := omega) only [tailSum, eq0, eq1, eq2, eq3, eq4, magAt, dite_eq_left,
     Nat.add_zero]
   omega
 
@@ -57,21 +60,27 @@ theorem covered_short_none (ch : Slice I16) (begin stop : Usize)
       (fun sum : I32 => sum.val ≤ 200)
     · rintro ⟨i, sum⟩ ⟨limit, nonneg, budget⟩
       change sum.val + (tailSum ch stop.val (stop.val - i.val) : Int) ≤ 200 at budget
+      change i.val ≤ stop.val at limit
+      change 0 ≤ sum.val at nonneg
+      change pcm_start.mcgill_channel_start_loop0.body ch stop i sum ⦃ _ => _ ⦄
       unfold pcm_start.mcgill_channel_start_loop0.body
-      split
-      · have active : i.val < stop.val := by scalar_tac
+      by_cases active : i < stop
+      · rw [ite_eq_left active]
+        have before : i.val < stop.val := active
         have fits : i.val < ch.val.length := by omega
         let rest := stop.val - (i.val + 1)
         have minus : stop.val - i.val = rest + 1 := by dsimp [rest]; omega
         have here : stop.val - (rest + 1) = i.val := by omega
-        rw [minus, tailSum, here, magAt, dif_pos fits] at budget
+        rw [minus, tailSum, here, magAt, dite_eq_left fits] at budget
         apply WP.spec_bind (Slice.index_usize_spec ch i fits)
         rintro _ rfl
-        apply WP.spec_bind (Extracted.pcm_magnitude_refines _)
+        apply WP.spec_bind (Extracted.pcm_magnitude_refines (ch.val[i.val]'fits))
         rintro mag ⟨magEq, magNonneg, _⟩
         have small : sum.val + mag.val ≤ 200 := by omega
-        step with IScalar.add_spec as ⟨sum', sumEq⟩
-        step with UScalar.add_spec as ⟨next, nextEq⟩
+        apply WP.spec_bind (IScalar.add_spec (x := sum) (y := mag) (by scalar_tac) (by scalar_tac))
+        rintro sum' sumEq
+        apply WP.spec_bind (UScalar.add_spec (x := i) (y := 1#usize) (by scalar_tac))
+        rintro next nextEq
         have advance : inv (next, sum') ∧ stop.val - next.val < stop.val - i.val := by
           have remaining : stop.val - next.val = rest := by dsimp [rest]; omega
           change (next.val ≤ stop.val ∧ 0 ≤ sum'.val ∧
@@ -79,7 +88,8 @@ theorem covered_short_none (ch : Slice I16) (begin stop : Usize)
           rw [remaining]
           omega
         simpa using advance
-      · have done_ : i.val = stop.val := by scalar_tac
+      · rw [ite_eq_right active]
+        have done_ : i.val = stop.val := by scalar_tac
         simp [done_, tailSum] at budget
         simpa using budget
     · change begin.val ≤ stop.val ∧ 0 ≤ (0 : Int) ∧
