@@ -26,13 +26,13 @@ private def frameAction (i : Usize) : Result (ControlFlow Usize (Option pcm_star
 private theorem frameAction_spec (i : Usize) : frameAction i ⦃ r => HitAt i r ⦄ := by
   unfold frameAction pcm_start.HOP
   step*
-  all_goals simp_all [HitAt, Frame.earliest] <;> scalar_tac
+  all_goals (simp_all [HitAt, Frame.earliest]; scalar_tac)
 
 theorem complete_body (left right : Slice I16) (i : Usize)
     (leftFull : i.val + 5 ≤ left.val.length) (rightFull : i.val + 5 ≤ right.val.length) :
     pcm_start.publications_start_loop.body left right i ⦃ r =>
       if stereoHits left right i.val then HitAt i r else SkipAt i r ⦄ := by
-  have len : left.len.val = left.val.length := by first | rfl | simp
+  have len : left.len.val = left.val.length := rfl
   have bound := left.property
   unfold pcm_start.publications_start_loop.body pcm_start.WINDOW stereoHits
   step with UScalar.sub_spec as ⟨rem, hrem⟩
@@ -48,7 +48,7 @@ theorem complete_body (left right : Slice I16) (i : Usize)
       | true => exact frameAction_spec i
       | false =>
         step*
-        all_goals simp_all [SkipAt] <;> scalar_tac
+        simp_all [SkipAt] <;> scalar_tac
   · exfalso
     scalar_tac
 
