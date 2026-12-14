@@ -17,7 +17,6 @@ message = Path(sys.argv[1]).read_text()[-4200:]
 print("::error title=Borrowed window proof::" + message.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A"))
 PY
 }
-trap report_error ERR
 compile() {
   local root=$1 module=$2 out=$3
   lean -DwarningAsError=true --root="$root" -o "$out/$module.olean" "$root/$module.lean" 2>&1 | tee "$log" || { report_error; return 1; }
