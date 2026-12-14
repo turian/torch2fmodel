@@ -1,4 +1,4 @@
-function mcgill_compat(ref, test)
+function features = mcgill_compat(ref, test)
   % Call the original program with its defaults. Its two globals survive return.
   global MOVC PQopt;
   trace = evalc('PQevalAudio(ref, test);');
@@ -12,5 +12,6 @@ function mcgill_compat(ref, test)
   mod = regexp(trace, 'AvgModDiff1B:\s*(\S+)', 'tokens', 'once');
   assert(strcmp(adb{1}, sprintf('%g', m(5))));
   assert(strcmp(mod{1}, sprintf('%g', m(7))));
+  features = [m(5), m(7)];
   printf('RESULT %.17g %.17g\n', m(5), m(7));
 endfunction
