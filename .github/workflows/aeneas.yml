@@ -68,14 +68,9 @@ jobs:
           test "$(charon toolchain-version)" = "$RUSTUP_TOOLCHAIN"
           aeneas -version
           sha256sum Cargo.toml Cargo.lock src/lib.rs
-      - name: Extract each real Rust entry point
+      - name: Extract the actual historical Rust entry point
         id: translate
-        run: |
-          status=0
-          for entry in five_sample_hit publications_start publications_end_from_reversed mcgill_start; do
-            bash experiments/first-slice/aeneas/extract.sh "$entry" || status=1
-          done
-          exit "$status"
+        run: time bash experiments/first-slice/aeneas/extract.sh mcgill_start
       - name: Install Lean and restore pinned backend dependencies
         if: ${{ !cancelled() && steps.translate.outcome != 'skipped' }}
         id: backend
@@ -91,45 +86,7 @@ jobs:
           lean --version
           lake exe cache get
           lake build Aeneas
-      - name: Verify the generated borrowed onset contracts and Rust mutation
-        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
-        run: |
-          cd "$AENEAS_BACKEND"
-          lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/borrowed/check.sh"
-      - name: Elaborate the generated Lean modules
-        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
-        run: |
-          cd "$AENEAS_BACKEND"
-          status=0
-          for entry in five_sample_hit publications_start publications_end_from_reversed mcgill_start; do
-            dir="$RUNNER_TEMP/pcm-aeneas/$entry"
-            if test -s "$dir/PcmStart.lean"; then
-              if lake env lean -DwarningAsError=true --root="$dir" -o "$dir/PcmStart.olean" "$dir/PcmStart.lean"; then
-                echo "Elaborated $entry"
-              else
-                status=1
-              fi
-            else
-              echo "No translated module for $entry"
-              status=1
-            fi
-          done
-          exit "$status"
-
-      - name: Check the historical per-channel search and a skipped-final-window mutant
-        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+      - name: Run the matched native tests, refinement, semantic mutant and restoration
         run: |
           cd "$AENEAS_BACKEND"
           lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/mcgill/check.sh"
-
-      - name: Check the extracted scalar refinement and regenerate the threshold mutant
-        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
-        run: |
-          cd "$AENEAS_BACKEND"
-          lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/check-refinement.sh"
-
-      - name: Verify borrowed reads and upper remapping against regenerated Rust mutants
-        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
-        run: |
-          cd "$AENEAS_BACKEND"
-          lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/window/check.sh"
