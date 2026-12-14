@@ -31,14 +31,18 @@ def pcm(name, audio_root=DATA):
         return f.readframes(f.getnframes())
 
 
-def score(engine, case, value, **extra):
-    target = float(case["target"])
+def score_matches(case, value):
     if not math.isfinite(value):
-        raise ValueError(f"{engine} produced {value}")
+        raise ValueError(f"Nonfinite score for {case['test']}: {value}")
     delta = abs(Decimal.from_float(value) - Decimal(case["target"]))
     match = value == 100 if case["reference"] == case["test"] else delta <= Decimal("0.0005")
-    record(engine=engine, **case, score=value, difference=value-target, matches_reference=match,
-           within_upstream_rust_tolerance=delta < Decimal("0.001"), **extra)
+    return match, delta < Decimal("0.001")
+
+
+def score(engine, case, value, **extra):
+    match, upstream = score_matches(case, value)
+    record(engine=engine, **case, score=value, difference=value-float(case["target"]),
+           matches_reference=match, within_upstream_rust_tolerance=upstream, **extra)
 
 
 def pyeval():

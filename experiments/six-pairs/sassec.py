@@ -8,7 +8,7 @@ import tempfile
 import zipfile
 
 from boundary import rust_boundary
-from compare import DATA, MANIFEST, OUT, record, run_rust
+from compare import DATA, MANIFEST, OUT, record, run_rust, score_matches
 from stage import SASSEC
 
 REFERENCE_SHA256 = "1e57c10547e9c7af9e8ded02f21b027951718d380a0d212e9538f8a28fd331ed"
@@ -20,20 +20,55 @@ def require_hash(path, expected):
             raise ValueError(f"Unexpected bytes in {path.name}")
 
 
+def published_cases(reference_csv):
+    require_hash(reference_csv, REFERENCE_SHA256)
+    with reference_csv.open(newline="") as f:
+        return [dict(reference=row["Reference_Signal"].removeprefix("./Signals/"),
+                     test=row["Test_Signal"].removeprefix("./Signals/"),
+                     target=row["Estimated_Mean_MUSHRA_Score"])
+                for row in csv.DictReader(f, delimiter=";")]
+
+
+def check_results(result, cases):
+    expected = {(c["reference"], c["test"]): c for c in cases}
+    if len(expected) != 182 or len(cases) != 182:
+        raise ValueError("Expected 182 unique ordered pairs in the published CSV")
+    seen = set()
+    errors = []
+    upstream_matches = 0
+    for line in result.read_text().splitlines():
+        row = json.loads(line)
+        if "score" not in row and row.get("engine") != "audioeval-rs":
+            continue  # provenance, boundary diagnostic or previous run summary
+        pair = (row["reference"], row["test"])
+        if row.get("engine") != "audioeval-rs" or pair not in expected:
+            raise ValueError(f"Unexpected scorer or pair: {row.get('engine')} {pair}")
+        if pair in seen:
+            raise ValueError(f"Duplicate score for {pair}")
+        seen.add(pair)
+        case = expected[pair]
+        if row["target"] != case["target"]:
+            raise ValueError(f"Incorrect target for {pair}: {row['target']} vs {case['target']}")
+        value = row["score"]
+        matched, upstream = score_matches(case, value)
+        if not matched:
+            raise ValueError(f"Historical score regression for {pair}: {value} vs {case['target']}")
+        upstream_matches += upstream
+        errors.append(abs(value - float(case["target"])))
+    if seen != expected.keys():
+        raise ValueError(f"Missing scores for {sorted(expected.keys() - seen)}")
+    return dict(pairs=len(seen), matches=len(seen), within_upstream_rust_tolerance=upstream_matches,
+                max_absolute_error=max(errors))
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     result = OUT / "results.jsonl"
     result.write_text("")
-    reference_csv = DATA / "ReferenceNumbers.csv"
-    require_hash(reference_csv, REFERENCE_SHA256)
+    cases = published_cases(DATA / "ReferenceNumbers.csv")
     for name, expected in MANIFEST["sha256"].items():
         if name.startswith("audioeval-rs/"):
             require_hash(DATA / name, expected)
-    with reference_csv.open(newline="") as f:
-        cases = [dict(reference=row["Reference_Signal"].removeprefix("./Signals/"),
-                      test=row["Test_Signal"].removeprefix("./Signals/"),
-                      target=row["Estimated_Mean_MUSHRA_Score"])
-                 for row in csv.DictReader(f, delimiter=";")]
     with tempfile.TemporaryDirectory() as td:
         root = Path(td)
         corpus = root / "SASSEC.zip"
@@ -53,12 +88,12 @@ def main():
                target_csv_sha256=REFERENCE_SHA256, pairs=len(cases))
         run_rust(root, cases=cases, audio_root=root)
         rust_boundary(root)
-    rows = [r for r in map(json.loads, result.read_text().splitlines()) if "score" in r]
-    if len(rows) != len(cases):
-        raise ValueError("Incomplete result export")
-    record(pairs=len(rows), matches=sum(r["matches_reference"] for r in rows),
-           within_upstream_rust_tolerance=sum(r["within_upstream_rust_tolerance"] for r in rows),
-           max_absolute_error=max(abs(r["difference"]) for r in rows))
+    try:
+        summary = check_results(result, cases)
+    except (ValueError, KeyError, TypeError) as error:
+        record(measurement="completed", historical_regression="failed", detail=str(error))
+        raise
+    record(measurement="completed", historical_regression="passed", **summary)
 
 
 if __name__ == "__main__":
