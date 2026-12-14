@@ -50,6 +50,8 @@ jobs:
           echo "$RUNNER_TEMP/lean-4.36.0-linux/bin" >> "$GITHUB_PATH"
       - name: Check the Lean theorems, Rust tests and two mutation controls
         run: python3 experiments/first-slice/run.py --formal-only
+      - name: Compare 32 shared PCM fixtures in Rust and executable Lean
+        run: python3 experiments/paper-replay/replay.py
 
   mcgill:
     name: Original McGill stereo and frame witnesses
