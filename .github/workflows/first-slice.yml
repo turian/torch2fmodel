@@ -78,4 +78,13 @@ jobs:
         env:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
           DEVBOX_OUT_DIR: ${{ runner.temp }}/results
-        run: /usr/bin/python3 experiments/first-slice/temporal/capture.py
+        run: |
+          /usr/bin/python3 experiments/first-slice/temporal/capture.py --write-trace "$RUNNER_TEMP/temporal.tsv"
+          python3 - <<'PYTHON'
+          import base64, gzip, os
+          from pathlib import Path
+          raw = (Path(os.environ["RUNNER_TEMP"]) / "temporal.tsv").read_bytes()
+          data = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
+          for start in range(0, len(data), 3000):
+              print(f"::notice title=Temporal TSV {start:05d}::{data[start:start+3000]}")
+          PYTHON

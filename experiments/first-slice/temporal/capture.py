@@ -1,4 +1,6 @@
 """Capture inputs and outputs of two real McGill temporal-spreading updates."""
+import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -73,6 +75,9 @@ def run(source, shims, env):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--write-trace", type=Path, help="write the observed TSV to this path")
+    args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
         source = extract("mcgill", tmp) / "PQevalAudio"
@@ -90,25 +95,29 @@ def main():
         plain = run(source, shims, env)
         install_probe(source)
         tracked = run(source, shims, env)
+
         def movs(output):
-            return next(line for line in output.splitlines() if line.startswith("RESULT "))
+            rows = [line for line in output.splitlines() if line.startswith("RESULT ")]
+            if len(rows) != 1:
+                raise ValueError("Expected one pair of full-precision MOVs")
+            return rows[0]
+
         if movs(plain) != movs(tracked):
             raise ValueError("Full precision final MOVs changed under instrumentation")
-        csv = [line.removeprefix("STATE_ROW ") for line in (tmp / "rows.txt").read_text().splitlines()
-               if line.startswith("STATE_ROW ")]
-        indices = [tuple(map(int, row.split()[:3])) for row in csv]
+        rows = [line.removeprefix("STATE_ROW ").split()
+                for line in (tmp / "rows.txt").read_text().splitlines()]
+        indices = [tuple(map(int, row[:3])) for row in rows]
         if indices != [(i, s, b) for i in (0, 1024) for s in (0, 1) for b in range(109)]:
-            raise ValueError(f"Incomplete trace: {len(csv)} rows, beginning {indices[:2]}")
-        receipt = "\n".join(csv) + "\n"
-        fixture = HERE / "mcgill-v1r0.tsv"
-        if fixture.exists():
-            if receipt != fixture.read_text():
-                raise ValueError("McGill per-band trace differs from the committed fixture")
-        else:
-            print("BEGIN_TEMPORAL_TRACE\n" + receipt + "END_TEMPORAL_TRACE")
+            raise ValueError(f"Incomplete trace: {len(rows)} rows, beginning {indices[:2]}")
+        receipt = "".join("\t".join(row) + "\n" for row in rows)
+        if args.write_trace:
+            args.write_trace.write_text(receipt)
+        elif receipt != (HERE / "mcgill-v1r0.tsv").read_text():
+            raise ValueError("McGill per-band trace differs from the committed fixture")
         print(json.dumps({"preserved_all_mov_precursors": True, "full_precision_movs": movs(plain),
                           "frame_starts": [0, 1024], "signals": ["reference", "test"],
-                          "channel": "left", "bands": 109, "rows": len(csv)}))
+                          "channel": "left", "bands": 109, "rows": len(rows),
+                          "trace_sha256": hashlib.sha256(receipt.encode()).hexdigest()}))
 
 
 if __name__ == "__main__":
