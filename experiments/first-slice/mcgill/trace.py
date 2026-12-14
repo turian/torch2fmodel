@@ -192,6 +192,8 @@ def anchors(tmp, source, shims):
             raise ValueError(f"Archive difference for {ref}/{test}: {error}")
         result = {"reference": ref, "test": test, "bounds": row["bounds"],
                   "stored_frames": row["stored_frames"],
+                  "driver_reads": row["driver_reads"],
+                  "averager_warmup_argument": row["averager_warmup_argument"],
                   "instrumented": [row["adb"], row["avg_mod_diff1"]],
                   "instrumented_bits": row["feature_bits"], "original_reducer_bits": original,
                   "raw": row["raw"], "difference_vs_archive": error, "start_intervention": intervention}
