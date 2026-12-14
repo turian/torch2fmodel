@@ -21,6 +21,10 @@ class PublishedScoreRegression(unittest.TestCase):
         self.assertEqual((summary["pairs"], summary["matches"]), (182, 182))
         self.assertEqual(sum(r["reference"] == r["test"] for r in self.rows), 14)
 
+    def test_other_engine_cannot_claim_the_rust_measurement(self):
+        with self.assertRaisesRegex(ValueError, "Unexpected scorer or pair"):
+            check_results(ARCHIVE, self.cases, engine="twof-mcgill-v1r0")
+
     def test_corrupt_exports(self):
         identity = next(i for i, r in enumerate(self.rows) if r["reference"] == r["test"])
         interior = next(i for i, r in enumerate(self.rows) if r["reference"] != r["test"])

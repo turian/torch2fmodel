@@ -1,0 +1,101 @@
+"""Score the published SASSEC waveform pairs through the historical native Torch features."""
+import hashlib
+import io
+import json
+import resource
+import subprocess
+import sys
+import tempfile
+import time
+import wave
+import zipfile
+from pathlib import Path
+
+import torch
+
+from compare import DATA, HERE, MANIFEST, OUT, record, score
+from sassec import REFERENCE_SHA256, check_results, published_cases, require_hash, signals_member
+from stage import SASSEC
+from twof import features, score_from_features
+
+ENGINE = "twof-mcgill-v1r0"
+
+
+def decode(archive, name):
+    content = archive.read(signals_member(name))
+    with wave.open(io.BytesIO(content)) as wav:
+        if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels(), wav.getcomptype()) != (48000, 2, 2, "NONE"):
+            raise ValueError(f"{name}: expected stereo 48 kHz PCM16")
+        frames = wav.getnframes()
+        pcm = bytearray(wav.readframes(frames))
+        if len(pcm) != frames * 4:
+            raise ValueError(f"{name}: truncated PCM")
+    if sys.byteorder != "little":
+        raise RuntimeError("This waveform runner requires a little-endian host")
+    samples = torch.frombuffer(pcm, dtype=torch.int16).reshape(-1, 2).T
+    return samples, hashlib.sha256(pcm).hexdigest()
+
+
+def reject_changed_score(path, cases):
+    lines = [json.loads(line) for line in path.read_text().splitlines()]
+    # Change an actual identity score but preserve its raw score and saved pass flag.
+    identity = next(row for row in lines if "score" in row and row["reference"] == row["test"])
+    identity["score"] = 99.9999
+    with tempfile.TemporaryDirectory() as folder:
+        damaged = Path(folder) / "damaged.jsonl"
+        damaged.write_text("".join(json.dumps(row) + "\n" for row in lines))
+        try:
+            check_results(damaged, cases, engine=ENGINE)
+        except ValueError as error:
+            expected = f"Historical score regression for {(identity['reference'], identity['test'])}:"
+            if not str(error).startswith(expected):
+                raise
+            return
+    raise RuntimeError("A wrong native waveform identity score passed the regression gate")
+
+
+def main():
+    start = time.monotonic()
+    torch.set_num_threads(1)
+    cases = published_cases(DATA / "ReferenceNumbers.csv")
+    corpus = DATA / "SASSEC.zip"
+    require_hash(corpus, SASSEC)
+    references = sorted({case["reference"] for case in cases})
+    identities = sum(case["reference"] == case["test"] for case in cases)
+    if len(references) != 14 or identities != 14 or not all(case in cases for case in MANIFEST["cases"]):
+        raise ValueError("Published corpus must contain 14 references, 14 identities and all six calibration pairs")
+    OUT.mkdir(parents=True, exist_ok=True)
+    result = OUT / "results.jsonl"
+    result.write_text("")
+    record(scorer=ENGINE, revision=subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=HERE, text=True).strip(),
+           torch=torch.__version__, threads=torch.get_num_threads(), corpus_sha256=SASSEC, csv_sha256=REFERENCE_SHA256)
+    with zipfile.ZipFile(corpus) as archive, torch.inference_mode():
+        decoded_refs = {name: decode(archive, name) for name in references}
+        if len({digest for _, digest in decoded_refs.values()}) != 14:
+            raise ValueError("Expected 14 distinct decoded PCM reference hashes")
+        for case in cases:
+            ref, ref_digest = decoded_refs[case["reference"]]
+            test_name = case["test"]
+            test, test_digest = decoded_refs[test_name] if test_name in decoded_refs else decode(archive, test_name)
+            try:
+                movs = features(ref, test, sample_rate=48000)
+                head = score_from_features(movs.avg_mod_diff_1b, movs.adb_b)
+                score(ENGINE, case, head.clipped.item(), raw=head.raw.item(),
+                      avg_mod_diff1=movs.avg_mod_diff_1b.item(), adb=movs.adb_b.item(),
+                      reference_pcm_sha256=ref_digest, test_pcm_sha256=test_digest)
+            except (ValueError, TypeError, RuntimeError) as error:
+                raise RuntimeError(f"{case['reference']} → {test_name}: {error}") from error
+    try:
+        summary = check_results(result, cases, engine=ENGINE)
+    except (ValueError, KeyError, TypeError) as error:
+        record(measurement="completed", historical_regression="failed", detail=str(error))
+        raise
+    reject_changed_score(result, cases)
+    record(measurement="completed", historical_regression="passed", **summary, references=14,
+           identities=identities, interior=len(cases)-identities, development_overlap=len(MANIFEST["cases"]),
+           wrong_identity_rejected=True, elapsed_seconds=time.monotonic()-start,
+           peak_rss_kib_linux=resource.getrusage(resource.RUSAGE_SELF).ru_maxrss)
+
+
+if __name__ == "__main__":
+    main()
