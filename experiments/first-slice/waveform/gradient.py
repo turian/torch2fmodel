@@ -27,7 +27,7 @@ def load_pair():
     return signals[0], signals[1].to(torch.float64)
 
 
-def observe(reference, test):
+def observe(reference, test, *, require_positive_adb=True):
     # Wrap the production entry points for observation. Each call returns the original output.
     records = {}
     def save(name, value):
@@ -74,7 +74,7 @@ def observe(reference, test):
             [r.modulation_eligible for r in rows.plan.reads(reference) if r.retained_relative >= 0]))
         mask = rows.probability > 0.5
         save("detected frames", mask)
-        if not mask.any() or rows.steps[mask].sum() <= 0:
+        if require_positive_adb and (not mask.any() or rows.steps[mask].sum() <= 0):
             raise ValueError("Witness did not reach the positive-step ADB branch")
         return rows
 
