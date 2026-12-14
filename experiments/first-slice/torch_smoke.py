@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 
 from temporal.replay import replay_temporal
+from power.replay import replay_power
 from twof import score_from_features
 
 
@@ -124,8 +125,10 @@ def main():
     detached = directional_gradient(lambda mod, adb: score_from_features(mod, adb.detach()))
     if not native["agrees"] or detached["agrees"]:
         raise AssertionError(f"directional gradient check: native={native}, detached ADBB={detached}")
+    power = replay_power()
     temporal = replay_temporal()
     if os.environ.get("GITHUB_ACTIONS") == "true":
+        print("::notice title=McGill frame power::" + json.dumps(power))
         print("::notice title=McGill temporal spreading::" + json.dumps(temporal))
     print(json.dumps({
         "torch": str(torch.__version__),
@@ -138,6 +141,7 @@ def main():
         "detached_adb_control": detached,
         "unwindowed_rfft_control": unwindowed_rfft(),
         "temporal_spreading": temporal,
+        "power": power,
         "status": "PASS",
     }, allow_nan=False))
 

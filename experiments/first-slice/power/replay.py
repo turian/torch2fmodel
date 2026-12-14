@@ -19,8 +19,10 @@ def test_frame():
     return torch.where(samples < 1024, disturbance, torch.where(samples >= 1504, left, 0)).double()
 
 
-def main():
+def replay_power():
     x = test_frame().requires_grad_()
+    input_hash = hashlib.sha256(struct.pack("<2048h", *x.detach().to(torch.int16).tolist())).hexdigest()
+    assert input_hash == "3d067bd7cc8e2679683721383422180c5155a7f00e3babd19728a30d43fd4e48"
     expected = torch.tensor(struct.unpack("<1025d", (HERE / "mcgill-test-left-0.f64le").read_bytes()),
                             dtype=torch.float64)
     actual = mcgill_frame_power(x)
@@ -53,11 +55,15 @@ def main():
     finite = ((sides[0] @ weights - sides[1] @ weights) / (2 * h)).item()
     assert abs(analytic) > 1 and abs(finite - analytic) <= 2e-10 * abs(analytic)
     assert gradient[0] == 0 and gradient[-1] == 0
-    print(json.dumps({"bins": expected.numel(), "max_abs_power_error": difference.max().item(),
-                      "max_fraction_of_tolerance": (difference / limit).max().item(),
-                      "input_sha256": hashlib.sha256(struct.pack("<2048h", *x.detach().to(torch.int16).tolist())).hexdigest(),
-                      "autograd": analytic, "directional_difference": finite}, allow_nan=False))
+    return {
+        "bins": expected.numel(),
+        "max_abs_power_error": difference.max().item(),
+        "max_fraction_of_tolerance": (difference / limit).max().item(),
+        "input_sha256": input_hash,
+        "autograd": analytic,
+        "directional_difference": finite,
+    }
 
 
 if __name__ == "__main__":
-    main()
+    print(json.dumps(replay_power(), allow_nan=False))
