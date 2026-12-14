@@ -2,6 +2,37 @@
 
 A correctness-first PyTorch port of the April 2020 AudioLabs 2f calibration for McGill's Basic auditory model. Use `twof.features(reference, test)` for the two unrounded features and `twof.score(reference, test)` for the raw and clipped scores. The [waveform API](experiments/first-slice/waveform/README.md) accepts aligned, channel-first 48 kHz PCM on CPU. The reference uses signed int16 counts. The test also accepts continuous float64 amplitudes in the same units. On six historical waveform pairs, all 2,748 retained frame indices and detection decisions matched McGill, and the largest raw-score difference was 1.43 × 10⁻¹⁴ points. [Six-pair receipt](https://github.com/turian-2027/2f-model/pull/119#issuecomment-7699931820)
 
+## Install and score a waveform
+
+From a checkout, install into your PyTorch environment with `python -m pip install .`.
+For development use `python -m pip install -e .`. The import name is `twof`.
+
+Pass one aligned 48 kHz pair as CPU tensors shaped `[channels, samples]`. Keep the reference as decoded signed PCM16. The test can be PCM16 or float64 in the same PCM-count units. For a model output normalized by 32,768, multiply by 32,768 in float64 and keep the result in [−32,768, 32,767]. This preserves the gradient through the test input.
+
+The example adds a disturbance to the first 1,024 left-channel samples of a known stereo fixture.
+
+```pycon
+>>> import torch
+>>> import twof
+>>> i = torch.arange(65_536)
+>>> def pulse(period, amplitude):
+...     return amplitude * (2 * ((i // period) % 2) - 1)
+>>> reference = torch.stack([pulse(37, 6000), pulse(53, 4500)]).to(torch.int16)
+>>> reference[:, :1504] = 0
+>>> test = reference.to(torch.float64)
+>>> test[0, :1024] = pulse(7, 22000)[:1024]
+>>> test = test.requires_grad_()
+>>> result = twof.score(reference=reference, test=test, sample_rate=48_000)
+>>> round(result.clipped.item(), 3)
+57.233
+>>> result.raw.backward()
+>>> bool(torch.isfinite(test.grad).all() and test.grad.abs().max() > 0)
+True
+
+```
+
+`result.raw` is the calibrated score before clipping. Use `result.clipped` for the reported quality score on the 0–100 scale, where higher is better. For evaluation alone, use `torch.no_grad()`. For the two underlying features, call `twof.features(reference=reference, test=test)` and read `.avg_mod_diff_1b` and `.adb_b`.
+
 ## Implementation status
 
 Audited December 14, 2026 at [`29f2faa`](https://github.com/turian-2027/2f-model/commit/29f2faa9c6ce8ee2af83c8dc0a78bb3457adda2e). The McGill rows target historical replication at 48 kHz. The publication row targets a separately frozen interpretation of complete five-sample windows. Each evidence link identifies the revision or job that established the result. [Finish lines and warning signs](research/next-port-and-fuzzing.md#finish-lines-and-warning-signs) · [Roadmap for a trustworthy native PyTorch 2f-model](https://github.com/turian-2027/2f-model/issues/74)

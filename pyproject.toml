@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "twof-model"
+version = "0.1.0.dev0"
+description = "Historical McGill 2f audio quality scoring in native PyTorch"
+requires-python = ">=3.10"
+dependencies = ["torch>=2"]
+classifiers = ["Private :: Do Not Upload"]
+
+[tool.setuptools]
+packages = ["twof"]
