@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/aeneas.yml'
       - 'experiments/first-slice/aeneas/**'
+      - 'experiments/first-slice/lean/PcmBounds.lean'
       - 'experiments/first-slice/rust/src/**'
       - 'experiments/first-slice/rust/Cargo.*'
   push:
@@ -13,6 +14,7 @@ on:
     paths:
       - '.github/workflows/aeneas.yml'
       - 'experiments/first-slice/aeneas/**'
+      - 'experiments/first-slice/lean/PcmBounds.lean'
       - 'experiments/first-slice/rust/src/**'
       - 'experiments/first-slice/rust/Cargo.*'
 
@@ -102,3 +104,9 @@ jobs:
             fi
           done
           exit "$status"
+
+      - name: Check the extracted scalar refinement and regenerate the threshold mutant
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: |
+          cd "$AENEAS_BACKEND"
+          lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/check-refinement.sh"
