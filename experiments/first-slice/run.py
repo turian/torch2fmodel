@@ -62,7 +62,7 @@ def matched_mutations(work):
     scalar = "scalar_matches_integer_sum"
     scanner = "borrowed_onset_matches_independent_windows_and_frames"
     cases = [
-        ("matched-threshold", "sum > THRESHOLD", "sum >= THRESHOLD", scalar,
+        ("matched-threshold", "    sum > THRESHOLD\n", "    sum >= THRESHOLD\n", scalar,
          "tuple=[-40, 40, -40, 40, -40]"),
         ("matched-narrow-abs",
          "    let wide = sample as i32;\n    if wide < 0 { -wide } else { wide }",
