@@ -76,7 +76,7 @@ def run(source, shims, env):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--write-trace", type=Path, help="write the observed TSV to this path")
+    parser.add_argument("path", type=Path, help="write the observed TSV to this path")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
@@ -110,10 +110,7 @@ def main():
         if indices != [(i, s, b) for i in (0, 1024) for s in (0, 1) for b in range(109)]:
             raise ValueError(f"Incomplete trace: {len(rows)} rows, beginning {indices[:2]}")
         receipt = "".join("\t".join(row) + "\n" for row in rows)
-        if args.write_trace:
-            args.write_trace.write_text(receipt)
-        elif receipt != (HERE / "mcgill-v1r0.tsv").read_text():
-            raise ValueError("McGill per-band trace differs from the committed fixture")
+        args.path.write_text(receipt)
         print(json.dumps({"preserved_all_mov_precursors": True, "full_precision_movs": movs(plain),
                           "frame_starts": [0, 1024], "signals": ["reference", "test"],
                           "channel": "left", "bands": 109, "rows": len(rows),

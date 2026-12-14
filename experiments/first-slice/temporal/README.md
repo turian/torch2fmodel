@@ -1,0 +1,11 @@
+# Temporal spreading across two frames
+
+The CPU float64 entry point `twof.temporal_spread(excitation, previous, retention)` consumes the per-band unsmeared excitation Es and retention coefficient a. The first filtered state Ef starts at zero. Carry the returned `filtered` into the next call. The emitted excitation pattern Ehs is the larger of the current Es and the updated Ef in each band. Waveform-to-excitation processing and the calculation of a from the band center frequencies are outside this experiment.
+
+## Reference
+
+The pinned McGill v1r0 driver reads a 65,536-sample stereo PCM16 reference and a distinct test file. Both reference channels start at 1504. A test-only left-channel disturbance occupies samples 0–1023. The diagnostic records the first two left-channel frames from the original driver, including its preroll. The uninstrumented and instrumented runs must have identical final AvgModDiff1B and ADBB values and identical MOV precursor arrays. [First capture on Blacksmith](https://github.com/turian-2027/2f-model/actions/runs/49227362384) · [Original McGill release](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/)
+
+The headerless TSV columns are physical start sample, stream (0 reference, 1 test), zero-based critical band, retention a, Es, incoming Ef, outgoing Ef and Ehs. Each CI run regenerates this TSV from the pinned original. The PyTorch job downloads that run’s trace through a one-day artifact. To repeat the handoff, run `capture.py PATH` in the McGill job environment and `PYTHONPATH=. python experiments/first-slice/temporal/replay.py PATH` from the repository root in the PyTorch job environment.
+
+The PyTorch job replays all 109 bands in both streams across both frames. It requires exact binary64 output equality for the supplied recurrence, plus a change in the second frame when the incoming state is deliberately erased. For differentiation, the probe picks the band and stream with the largest second-frame filtered-state margin. Both perturbations must remain on that branch. The centered difference is compared with autograd using the measured endpoint rounding errors against exact rational evaluation of that affine branch. Detaching the stored first-frame state must disconnect the gradient. These are derivatives with respect to supplied excitation values.

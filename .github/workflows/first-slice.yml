@@ -14,6 +14,7 @@ concurrency:
 
 jobs:
   torch:
+    needs: mcgill
     name: PyTorch feature scores and gradients
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 15
@@ -29,6 +30,15 @@ jobs:
           echo "$RUNNER_TEMP/torch/bin" >> "$GITHUB_PATH"
       - name: Replay calibration, gradients, FFT and archived features
         run: make test
+      - name: Download this run's original McGill temporal trace
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: mcgill-temporal
+          path: ${{ runner.temp }}/mcgill-trace
+      - name: Replay temporal spreading and its cross-frame gradient
+        env:
+          PYTHONPATH: .
+        run: python experiments/first-slice/temporal/replay.py "$RUNNER_TEMP/mcgill-trace/temporal.tsv"
 
   boundaries:
     name: Rust scanners and Lean proof
@@ -78,13 +88,11 @@ jobs:
         env:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
           DEVBOX_OUT_DIR: ${{ runner.temp }}/results
-        run: |
-          /usr/bin/python3 experiments/first-slice/temporal/capture.py --write-trace "$RUNNER_TEMP/temporal.tsv"
-          python3 - <<'PYTHON'
-          import base64, gzip, os
-          from pathlib import Path
-          raw = (Path(os.environ["RUNNER_TEMP"]) / "temporal.tsv").read_bytes()
-          data = base64.b64encode(gzip.compress(raw, mtime=0)).decode()
-          for start in range(0, len(data), 3000):
-              print(f"::notice title=Temporal TSV {start:05d}::{data[start:start+3000]}")
-          PYTHON
+        run: /usr/bin/python3 experiments/first-slice/temporal/capture.py "$RUNNER_TEMP/temporal.tsv"
+      - name: Pass the measured inputs and outputs to PyTorch
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: mcgill-temporal
+          path: ${{ runner.temp }}/temporal.tsv
+          if-no-files-found: error
+          retention-days: 1
