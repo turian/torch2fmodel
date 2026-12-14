@@ -1,0 +1,72 @@
+"""Stateful McGill Basic modulation on one 48 kHz frame of unsmeared excitation."""
+from typing import NamedTuple
+
+import torch
+
+from ._basic_bands import BANDS_HZ
+from .excitation import _internal_noise
+from .temporal import mcgill_retention
+
+
+class ModulationState(NamedTuple):
+    compressed: torch.Tensor  # Previous Es^0.3 (Ese)
+    change: torch.Tensor      # Smoothed magnitude of the change per second (DE)
+    average: torch.Tensor     # Smoothed Es^0.3 (Eavg)
+
+
+class ModulationFrame(NamedTuple):
+    modulation: torch.Tensor  # Mt1B, one value per audio channel
+    weight: torch.Tensor      # Wt, one value per audio channel
+    pattern: torch.Tensor     # M, one value per stream, channel and band
+    state: ModulationState
+
+
+def _check_field(value: torch.Tensor, shape: torch.Size) -> None:
+    if not isinstance(value, torch.Tensor) or value.dtype != torch.float64:
+        raise TypeError("Modulation requires float64 tensors")
+    if value.device.type != "cpu" or value.shape != shape:
+        raise ValueError("Modulation fields must share the input's CPU shape")
+    if not (torch.isfinite(value) & (value >= 0)).all():
+        raise ValueError("Modulation fields must be finite and nonnegative")
+
+
+def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None) -> ModulationFrame:
+    """Advance both streams on one frame, including preroll.
+
+    es is unsmeared excitation of shape [reference/test, channel, 109 bands],
+    in CPU float64 with one or two channels. Omit previous on the first
+    processed frame. Carry the returned state on successive calls. Stack each
+    retained frame's modulation and weight along the last axis for
+    avg_mod_diff_1b; that reducer applies the 24-frame averaging delay.
+    """
+    if not isinstance(es, torch.Tensor):
+        raise TypeError("es must be a tensor")
+    if es.ndim != 3 or es.shape[0] != 2 or es.shape[1] not in (1, 2) or es.shape[2] != 109:
+        raise ValueError("Expected [reference/test, one or two channels, 109 bands]")
+    _check_field(es, es.shape)
+    if previous is None:
+        zero = torch.zeros_like(es)
+        previous = ModulationState(zero, zero, zero)
+    else:
+        if not isinstance(previous, ModulationState):
+            raise TypeError("previous must be a ModulationState from the same stream layout")
+        for field in previous:
+            _check_field(field, es.shape)
+
+    center = es.new_tensor(BANDS_HZ)[:, 1]
+    frames_per_second = 48000 / 1024
+    retention = mcgill_retention(center, 0.050)
+    update = 1 - retention
+    compressed = es.pow(0.3)
+    difference = (compressed - previous.compressed).abs()
+    change = retention * previous.change + (update * frames_per_second) * difference
+    average = retention * previous.average + update * compressed
+    pattern = change / (1 + average / 0.3)
+
+    ref, test = pattern.unbind(0)
+    diff = (test - ref).abs() / (1 + ref)
+    modulation = (100 / 109) * diff.cumsum(-1)[:, -1]
+    ref_average = average[0]
+    relative_level = ref_average / (ref_average + 100 * _internal_noise(center).pow(0.3))
+    weight = relative_level.cumsum(-1)[:, -1]
+    return ModulationFrame(modulation, weight, pattern, ModulationState(compressed, change, average))

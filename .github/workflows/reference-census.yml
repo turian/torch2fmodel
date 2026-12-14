@@ -1,0 +1,60 @@
+name: Historical reference frame census
+
+on:
+  pull_request:
+    paths: &inputs
+      - '.github/workflows/reference-census.yml'
+      - 'experiments/reference-census/**'
+      - 'twof/frames.py'
+      - 'experiments/paper-replay/replay.py'
+      - 'experiments/frame-pilot/corpus.py'
+      - 'research/publications-only/PaperBounds.lean'
+      - 'research/publications-only/PaperFramePolicy.lean'
+      - 'experiments/upstream-paper/matrix.py'
+      - 'experiments/upstream-paper/predictions.json'
+      - 'experiments/six-pairs/*.py'
+      - 'experiments/six-pairs/inputs.json'
+      - 'experiments/six-pairs/wavread.m'
+      - 'experiments/first-slice/results/mcgill-trace-49228900211.json'
+      - 'experiments/first-slice/results/sassec-reducer-*'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  census:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 25
+    env:
+      DEVBOX_DATA_DIR: ${{ github.workspace }}/.census-inputs
+      DEVBOX_OUT_DIR: ${{ github.workspace }}/.census-results
+      OPENBLAS_NUM_THREADS: 1
+      OMP_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Stage the published WAVs, reference CSV and McGill v1r0
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          octave --version
+          mkdir -p "$DEVBOX_DATA_DIR/extras"
+          fetch() { curl --fail --location --silent --show-error --retry 2 -o "$1" "$2"; }
+          base=https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS
+          fetch "$DEVBOX_DATA_DIR/SASSEC.zip" "$base/SASSEC.zip"
+          fetch "$RUNNER_TEMP/targets.zip" "$base/ReferenceNumbers.csv.zip"
+          unzip -p "$RUNNER_TEMP/targets.zip" ReferenceNumbers.csv > "$DEVBOX_DATA_DIR/ReferenceNumbers.csv"
+          fetch "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+      - name: Install PyTorch 2.13.0 for CPU
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
+          "$RUNNER_TEMP/torch/bin/python" -m pip install --only-binary=:all: \
+            'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
+          echo "$RUNNER_TEMP/torch/bin" >> "$GITHUB_PATH"
+      - name: Observe reference bounds, stored frames and final reads
+        run: python experiments/reference-census/census.py

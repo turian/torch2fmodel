@@ -1,5 +1,7 @@
 """Compare unit weighted-power bins with original PQgroupCB and exact band geometry."""
 
+from pathlib import Path
+
 import torch
 
 from twof._basic_bands import BANDS_HZ
@@ -82,6 +84,20 @@ def replay_grouping(rows):
             effects.append(dict(bin=k, band=band, native=native[k, band].item(),
                                 corrected=variant[k, band].item(),
                                 geometric_delta=(corrected_geometry[k, band] - geometry[k, band]).item()))
+    # The Lean kernel checks these unit-power numerators before flooring.
+    witnesses = Path(__file__).with_name("band-edges.tsv").read_text().splitlines()
+    if len(witnesses) != len(effects):
+        raise ValueError("Exact and measured band-edge witness counts differ")
+    for line, measured in zip(witnesses, effects, strict=True):
+        k, band, native_ticks, corrected_ticks = map(int, line.split("\t"))
+        if (k, band) != (measured["bin"], measured["band"]):
+            raise ValueError(f"Unexpected exact band-edge witness at bin {k}, band {band}")
+        for name, ticks in (("native", native_ticks), ("corrected", corrected_ticks)):
+            expected = max(ticks / 93750, FLOOR)
+            observed = measured[name]
+            if ((observed == FLOOR) != (expected == FLOOR)
+                    or not abs(expected - observed) <= ATOL):
+                raise ValueError(f"{name} bin {k}, band {band}: {observed}, expected {expected}")
     return dict(coefficients=native.numel(), positive=int((geometry > 0).sum()),
                 floored=int((native == FLOOR).sum()), max_abs_torch_native=native_error,
                 max_abs_native_geometry=geom_error, edge_effects=effects)
