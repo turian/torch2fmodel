@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 support=$(dirname "$here")
 pure="$support/../lean"
@@ -20,7 +20,7 @@ PY
 trap report_error ERR
 compile() {
   local root=$1 module=$2 out=$3
-  lean -DwarningAsError=true --root="$root" -o "$out/$module.olean" "$root/$module.lean" 2>&1 | tee "$log"
+  lean -DwarningAsError=true --root="$root" -o "$out/$module.olean" "$root/$module.lean" 2>&1 | tee "$log" || { report_error; return 1; }
 }
 support_for() {
   local dir=$1
@@ -38,6 +38,7 @@ verify_window() {
 compile "$pure" PcmBounds "$work"
 compile "$here" Frame "$work"
 verify_window "$original"
+# Run the optional scanner composition after the required mutation and restoration.
 
 mkdir -p "$work/control/aeneas" "$work/control/rust"
 cp "$support/extract.sh" "$work/control/aeneas/"
@@ -90,3 +91,11 @@ rebuild_control
 cmp "$original/PcmStart.lean" "$control/PcmStart.lean"
 verify_window "$control"
 echo "The restored Rust produced identical Lean and passed the original window theorem again."
+support_for "$original"
+compile "$support/borrowed" Boundary "$original"
+compile "$here" Complete "$original"
+grep -Fx "'FirstSlice.Window.complete_body' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+compile "$here" Public "$original"
+for theorem in public_first public_none; do
+  grep -Fx "'FirstSlice.Window.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+done
