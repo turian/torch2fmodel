@@ -12,15 +12,17 @@ python3 experiments/six-pairs/stage.py /path/to/SASSEC.zip /path/to/PyEvalAudio 
 
 ## Run on devbox
 
+This replay requires an installed controller that supports warm-only jobs with saved inputs and admits the transferred repository for the selected workload. [Controller status](https://github.com/turian-2027/devbox/issues/1271)
+
 ```sh
 twof_src="$(git rev-parse --show-toplevel)"
 twof_revision="$(git -C "$twof_src" rev-parse HEAD)"
 cd "$HOME/dev/devbox"
 op-agent run --env-file="$HOME/dev/devbox/op.cloud.env" -- devbox run \
-  -src "$twof_src" -workload lean -size small -cold -warm 0 \
+  -src "$twof_src" -workload lean -size small -warm-only \
   -expect os=debian-13,tool=python3,tool=uv,tool=rustc,tool=cargo \
   -data-in /path/to/new-inputs -data-out /path/to/new-results \
-  "turian/2f-model@$twof_revision" -- make compare-six
+  "turian-2027/2f-model@$twof_revision" -- make compare-six
 ```
 
 The Python lock targets CPython 3.13 on x86-64 Linux. Rust needs Cargo, a linker and rustc 1.89 or newer for the pinned SIMD dependency. Cargo builds offline. Each engine has an independent execution status. A missing tool produces a nonzero job exit while the other engine is still attempted. Individual numerical mismatches are observations in `results.jsonl` and the job log. A provisioning failure means neither engine started. Keep WAVs, vendored crates and upstream sources outside this repo.

@@ -1,0 +1,368 @@
+{
+  "pull_request_head": "b0869fad72d5d31ec4e643476964bdcca46459b2",
+  "tested_merge_commit": "df30d4c865c061fe4eb1310f8e5c12e8fb85a7bf",
+  "workflow_run": "https://github.com/turian-2027/2f-model/actions/runs/49215899305",
+  "runner_label": "blacksmith-4vcpu-ubuntu-2404",
+  "torch": {
+    "torch": "2.13.0+cpu",
+    "calibration": {
+      "raw": [
+        83.50108568892942,
+        118.53089282462454,
+        -18.374306925547913,
+        50.55239697220158,
+        132.10344282462455
+      ],
+      "clipped": [
+        83.50108568892942,
+        100.0,
+        0.0,
+        50.55239697220158,
+        100.0
+      ]
+    },
+    "feature_replays": [
+      {
+        "engine": "McGill-v1r0-with-Octave-compat",
+        "pairs": 6,
+        "max_raw_error_vs_exact": 1.3441954848944874e-14,
+        "max_raw_difference_vs_archive": 0.0,
+        "max_clipped_difference_vs_published": 0.00048471033849887136,
+        "smallest_exact_rounding_margin": 1.528966149640332e-05,
+        "closest_pair": [
+          "orig/wdrums_inst_sim_3.wav",
+          "Algo7/wdrums_inst_sim_3.wav"
+        ]
+      },
+      {
+        "engine": "audioeval-rs",
+        "pairs": 182,
+        "max_raw_error_vs_exact": 1.6186972013927776e-14,
+        "max_raw_difference_vs_archive": 7.105427357601002e-15,
+        "max_clipped_difference_vs_published": 0.0004986917492221324,
+        "smallest_exact_rounding_margin": 1.3082507708753943e-06,
+        "closest_pair": [
+          "orig/nodrums_inst_sim_1.wav",
+          "Algo3/nodrums_inst_sim_1.wav"
+        ]
+      }
+    ],
+    "feature_gradient": {
+      "backward": 21.30874410161418,
+      "finite_difference": 21.308744101631305,
+      "agrees": true
+    },
+    "detached_adb_control": {
+      "backward": -0.4073358983858212,
+      "finite_difference": 21.308744101631305,
+      "agrees": false
+    },
+    "unwindowed_rfft_control": {
+      "bins": 1025,
+      "max_abs_error": 0.0
+    },
+    "status": "PASS"
+  },
+  "formal": {
+    "stages": [
+      {
+        "stage": "lean-version",
+        "passed": true,
+        "exit": 0,
+        "expected_exit": 0
+      },
+      {
+        "stage": "pcm-bounds",
+        "passed": true,
+        "exit": 0,
+        "expected_exit": 0
+      },
+      {
+        "stage": "rust-version",
+        "passed": true,
+        "exit": 0,
+        "expected_exit": 0
+      },
+      {
+        "stage": "rust-boundaries",
+        "passed": true,
+        "exit": 0,
+        "expected_exit": 0
+      },
+      {
+        "stage": "threshold-mutant",
+        "passed": true,
+        "exit": 101,
+        "expected_exit": 101
+      },
+      {
+        "stage": "stride-mutant",
+        "passed": true,
+        "exit": 101,
+        "expected_exit": 101
+      }
+    ],
+    "lean_axioms": [
+      "'FirstSlice.PcmBounds.qualifies_exchange' depends on axioms: [propext]",
+      "'FirstSlice.PcmBounds.starts_exchange' depends on axioms: [propext]",
+      "'FirstSlice.PcmBounds.bounds_exchange' depends on axioms: [propext]",
+      "'FirstSlice.PcmBounds.signedMinimum' does not depend on any axioms",
+      "'FirstSlice.PcmBounds.thresholdEquality' depends on axioms: [propext]",
+      "'FirstSlice.PcmBounds.rightChannelHit' depends on axioms: [propext]",
+      "'FirstSlice.PcmBounds.incompleteWindow' depends on axioms: [propext]",
+      "'FirstSlice.PcmBounds.impulseStarts' depends on axioms: [propext]",
+      "'FirstSlice.PcmBounds.impulseBounds' depends on axioms: [propext]"
+    ],
+    "rust_test_summaries": [
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 8 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: ok. 0 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s",
+      "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s",
+      "test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 7 filtered out; finished in 0.00s"
+    ]
+  },
+  "mcgill": [
+    {
+      "case": "same-block-1504",
+      "samples_per_channel": 32768,
+      "wav_sha256": "c1be7488568781852a78d73b98fdc8a90516b46af6b470e4fa65a2c6f87596b5",
+      "observed_helper_bounds_inclusive": [
+        1500,
+        32767
+      ],
+      "expected_helper_bounds_inclusive": [
+        1500,
+        32767
+      ],
+      "matches_prediction": true,
+      "observed_driver_bounds_inclusive": [
+        1500,
+        32767
+      ],
+      "observed_printed_relative_frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "observed_pc_columns": 31,
+      "observed_modulation_columns": 31,
+      "expected_retained_count": 31,
+      "derived_absolute_retained_frames_inclusive": [
+        1,
+        31
+      ],
+      "derived_filter_preroll_frames": 1,
+      "derived_modulation_skip_within_retained": 23
+    },
+    {
+      "case": "both-at-1504",
+      "samples_per_channel": 32768,
+      "wav_sha256": "a8e3ccb58f6fc5aaaf0ee9437f9f3413887a99a0e660a399a36c696fe5df3f24",
+      "observed_helper_bounds_inclusive": [
+        1500,
+        32767
+      ],
+      "expected_helper_bounds_inclusive": [
+        1500,
+        32767
+      ],
+      "matches_prediction": true,
+      "observed_driver_bounds_inclusive": [
+        1500,
+        32767
+      ],
+      "observed_printed_relative_frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30
+      ],
+      "observed_pc_columns": 31,
+      "observed_modulation_columns": 31,
+      "expected_retained_count": 31,
+      "derived_absolute_retained_frames_inclusive": [
+        1,
+        31
+      ],
+      "derived_filter_preroll_frames": 1,
+      "derived_modulation_skip_within_retained": 23
+    },
+    {
+      "case": "later-block-4096",
+      "samples_per_channel": 32768,
+      "wav_sha256": "4d0788eb20bffdc24eec9ec121f85c4ff632f629a05a2b56f6604771d6e83e13",
+      "observed_helper_bounds_inclusive": [
+        0,
+        32767
+      ],
+      "expected_helper_bounds_inclusive": [
+        0,
+        32767
+      ],
+      "matches_prediction": true,
+      "observed_driver_bounds_inclusive": [
+        0,
+        32767
+      ],
+      "observed_printed_relative_frames": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7,
+        8,
+        9,
+        10,
+        11,
+        12,
+        13,
+        14,
+        15,
+        16,
+        17,
+        18,
+        19,
+        20,
+        21,
+        22,
+        23,
+        24,
+        25,
+        26,
+        27,
+        28,
+        29,
+        30,
+        31
+      ],
+      "observed_pc_columns": 32,
+      "observed_modulation_columns": 32,
+      "expected_retained_count": 32,
+      "derived_absolute_retained_frames_inclusive": [
+        0,
+        31
+      ],
+      "derived_filter_preroll_frames": 0,
+      "derived_modulation_skip_within_retained": 24
+    },
+    {
+      "case": "prefix-8",
+      "samples_per_channel": 8,
+      "wav_sha256": "bcae2eca44293df9a93a085c29a9da4a1105872f4af11473799210bddf830652",
+      "observed_helper_bounds_inclusive": [
+        0,
+        4
+      ],
+      "expected_helper_bounds_inclusive": [
+        0,
+        4
+      ],
+      "matches_prediction": true
+    },
+    {
+      "case": "prefix-9",
+      "samples_per_channel": 9,
+      "wav_sha256": "7a99a7a4789e875040b00791955655284b2039a13251b27d77acefbf807323b5",
+      "observed_helper_bounds_inclusive": [
+        4,
+        8
+      ],
+      "expected_helper_bounds_inclusive": [
+        4,
+        8
+      ],
+      "matches_prediction": true
+    }
+  ],
+  "jobs": [
+    {
+      "completed_at": "2026-12-14T04:58:47Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153089",
+      "labels": [
+        "blacksmith-4vcpu-ubuntu-2404"
+      ],
+      "name": "Original McGill stereo and frame witnesses",
+      "started_at": "2026-12-14T04:57:42Z"
+    },
+    {
+      "completed_at": "2026-12-14T04:57:58Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153417",
+      "labels": [
+        "blacksmith-4vcpu-ubuntu-2404"
+      ],
+      "name": "Rust scanners and Lean proof",
+      "started_at": "2026-12-14T04:57:42Z"
+    },
+    {
+      "completed_at": "2026-12-14T04:58:02Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153596",
+      "labels": [
+        "blacksmith-4vcpu-ubuntu-2404"
+      ],
+      "name": "PyTorch feature scores and gradients",
+      "started_at": "2026-12-14T04:57:42Z"
+    }
+  ],
+  "octave_version": "GNU Octave, version 8.4.0"
+}
