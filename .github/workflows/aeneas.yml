@@ -83,6 +83,11 @@ jobs:
           lean --version
           lake exe cache get
           lake build Aeneas
+      - name: Inspect the borrowed onset contract
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: |
+          cd "$AENEAS_BACKEND"
+          lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/borrowed/check.sh"
       - name: Elaborate the generated Lean modules
         if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
         run: |
