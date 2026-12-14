@@ -1,0 +1,63 @@
+name: Full SASSEC Rust score regression
+
+on:
+  pull_request:
+    paths: &inputs
+      - '.github/workflows/sassec-regression.yml'
+      - 'experiments/six-pairs/sassec.py'
+      - 'experiments/six-pairs/test_sassec.py'
+      - 'experiments/six-pairs/results/sassec-182-79007e9.jsonl'
+      - 'experiments/six-pairs/inputs.json'
+      - 'experiments/six-pairs/compare.py'
+      - 'experiments/six-pairs/boundary.py'
+      - 'experiments/six-pairs/stage.py'
+      - 'experiments/six-pairs/Cargo.*'
+      - 'experiments/six-pairs/score-pcm.rs'
+      - 'experiments/six-pairs/run.go'
+      - 'Makefile'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  regression:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 20
+    env:
+      DEVBOX_DATA_DIR: ${{ github.workspace }}/.sassec-inputs
+      DEVBOX_OUT_DIR: ${{ github.workspace }}/.sassec-results
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Fetch published reference numbers and challenge the archived scores
+        run: |
+          mkdir -p "$DEVBOX_DATA_DIR"
+          curl --fail --location --silent --show-error --retry 2 -o "$RUNNER_TEMP/targets.zip" \
+            https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/ReferenceNumbers.csv.zip
+          unzip -p "$RUNNER_TEMP/targets.zip" ReferenceNumbers.csv > "$DEVBOX_DATA_DIR/ReferenceNumbers.csv"
+          python3 experiments/six-pairs/test_sassec.py -v
+      - name: Stage the waveform corpus and pinned Rust sources
+        run: |
+          curl --fail --location --silent --show-error --retry 2 -o "$DEVBOX_DATA_DIR/SASSEC.part-00" \
+            https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
+          pin=$(python3 -c 'import json; print(json.load(open("experiments/six-pairs/inputs.json"))["revisions"]["audioeval-rs"])')
+          git init -q "$DEVBOX_DATA_DIR/audioeval-rs"
+          git -C "$DEVBOX_DATA_DIR/audioeval-rs" fetch --quiet --depth=1 https://github.com/valadaptive/audioeval-rs.git "$pin"
+          git -C "$DEVBOX_DATA_DIR/audioeval-rs" checkout -q --detach FETCH_HEAD
+          PYTHONPATH=experiments/six-pairs python3 - <<'PY'
+          import os, tomllib
+          from pathlib import Path
+          from stage import HERE, stage_crate
+          for package in tomllib.loads((HERE / "Cargo.lock").read_text())["package"]:
+              if "checksum" in package:
+                  stage_crate(package, Path(os.environ["DEVBOX_DATA_DIR"]) / "vendor")
+          PY
+          rustup toolchain install 1.96.0 --profile minimal
+          echo 'RUSTUP_TOOLCHAIN=1.96.0' >> "$GITHUB_ENV"
+      - name: Score the 182 waveform pairs and enforce the published targets
+        run: make compare-sassec

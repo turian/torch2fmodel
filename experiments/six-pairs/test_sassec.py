@@ -1,0 +1,58 @@
+"""Exercise the full-corpus acceptance gate on the archived Rust waveform scores."""
+import json
+from pathlib import Path
+import tempfile
+import unittest
+
+from compare import DATA, HERE, score_matches
+from sassec import check_results, published_cases
+
+ARCHIVE = HERE / "results/sassec-182-79007e9.jsonl"
+
+
+class PublishedScoreRegression(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.cases = published_cases(DATA / "ReferenceNumbers.csv")
+        cls.rows = [r for r in map(json.loads, ARCHIVE.read_text().splitlines()) if "score" in r]
+
+    def test_historical_export(self):
+        summary = check_results(ARCHIVE, self.cases)
+        self.assertEqual((summary["pairs"], summary["matches"]), (182, 182))
+        self.assertEqual(sum(r["reference"] == r["test"] for r in self.rows), 14)
+
+    def test_corrupt_exports(self):
+        identity = next(i for i, r in enumerate(self.rows) if r["reference"] == r["test"])
+        interior = next(i for i, r in enumerate(self.rows) if r["reference"] != r["test"])
+        # The saved success flags remain true in every mutated numerical row.
+        mutations = [
+            ("missing", self.rows[:-1], "Missing scores"),
+            ("duplicate replacing another pair", [self.rows[1], *self.rows[1:]], "Duplicate score"),
+        ]
+        for name, index, fields, message in (
+            ("unknown path", interior, {"test": "different.wav"}, "Unexpected scorer or pair"),
+            ("changed target", interior, {"target": "0.000"}, "Incorrect target"),
+            ("wrong engine", interior, {"engine": "other"}, "Unexpected scorer or pair"),
+            ("interior over half unit", interior,
+             {"score": float(self.rows[interior]["target"]) + 0.00075}, "Historical score regression"),
+            ("identity close to 100", identity, {"score": 99.9999}, "Historical score regression"),
+        ):
+            changed = self.rows.copy()
+            changed[index] = dict(changed[index], **fields)
+            mutations.append((name, changed, message))
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "results.jsonl"
+            for name, changed, message in mutations:
+                with self.subTest(mutation=name):
+                    path.write_text("".join(json.dumps(r) + "\n" for r in changed))
+                    with self.assertRaisesRegex(ValueError, message):
+                        check_results(path, self.cases)
+
+    def test_half_unit_is_inclusive(self):
+        # 0.0625 is exactly representable and exactly 0.0005 below this decimal target.
+        case = dict(reference="ref", test="test", target="0.063")
+        self.assertEqual(score_matches(case, 0.0625), (True, True))
+
+
+if __name__ == "__main__":
+    unittest.main()
