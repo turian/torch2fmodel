@@ -2,11 +2,13 @@
 
 import json
 import math
+import os
 from fractions import Fraction
 from pathlib import Path
 
 import torch
 
+from temporal.replay import replay_temporal
 from twof import score_from_features
 
 
@@ -122,6 +124,9 @@ def main():
     detached = directional_gradient(lambda mod, adb: score_from_features(mod, adb.detach()))
     if not native["agrees"] or detached["agrees"]:
         raise AssertionError(f"directional gradient check: native={native}, detached ADBB={detached}")
+    temporal = replay_temporal()
+    if os.environ.get("GITHUB_ACTIONS") == "true":
+        print("::notice title=McGill temporal spreading::" + json.dumps(temporal))
     print(json.dumps({
         "torch": str(torch.__version__),
         "calibration": values,
@@ -132,6 +137,7 @@ def main():
         "feature_gradient": native,
         "detached_adb_control": detached,
         "unwindowed_rfft_control": unwindowed_rfft(),
+        "temporal_spreading": temporal,
         "status": "PASS",
     }, allow_nan=False))
 

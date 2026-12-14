@@ -74,3 +74,8 @@ jobs:
         run: |
           octave --version
           make compare-existing
+      - name: Capture two McGill temporal-spreading frames
+        env:
+          DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
+          DEVBOX_OUT_DIR: ${{ runner.temp }}/results
+        run: /usr/bin/python3 experiments/first-slice/temporal/capture.py

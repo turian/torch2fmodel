@@ -2,11 +2,12 @@
 
 The [GitHub Actions workflow](../../.github/workflows/first-slice.yml) runs three independent checks on Blacksmith Ubuntu 24.04 x86-64 runners. The PyTorch job uses the pinned 2.13.0 CPU wheel, the formal job uses Rust 1.96.0 and Lean 4.36.0, and the reference job runs the digest-checked McGill release under Octave. Each job writes its numerical results or proof output to its log. The warm devbox recipe is also available below.
 
-The first public function accepts two already-computed, same-shape CPU float64 tensors. For example, `twof.score_from_features(avg_mod_diff_1b, adb_b).clipped` returns the April 2020 AudioLabs score in [0, 100]. The same call exposes the raw score. Only the two-feature head participates in autograd in this slice.
+The first public function accepts two already-computed, same-shape CPU float64 tensors. For example, `twof.score_from_features(avg_mod_diff_1b, adb_b).clipped` returns the April 2020 AudioLabs score in [0, 100]. The same call exposes the raw score. The separate temporal-spreading check exercises autograd across two frames of supplied per-band excitations.
 
 | Component | Question the worker checks |
 |---|---|
 | [Native PyTorch](torch_smoke.py) | Do five independent calibration anchors match? Can a centered finite difference detect a deliberately detached ADBB input? Does an independent unwindowed 2,048-point RFFT produce its analytic spectrum? |
+| [PyTorch temporal spreading](temporal/README.md) | Does carrying the filtered excitation state reproduce both original Octave outputs on the next frame? Does detaching that state erase a measured cross-frame gradient? |
 | [Borrowed stereo Rust](rust/src/lib.rs) | Do the publications interpretation and McGill v1r0 pick their predicted starts on the same PCM16 inputs? Do the tests catch admitting equality and skipping four overlapping samples? |
 | [Lean](lean/PcmBounds.lean) | For every finite aligned stereo PCM16 input, does channel exchange preserve all qualifying complete window starts and the inclusive bounds? The kernel prints axiom dependencies. |
 | [Original McGill on Octave](mcgill/README.md) | What does the original implementation actually do on the 1504/4096 stereo and short-prefix witnesses? The driver records its sample and frame evidence. |
