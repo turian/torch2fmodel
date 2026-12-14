@@ -37,5 +37,9 @@ def temporal_spread(excitation: torch.Tensor, previous: torch.Tensor,
             raise ValueError("Excitation and previous state must be finite and nonnegative")
     if not ((retention >= 0) & (retention < 1)).all():
         raise ValueError("Retention must be in [0, 1)")
+    return _temporal_spread(excitation, previous, retention)
+
+
+def _temporal_spread(excitation, previous, retention):
     filtered = retention * previous + (1.0 - retention) * excitation
     return TemporalSpread(torch.maximum(filtered, excitation), filtered)

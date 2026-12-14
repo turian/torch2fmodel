@@ -31,12 +31,16 @@ def _spread(pitch, center):
     return (normalized.unsqueeze(-1) * transfer).pow(0.4).sum(dim=-2).pow(1 / 0.4)
 
 
-def _group_power(weighted, hz, low, high):
+def _overlap_weights(hz, low, high):
     # Partial edge bins contribute by the fraction of their width in the band.
     bin_width = 48000 / 2048
     overlap = (torch.minimum(high[:, None], hz + bin_width / 2)
                - torch.maximum(low[:, None], hz - bin_width / 2)).clamp_min(0)
-    return (weighted @ (overlap / bin_width).T).clamp_min(1e-12)
+    return (overlap / bin_width).T
+
+
+def _group_power(weighted, hz, low, high):
+    return (weighted @ _overlap_weights(hz, low, high)).clamp_min(1e-12)
 
 
 def _internal_noise(center):
@@ -61,14 +65,29 @@ def mcgill_excitation(power: torch.Tensor) -> Excitation:
     if (power.sum(dim=-1) > 2**35).any():
         raise ValueError("Total calibrated power per spectrum must be at most 2**35")
 
-    bin_width = 48000 / 2048
-    hz = torch.arange(1025, dtype=power.dtype, device=power.device) * bin_width
+    return _excitation(power, _excitation_constants(power.device))
+
+
+class _ExcitationConstants(NamedTuple):
+    center: torch.Tensor
+    gain: torch.Tensor
+    overlap: torch.Tensor
+    internal_noise: torch.Tensor
+    normalization: torch.Tensor
+
+
+def _excitation_constants(device):
+    hz = torch.arange(1025, dtype=torch.float64, device=device) * (48000 / 2048)
     khz = hz / 1000
     gain_db = -2.184 * khz.pow(-0.8) + 6.5 * torch.exp(-0.6 * (khz - 3.3).square()) - 0.001 * khz.pow(3.6)
-    weighted = power * 10 ** (gain_db / 10)
+    low, center, high = hz.new_tensor(BANDS_HZ).unbind(dim=-1)
+    return _ExcitationConstants(center, 10 ** (gain_db / 10), _overlap_weights(hz, low, high),
+                                _internal_noise(center), _spread(torch.ones_like(center), center))
 
-    low, center, high = power.new_tensor(BANDS_HZ).unbind(dim=-1)
-    grouped = _group_power(weighted, hz, low, high)
-    pitch = grouped + _internal_noise(center)
-    unsmeared = _spread(pitch, center) / _spread(torch.ones_like(center), center)
+
+def _excitation(power, constants):
+    weighted = power * constants.gain
+    grouped = (weighted @ constants.overlap).clamp_min(1e-12)
+    pitch = grouped + constants.internal_noise
+    unsmeared = _spread(pitch, constants.center) / constants.normalization
     return Excitation(weighted, grouped, pitch, unsmeared)

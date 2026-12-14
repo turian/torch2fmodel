@@ -37,13 +37,18 @@ def pool_detection(probability: torch.Tensor, steps: torch.Tensor) -> PooledDete
         raise ValueError("Band probabilities must be in [0, 1]")
     if not (torch.isfinite(steps) & (steps >= 0)).all():
         raise ValueError("Band steps must be finite and nonnegative")
+    pooled = _pool_detection(probability, steps)
+    if not torch.isfinite(pooled.qc).all():
+        raise ValueError("Summed detection steps exceed the float64 range")
+    return pooled
+
+
+def _pool_detection(probability, steps):
     p = probability.amax(dim=-2)
     q = steps.amax(dim=-2)
     # McGill rounds the complement before the reducer's strict Pc > 0.5 test.
     pc = 1 - (1 - p).cumprod(dim=-1)[..., -1]
     qc = q.cumsum(dim=-1)[..., -1]
-    if not torch.isfinite(qc).all():
-        raise ValueError("Summed detection steps exceed the float64 range")
     return PooledDetection(pc, qc)
 
 
@@ -59,6 +64,10 @@ def mcgill_detection(reference: torch.Tensor, test: torch.Tensor) -> Detection:
         if not (torch.isfinite(x) & (x > 0)).all():
             raise ValueError("Time-spread excitation must be finite and positive")
 
+    return _detection(reference, test, pool_detection)
+
+
+def _detection(reference, test, pool=_pool_detection):
     ref_db = 10 * torch.log10(reference)
     test_db = 10 * torch.log10(test)
     signed_db = ref_db - test_db
@@ -74,6 +83,6 @@ def mcgill_detection(reference: torch.Tensor, test: torch.Tensor) -> Detection:
     probability = 1 - 0.5 ** ((signed_db / sensitivity).pow(exponent))
     trunc_db = torch.trunc(signed_db)
     steps = trunc_db.abs() / sensitivity
-    pooled = pool_detection(probability, steps)
+    pooled = pool(probability, steps)
     return Detection(signed_db, level, sensitivity, trunc_db, probability, steps,
                      pooled.pc, pooled.qc)
