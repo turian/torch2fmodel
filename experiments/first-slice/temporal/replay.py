@@ -2,6 +2,7 @@
 from fractions import Fraction
 import json
 import math
+import sys
 from pathlib import Path
 
 import torch
@@ -41,17 +42,25 @@ def gradient_case(decay, excitation, original_filtered):
     backward, = torch.autograd.grad(evaluate(x0).pattern, (x0,))
     broken, = torch.autograd.grad(evaluate(x0, detach=True).pattern, (x0,), allow_unused=True)
 
-    # Independently evaluate the affine branch on the represented coefficients
-    # and perturbations as rationals. Bound the finite-difference comparison
-    # using actual endpoint rounding errors and one rounding of the derivative.
+    # Bound endpoint roundoff before looking at the computed endpoint outputs.
+    # Each positive term in a*b*first + b*x1 passes through at most three
+    # rounded binary64 operations (two multiplications and the final addition).
     A = Fraction(a.item())
     B = Fraction((1 - a).item())
     low, high, cur = (Fraction(t.item()) for t in (lo, hi, x1))
     left_y, right_y = Fraction(left.pattern.item()), Fraction(right.pattern.item())
     delta = high - low
     finite = (right_y - left_y) / delta
-    end_errors = abs(left_y - (A * B * low + B * cur)) + abs(right_y - (A * B * high + B * cur))
-    bound = end_errors / delta + Fraction(math.ulp(float(A * B))) / 2
+    terms = [A * B * low, A * B * high, B * cur]
+    # All operations here produce normal finite values on this witness. The
+    # nonnegative terms cannot cancel, so the usual gamma(3) bound applies.
+    assert 0 < A <= 1 and 0 < B <= 1
+    assert min(terms) >= Fraction(sys.float_info.min)
+    assert B * high + B * cur < Fraction(sys.float_info.max) / 2
+    unit_roundoff = Fraction(1, 2**53)
+    gamma3 = 3 * unit_roundoff / (1 - 3 * unit_roundoff)
+    endpoint_bound = gamma3 * (A * B * (low + high) + 2 * B * cur)
+    bound = endpoint_bound / delta + Fraction(math.ulp(float(A * B))) / 2
     assert backward.item() == float(A * B)
     assert abs(Fraction(backward.item()) - finite) <= bound
     assert broken is None and abs(finite) > bound
