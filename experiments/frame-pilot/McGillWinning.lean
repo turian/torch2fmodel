@@ -24,8 +24,9 @@ theorem first_exists (p : Nat → Prop) : ∃ a, First p a := by
       · exact ih earlier
       · obtain ⟨j, bound, pj⟩ := existsHit
         refine ⟨some j, pj, fun k pk => ?_⟩
-        by_contra bad
-        exact earlier ⟨k, by omega, pk⟩
+        by_cases le : j ≤ k
+        · exact le
+        · exact (earlier ⟨k, by omega, pk⟩).elim
   · exact ⟨none, fun j pj => found ⟨j, pj⟩⟩
 
 private theorem first_unique {p : Nat → Prop} {x y : Option Nat}
@@ -79,8 +80,9 @@ theorem onset_of_winning (L R : Nat → Prop) (firstL firstR localL localR : Opt
     onset firstL firstR = latest localL localR := by
   have cut (j : Nat) : block j < block b ↔ j < b := by unfold block; omega
   have lower (j : Nat) (qual : L j ∨ R j) : block b ≤ block j := by
-    by_contra bad
-    exact prior j ((cut j).mp (by omega)) qual
+    by_cases le : block b ≤ block j
+    · exact le
+    · exact (prior j ((cut j).mp (by omega)) qual).elim
   have lowerL (i : Nat) (eq : firstL = some i) : block b ≤ block i := by
     rw [eq] at fl
     exact lower i (.inl fl.1)
@@ -90,9 +92,9 @@ theorem onset_of_winning (L R : Nat → Prop) (firstL firstR localL localR : Opt
   have leftEq := first_unique ll (first_in_block L firstL (block b) fl lowerL)
   have rightEq := first_unique lr (first_in_block R firstR (block b) fr lowerR)
   rw [leftEq, rightEq] at hit ⊢
-  rw [onset_eq_byWinningBlock, byWinningBlock,
-      earliest_active firstL firstR (block b) lowerL lowerR hit]
-  rfl
+  exact (onset_eq_byWinningBlock firstL firstR).trans
+    (congrArg (fun w : Option Nat => w.bind fun k => latest (member k firstL) (member k firstR))
+      (earliest_active firstL firstR (block b) lowerL lowerR hit))
 
 #print axioms first_exists
 #print axioms onset_of_winning
