@@ -1,6 +1,6 @@
 # 2f-model
 
-A correctness-first port of the AudioLabs 2f perceptual audio quality score to PyTorch. The project is at the research and reference-validation stage.
+A correctness-first port of the AudioLabs 2f perceptual audio quality score to PyTorch. The first implementation computes the [PyTorch score from two supplied features](twof/score.py). The [first-slice checks](experiments/first-slice/README.md) exercise calibration, feature gradients and stereo boundary conventions. Waveform-to-score extraction is still in development.
 
 **audioeval-rs reproduced all 182 published AudioLabs scores on devbox**, including 168 interior cases and 14 identities. [Full results and feature comparison](2f-model-research.md#full-sassec-result)
 

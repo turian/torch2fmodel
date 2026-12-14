@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"os/exec"
+	"path/filepath"
 )
 
 func main() {
@@ -11,7 +12,12 @@ func main() {
 		fmt.Fprintln(os.Stderr, "TorchLean requires devbox input and output directories.")
 		os.Exit(2)
 	}
-	cmd := exec.Command("python3", "experiments/torchlean/run.py")
+	script := "experiments/torchlean/run.py"
+	_, markerErr := os.Stat(filepath.Join(os.Getenv("DEVBOX_DATA_DIR"), "first-slice"))
+	if (len(os.Args) == 2 && os.Args[1] == "first-slice") || markerErr == nil {
+		script = "experiments/first-slice/run.py"
+	}
+	cmd := exec.Command("python3", script)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)

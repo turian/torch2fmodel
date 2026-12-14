@@ -5,7 +5,7 @@ help:
 	@$(info make compare-six and compare-existing run six pairs. make compare-sassec runs audioeval-rs on all 182.)
 	@$(info make torchlean-smoke runs the pinned TorchLean experiment on devbox.)
 	@$(info make verify (or check) checks the report against published main after merge.)
-	@$(info make test and make deploy are unavailable while the project contains research only.)
+	@$(info make test runs the first PyTorch, Rust and Lean checks inside the lean devbox.)
 
 verify:
 	@gh api 'repos/turian/2f-model/contents/2f-model-research.md?ref=main' --jq 'if .sha == "$(shell git hash-object 2f-model-research.md)" then .html_url else error("The published report differs from the local file") end'
@@ -13,10 +13,10 @@ verify:
 check: verify
 
 test:
-	@$(error The scorer and its test suite have not been implemented)
+	@go run ./experiments/torchlean/run.go first-slice
 
 deploy:
-	@$(error This research repository has no deployable service)
+	@$(error The metric library has no deployable service)
 
 .PHONY: compare-six
 compare-six:
