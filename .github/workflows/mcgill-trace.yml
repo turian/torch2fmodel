@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/mcgill-trace.yml'
       - 'twof/frames.py'
+      - 'twof/reducers.py'
+      - 'experiments/first-slice/results/sassec-reducer-*'
       - 'experiments/first-slice/mcgill/**'
       - 'experiments/six-pairs/**'
   push:
@@ -12,6 +14,8 @@ on:
     paths:
       - '.github/workflows/mcgill-trace.yml'
       - 'twof/frames.py'
+      - 'twof/reducers.py'
+      - 'experiments/first-slice/results/sassec-reducer-*'
       - 'experiments/first-slice/mcgill/**'
       - 'experiments/six-pairs/**'
   workflow_dispatch:
@@ -48,5 +52,7 @@ jobs:
           "$RUNNER_TEMP/torch/bin/python" -m pip install --only-binary=:all: \
             'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
           echo "$RUNNER_TEMP/torch/bin" >> "$GITHUB_PATH"
+      - name: Replay native per-frame operands through both Torch reducers
+        run: PYTHONPATH=. python experiments/first-slice/mcgill/replay_reducers.py
       - name: Compare native sample bounds and every stored McGill frame on six real pairs
         run: PYTHONPATH=. python experiments/first-slice/mcgill/replay_frames.py
