@@ -5,7 +5,8 @@ support=$(dirname "$here")
 pure="$support/../lean"
 work=$(mktemp -d "$RUNNER_TEMP/pcm-window.XXXXXX")
 # Check every dependency of the upper endpoint against a single freshly generated module.
-original="$RUNNER_TEMP/pcm-aeneas/publications_end_from_reversed"
+entry=publications_end_from_reversed
+original="$RUNNER_TEMP/pcm-aeneas/$entry"
 backend_path=$LEAN_PATH
 log="$work/proof.log"
 
@@ -96,8 +97,8 @@ else
   echo "::notice title=Existing Rust comparator::The frozen native differential test detected the mutant."
 fi
 rebuild_control() {
-  RUNNER_TEMP="$work/control" bash "$work/control/aeneas/extract.sh" publications_start
-  control="$work/control/pcm-aeneas/publications_start"
+  RUNNER_TEMP="$work/control" bash "$work/control/aeneas/extract.sh" "$entry"
+  control="$work/control/pcm-aeneas/$entry"
   compile "$control" PcmStart "$control"
 }
 rebuild_control

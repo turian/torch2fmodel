@@ -18,6 +18,12 @@ def reverseSlice (s : Slice I16) : Slice I16 :=
   change (reverseSlice s).len.val = s.len.val
   simp only [Slice.len_val, Slice.length, reverseSlice_val, List.length_reverse]
 
+private theorem fiveSampleHit_reverse (a b c d e : Int) :
+    PcmBounds.fiveSampleHit e d c b a = PcmBounds.fiveSampleHit a b c d e := by
+  simp only [PcmBounds.fiveSampleHit, PcmBounds.fiveMagnitudeSum, Nat.add_assoc,
+    Nat.add_comm, Nat.add_left_comm]
+
+set_option maxHeartbeats 2000000 in
 /-- Reflection reorders the five absolute values without changing their sum. -/
 private theorem mirror_channel (ch : Slice I16) (i k : Nat)
     (indices : i + k + 5 = ch.val.length) :
@@ -31,8 +37,7 @@ private theorem mirror_channel (ch : Slice I16) (i k : Nat)
   have e4 : ch.val.length - 1 - (k+4) = i := by omega
   simp only [Window.hits, reverseSlice_val, List.length_reverse, fi, fk, ↓reduceDIte,
     List.getElem_reverse, e0, e1, e2, e3, e4]
-  simp only [PcmBounds.fiveSampleHit, PcmBounds.fiveMagnitudeSum, Nat.add_assoc,
-    Nat.add_comm, Nat.add_left_comm]
+  exact fiveSampleHit_reverse _ _ _ _ _
 
 private theorem mirror_stereo (left right : Slice I16) (same : left.val.length = right.val.length)
     (i k : Nat) (indices : i + k + 5 = left.val.length) :
