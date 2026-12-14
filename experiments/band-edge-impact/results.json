@@ -1,0 +1,147 @@
+{
+  "measured_head": "8e31409fe2e46fdf1997dba9315001586fc0b00e",
+  "job": "https://github.com/turian-2027/2f-model/actions/runs/49276752530/job/151608789710",
+  "octave": "GNU Octave, version 8.4.0",
+  "mcgill_archive": "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+  "sassec_archive": "775de730c19f325043748a87db518d4385433238a5d5a9fd3b017efbc957d865",
+  "native_table": "ef58f40de9251675aca364651ca9ef4ed925f246ecdeaf6cc2a44b0a4e28cbc4",
+  "three_edge_table": "dfddf2393e9a1b31a7ea6dc0491f2d7def83b57a11f0c03d2279ae2878e641ce",
+  "band_70_at_unit_bin_198": [
+    0.6218986666666654,
+    1e-12
+  ],
+  "pairs": [
+    {
+      "reference": "orig/wdrums_inst_sim_1.wav",
+      "test": "Algo14/wdrums_inst_sim_1.wav",
+      "native": {
+        "adb": 3.215174979623756,
+        "avg_mod_diff1": 186.57353792894202,
+        "raw": 0.5330841950467118,
+        "clipped": 0.5330841950467118
+      },
+      "three_edges": {
+        "adb": 3.2151130998322626,
+        "avg_mod_diff1": 186.96811153541216,
+        "raw": 0.5296176009891553,
+        "clipped": 0.5296176009891553
+      },
+      "delta": {
+        "adb": -6.18797914935243e-05,
+        "avg_mod_diff1": 0.3945736064701464,
+        "raw": -0.003466594057556449,
+        "clipped": -0.003466594057556449
+      }
+    },
+    {
+      "reference": "orig/wdrums_inst_sim_3.wav",
+      "test": "Algo9/wdrums_inst_sim_3.wav",
+      "native": {
+        "adb": 2.6229447494832434,
+        "avg_mod_diff1": 69.4836510202329,
+        "raw": 21.412896624267248,
+        "clipped": 21.412896624267248
+      },
+      "three_edges": {
+        "adb": 2.6209375639331816,
+        "avg_mod_diff1": 69.25146108715964,
+        "raw": 21.49327177208255,
+        "clipped": 21.49327177208255
+      },
+      "delta": {
+        "adb": -0.002007185550061852,
+        "avg_mod_diff1": -0.23218993307325775,
+        "raw": 0.0803751478153032,
+        "clipped": 0.0803751478153032
+      }
+    },
+    {
+      "reference": "orig/female_inst_sim_4.wav",
+      "test": "Algo2/female_inst_sim_4.wav",
+      "native": {
+        "adb": 2.376227840632782,
+        "avg_mod_diff1": 34.979957671896656,
+        "raw": 34.5496208480217,
+        "clipped": 34.5496208480217
+      },
+      "three_edges": {
+        "adb": 2.3760415813151385,
+        "avg_mod_diff1": 34.98259354003013,
+        "raw": 34.55388687625817,
+        "clipped": 34.55388687625817
+      },
+      "delta": {
+        "adb": -0.00018625931764360004,
+        "avg_mod_diff1": 0.002635868133474162,
+        "raw": 0.004266028236465047,
+        "clipped": 0.004266028236465047
+      }
+    },
+    {
+      "reference": "orig/wdrums_inst_sim_3.wav",
+      "test": "Algo7/wdrums_inst_sim_3.wav",
+      "native": {
+        "adb": 1.6044412650963251,
+        "avg_mod_diff1": 15.421218440499583,
+        "raw": 63.71351528966149,
+        "clipped": 63.71351528966149
+      },
+      "three_edges": {
+        "adb": 1.6044224596358705,
+        "avg_mod_diff1": 15.418213788785238,
+        "raw": 63.71573947262998,
+        "clipped": 63.71573947262998
+      },
+      "delta": {
+        "adb": -1.8805460454629497e-05,
+        "avg_mod_diff1": -0.0030046517143453855,
+        "raw": 0.0022241829684901404,
+        "clipped": 0.0022241829684901404
+      }
+    },
+    {
+      "reference": "orig/nodrums_inst_sim_3.wav",
+      "test": "Algo8/nodrums_inst_sim_3.wav",
+      "native": {
+        "adb": 0.8601615533127062,
+        "avg_mod_diff1": 7.085174983298738,
+        "raw": 89.36741104705987,
+        "clipped": 89.36741104705987
+      },
+      "three_edges": {
+        "adb": 0.8601674608290715,
+        "avg_mod_diff1": 7.084447301676743,
+        "raw": 89.36779072481684,
+        "clipped": 89.36779072481684
+      },
+      "delta": {
+        "adb": 5.907516365311061e-06,
+        "avg_mod_diff1": -0.000727681621994769,
+        "raw": 0.0003796777569675669,
+        "clipped": 0.0003796777569675669
+      }
+    },
+    {
+      "reference": "orig/female_inst_sim_1.wav",
+      "test": "orig/female_inst_sim_1.wav",
+      "native": {
+        "adb": 0.0,
+        "avg_mod_diff1": 0.0,
+        "raw": 118.53089282462454,
+        "clipped": 100.0
+      },
+      "three_edges": {
+        "adb": 0.0,
+        "avg_mod_diff1": 0.0,
+        "raw": 118.53089282462454,
+        "clipped": 100.0
+      },
+      "delta": {
+        "adb": 0.0,
+        "avg_mod_diff1": 0.0,
+        "raw": 0.0,
+        "clipped": 0.0
+      }
+    }
+  ]
+}
