@@ -33,14 +33,48 @@ theorem short_tail_loop (left right : Slice I16) (i : Usize)
 theorem short_channels (left right : Slice I16) (aligned : left.len = right.len)
     (short : left.len.val < 5) :
     pcm_start.publications_start left right ⦃ r => r = .Ok none ⦄ := by
-  simp only [pcm_start.publications_start, aligned, bne_self, Bool.false_eq_true, if_false]
-  apply WP.spec_bind (short_tail_loop left right 0#usize (by scalar_tac) (by scalar_tac))
-  rintro _ rfl
-  simp
+  unfold pcm_start.publications_start
+  split
+  · rename_i h
+    simp [aligned] at h
+  · apply WP.spec_bind (short_tail_loop left right 0#usize (by scalar_tac) (by scalar_tac))
+    rintro _ rfl
+    simp
+
+/-- Sufficiency of a finite sequence of one-sample skips followed by an exit.
+The premises are about the actual extracted loop body on the supplied channels. -/
+theorem scanned_prefix (left right : Slice I16) (start : Usize) (stop : Nat)
+    (answer : Option pcm_start.Start) (within : start.val ≤ stop)
+    (skips : ∀ i : Usize, start.val ≤ i.val → i.val < stop →
+      pcm_start.publications_start_loop.body left right i ⦃ r =>
+        match r with
+        | .cont j => j.val = i.val + 1
+        | .done _ => False ⦄)
+    (exits : ∀ i : Usize, i.val = stop →
+      pcm_start.publications_start_loop.body left right i ⦃ r => r = .done answer ⦄) :
+    pcm_start.publications_start_loop left right start ⦃ r => r = answer ⦄ := by
+  unfold pcm_start.publications_start_loop
+  apply loop.spec_decr_nat (fun i : Usize => stop - i.val)
+    (fun i => start.val ≤ i.val ∧ i.val ≤ stop) (fun r => r = answer)
+  · intro i hi
+    by_cases past : i.val < stop
+    · apply WP.spec_mono (skips i hi.1 past)
+      intro flow result
+      cases flow with
+      | done _ => exact result.elim
+      | cont j =>
+        change j.val = i.val + 1 at result
+        change (start.val ≤ j.val ∧ j.val ≤ stop) ∧ stop - j.val < stop - i.val
+        omega
+    · apply WP.spec_mono (exits i (by omega))
+      rintro _ rfl
+      rfl
+  · exact ⟨Nat.le_refl _, within⟩
 
 #print axioms unequal_lengths
 #print axioms short_tail_body
 #print axioms short_tail_loop
 #print axioms short_channels
+#print axioms scanned_prefix
 
 end FirstSlice.Borrowed

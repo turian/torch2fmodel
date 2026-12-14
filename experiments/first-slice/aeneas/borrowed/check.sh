@@ -4,18 +4,12 @@ set -euo pipefail
 dir="$RUNNER_TEMP/pcm-aeneas/publications_start"
 python3 - "$dir/PcmStart.lean" <<'PY'
 from pathlib import Path
+import re
 import sys
 
-source = Path(sys.argv[1]).read_text()
-lines = source.splitlines()
-starts = [i for i, line in enumerate(lines) if line.startswith(("def ", "partial_fixpoint", "structure ", "inductive ", "abbrev ", "mutual", "end "))]
-for i, start in enumerate(starts):
-    line = lines[start]
-    if not (line.startswith(("def publications_start", "structure Start", "structure LengthMismatch", "inductive LengthMismatch", "abbrev LengthMismatch"))):
-        continue
-    stop = starts[i + 1] if i + 1 < len(starts) else len(lines)
-    body = "\n".join(lines[start:stop])[:3600]
-    body = body.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+text = Path(sys.argv[1]).read_text()
+for definition in re.findall(r"^def publications_start(?:_loop(?:\.body)?)?\b.*?(?=^/--|^end pcm_start)", text, re.M | re.S):
+    body = definition.rstrip()[:3000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
     print(f"::notice title=Borrowed scanner declaration::{body}")
 PY
 lean -DwarningAsError=true --root="$dir" -o "$dir/PcmStart.olean" "$dir/PcmStart.lean"
@@ -34,6 +28,9 @@ PY
   exit 1
 fi
 cat "$dir/boundary.log"
+for theorem in unequal_lengths short_tail_body short_tail_loop short_channels scanned_prefix; do
+  grep -Fx "'FirstSlice.Borrowed.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$dir/boundary.log"
+done
 
 # Replace only the public error branch, then translate and elaborate again.
 work=$(mktemp -d "$RUNNER_TEMP/pcm-borrowed.XXXXXX")
