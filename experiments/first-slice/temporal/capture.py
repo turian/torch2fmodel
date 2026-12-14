@@ -5,29 +5,15 @@ import json
 import os
 from pathlib import Path
 import shutil
-import struct
 import subprocess
 import sys
 import tempfile
-import wave
 
 HERE = Path(__file__).resolve().parent
 SIX = HERE.parents[1] / "six-pairs"
 sys.path.insert(0, str(SIX))
 from alternatives import extract
-
-
-def write_signal(path, degraded):
-    with wave.open(str(path), "wb") as wav:
-        wav.setparams((2, 2, 48000, 0, "NONE", ""))
-        pcm = bytearray()
-        for i in range(65536):
-            left = (6000 if (i // 37) % 2 else -6000) if i >= 1504 else 0
-            right = (4500 if (i // 53) % 2 else -4500) if i >= 1504 else 0
-            if degraded and i < 1024:
-                left = 22000 if (i // 7) % 2 else -22000
-            pcm.extend(struct.pack("<hh", left, right))
-        wav.writeframes(pcm)
+from fixture import write_signal
 
 
 def before(text, marker, hook):
@@ -36,7 +22,7 @@ def before(text, marker, hook):
     return text.replace(marker, hook + "\n" + marker)
 
 
-def install_probe(source):
+def install_probe(source, excitation=False):
     driver = source / "PQevalAudio.m"
     text = before(driver.read_text(), "        [MOVI(j+1), Fmem(j+1)] = PQeval",
                   "        global capture_start capture_channel;\n"
@@ -62,6 +48,12 @@ if capture_channel == 0 && (capture_start == 0 || capture_start == 1024)
     fclose(fid);
 end
 """
+    if excitation:
+        marker = "Es(2,:) = PQSpreadCB (E(2,:), Version);"
+        if text.count(marker) != 1:
+            raise ValueError("Cannot locate unique frequency-spreading output")
+        probe = (HERE.parent / "excitation/probe.m").read_text()
+        text = text.replace(marker, marker + "\n" + probe)
     core.write_text(text)
 
 
@@ -77,6 +69,7 @@ def run(source, shims, env):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--write-trace", type=Path, help="write the observed TSV to this path")
+    parser.add_argument("--excitation", type=Path, help="also emit frequency-spreading checkpoints")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as folder:
         tmp = Path(folder)
@@ -91,9 +84,10 @@ def main():
         write_signal(ref, False)
         write_signal(test, True)
         env = dict(os.environ, TEMPORAL_REF=str(ref), TEMPORAL_TEST=str(test),
-                   TEMPORAL_MOVS=str(tmp / "movs.mat"), TEMPORAL_ROWS=str(tmp / "rows.txt"))
+                   TEMPORAL_MOVS=str(tmp / "movs.mat"), TEMPORAL_ROWS=str(tmp / "rows.txt"),
+                   EXCITATION_ROWS=str(tmp / "excitation.txt"))
         plain = run(source, shims, env)
-        install_probe(source)
+        install_probe(source, excitation=bool(args.excitation))
         tracked = run(source, shims, env)
 
         def movs(output):
@@ -114,6 +108,8 @@ def main():
             args.write_trace.write_text(receipt)
         elif receipt != (HERE / "mcgill-v1r0.tsv").read_text():
             raise ValueError("McGill per-band trace differs from the committed fixture")
+        if args.excitation:
+            shutil.copyfile(tmp / "excitation.txt", args.excitation)
         print(json.dumps({"preserved_all_mov_precursors": True, "full_precision_movs": movs(plain),
                           "frame_starts": [0, 1024], "signals": ["reference", "test"],
                           "channel": "left", "bands": 109, "rows": len(rows),

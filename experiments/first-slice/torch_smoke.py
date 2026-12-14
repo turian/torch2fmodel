@@ -8,6 +8,7 @@ from pathlib import Path
 
 import torch
 
+from excitation.replay import gradient_and_floor
 from mcgill.replay_frames import frozen_probes
 from temporal.replay import replay_temporal
 from power.replay import replay_power
@@ -144,6 +145,7 @@ def main():
         "unwindowed_rfft_control": unwindowed_rfft(),
         "temporal_spreading": temporal,
         "power": power,
+        "excitation_gradient_and_floor": gradient_and_floor(),
         "status": "PASS",
     }, allow_nan=False))
 

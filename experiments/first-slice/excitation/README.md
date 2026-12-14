@@ -10,3 +10,9 @@ Use the SHA-checked McGill v1r0 release and the same stereo PCM pair as the temp
 * Report absolute errors and fractions of the error budgets by stage. This slice stops at unsmeared excitation plus its existing temporal consumer. Noise-difference spectra, modulation, adaptation, final features and time/channel aggregation require additional comparisons.
 
 The fixed lookup tables and processing order target the behavior of the McGill Basic implementation at 48 kHz. A separate comparison to the publication is required before attributing its constants or behavior to BS.1387.
+
+## How the check runs
+
+The original-McGill Blacksmith job regenerates six checkpoints in its working directory on each run, using a passive hook placed immediately after the original spreading calls. It then runs the Torch comparison in the same job. The independently frozen temporal fixture binds the end of this stage to two consecutive driver calls. Both signal streams belong to the left channel of one synthetic stereo pair. CI's PyTorch feature job runs the silence and derivative controls through `make test`.
+
+The 109 lower edges, centres and upper edges in `twof/_basic_bands.py` are the tabulated frequencies from McGill v1r0's `PQCB('Basic')`. In particular, neighbouring bands at 933.113/933.119 Hz and 3853.348/3853.817 Hz have gaps. Bands at 4643.482/4616.482 Hz overlap. Sharing one array of adjacent edges would change three bin allocations. Whether these values agree with the publication is a separate question. [McGill release](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/)
