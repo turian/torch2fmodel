@@ -8,6 +8,7 @@ from pathlib import Path
 
 import torch
 
+from detection.gradient import check_detection_gradient
 from excitation.domain import check_stage_domains
 from excitation.replay import gradient_and_floor
 from excitation.wave_gradient import replay_wave_gradient
@@ -139,6 +140,7 @@ def main():
         "torch": str(torch.__version__),
         "calibration": values,
         "stage_domains": check_stage_domains(),
+        "detection_gradient": check_detection_gradient(),
         "matching_mcgill_frame_probes": frozen_probes(),
         "mcgill_read_plan": replay_read_plan(),
         "feature_replays": [
