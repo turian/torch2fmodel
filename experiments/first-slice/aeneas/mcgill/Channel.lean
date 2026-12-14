@@ -30,19 +30,23 @@ theorem complete_channel_first (ch : Slice I16) (start stop : Usize)
         rintro _ rfl
         cases h : Window.hits ch i.val with
         | true =>
-          simp [FirstIn, lower, fits, h, prior]
+          simp [FirstIn, lower, fits, h]
+          exact prior
         | false =>
+          rw [if_neg (by decide : ¬(false = true))]
           step with UScalar.add_spec as ⟨next, nextEq⟩
-          change inv next ∧ stop.val - next.val < stop.val - i.val
-          refine ⟨⟨by omega, by omega, ?_⟩, by omega⟩
-          intro j lo lt
-          by_cases same : j = i.val
-          · simpa [same] using h
-          · exact prior j lo (by omega)
+          have advance : inv next ∧ stop.val - next.val < stop.val - i.val := by
+            refine ⟨⟨by omega, by omega, ?_⟩, by omega⟩
+            intro j lo lt
+            by_cases same : j = i.val
+            · simpa [same] using h
+            · exact prior j lo (by omega)
+          simpa using advance
       · have short : stop.val < i.val + 5 := by scalar_tac
-        change ∀ j, start.val ≤ j → j + 5 ≤ stop.val → Window.hits ch j = false
-        intro j lo fits
-        exact prior j lo (by omega)
+        have noHit : FirstIn ch start.val stop.val none := by
+          intro j lo fits
+          exact prior j lo (by omega)
+        simpa using noHit
     · exact ⟨by omega, by omega, fun _ lo lt => by omega⟩
 
 #print axioms complete_channel_first
