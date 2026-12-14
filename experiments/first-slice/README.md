@@ -11,6 +11,16 @@ The first public function accepts two already-computed, same-shape CPU float64 t
 | [Lean](lean/PcmBounds.lean) | For every finite aligned stereo PCM16 input, does channel exchange preserve all qualifying complete window starts and the inclusive bounds? The kernel prints axiom dependencies. |
 | [Original McGill on Octave](mcgill/README.md) | What does the original implementation actually do on the 1504/4096 stereo and short-prefix witnesses? The driver records its sample and frame evidence. |
 
+### Replaying reference features in PyTorch
+
+The plain Python worker can also exercise the head on features already extracted on devbox. The first replay uses the six pairs from the original McGill reducer running under Octave. The second uses the 182 audioeval-rs pairs, which include the same six recordings. The features come from the named implementations. The three-decimal targets come from AudioLabs. The replay compares all raw scores, including identities whose published score clips to 100. [McGill feature receipt](../six-pairs/results/native-retry-ef65456.jsonl) · [SASSEC feature receipt](../six-pairs/results/sassec-182-79007e9.jsonl)
+
+For each row, an independent rational calculation treats the archived binary64 inputs and the published decimal coefficients as exact. The proposed worker check allows an absolute raw-score error of `1e-12` against that calculation and against the archived raw score. It requires each identity to clip to exactly 100. For each interior pair it also checks that the entire allowed error interval stays inside the published rounding bin. Clipping to [0, 100] can only reduce the error. These checks cover arithmetic downstream of the supplied features. They leave frame selection, feature extraction and waveform gradients open.
+
+From the **archived Rust outputs**, the closest interior recording to a rounding boundary is `orig/nodrums_inst_sim_1.wav` against `Algo3/nodrums_inst_sim_1.wav`. Its stored score of 38.24050130825078 lies 0.00000130825078 above the 38.2405 boundary for the published 38.241. The Torch run will independently report the closest pair using its exact rational reference and the maximum observed raw error. [Archived values](../six-pairs/results/sassec-182-79007e9.jsonl)
+
+### Running on warm workers
+
 The PyTorch check runs independently on a warm plain `python` worker with `make test`, the existing hash-locked environment, and an empty seed directory. The Rust and Lean checks need a warm worker with the opt-in `lean` profile. The seed directory contains one empty file named `first-slice`. Inside that worker the admitted `make torchlean-smoke` entry checks both formal implementations and runs the same PyTorch smoke as `make test`. It uses stock Lean. Stage verdicts are in `first-slice.jsonl` and each stage has its own log. A Cargo mutation passes only when the named test fails with its expected signature.
 
 The McGill check uses the [native-audio worker and data recipe](mcgill/README.md). Submit each job only through a devbox path that can claim an existing worker of the appropriate profile and return pending when none are ready. An ordinary pool-preferred run can fall back to creating a VM. Jobs wait when warm capacity is unavailable.

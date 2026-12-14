@@ -2,10 +2,67 @@
 
 import json
 import math
+from fractions import Fraction
+from pathlib import Path
 
 import torch
 
 from twof import score_from_features
+
+
+def exact_raw_score(modulation, adb):
+    """Interpret the stored binary64 inputs and published decimal coefficients exactly."""
+    offset = Fraction("0.0282") * Fraction(modulation) + Fraction("0.8628")
+    modulation_term = Fraction("56.1345") / (1 + offset**2)
+    return modulation_term - Fraction("27.1451") * Fraction(adb) + Fraction("86.3515")
+
+
+def replay_features(filename, engine, expected_pairs):
+    results = Path(__file__).resolve().parents[1] / "six-pairs" / "results" / filename
+    rows = [r for r in map(json.loads, results.read_text().splitlines()) if r.get("engine") == engine]
+    pairs = {(r["reference"], r["test"]) for r in rows}
+    if len(rows) != expected_pairs or len(pairs) != expected_pairs:
+        raise ValueError(f"{filename}: expected {expected_pairs} distinct ordered pairs")
+
+    modulation = torch.tensor([r["avg_mod_diff1"] for r in rows], dtype=torch.float64)
+    adb = torch.tensor([r["adb"] for r in rows], dtype=torch.float64)
+    scores = score_from_features(modulation, adb)
+    raw_tolerance = Fraction("1e-12")
+    half_unit = Fraction("0.0005")
+    max_raw_error = Fraction(0)
+    max_archived_raw_difference = Fraction(0)
+    max_published_difference = Fraction(0)
+    interior_margins = []
+    for r, raw, clipped in zip(rows, scores.raw.tolist(), scores.clipped.tolist(), strict=True):
+        exact = exact_raw_score(r["avg_mod_diff1"], r["adb"])
+        raw_error = abs(Fraction(raw) - exact)
+        archived_difference = abs(Fraction(raw) - Fraction(r["raw"]))
+        target = Fraction(r["target"])
+        published_difference = abs(Fraction(clipped) - target)
+        expected_clip = min(100.0, max(0.0, raw))
+        identity = r["reference"] == r["test"]
+        if (raw_error > raw_tolerance or archived_difference > raw_tolerance
+                or clipped != expected_clip or published_difference > half_unit
+                or (identity and clipped != 100.0)):
+            raise AssertionError(
+                f"{engine} {r['reference']} vs {r['test']}: raw {raw}, "
+                f"exact raw error {float(raw_error)}, archived raw {r['raw']}, "
+                f"clipped {clipped}, published {r['target']}"
+            )
+        if not identity:
+            exact_clipped = min(100, max(0, exact))
+            margin = half_unit - abs(exact_clipped - target)
+            if margin <= raw_tolerance:
+                raise AssertionError(f"{engine} {r['test']}: raw tolerance reaches a rounding boundary")
+            interior_margins.append((margin, r["reference"], r["test"]))
+        max_raw_error = max(max_raw_error, raw_error)
+        max_archived_raw_difference = max(max_archived_raw_difference, archived_difference)
+        max_published_difference = max(max_published_difference, published_difference)
+    margin, reference, test = min(interior_margins)
+    return {"engine": engine, "pairs": len(rows), "max_raw_error_vs_exact": float(max_raw_error),
+            "max_raw_difference_vs_archive": float(max_archived_raw_difference),
+            "max_clipped_difference_vs_published": float(max_published_difference),
+            "smallest_exact_rounding_margin": float(margin), "closest_pair": [reference, test]}
 
 
 def calibration():
@@ -68,6 +125,10 @@ def main():
     print(json.dumps({
         "torch": str(torch.__version__),
         "calibration": values,
+        "feature_replays": [
+            replay_features("native-retry-ef65456.jsonl", "McGill-v1r0-with-Octave-compat", 6),
+            replay_features("sassec-182-79007e9.jsonl", "audioeval-rs", 182),
+        ],
         "feature_gradient": native,
         "detached_adb_control": detached,
         "unwindowed_rfft_control": unwindowed_rfft(),
