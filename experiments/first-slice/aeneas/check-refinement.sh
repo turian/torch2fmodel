@@ -25,6 +25,9 @@ PYFAIL
   exit 1
 fi
 cat "$work/proof.log"
+for theorem in pcm_magnitude_refines five_sample_hit_refines; do
+  grep -Fx "'FirstSlice.Extracted.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/proof.log"
+done
 
 # Change only the comparison in a private copy. Both positive and negative
 # controls must use a fresh translation and the same checked backend.
@@ -44,7 +47,11 @@ PY
 RUNNER_TEMP="$work/mutant" bash "$work/mutant/aeneas/extract.sh" five_sample_hit
 changed="$work/mutant/pcm-aeneas/five_sample_hit"
 lean -DwarningAsError=true --root="$changed" -o "$changed/PcmStart.olean" "$changed/PcmStart.lean"
-check_proof "$changed" "$here/EqualityMutant.lean"
+if ! check_proof "$changed" "$here/EqualityMutant.lean" > "$work/witness.log" 2>&1; then
+  cat "$work/witness.log" >&2
+  printf '::error title=Mutant equality witness::%s\n' "$(tr '\n' ' ' < "$work/witness.log")"
+  exit 1
+fi
 
 if check_proof "$changed" --json "$here/GateRefinement.lean" > "$work/mutant-errors.jsonl"; then
   echo 'The original refinement unexpectedly passed against the non-strict gate' >&2
