@@ -331,5 +331,38 @@
       ],
       "matches_prediction": true
     }
-  ]
+  ],
+  "jobs": [
+    {
+      "completed_at": "2026-12-14T04:58:47Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153089",
+      "labels": [
+        "blacksmith-4vcpu-ubuntu-2404"
+      ],
+      "name": "Original McGill stereo and frame witnesses",
+      "started_at": "2026-12-14T04:57:42Z"
+    },
+    {
+      "completed_at": "2026-12-14T04:57:58Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153417",
+      "labels": [
+        "blacksmith-4vcpu-ubuntu-2404"
+      ],
+      "name": "Rust scanners and Lean proof",
+      "started_at": "2026-12-14T04:57:42Z"
+    },
+    {
+      "completed_at": "2026-12-14T04:58:02Z",
+      "conclusion": "success",
+      "html_url": "https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153596",
+      "labels": [
+        "blacksmith-4vcpu-ubuntu-2404"
+      ],
+      "name": "PyTorch feature scores and gradients",
+      "started_at": "2026-12-14T04:57:42Z"
+    }
+  ],
+  "octave_version": "GNU Octave, version 8.4.0"
 }

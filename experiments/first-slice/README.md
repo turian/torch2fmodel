@@ -25,8 +25,8 @@ The three jobs ran in parallel on separate four-vCPU Ubuntu 24.04 x86-64 runners
 
 | Source of the two input features | Rows passing the PyTorch head | Largest raw difference from archived score | Largest raw error against rational arithmetic | Largest clipped difference from published three-decimal score |
 | --- | ---: | ---: | ---: | ---: |
-| Original McGill v1r0 under Octave | 6/6 | 0 | 1.3442 × 10⁻¹⁴ | 0.000484711 |
-| audioeval-rs on SASSEC | 182/182 | 7.1055 × 10⁻¹⁵ | 1.6187 × 10⁻¹⁴ | 0.000498692 |
+| Original McGill v1r0 under Octave | 6/6 | 0 | 1.3442 × 10⁻¹⁴ | 0.000484710 |
+| audioeval-rs on SASSEC | 182/182 | 7.1054 × 10⁻¹⁵ | 1.6187 × 10⁻¹⁴ | 0.000498692 |
 
 All interior scores rounded as published and every identity clipped to exactly 100. On a synthetic interior example, autograd gave a feature-space directional derivative of 21.30874410161418, versus 21.308744101631305 by centered differences. Deliberately detaching ADBB gave −0.4073358983858212 and failed the same check. A separate unwindowed RFFT control matched its analytic spectrum on all 1,025 bins. [PyTorch job](https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153596)
 
