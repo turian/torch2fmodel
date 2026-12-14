@@ -9,6 +9,7 @@ from pathlib import Path
 import torch
 
 from excitation.replay import gradient_and_floor
+from excitation.wave_gradient import replay_wave_gradient
 from mcgill.replay_frames import frozen_probes
 from temporal.replay import replay_temporal
 from power.replay import replay_power
@@ -141,6 +142,7 @@ def main():
             replay_features("sassec-182-79007e9.jsonl", "audioeval-rs", 182),
         ],
         "feature_gradient": native,
+        "composed_wave_gradient": replay_wave_gradient(),
         "detached_adb_control": detached,
         "unwindowed_rfft_control": unwindowed_rfft(),
         "temporal_spreading": temporal,
