@@ -37,10 +37,10 @@ def stage(name, command, *, cwd=ROOT, env=None, expected_code=0, expected_text=N
             print(json.dumps(row), file=receipt)
     print(json.dumps(row), flush=True)
     if not ok:
-        if name == "pcm-bounds" and os.environ.get("GITHUB_ACTIONS") == "true":
+        if name in {"pcm-bounds", "paper-features"} and os.environ.get("GITHUB_ACTIONS") == "true":
             # Surface the kernel's first diagnostics on the check itself.
             diagnostic = output[:10000].replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
-            print(f"::error title=Lean PCM proof::{diagnostic}", flush=True)
+            print(f"::error title=Lean check {name}::{diagnostic}", flush=True)
         print(output[-2500:], flush=True)
     elif name == "torch-smoke" or os.environ.get("GITHUB_ACTIONS") == "true":
         print(output.rstrip(), flush=True)
@@ -105,6 +105,8 @@ def formal_checks(work):
                     "distinguish_the_first_loud_sample_from_the_first_qualifying_window",
                     suite="differential", witness="the isolated impulse must retain the preceding frame"),
         *matched_mutations(work),
+        stage("paper-features", ["lean", "-DwarningAsError=true",
+                                 ROOT / "research/publications-only/PaperFeatures.lean"]),
     ]
 
 
