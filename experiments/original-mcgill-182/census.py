@@ -139,6 +139,11 @@ def main():
         source = extract("mcgill", directory) / "PQevalAudio"
         shims = prepare_shims(source)
         signals = signal_inputs(cases, directory)
+        frame_census = json.loads((EXPERIMENTS / "reference-census/results.json").read_text())
+        frame_inputs = {src["path"]: ref["pcm_sha256"] for ref in frame_census["references"]
+                        for src in ref["sources"]}
+        if frame_inputs != {ref: signals[ref] for ref, _ in expected}:
+            raise ValueError("Decoded references disagree with the 14-reference frame census")
         provenance = profile()
         archive = {}
         if not ARCHIVE.exists() and not args.full:
@@ -171,21 +176,30 @@ def main():
 
             def batch(keys):
                 times = []
+                failed = []
                 with ThreadPoolExecutor(max_workers=WORKERS) as pool:
-                    for future in as_completed([pool.submit(measure, key) for key in keys]):
-                        row, seconds = future.result()
-                        key = pair(row)
-                        validate_row(row, expected, signals)
-                        if key in anchors and row["feature_bits"] != anchors[key]:
-                            raise ValueError(f"Historical six-pair baseline disagrees for {key}: {row}")
-                        for previous in (rows, archive):
-                            if key in previous and row != previous[key]:
-                                raise ValueError(f"Fresh measurement differs from stored row {key}: {row}")
+                    tasks = {pool.submit(measure, key): key for key in keys}
+                    for future in as_completed(tasks):
+                        key = tasks[future]
+                        try:
+                            row, seconds = future.result()
+                            validate_row(row, expected, signals)
+                            if key in anchors and row["feature_bits"] != anchors[key]:
+                                raise ValueError(f"Six-pair feature bits {row['feature_bits']} vs {anchors[key]}")
+                            for previous in (rows, archive):
+                                if key in previous and row != previous[key]:
+                                    raise ValueError(f"Fresh measurement differs from stored row: {row}")
+                        except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as error:
+                            failed.append(key)
+                            print("PAIR_ERROR " + json.dumps({"pair": key, "error": str(error)}), flush=True)
+                            continue
                         if key not in rows:
                             emit(checkpoint, row)
                         rows[key] = row
                         fresh.add(key)
                         times.append(seconds)
+                if failed:
+                    raise ValueError(f"Measurement failed for {failed}; successful pairs are checkpointed")
                 return times
 
             timings = batch(anchors)

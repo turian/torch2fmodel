@@ -5,6 +5,7 @@ on:
     paths: &inputs
       - '.github/workflows/original-mcgill-182.yml'
       - 'experiments/original-mcgill-182/**'
+      - 'experiments/reference-census/results.json'
       - 'experiments/band-edge-impact/measure.py'
       - 'experiments/first-slice/mcgill/trace.*'
       - 'experiments/first-slice/mcgill/eof.py'
@@ -55,6 +56,10 @@ jobs:
         env:
           FULL: ${{ inputs.full }}
         run: |
+          mkdir -p "$DEVBOX_OUT_DIR"
+          if [[ -f experiments/original-mcgill-182/partial.jsonl ]]; then
+            cp experiments/original-mcgill-182/partial.jsonl "$DEVBOX_OUT_DIR/results.jsonl"
+          fi
           args=()
           if [[ "$FULL" == true || ! -f experiments/original-mcgill-182/results.sha256 ]]; then args+=(--full); fi
           /usr/bin/python3 experiments/original-mcgill-182/census.py \
