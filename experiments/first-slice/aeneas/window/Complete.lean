@@ -26,7 +26,8 @@ private def frameAction (i : Usize) : Result (ControlFlow Usize (Option pcm_star
 private theorem frameAction_spec (i : Usize) : frameAction i ⦃ r => HitAt i r ⦄ := by
   unfold frameAction pcm_start.HOP
   step*
-  all_goals (simp_all [HitAt, Frame.earliest]; scalar_tac)
+  all_goals simp_all [HitAt, Frame.earliest]
+  scalar_tac
 
 theorem complete_body (left right : Slice I16) (i : Usize)
     (leftFull : i.val + 5 ≤ left.val.length) (rightFull : i.val + 5 ≤ right.val.length) :
@@ -48,7 +49,7 @@ theorem complete_body (left right : Slice I16) (i : Usize)
       | true => exact frameAction_spec i
       | false =>
         step*
-        simp_all [SkipAt] <;> scalar_tac
+        simp_all [SkipAt]
   · exfalso
     scalar_tac
 

@@ -36,6 +36,9 @@ verify_window() {
 }
 compile "$pure" PcmBounds "$work"
 compile "$here" Frame "$work"
+for theorem in earliest_covers earliest_le_of_covers; do
+  grep -Fx "'FirstSlice.Frame.$theorem' depends on axioms: [propext, Quot.sound]" "$log"
+done
 verify_window "$original"
 # A failing composition still leaves the independent Rust and Lean controls observable.
 set +e
@@ -116,5 +119,5 @@ native_check
 rebuild_control
 cmp "$original/PcmStart.lean" "$control/PcmStart.lean"
 verify_window "$control"
-echo "The restored Rust produced identical Lean and passed the original window theorem again."
+echo "::notice title=Window restoration::The restored Rust produced identical Lean and passed the original window theorem again."
 exit "$composition_status"
