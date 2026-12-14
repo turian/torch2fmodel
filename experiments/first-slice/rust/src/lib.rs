@@ -109,7 +109,8 @@ fn mcgill_channel_start(channel: &[i16], begin: usize, end: usize) -> Option<usi
         }
         return if sum > THRESHOLD { Some(begin) } else { None };
     }
-    while end - i >= WINDOW {
+    let last_start = end - WINDOW;
+    while i <= last_start {
         if full_window_hit(channel, i) {
             return Some(i);
         }
