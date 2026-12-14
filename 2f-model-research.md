@@ -1,5 +1,7 @@
 # Porting the 2f-model to PyTorch
 
+The [implementation status](README.md#implementation-status) links the later measurements and proofs for stages discussed here.
+
 Research notes, December 2026
 
 ## Recommendation
