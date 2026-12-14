@@ -4,12 +4,14 @@ on:
   pull_request:
     paths:
       - '.github/workflows/mcgill-trace.yml'
+      - 'twof/frames.py'
       - 'experiments/first-slice/mcgill/**'
       - 'experiments/six-pairs/**'
   push:
     branches: [main]
     paths:
       - '.github/workflows/mcgill-trace.yml'
+      - 'twof/frames.py'
       - 'experiments/first-slice/mcgill/**'
       - 'experiments/six-pairs/**'
   workflow_dispatch:
@@ -40,3 +42,11 @@ jobs:
             https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
       - name: Compare the original and observed drivers and isolate the retained frame
         run: /usr/bin/python3 experiments/first-slice/mcgill/trace.py
+      - name: Install PyTorch 2.13.0 for CPU
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
+          "$RUNNER_TEMP/torch/bin/python" -m pip install --only-binary=:all: \
+            'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
+          echo "$RUNNER_TEMP/torch/bin" >> "$GITHUB_PATH"
+      - name: Compare native sample bounds and every stored McGill frame on six real pairs
+        run: PYTHONPATH=. python experiments/first-slice/mcgill/replay_frames.py
