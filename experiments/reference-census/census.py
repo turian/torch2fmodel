@@ -39,7 +39,7 @@ def observe_final_read(shims):
         fid = fopen([getenv('REF') '.last'], 'wb', 'ieee-le');
         assert(fid >= 0);
         fwrite(fid, [StartS(1)+is, columns(xR), WAV(1).Nframe], 'int32');
-        fwrite(fid, xR, 'int16');
+        fwrite(fid, xR, 'double');
         assert(fclose(fid) == 0);
     end
 """
@@ -90,7 +90,9 @@ def measure(source, shims, folder, length, digest):
         if frames and start != frames[-1] * 1024:
             raise ValueError(f"{digest}: last read disagrees with final stored frame")
         content = raw[4 * start:4 * (start + width)]
-        if header[12:] != content.ljust(4 * width, b"\0"):
+        padded = content.ljust(4 * width, b"\0")
+        expected = struct.unpack(f"<{2 * width}h", padded)
+        if header[12:] != struct.pack(f"<{2 * width}d", *expected):
             raise ValueError(f"{digest}: original read differs in decoded samples or EOF padding")
         valid = len(content) // 4
         physical = {"start": start, "requested": width, "physical": valid, "right_padding": width - valid}
