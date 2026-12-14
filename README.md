@@ -10,10 +10,18 @@ samples use signed int16 PCM counts. Test samples can also use float64 PCM count
 for waveform gradients.
 
 ```python
+import torch
 import twof
 
-result = twof.score_batch(reference=ref_pcm16.to(device), test=test_pcm.to(device))
-scores = result.clipped  # [batch], on the input device
+device = "cuda" if torch.cuda.is_available() else "cpu"
+samples = torch.arange(32768, device=device, dtype=torch.float64)
+tones = torch.tensor([440., 660.], device=device, dtype=torch.float64)
+phase = 2 * torch.pi * tones[:, None] * samples / 48000
+reference = (12000 * phase.sin()).round().to(torch.int16)[:, None, :]
+test = (0.7 * reference.double()).requires_grad_()
+result = twof.score_batch(reference=reference, test=test, chunk_frames=8)
+print(result.raw, result.clipped)  # two [batch] tensors on device
+result.raw.sum().backward()         # test.grad has shape [2, 1, 32768]
 ```
 
 `device` can be `"cpu"` or `"cuda"`. Each reference determines its own frame
