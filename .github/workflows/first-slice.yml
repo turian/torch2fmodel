@@ -21,6 +21,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check frame comparison and reject disabled verification assertions
+        run: python3 experiments/first-slice/test_replay_integrity.py -v
       - &install-torch
         name: Install PyTorch 2.13.0 for CPU
         run: |

@@ -1,4 +1,8 @@
 """CPU float64 capture, reference execution and source emission for fixed ADB-tail inputs."""
+
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Disable -O and PYTHONOPTIMIZE.")
+
 import importlib.util
 import json
 import math

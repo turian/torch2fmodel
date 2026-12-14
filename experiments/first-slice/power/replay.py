@@ -1,4 +1,8 @@
 """Replay the original 1,025 bins and exercise the float64 waveform derivative."""
+
+if not __debug__:
+    raise RuntimeError("Verification requires Python assertions. Disable -O and PYTHONOPTIMIZE.")
+
 import hashlib
 import json
 from pathlib import Path
