@@ -55,6 +55,8 @@ jobs:
         run: python3 experiments/first-slice/run.py --formal-only
       - name: Check the McGill first-block selection model
         run: lean -DwarningAsError=true experiments/frame-pilot/McGillBlock.lean
+      - name: Prove exact FFT-bin overlap geometry and check native witness numerators
+        run: lean -DwarningAsError=true experiments/first-slice/excitation/BandGeometry.lean
       - name: Compare 32 shared PCM fixtures in Rust and executable Lean
         run: python3 experiments/paper-replay/replay.py
 

@@ -22,18 +22,22 @@ fprintf(det_file, 'F %s %s\n', num2hex(features(1)), num2hex(features(2)));
 
 % Supply the direct stereo witness to the very same PQmovPD and PQframeMOV.
 % The unobserved MOVI fields are from an actual retained frame.
-det_name = 'direct';
 det_frame = 0;
 det_active = true;
-degrees = [59.25, 60; 7.5, 10];
-for ch = 1:2
-    det_channel = ch - 1;
-    ehs = ones(2, 109);
-    ehs(:, 1) = 10 .^ (degrees(ch, :)' / 10);
-    det_template(ch).PD = PQmovPD(ehs);
+names = {'direct', 'louder'};
+levels = {[59.25, 60; 7.5, 10], [21.5, 20; -18.5, -20]};
+for j = 1:length(names)
+    det_name = names{j};
+    degrees = levels{j};
+    for ch = 1:2
+        det_channel = ch - 1;
+        ehs = ones(2, 109);
+        ehs(:, 1) = 10 .^ (degrees(ch, :)' / 10);
+        det_template(ch).PD = PQmovPD(ehs);
+    end
+    PQframeMOV(0, det_template);
+    fprintf(det_file, 'P %s 0 %s %s\n', det_name, num2hex(MOVC.PD.Pc(1)), num2hex(MOVC.PD.Qc(1)));
 end
-PQframeMOV(0, det_template);
-fprintf(det_file, 'P direct 0 %s %s\n', num2hex(MOVC.PD.Pc(1)), num2hex(MOVC.PD.Qc(1)));
 
 % Inject probabilities at the pooling boundary, independent of Ehs reachability.
 for k = 1:3
