@@ -130,7 +130,10 @@ theorem public_blocks (l r : Slice I16) (aligned : l.len = r.len)
             simpa using advance
         | some s =>
           unfold pcm_start.HOP
-          step with UScalar.div_spec as ⟨frame, frameEq⟩
+          have hop : s / 1024#usize ⦃ q => q.val = s.val / 1024 ⦄ := by
+            step* <;> scalar_tac
+          apply WP.spec_bind hop
+          intro frame frameEq
           have result : BlockReport l r (.Hit ⟨s, frame⟩ b al ar) :=
             ⟨⟨grid, valid, beforeL, beforeR⟩, inside, edge ▸ hL, edge ▸ hR, selected.symm, frameEq⟩
           simpa using result

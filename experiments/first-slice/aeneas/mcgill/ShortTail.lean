@@ -81,6 +81,8 @@ theorem covered_short_none (ch : Slice I16) (begin stop : Usize)
         rintro sum' sumEq
         apply WP.spec_bind (UScalar.add_spec (x := i) (y := 1#usize) (by scalar_tac))
         rintro next nextEq
+        have one : (1#usize).val = 1 := by scalar_tac
+        rw [one] at nextEq
         have advance : inv (next, sum') ∧ stop.val - next.val < stop.val - i.val := by
           have remaining : stop.val - next.val = rest := by dsimp [rest]; omega
           change (next.val ≤ stop.val ∧ 0 ≤ sum'.val ∧
