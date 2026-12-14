@@ -21,7 +21,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install PyTorch 2.13.0 for CPU
+      - &install-torch
+        name: Install PyTorch 2.13.0 for CPU
         run: |
           /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
           "$RUNNER_TEMP/torch/bin/python" -m pip install --only-binary=:all: \
@@ -76,13 +77,18 @@ jobs:
         run: |
           octave --version
           make compare-existing
-      - name: Capture two McGill temporal-spreading frames
+      - name: Capture original excitation and temporal spreading
         env:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
           DEVBOX_OUT_DIR: ${{ runner.temp }}/results
-        run: /usr/bin/python3 experiments/first-slice/temporal/capture.py
+        run: /usr/bin/python3 experiments/first-slice/temporal/capture.py --excitation "$RUNNER_TEMP/excitation.txt"
       - name: Capture calibrated McGill spectral power
         env:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
           DEVBOX_OUT_DIR: ${{ runner.temp }}/results
         run: /usr/bin/python3 experiments/first-slice/power/original.py
+      - *install-torch
+      - name: Compare four PCM spectra through native temporal outputs
+        env:
+          PYTHONPATH: .:experiments/first-slice
+        run: python experiments/first-slice/excitation/replay.py "$RUNNER_TEMP/excitation.txt"

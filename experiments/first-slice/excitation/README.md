@@ -1,0 +1,30 @@
+# Basic FFT power to frequency-spread excitation
+
+## Acceptance criteria fixed before measuring
+
+Use the SHA-checked McGill v1r0 release and the same stereo PCM pair as the temporal trace. Run the unmodified analysis first, then insert passive probes and rerun the full driver. Require identical complete MOV precursor structures and both resulting MOVs. Observe left reference and test at sample starts 0 and 1024. Preserve native CPU float64 precision throughout.
+
+* Starting from each native 1,025-bin power vector, compare each weighted bin with an absolute limit of 2e-13 times the magnitude of the reference (exact zero for a reference zero). Compare independently the 109 grouped powers, the 109 noise-added powers, and the 109 normalized frequency-spread outputs with relative limits of 5e-13, 5e-13 and 2e-11. The grouping sum spans at most a few dozen positive bins. Spreading includes 109-term sums, power laws and geometric-series normalizations, and has a larger rounding budget.
+* Run the composed path from original PCM through the existing Torch FFT. At every weighted bin use the earlier FFT amplitude error budget scaled into weighted power units, plus the weighting allowance. At grouped/noise-added powers, frequency-spread excitation and carried temporal state/output, compare each value to the native trace with mixed limits of 1e-8 absolute plus 1e-9 relative. Absolute slack covers cancellation in individually weak bins. Require the original Es and both temporal state/output arrays to join the existing pinned trace at every signal, frame and band.
+* Exercise silence and require the 1e-12 band floor. Use a deliberate one-bin permutation of the captured spectrum as a wrong implementation and require a frequency-spread comparison failure. In a positive broadband power spectrum, check the derivative of a nonuniform weighted sum of excitation along a nonconstant direction with centered differences (relative step 1e-5, relative error at most 1e-6, positive finite directional response). This checks autograd away from floor ties.
+* Report absolute errors and fractions of the error budgets by stage. This slice stops at unsmeared excitation plus its existing temporal consumer. Noise-difference spectra, modulation, adaptation, final features and time/channel aggregation require additional comparisons.
+
+The fixed lookup tables and processing order target the behavior of the McGill Basic implementation at 48 kHz. A separate comparison to the publication is required before attributing its constants or behavior to BS.1387.
+
+## How the check runs
+
+The original-McGill Blacksmith job regenerates six checkpoints in its working directory on each run, using a passive hook placed immediately after the original spreading calls. It then runs the Torch comparison in the same job. The independently frozen temporal fixture binds the end of this stage to two consecutive driver calls. Both signal streams belong to the left channel of one synthetic stereo pair. CI's PyTorch feature job runs the silence and derivative controls through `make test`.
+
+The 109 lower edges, centres and upper edges in `twof/_basic_bands.py` are the tabulated frequencies from McGill v1r0's `PQCB('Basic')`. Three neighbouring boundaries in this table differ from ITU-R BS.1387-1 Table 6 (November 2001, PDF pages 37–38). Band indices start at zero. Kabal's v2 technical report §2.6 describes fractional bin overlaps. [McGill release](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/) · [ITU-R BS.1387-1, Table 6](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=38) · [Kabal §2.6](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf#page=11)
+
+| Bands | McGill preceding upper / following lower (Hz) | Printed shared boundary (Hz) |
+|---|---:|---:|
+| 28 / 29 | 933.113 / 933.119 | 933.119 |
+| 65 / 66 | 3853.348 / 3853.817 | 3853.348 |
+| 70 / 71 | 4643.482 / 4616.482 | 4616.482 |
+
+The first two pairs leave gaps and the last counts part of two FFT bins in both bands. Preserving the historical table is necessary for McGill replication. The discrepancy by itself gives no estimate of its effect on listening-test predictions.
+
+### Additional single-bin experiment preregistration
+
+Starting from known all-zero power or a single bin of power 1024 at zero-based bin 197 or 198, compare all four Torch stages against the individual unmodified Octave reference routines with the same direct-power tolerances above. Require every silent band to reach exactly the floor and acquire positive internal noise. On **both** active probes, require a deliberate change from McGill band's 70 upper edge to the published 4616.482 Hz to violate the direct grouped-power tolerance in that band. These extra stimuli enter after the FFT. The whole-driver trace above exercises the audio path.
