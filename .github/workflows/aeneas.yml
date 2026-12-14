@@ -116,6 +116,12 @@ jobs:
           done
           exit "$status"
 
+      - name: Check the historical per-channel search and a skipped-final-window mutant
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: |
+          cd "$AENEAS_BACKEND"
+          lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/mcgill/check.sh"
+
       - name: Check the extracted scalar refinement and regenerate the threshold mutant
         if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
         run: |
