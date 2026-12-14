@@ -14,6 +14,13 @@ check_proof() {
   LEAN_PATH="$generated:$work${LEAN_PATH:+:$LEAN_PATH}" lean -DwarningAsError=true "$@"
 }
 
+# Compile this support theorem against each generated PcmStart module independently.
+compile_magnitude() {
+  local generated=$1
+  check_proof "$generated" --root="$here" -o "$generated/MagnitudeRefinement.olean" "$here/MagnitudeRefinement.lean"
+}
+
+compile_magnitude "$original"
 if ! check_proof "$original" "$here/GateRefinement.lean" > "$work/proof.log" 2>&1; then
   cat "$work/proof.log" >&2
   python3 - "$work/proof.log" <<'PYFAIL'
@@ -47,6 +54,7 @@ PY
 RUNNER_TEMP="$work/mutant" bash "$work/mutant/aeneas/extract.sh" five_sample_hit
 changed="$work/mutant/pcm-aeneas/five_sample_hit"
 lean -DwarningAsError=true --root="$changed" -o "$changed/PcmStart.olean" "$changed/PcmStart.lean"
+compile_magnitude "$changed"
 if ! check_proof "$changed" "$here/EqualityMutant.lean" > "$work/witness.log" 2>&1; then
   cat "$work/witness.log" >&2
   printf '::error title=Mutant equality witness::%s\n' "$(tr '\n' ' ' < "$work/witness.log")"
