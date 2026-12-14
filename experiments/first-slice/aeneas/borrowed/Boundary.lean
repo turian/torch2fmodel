@@ -33,13 +33,13 @@ theorem short_tail_loop (left right : Slice I16) (i : Usize)
 theorem short_channels (left right : Slice I16) (aligned : left.len = right.len)
     (short : left.len.val < 5) :
     pcm_start.publications_start left right ⦃ r => r = .Ok none ⦄ := by
-  unfold pcm_start.publications_start
-  split
-  · rename_i h
-    simp [aligned] at h
-  · apply WP.spec_bind (short_tail_loop left right 0#usize (by scalar_tac) (by scalar_tac))
-    rintro _ rfl
-    simp
+  have action : pcm_start.publications_start left right = (do
+    let onset ← pcm_start.publications_start_loop left right 0#usize
+    ok (.Ok onset)) := by simp [pcm_start.publications_start, aligned]
+  rw [action]
+  apply WP.spec_bind (short_tail_loop left right 0#usize (by scalar_tac) (by scalar_tac))
+  rintro _ rfl
+  simp
 
 /-- Sufficiency of a finite sequence of one-sample skips followed by an exit.
 The premises are about the actual extracted loop body on the supplied channels. -/
