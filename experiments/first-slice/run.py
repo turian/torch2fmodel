@@ -5,6 +5,7 @@ import os
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tempfile
 
 HERE = Path(__file__).resolve().parent
@@ -47,23 +48,27 @@ def rust_mutant(work, name, before, after, test):
                  expected_code=101, expected_text=f"test {test} ... FAILED")
 
 
+def formal_checks(work):
+    env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"))
+    return [
+        stage("lean-version", ["lean", "--version"], expected_text="4.36.0"),
+        stage("pcm-bounds", ["lean", "-DwarningAsError=true", LEAN]),
+        stage("rust-version", ["rustc", "--version"]),
+        stage("rust-boundaries", [*CARGO, "--manifest-path", HERE / "rust/Cargo.toml"], env=env),
+        rust_mutant(work, "threshold-mutant", "    sum > THRESHOLD\n", "    sum >= THRESHOLD\n",
+                    "strict_threshold_and_widened_magnitude"),
+        rust_mutant(work, "stride-mutant", "const STRIDE: usize = BLOCK - (WINDOW - 1);",
+                    "const STRIDE: usize = BLOCK;",
+                    "four_sample_overlap_preserves_the_only_qualifying_window"),
+    ]
+
+
 def main():
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "first-slice.jsonl").write_text("")
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        env = dict(os.environ, CARGO_TARGET_DIR=str(work / "target"))
-        results = [
-            stage("lean-version", ["lean", "--version"], expected_text="4.36.0"),
-            stage("pcm-bounds", ["lean", "-DwarningAsError=true", LEAN]),
-            stage("rust-version", ["rustc", "--version"]),
-            stage("rust-boundaries", [*CARGO, "--manifest-path", HERE / "rust/Cargo.toml"], env=env),
-            rust_mutant(work, "threshold-mutant", "    sum > THRESHOLD\n", "    sum >= THRESHOLD\n",
-                        "strict_threshold_and_widened_magnitude"),
-            rust_mutant(work, "stride-mutant", "const STRIDE: usize = BLOCK - (WINDOW - 1);",
-                        "const STRIDE: usize = BLOCK;",
-                        "four_sample_overlap_preserves_the_only_qualifying_window"),
-        ]
+        results = [] if sys.argv[1:] == ["--torch-only"] else formal_checks(work)
         venv = work / "torch-venv"
         python = venv / "bin/python"
         ready = stage("venv", ["uv", "venv", "--python", "/usr/bin/python3", venv])

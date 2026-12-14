@@ -12,12 +12,14 @@ func main() {
 		fmt.Fprintln(os.Stderr, "TorchLean requires devbox input and output directories.")
 		os.Exit(2)
 	}
-	script := "experiments/torchlean/run.py"
+	args := []string{"experiments/torchlean/run.py"}
 	_, markerErr := os.Stat(filepath.Join(os.Getenv("DEVBOX_DATA_DIR"), "first-slice"))
-	if (len(os.Args) == 2 && os.Args[1] == "first-slice") || markerErr == nil {
-		script = "experiments/first-slice/run.py"
+	if len(os.Args) == 2 && os.Args[1] == "torch-only" {
+		args = []string{"experiments/first-slice/run.py", "--torch-only"}
+	} else if markerErr == nil {
+		args = []string{"experiments/first-slice/run.py"}
 	}
-	cmd := exec.Command("python3", script)
+	cmd := exec.Command("python3", args...)
 	cmd.Stdout, cmd.Stderr = os.Stdout, os.Stderr
 	if err := cmd.Run(); err != nil {
 		fmt.Fprintln(os.Stderr, err)
