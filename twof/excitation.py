@@ -36,8 +36,9 @@ def mcgill_excitation(power: torch.Tensor) -> Excitation:
 
     Leading dimensions enumerate independent frames or channels. The final
     axis is the 1,025 one-sided bins of a 2,048-point transform at 48 kHz.
-    The numerical contract is calibrated PCM power in the native model's
-    finite domain, including its geometric-series division in spreading.
+    The sum of the one-sided powers in each spectrum must be at most 2**35.
+    This budget admits calibrated PCM16 frames and bounds the geometric
+    spreading coefficient below one (see the excitation experiment README).
     """
     if not isinstance(power, torch.Tensor) or power.dtype != torch.float64:
         raise TypeError("Excitation requires float64 calibrated spectral power")
@@ -45,6 +46,8 @@ def mcgill_excitation(power: torch.Tensor) -> Excitation:
         raise ValueError("Expected CPU spectra ending in 1025 bins")
     if not torch.isfinite(power).all() or (power < 0).any():
         raise ValueError("Power must be finite and nonnegative")
+    if (power.sum(dim=-1) > 2**35).any():
+        raise ValueError("Total calibrated power per spectrum must be at most 2**35")
 
     bin_width = 48000 / 2048
     hz = torch.arange(1025, dtype=power.dtype, device=power.device) * bin_width
