@@ -37,6 +37,10 @@ Rust passed eight scanner tests. Changing the threshold from `>` to `>=` failed 
 
 Original McGill v1r0 under Octave confirmed all five predeclared stereo witnesses. The two 1504-onset cases retained 31 frames. Moving the right onset to 4096 with the left active from zero retained 32. Appending one right-channel impulse to the eight-sample prefix moved the helper’s start from 0 to 4. Together these distinguish the channel-boundary rule from the frame-retention rule and give us a regression test for each. [Fixture-level observations](mcgill/README.md) · [Original McGill job](https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153089)
 
+### Regression for the panel’s hop-boundary witness
+
+With a silent right channel, a 2048-sample left channel containing +201 at samples 1024 through 1028 first qualifies at **1020**. Keeping +201 only at sample 1028 moves the first qualifying window to **1024**. Both onsets belong to frame 0 under the earliest-overlapping-frame rule. Stock Lean proves both earliest indices for the full fixtures by induction on the silent prefix. The independent frame oracle and the public Rust scanner check both inputs. CI also replaces the frame calculation with the unadjusted hop in an isolated copy of the Rust crate. The five-loud-sample fixture must still pass before the isolated impulse fails specifically on frame 1 versus frame 0. [Regression test](rust/tests/differential.rs) · [Original panel discussion](../../panel-review.md#review-of-the-merged-rust-and-pytorch-evidence)
+
 ### Matched Rust test baseline
 
 The [differential tests](rust/tests/differential.rs) exercise the same scalar predicate and borrowed publications scanner as the [Rust-to-Lean trial](aeneas/README.md). The independent oracle uses signed 64-bit magnitudes, searches channel windows separately, and enumerates candidate frames on the fixed file-origin grid. The formal CI job runs the suite on the original Rust source and again on isolated source mutations. [Preregistered inputs and expected failures](https://github.com/turian-2027/2f-model/issues/17)

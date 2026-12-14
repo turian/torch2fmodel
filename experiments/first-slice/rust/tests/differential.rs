@@ -65,6 +65,26 @@ fn compare_scan(left: &[i16], right: &[i16], case: &str) {
     assert_eq!(publications_start(left, right), oracle(left, right), "case={case}");
 }
 
+// A loud sample at j can qualify a complete window starting four samples earlier.
+#[test]
+fn distinguish_the_first_loud_sample_from_the_first_qualifying_window() {
+    let silent = vec![0_i16; 2048];
+    let mut reference = silent.clone();
+    reference[1024..=1028].fill(201);
+
+    let early = Start { sample: 1020, frame: 0 };
+    assert_eq!(oracle(&reference, &silent), Ok(Some(early)));
+    assert_eq!(publications_start(&reference, &silent), Ok(Some(early)));
+
+    // Leave only the last loud sample. The earliest qualifying window now starts at the hop.
+    reference[1024..1028].fill(0);
+    let at_hop = Start { sample: 1024, frame: 0 };
+    assert_eq!(oracle(&reference, &silent), Ok(Some(at_hop)));
+    let start = publications_start(&reference, &silent).unwrap().unwrap();
+    assert_eq!(start.sample, at_hop.sample);
+    assert_eq!(start.frame, at_hop.frame, "the isolated impulse must retain the preceding frame");
+}
+
 #[test]
 fn borrowed_onset_matches_independent_windows_and_frames() {
     compare_scan(&[0, 41, 41, 41, 41, 41], &[0; 6], "only-start-1");

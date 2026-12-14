@@ -222,6 +222,35 @@ def impulse : Reference := List.replicate 6 (0, 0) ++ [(0, -201)] ++ List.replic
 theorem impulseStarts : starts impulse = [2, 3, 4, 5, 6] := by decide
 theorem impulseBounds : bounds impulse = some (2, 10) := by decide
 
+/-- After at least four silent samples, the first complete window containing a
+left-channel 201 ends at that sample. The later samples can be arbitrary. -/
+private theorem firstWindow_before201 (n : Nat) (tail : Reference) :
+    FirstWindow (List.replicate (n + 4) (0, 0) ++ ((201, 0) :: tail)) n := by
+  induction n with
+  | zero =>
+    apply (firstWindow_zero _).2
+    rfl
+  | succ n ih =>
+    rw [show n + 1 + 4 = (n + 4) + 1 by omega, List.replicate_succ,
+      List.cons_append, firstWindow_succ]
+    refine ⟨?_, ih⟩
+    change qualifies ((0, 0) :: (List.replicate n.succ.succ.succ.succ (0, 0) ++
+      ((201, 0) :: tail))) = false
+    rw [List.replicate_succ, List.replicate_succ, List.replicate_succ, List.replicate_succ] <;> rfl
+
+/-- A 2048-sample reference with 201 at 1024–1028 first qualifies four samples before 1024. -/
+theorem five201At1024 :
+    (starts (List.replicate 1024 (0, 0) ++
+      (List.replicate 5 (201, 0) ++ List.replicate 1019 (0, 0)))).head? = some 1020 :=
+  (starts_head_some_iff _ _).2
+    (firstWindow_before201 1020 (List.replicate 4 (201, 0) ++ List.replicate 1019 (0, 0)))
+
+/-- Moving the first 201 to 1028 puts the first qualifying window exactly at the hop. -/
+theorem single201At1028 :
+    (starts (List.replicate 1028 (0, 0) ++ ((201, 0) :: List.replicate 1019 (0, 0)))).head? =
+      some 1024 :=
+  (starts_head_some_iff _ _).2 (firstWindow_before201 1024 (List.replicate 1019 (0, 0)))
+
 #print axioms qualifies_exchange
 #print axioms starts_exchange
 #print axioms bounds_exchange
@@ -234,5 +263,7 @@ theorem impulseBounds : bounds impulse = some (2, 10) := by decide
 #print axioms incompleteWindow
 #print axioms impulseStarts
 #print axioms impulseBounds
+#print axioms five201At1024
+#print axioms single201At1028
 
 end FirstSlice.PcmBounds
