@@ -96,3 +96,11 @@ jobs:
         env:
           PYTHONPATH: .:experiments/first-slice
         run: python experiments/first-slice/excitation/replay.py "$RUNNER_TEMP/excitation.txt"
+      - name: Capture original modulation history and replay ordered PyTorch rows
+        env:
+          DEVBOX_DATA_DIR: ${{ runner.temp }}/inputs
+          PYTHONPATH: .:experiments/first-slice
+        run: |
+          /usr/bin/python3 experiments/first-slice/modulation/oracle/capture.py "$RUNNER_TEMP/modulation"
+          python experiments/first-slice/modulation/replay.py "$RUNNER_TEMP/modulation"
+          python experiments/first-slice/modulation/gradient.py
