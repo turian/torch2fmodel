@@ -1,5 +1,20 @@
 # Expert feedback on the expanded literature and porting report
 
+## Review of the merged Rust and PyTorch evidence
+
+The three project panelists independently received the same brief on merged commit `4a2f463`, including the actual Rust gate and scan, Lean theorem statements, six-pair results and scope of the PyTorch gradient check. They used their subscription CLIs at high effort. The SHA-256 of the common brief was `cd8e8f3f1be6bf5b4f910df6fe6cddcdf1ef5d7796a4a7785053c53681baddca`. The CI receipts and exact trial definitions are in the [trial register](formal-methods-trials.md#results-from-the-rust-to-lean-trial).
+
+| Reviewer | What earned another experiment | Where the reviewer would stop or redirect effort |
+| --- | --- | --- |
+| Opus 5.5 | Prove both branches of the generated body. Specify the frame by minimum among covering frames. If that is too large, isolate the one-channel reads. Challenge the frame formula separately. | Suggested ten remote proof attempts as a cap. Would keep an executable Lean oracle and Rust differential tests if indexing stalls. Wants the start-frame intervention measured on real recordings before assigning it practical importance. |
+| Astra 6.3 | Prove successful checked loads at any complete cursor. Replace the fifth relative read with an absolute index in Rust to test that the proof constrains indexing. | Suggested one engineer-day. A rerunnable proof with measured maintenance effort would justify another kernel. Prioritizes independent waveform-to-spectrum forward and derivative checks if the proof stalls. |
+| Neon High | Aim for the public scanner on arbitrary aligned slices, with a complete loop-body theorem as the intermediate result. A two-sample increment misses the first hit in the six-sample right- or left-only witness. | Most conservative on continued proof work after an unsuccessful PR cycle. Would switch to Rust properties and the next upstream Torch intermediate. Wants frame and raw-score deltas on the fixed recordings. |
+
+**Tally.** Three of three favor a bounded borrowed-window trial. Opus and Neon prioritize testing the recording-level consequence of the frame rule. Astra prioritizes interrogating waveform gradients; the existing derivative is at a chosen stable branch with supplied band excitation. None reports a new defect in the original Rust or evidence of faster development. The proposed stop rules and competing audio priorities are reviewer judgments.
+
+**Source checks prompted by the reviewers.** The standalone earliest-onset theorem in PR 22 specifies the sample. The Rust differential oracle independently enumerates covering frames, including planted starts at 1023, 1024, 2047 and 2048. Four samples of 41 stay below threshold, so the five-41 runs used in that suite first qualify where intended. Five consecutive samples of 201 starting at 1024 would already trigger an earlier window. A single 201 at 1028 distinguishes frame 0 from frame 1 at actual onset 1024. The six stored recording rows contain the historical raw scores and sample bounds. The paired retention-policy scores in that receipt belong to the separate synthetic case. [Independent oracle](experiments/first-slice/rust/tests/differential.rs) · [Archived trace](experiments/first-slice/results/mcgill-trace-49228900211.json) · [Onset theorem](experiments/first-slice/lean/PcmBounds.lean)
+
+
 All three reviewers received the [same manuscript](https://github.com/turian/2f-model/blob/1d25bb7b53f217899919ecafd245ed5a6933c429/2f-model-research.md) independently. Each subsequently received all three replies and the same source and waveform checks. The follow-up replies below supersede tentative claims in the first round. Their answers are reproduced as received.
 
 The [revised report and first experiment](2f-model-research.md#11-panel-review-of-the-expanded-report-and-follow-up-work) records the resulting changes and the six preselected cases.
