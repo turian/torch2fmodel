@@ -201,7 +201,7 @@ def anchors(tmp, source, shims):
 
     with ThreadPoolExecutor(max_workers=3) as pool:
         results = list(pool.map(compare_pair, MANIFEST["cases"]))
-    eof.save([record for _, record in results], tmp, OUT, SIX_PAIRS)
+    eof.save([record for _, record in results], tmp, OUT)
     return [trace for trace, _ in results]
 
 

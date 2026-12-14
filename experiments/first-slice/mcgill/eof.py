@@ -51,7 +51,7 @@ def analyze(tmp, case, historical, overlap, original, output, py_score):
     }
 
 
-def save(records, tmp, out, six):
+def save(records, tmp, out):
     rows = ["case\tframe\tmt_left\tmt_right\twt_left\twt_right\tpc\tqc\n"]
     for i, case in enumerate(records):
         path = tmp / case["test"]  # One waveform can be a test as well as a reference.
@@ -63,8 +63,8 @@ def save(records, tmp, out, six):
     manifest = out / "sassec-reducer-arms.json"
     manifest.write_text(json.dumps(records, indent=2, allow_nan=False) + "\n")
     for path in (tsv, manifest):
-        golden = six.parent / "first-slice/results" / path.name
-        if golden.exists() and path.read_bytes() != golden.read_bytes():
+        golden = Path(__file__).resolve().parent.parent / "results" / path.name
+        if path.read_bytes() != golden.read_bytes():
             raise ValueError(f"Fresh native values differ from {golden}")
     # These inputs and arms are used by the Torch port; only state decisions get logged.
     print("EOF_ARMS " + json.dumps(records, allow_nan=False), flush=True)
