@@ -11,6 +11,7 @@ import torch
 import twof
 import twof.batch as batch
 from twof import waveform
+from twof.detection import _pool_detection
 
 EXPERIMENTS = Path(__file__).resolve().parents[1]
 SLICE = EXPERIMENTS / "first-slice"
@@ -129,18 +130,49 @@ def verify_mixed(device):
         check_scalar(oracle[0][2].raw.item(), 57.23275430556345, 4e-8, "Historical synthetic")
     base_test = test[0].detach().requires_grad_()
     base_grad, = torch.autograd.grad(twof.score(ref[0], base_test).clipped, base_test)
-    mixed = test[:2].to(device).requires_grad_()
-    gradient, = torch.autograd.grad(twof.score_batch(ref[:2].to(device), mixed).clipped[0], mixed)
-    torch.testing.assert_close(gradient[1], torch.zeros_like(gradient[1]), rtol=0, atol=0)
-    g = gradient[0].cpu()
-    torch.testing.assert_close(g, base_grad, atol=1e-10, rtol=1e-6)
-    slope = (g[0, :1024] * test[0, 0, :1024]).sum().item()
-    # Independently checked at h=1e-5 and 1e-6 on the existing branch-stable fixture.
-    if not math.isclose(slope, -2.804049439, abs_tol=1e-8, rel_tol=2e-4):
-        raise ValueError(f"Fixed-direction waveform derivative changed: {slope}")
-    print(json.dumps(dict(device=str(device), retained=[(p.start,p.stop) for p in plans],
-                          max_gradient_error=(g-base_grad).abs().max().item(), directional_derivative=slope,
-                          cross_item_nonzero=gradient[1].count_nonzero().item())), flush=True)
+    gradient_errors = []
+    slopes = []
+    for indices, active in (([0, 1], 0), ([1, 0], 1)):
+        mixed = test[indices].to(device).requires_grad_()
+        scores = twof.score_batch(ref[indices].to(device), mixed)
+        gradient, = torch.autograd.grad(scores.clipped[active], mixed)
+        other = gradient[1 - active]
+        torch.testing.assert_close(other, torch.zeros_like(other), rtol=0, atol=0)
+        g = gradient[active].cpu()
+        torch.testing.assert_close(g, base_grad, atol=1e-10, rtol=1e-6)
+        slope = (g[0, :1024] * test[0, 0, :1024]).sum().item()
+        # The standalone waveform gradient experiment checks this signed direction
+        # against two centered finite differences on unchanged branches.
+        if not math.isclose(slope, -2.804049439, abs_tol=1e-8, rel_tol=2e-4):
+            raise ValueError(f"Fixed-direction waveform derivative changed: {slope}")
+        slopes.append(slope)
+        gradient_errors.append((g - base_grad).abs().max().item())
+    print(json.dumps(dict(device=device, retained=[(p.start, p.stop) for p in plans],
+                          max_gradient_errors=gradient_errors, directional_derivatives=slopes,
+                          cross_item_nonzero=0)), flush=True)
+
+
+def detection_controls(device):
+    # Reproduce the native.m direct fixture at the production batch detector.
+    ref = torch.ones((1, 1, 2, 109), dtype=torch.float64, device=device)
+    test = ref.clone()
+    for channel, (r, t) in enumerate(((59.25, 60), (7.5, 10))):
+        ref[..., channel, 0] = 10 ** (r / 10)
+        test[..., channel, 0] = 10 ** (t / 10)
+    det = batch._detection(ref, test)
+    p, q = det.probability[0, 0, :, 0], det.steps[0, 0, :, 0]
+    if not (p[0] > p[1] and q[0] < q[1] and det.trunc_db[0, 0, 1, 0] == -2 and det.pc.item() > .5):
+        raise ValueError("Opposite-channel winner or signed truncation changed")
+    if det.qc.item() != q[1].item():
+        raise ValueError("Pooled steps used the wrong channel")
+    p = torch.zeros((3, 1, 2, 109), dtype=torch.float64, device=device)
+    q = torch.zeros_like(p)
+    p[:, 0, 0, 0] = .5
+    p[:, 0, 0, 1] = p.new_tensor([0, 2**-53, 2**-52])
+    q[:, 0, 1, 1] = 1
+    pooled = _pool_detection(p, q)
+    if (pooled.pc > .5).flatten().tolist() != [False, False, True] or not (pooled.qc == 1).all():
+        raise ValueError(f"Rounded-complement threshold control failed: {pooled}")
 
 
 def main():
@@ -151,6 +183,7 @@ def main():
     if args.device == "cuda" and not torch.cuda.is_available():
         raise RuntimeError("Requested CUDA parity run requires a CUDA device")
     torch.set_num_threads(1)
+    detection_controls(args.device)
     verify_mixed(args.device)
     if args.corpus_dir:
         from corpus import verify_corpus
