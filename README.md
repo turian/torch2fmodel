@@ -4,7 +4,7 @@ A correctness-first PyTorch port of the April 2020 AudioLabs 2f calibration for 
 
 ## Implementation status
 
-Audited December 14, 2026 at [`901c787`](https://github.com/turian-2027/2f-model/commit/901c7876beeb5f1ffcfef6730fea2f2555ebab9e). The McGill rows target historical replication at 48 kHz. The publication row targets a separately frozen interpretation of complete five-sample windows. Each evidence link identifies the revision or job that established the result. [Work and results since this snapshot](https://github.com/turian-2027/2f-model/issues/74)
+Audited December 14, 2026 at [`901c787`](https://github.com/turian-2027/2f-model/commit/901c7876beeb5f1ffcfef6730fea2f2555ebab9e). The McGill rows target historical replication at 48 kHz. The publication row targets a separately frozen interpretation of complete five-sample windows. Each evidence link identifies the revision or job that established the result. [Finish lines and warning signs](research/next-port-and-fuzzing.md#finish-lines-and-warning-signs) · [Work and results since this snapshot](https://github.com/turian-2027/2f-model/issues/74)
 
 | Stage and profile | What the evidence establishes | Remaining gap |
 | --- | --- | --- |
