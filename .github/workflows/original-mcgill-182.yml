@@ -29,16 +29,16 @@ permissions:
 jobs:
   census:
     runs-on: blacksmith-4vcpu-ubuntu-2404
-    timeout-minutes: 75
+    timeout-minutes: 70
     env:
       DEVBOX_DATA_DIR: ${{ github.workspace }}/.original-inputs
       DEVBOX_OUT_DIR: ${{ github.workspace }}/.original-results
-      OPENBLAS_NUM_THREADS: 1
-      OMP_NUM_THREADS: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check resume, corrupt features and publication disagreement
+        run: /usr/bin/python3 experiments/original-mcgill-182/test_census.py -v
       - name: Set up Octave and stage the original sources and corpus
         run: |
           sudo apt-get -qq update
@@ -56,6 +56,6 @@ jobs:
           FULL: ${{ inputs.full }}
         run: |
           args=()
-          if [[ "$FULL" == true ]]; then args+=(--full); fi
+          if [[ "$FULL" == true || ! -f experiments/original-mcgill-182/results.sha256 ]]; then args+=(--full); fi
           /usr/bin/python3 experiments/original-mcgill-182/census.py \
             --checkpoint "$DEVBOX_OUT_DIR/results.jsonl" "${args[@]}"

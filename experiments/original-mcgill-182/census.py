@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 import hashlib
 import json
 import math
+import os
 from pathlib import Path
 import platform
 import subprocess
@@ -24,7 +25,7 @@ from stage import SASSEC
 
 ARCHIVE = HERE / "results.jsonl"
 BASELINE = EXPERIMENTS / "first-slice/results/sassec-reducer-arms.json"
-WORKERS = 4
+WORKERS = 3
 
 
 def pair(row):
@@ -58,6 +59,11 @@ def profile():
                 mcgill_sha256=ARCHIVES["mcgill"][0], sassec_sha256=SASSEC,
                 csv_sha256=REFERENCE_SHA256, machine=platform.machine(),
                 octave=subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
+                thread_environment={k: os.environ.get(k) for k in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS")},
+                numerical_libraries=subprocess.check_output(
+                    ["octave", "--quiet", "--norc", "--eval",
+                     "disp(version('-blas')); disp(version('-fftw')); disp(fftw('threads'));"],
+                    text=True).strip().splitlines(),
                 source_sha256={str(path.relative_to(EXPERIMENTS)): hashlib.sha256(path.read_bytes()).hexdigest()
                                for path in dependencies})
 
@@ -73,9 +79,13 @@ def validate_row(row, expected, signals):
         raise ValueError(f"Inconsistent full-precision feature or calibration for {key}")
 
 
-def read_rows(path, provenance, expected, signals):
+def read_rows(path, provenance, expected, signals, *, frozen=False):
     with path.open() as stream:
-        if json.loads(next(stream)) != {"profile": provenance}:
+        saved = json.loads(next(stream))["profile"]
+        # Resume only identical measurements. A frozen receipt has its own hash and
+        # producing toolchain; verify its inputs and repeat the controls on this host.
+        keys = ("scorer", "mcgill_sha256", "sassec_sha256", "csv_sha256") if frozen else provenance
+        if any(saved.get(k) != provenance[k] for k in keys):
             raise ValueError(f"Checkpoint measurement profile changed: {path}")
         rows = {}
         for line in stream:
@@ -130,11 +140,19 @@ def main():
         shims = prepare_shims(source)
         signals = signal_inputs(cases, directory)
         provenance = profile()
-        archive = read_rows(ARCHIVE, provenance, expected, signals) if ARCHIVE.exists() else {}
+        archive = {}
+        if not ARCHIVE.exists() and not args.full:
+            raise ValueError("Missing frozen original-driver census; use --full for a new collection")
         if ARCHIVE.exists():
+            require_hash(ARCHIVE, (HERE / "results.sha256").read_text().strip())
+            archive = read_rows(ARCHIVE, provenance, expected, signals, frozen=True)
             summary(expected, archive)
         resumed = args.checkpoint.exists()
         rows = read_rows(args.checkpoint, provenance, expected, signals) if resumed else {}
+        if archive:
+            for key, row in rows.items():
+                if row != archive[key]:
+                    raise ValueError(f"Resumed measurement differs from the frozen receipt for {key}")
         args.checkpoint.parent.mkdir(exist_ok=True, parents=True)
         with args.checkpoint.open("a" if resumed else "x") as checkpoint:
             if not resumed:
@@ -179,10 +197,13 @@ def main():
                 batch(pending)
                 measured = rows
             else:
-                # Inexpensive post-capture verification includes two unanchored references/tests.
+                checked_refs = {ref for ref, _ in anchors}
+                witnesses = []
                 for prefix in ("anchor/", "Algo"):
-                    witness = next(key for key in expected if key not in anchors and key[1].startswith(prefix))
-                    batch([witness])
+                    key = next((r, t) for r, t in expected if r not in checked_refs and t.startswith(prefix))
+                    checked_refs.add(key[0])
+                    witnesses.append(key)
+                batch(witnesses)
                 measured = archive
             print("CENSUS " + json.dumps(dict(**summary(expected, measured), fresh_pairs=len(fresh),
                   corpus_source="checkpoint" if measured is rows else "frozen archive")), flush=True)
