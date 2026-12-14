@@ -23,13 +23,13 @@ The post-review frame-policy companion adds the disabled boundary gate and signe
 
 | Quantity | Source-derived English | Lean coverage in this track | Open choices or work |
 | --- | --- | --- | --- |
-| Data bounds and frame grid | Strict five-sample reference gate and overlap of complete 2,048-sample frames | `PaperBounds` defines sample bounds and tests overlap at supplied starts | Padding and grid origin at file ends |
+| Data bounds and frame grid | Strict five-sample reference gate and overlap of complete 2,048-sample frames | `PaperBounds` defines sample bounds. `PaperFramePolicy` handles both gate modes and signed starts | Padding and grid origin at file ends |
 | Complex spectrum and playback calibration | 2,048-sample symmetric Hann, normalized forward DFT, ten-frame calibration tone and playback level | `PaperSpectrum` specifies the finite sums and calibration, proves the shared sample address, checks frame counts, and identifies the endpoint, phase and scaling expressions | Underlying real arithmetic and trigonometry, calibration phase and PCM quantization, finite-file extension |
-| Ear-model memory and initialization | Zero initial filtered excitation, separate histories by signal and channel, half-second exclusion for modulation averaging | English only | First filter update and averaging clock relative to the first retained frame |
-| Stereo MOVs | Average independently weighted AvgModDiff1B channel values. For ADBB take the per-band maxima of probability and step contribution before combining bands | English and arithmetic witnesses only | ADB numerator over detected versus all retained frames, and empty modulation denominators |
-| 2019 2f and April 2020 recalibration | Authors distinguish the original internal PEAQ model from the McGill-based fit. The supplement gives the latter's two-feature mapping | English formula only | The 2019 full text was unavailable to the reader. Replicating the complete metric from waveforms remains open |
+| Ear-model memory and initialization | Zero initial filtered excitation, separate histories by signal and channel, half-second exclusion for modulation averaging | `PaperFeatures` models separate states with supplied band inputs and explicit update and clock origins | Finite-file initial-state convention and clock origin |
+| Stereo MOVs | Average independently weighted AvgModDiff1B channel values. For ADBB take the per-band maxima of probability and step contribution before combining bands | `PaperFeatures` gives both reductions from retained observations, represents missing values, and checks distinguishing fixtures | Which ADB numerator profile to apply and when the inputs reach the specified domain |
+| 2019 2f and April 2020 recalibration | Authors distinguish the original internal PEAQ model from the McGill-based fit. The supplement gives the latter's two-feature mapping | `PaperFeatures` specifies the April 2020 raw and clipped head with supplied real operations and an executable rational interval path | The 2019 full text was unavailable to the first reader. Replicating the complete metric from waveforms remains open |
 
-Each reader gives clause locations and numerical probes. [Boundaries, MOVs and 2f calibration](spec.md) · [Spectrum and playback calibration](spectrum.md)
+Each reader gives clause locations and numerical probes. [Boundaries, MOVs and 2f calibration](spec.md) · [Spectrum and playback calibration](spectrum.md) · [Feature equations](features.md) · [Feature verification](feature-verification.md) · [Four blind English comparisons](../publications-round-trip/README.md)
 
 ## Spectrum reader and assumptions
 

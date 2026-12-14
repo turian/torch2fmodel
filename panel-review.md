@@ -1,5 +1,19 @@
 # Expert feedback on the expanded literature and porting report
 
+## What the panel concluded after the measurements
+
+All three reviewers returned to the same evidence packet after the Rust mutation and restoration, the six start-frame interventions, the first four-implementation boundary run and the blinded English comparisons. The packet also gave them every first-round response, the generated Rust window and loop declarations and the requested frame-grid data. The later upstream MOV reduction measurements were still pending. [All three follow-up replies](https://github.com/turian-2027/2f-model/pull/33#issuecomment-7692503797) · [Completed experiment summaries](formal-methods-trials.md#follow-up-on-the-borrowed-scanner-and-frame-selection) · [Blinded comparison](research/publications-round-trip/README.md)
+
+| Reviewer | Decision and reason | Proposed next check |
+| --- | --- | --- |
+| Opus 5.5 | Conditional go for onset and frame boundaries. The eight-run proof establishes a universal planar contract; the native tests also caught the mutant. The two exposed recordings do not support the synthetic score difference as a typical effect. | Prove that pairing the channels gives the same predicate as the frozen paper specification. Suggested a three-run cap. |
+| Astra 6.3 | Conditional go for discrete decisions with an independent specification. A Lean-to-English match establishes scope only under its stated assumptions. The choice of ADB numerator illustrates an unresolved question of interpretation. | Compose the representation theorem with the checked public scanner on arbitrary aligned inputs. Duplicate one channel and use a right-only hit to challenge the mapping. |
+| Neon High | Conditional go for length guards, indices, onsets and frame selection. The universal result adds coverage, but engineer-time savings were never measured. Prioritizes the observed differences across four implementations outside the discrete proof. | Bound the representation trial and record effort. Stop this Rust/Lean trial if the bridge requires changing the Rust or the frozen publication specification. |
+
+**Tally.** Three of three favor investigating the channel representation and deferring Aeneas on the floating-point ear model. This advice concerns proving a *numerical implementation*. English and Lean specifications of published numerical equations remain useful for defining and checking individual contracts. The panel did not establish end-to-end conformance or listener validity.
+
+**Correction to a proposed control.** Opus suggested swapping the two channels should break the representation proof. Swapping them preserves the either-channel onset predicate. Duplicating the left channel instead can erase a right-only hit. The swap is a positive symmetry check, and the duplication is a distinguishing negative control. [Existing symmetry theorem](experiments/first-slice/lean/PcmBounds.lean)
+
 ## Review of the merged Rust and PyTorch evidence
 
 The three project panelists independently received the same brief on merged commit `4a2f463`, including the actual Rust gate and scan, Lean theorem statements, six-pair results and scope of the PyTorch gradient check. They used their subscription CLIs at high effort. The SHA-256 of the common brief was `cd8e8f3f1be6bf5b4f910df6fe6cddcdf1ef5d7796a4a7785053c53681baddca`. The CI receipts and exact trial definitions are in the [trial register](formal-methods-trials.md#results-from-the-rust-to-lean-trial).

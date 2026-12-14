@@ -1,0 +1,29 @@
+# From aligned samples to calibrated complex spectral coefficients
+
+This component takes one waveform and produces the complex coefficient $F[k_f,n]$ in equation (6). Apply the same transform to the reference and the test waveform on their common sample grid. The introduction on printed page 35 identifies that grid as 48 kHz and the signals as time-aligned. Frame extraction begins at each waveform's sample zero. The companion Lean file uses `rawSpectrum` for $F_f$ in equation (4) and `calibratedSpectrum` for $F$ in equation (6). ITU-R BS.1387-1 (2001), Annex 2, printed pp. 35–36
+
+## Published transform
+
+1. For frame $n=0,1,\ldots$, read $t_n[k,n]=t[1024n+k]$ for $k=0,\ldots,2047$. A frame has 2048 samples and successive starts differ by 1024 samples. §2.1.2, p. 35, eq. (1)
+2. Multiply each sample by the symmetric Hann coefficient $h[k]=\tfrac12\sqrt{8/3}\,(1-\cos(2\pi k/2047))$. Write $t_w[k,n]=h[k]t_n[k,n]$. Both the denominator 2047 and the multiplier $\tfrac12\sqrt{8/3}$ are part of the window. §2.1.3, p. 35, eqs. (2)–(3)
+3. Set $F_f[b,n]=\tfrac1{2048}\sum_{k=0}^{2047} t_w[k,n]\exp(-j2\pi b k/2048)$. With $j^2=-1$, the exponential has real part $\cos(2\pi bk/2048)$ and imaginary part $-\sin(2\pi bk/2048)$. The exponent and the transform's prefactor both use 2048. The $1/2048$ is already present when measuring the calibration tone. §2.1.3, p. 35, eq. (4)
+4. For calibration, use a 1019.5 Hz sine at 0 dB full scale and take the **maximum complex modulus** of the raw spectral coefficients across ten frames and their spectral lines. Call this value $\mathrm{Norm}$. For the assumed sound-pressure level $L_p$ of a full-scale sine, use $\mathrm{fac}=10^{L_p/20}/\mathrm{Norm}$ and $F[b,n]=\mathrm{fac}\,F_f[b,n]$. The text recommends $L_p=92\ \mathrm{dB}_{\rm SPL}$ when the level is unknown. Multiplication by $\mathrm{fac}$ applies to both complex components. §2.1.3, p. 36, eqs. (5)–(6) and accompanying text
+
+## Consequences and probes
+
+| Probe | Expected result and derivation |
+| --- | --- |
+| Shared sample | Frame 0, offset 1024, and frame 1, offset 0, both read sample 1024. In general, for $0\le r<1024$, frame $n$ at offset $1024+r$ and frame $n+1$ at offset $r$ read the same sample. Their window weights may differ. Equation (1), p. 35. |
+| Window endpoints | $h[0]=h[2047]=0$ because both cosine arguments represent a whole number of turns. More generally $h[k]=h[2047-k]$ by cosine symmetry. A frame with a single nonzero sample at its last offset has zero raw coefficients throughout that frame. Equations (2)–(4), p. 35. |
+| Complex impulse | With a single nonzero sample of value $a$ at offset 512, equation (4) gives $F_f[1,n]=-j\,a\,h[512]/2048$ and $F_f[0,n]=a\,h[512]/2048$. The quarter turn exposes the forward exponent's sign and the factor applies to both bins. Equations (2)–(4), p. 35. |
+| Ten calibration frames | Frame 9 spans samples 9216 through 11263 inclusive. Starting at frame zero, 11264 samples therefore suffice for ten complete frames. At the assumed level, the peak calibrated coefficient magnitude of the calibration signal is $10^{L_p/20}$ for positive $\mathrm{Norm}$. Equations (1), (4)–(6), pp. 35–36. |
+
+## Conventions and finite inputs
+
+- Equation (4) names the line index $k_f$ without prescribing a storage layout in these clauses. The Lean interface represents one complete DFT period as bins 0 through 2047. Its calibration maximum includes every one of those bins. Reducing a kernel phase modulo a whole turn preserves its value. For real samples the second half has the conjugate coefficients of the corresponding first-half bins, so it introduces no larger modulus. §2.1.3, pp. 35–36, eqs. (4)–(6)
+- The calibration constructor chooses zero initial phase, starts at sample zero, and accepts a peak amplitude $A$ in the waveform's digital units. Thus its sample $s$ is $A\sin(2\pi\,2039s/96000)$, since $1019.5/48000=2039/96000$. Unit-peak digital samples use $A=1$. The text gives the frequency and full-scale level. Phase, digital encoding and a rounding rule for integer PCM are unspecified here. To use a separately supplied digital rendition, run `maxMagnitudeTen` on that waveform. p. 35, opening paragraph and §2.1.2, eq. (1); §2.1.3, p. 36, calibration paragraph
+- The source equation addresses valid sample indices. These clauses leave leading or trailing extension, emission of partial frames and reconciliation of unequal file lengths unresolved. The core Lean equations accept an indexed waveform and a frame number. The separate adapter count `completeFrameCount` chooses complete frames starting at zero. For a file of length $L$ it returns zero if $L<2048$ and $1+\lfloor(L-2048)/1024\rfloor$ otherwise. Under this choice, lengths 2047, 2048, 3071 and 3072 give counts 0, 1, 1 and 2. §2.1.2, p. 35, eq. (1)
+
+## What Lean represents
+
+`PaperSpectrum.lean` records the sample addresses, window arguments and prefactor, windowed samples, signed complex DFT, finite sums, calibration sweep, playback factor and scaled output. It computes natural-number indices exactly. Its scalar operations are supplied as a record. The caller supplies arithmetic, square root, sine and cosine in rational turns, base-ten exponentiation and maximum with their usual real meanings to interpret the equations over real numbers. In particular the file specifies the arguments passed to the trig functions and uses the same transform for the calibration signal and the measured waveform. It supplies no evaluated transcendental constants or certified numerical FFT. Meaningful artifact checks include a theorem for every overlapping sample pair, equality of the endpoint window expressions, the quarter-turn Fourier kernel, the normalization and complete-frame thresholds. The numerical impulse and calibrated-peak consequences above use real trigonometry and arithmetic and are given as mathematical probes.
