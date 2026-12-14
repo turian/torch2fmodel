@@ -5,6 +5,7 @@ on:
     paths: &inputs
       - '.github/workflows/waveform-score.yml'
       - 'twof/**'
+      - 'experiments/batch/**'
       - 'experiments/first-slice/waveform/**'
       - 'experiments/first-slice/temporal/fixture.py'
       - 'experiments/first-slice/temporal/mcgill-v1r0.tsv'
@@ -42,3 +43,5 @@ jobs:
         run: PYTHONPATH=. /usr/bin/time -v python experiments/first-slice/waveform/replay_six.py "$RUNNER_TEMP/SASSEC.zip"
       - name: Compare local derivatives through the public waveform score
         run: PYTHONPATH=.:experiments/first-slice python experiments/first-slice/waveform/gradient.py
+      - name: Compare fixed-length batch outputs, discrete decisions and gradients to standalone CPU
+        run: PYTHONPATH=.:experiments/first-slice python experiments/batch/verify.py --device cpu
