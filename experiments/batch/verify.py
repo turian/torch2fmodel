@@ -175,6 +175,37 @@ def detection_controls(device):
         raise ValueError(f"Rounded-complement threshold control failed: {pooled}")
 
 
+
+def layout_controls(device):
+    for shape in ((0, 2, 1024), (2, 1, 0)):
+        ref = torch.empty(shape, dtype=torch.int16, device=device)
+        test = torch.empty_like(ref, dtype=torch.float64, requires_grad=True)
+        expected = test.new_zeros(shape[0])
+        for actual in twof.features_batch(ref, test):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+        result = twof.score_batch(ref, test)
+        torch.testing.assert_close(result, twof.score_from_features(expected, expected), rtol=0, atol=0)
+        grad, = torch.autograd.grad(result.raw.sum(), test)
+        torch.testing.assert_close(grad, torch.zeros_like(test), rtol=0, atol=0)
+
+    # Compare a nonempty mono disturbance and identity to independent scalar CPU
+    # calls and to duplication of that same channel. The fixed length crosses
+    # the 24-frame modulation averaging delay.
+    ref, test = load_pair()
+    ref, test = ref[:1, :32768], test[:1, :32768]
+    records = ((ref, ref.double()), (ref, test))
+    with torch.inference_mode():
+        scalar = [(twof.features(r, t), twof.score(r, t)) for r, t in records]
+        if not (scalar[0][1].clipped == 100 and 0 < scalar[1][1].clipped < 100):
+            raise ValueError("Mono fixture lost the identity or interior distortion")
+        for channels in (1, 2):
+            refs = torch.stack([r.expand(channels, -1) for r, _ in records]).to(device)
+            tests = torch.stack([t.expand(channels, -1) for _, t in records]).to(device)
+            features = twof.features_batch(refs, tests)
+            scores = twof.score_batch(refs, tests)
+            for i, (expected, expected_score) in enumerate(scalar):
+                check_public(features, scores, expected, expected_score, i)
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True, choices=("cpu", "cuda"))
@@ -184,6 +215,7 @@ def main():
         raise RuntimeError("Requested CUDA parity run requires a CUDA device")
     torch.set_num_threads(1)
     detection_controls(args.device)
+    layout_controls(args.device)
     verify_mixed(args.device)
     if args.corpus_dir:
         from corpus import verify_corpus
