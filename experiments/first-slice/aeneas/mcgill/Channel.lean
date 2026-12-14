@@ -15,15 +15,15 @@ theorem complete_channel_first (ch : Slice I16) (start stop : Usize)
   split
   · exfalso
     scalar_tac
-  · unfold pcm_start.mcgill_channel_start_loop1
+  · step with UScalar.sub_spec as ⟨last, lastEq⟩
+    unfold pcm_start.mcgill_channel_start_loop1
     let inv (i : Usize) := start.val ≤ i.val ∧ i.val ≤ stop.val ∧
       ∀ j, start.val ≤ j → j < i.val → Window.hits ch j = false
     apply loop.spec_decr_nat (fun i : Usize => stop.val - i.val) inv
       (FirstIn ch start.val stop.val)
     · intro i hi
       obtain ⟨lower, upper, prior⟩ := hi
-      unfold pcm_start.mcgill_channel_start_loop1.body pcm_start.WINDOW
-      step with UScalar.sub_spec as ⟨tail, tailEq⟩
+      unfold pcm_start.mcgill_channel_start_loop1.body
       split
       · have fits : i.val + 5 ≤ stop.val := by scalar_tac
         apply WP.spec_bind (Window.full_window_hit_refines ch i (by omega))

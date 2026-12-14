@@ -15,10 +15,10 @@ theorem drops_last_window :
     have skipped := noHit 1 (by decide) (by decide)
     rw [Window.witness_qualifies] at skipped
     contradiction
-  have exits : pcm_start.mcgill_channel_start_loop1.body Window.witness 6#usize 1#usize
+  have exits (last : Usize) (lastEq : last.val = 1) :
+      pcm_start.mcgill_channel_start_loop1.body Window.witness last 1#usize
       ⦃ flow => flow = .done none ⦄ := by
-    unfold pcm_start.mcgill_channel_start_loop1.body pcm_start.WINDOW
-    step with UScalar.sub_spec as ⟨tail, ht⟩
+    unfold pcm_start.mcgill_channel_start_loop1.body
     split
     · exfalso
       scalar_tac
@@ -28,8 +28,9 @@ theorem drops_last_window :
   split
   · exfalso
     scalar_tac
-  · unfold pcm_start.mcgill_channel_start_loop1 loop
-    apply WP.spec_bind exits
+  · step with UScalar.sub_spec as ⟨last, lastEq⟩
+    unfold pcm_start.mcgill_channel_start_loop1 loop
+    apply WP.spec_bind (exits last (by omega))
     rintro _ rfl
     simp [violates]
 
