@@ -17,8 +17,12 @@ def binNumerator (k : Nat) (bandLo bandHi : Int) : Int :=
 /-- Division by the positive bin width gives a coefficient between zero and one. -/
 theorem numerator_bounds (k : Nat) (lo hi : Int) :
     0 ≤ binNumerator k lo hi ∧ binNumerator k lo hi ≤ binWidth := by
-  unfold binNumerator intersectionTicks binWidth
-  omega
+  have centered (c : Int) :
+      0 ≤ intersectionTicks (c - 46875) (c + 46875) lo hi ∧
+      intersectionTicks (c - 46875) (c + 46875) lo hi ≤ 93750 := by
+    unfold intersectionTicks
+    omega
+  exact centered ((k : Int) * binWidth)
 
 /-- Touching endpoints also have zero intersection length. -/
 theorem disjoint_zero (l r a b : Int) (apart : b ≤ l ∨ r ≤ a) :
