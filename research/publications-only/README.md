@@ -21,7 +21,7 @@ The post-review frame-policy companion adds the disabled boundary gate and signe
 
 ## Coverage of the published metric
 
-The last column links later implementation comparisons. The source readings and their freezes predate those measurements.
+The framing, spectrum and feature rows link the frozen readings to later implementation comparisons. The grouping and spreading row cites a retrospective check of the published band table and equations.
 
 | Quantity | Published rule or explicit reading | Lean coverage in this track | Distinguishing evidence and limits |
 | --- | --- | --- | --- |
