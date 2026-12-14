@@ -66,7 +66,9 @@ theorem scan_exchange (r : Reference) (index : Nat) :
   | cons sample tail ih =>
     change (if qualifies ((sample :: tail).map exchange) then
               index :: scan (index + 1) (tail.map exchange)
-            else scan (index + 1) (tail.map exchange)) = _
+            else scan (index + 1) (tail.map exchange)) =
+           (if qualifies (sample :: tail) then index :: scan (index + 1) tail
+            else scan (index + 1) tail)
     rw [qualifies_exchange, ih]
 
 theorem starts_exchange (r : Reference) : starts (r.map exchange) = starts r :=
