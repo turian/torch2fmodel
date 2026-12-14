@@ -26,3 +26,13 @@ sha256sum "$out/pcm_start.llbc" "$out/PcmStart.lean"
 echo "::group::Generated Lean for $entry"
 cat "$out/PcmStart.lean"
 echo "::endgroup::"
+
+# Show the scalar directly in Actions annotations, which also exposes it through
+# the check-run API. The larger scanner modules stay in the grouped step log.
+if [[ $entry == five_sample_hit ]]; then
+  text=$(<"$out/PcmStart.lean")
+  text=${text//'%'/'%25'}
+  text=${text//$'\r'/'%0D'}
+  text=${text//$'\n'/'%0A'}
+  printf '::notice title=Generated five_sample_hit::%s\n' "$text"
+fi
