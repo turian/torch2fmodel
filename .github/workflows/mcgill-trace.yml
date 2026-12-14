@@ -5,6 +5,7 @@ on:
     paths:
       - '.github/workflows/mcgill-trace.yml'
       - 'twof/frames.py'
+      - 'twof/read_plan.py'
       - 'twof/reducers.py'
       - 'experiments/first-slice/results/sassec-reducer-*'
       - 'experiments/first-slice/mcgill/**'
@@ -14,6 +15,7 @@ on:
     paths:
       - '.github/workflows/mcgill-trace.yml'
       - 'twof/frames.py'
+      - 'twof/read_plan.py'
       - 'twof/reducers.py'
       - 'experiments/first-slice/results/sassec-reducer-*'
       - 'experiments/first-slice/mcgill/**'

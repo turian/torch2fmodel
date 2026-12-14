@@ -2,6 +2,9 @@
 import torch
 
 
+MODULATION_DELAY_FRAMES = 24  # ceil(0.5 seconds × 48000 Hz / 1024 samples)
+
+
 def _check(x: torch.Tensor, name: str, rank: int) -> None:
     if not isinstance(x, torch.Tensor) or x.dtype != torch.float64:
         raise TypeError(f"{name} must be a float64 tensor")
@@ -26,7 +29,7 @@ def avg_mod_diff_1b(modulation: torch.Tensor, weights: torch.Tensor, *,
         raise ValueError("Expected matching mono or stereo channel-by-frame tensors")
     if type(warmup_frames) is not int or warmup_frames < 0:
         raise ValueError("warmup_frames must be a nonnegative integer")
-    delay = max(0, 24 - warmup_frames)
+    delay = max(0, MODULATION_DELAY_FRAMES - warmup_frames)
     x = modulation[:, delay:]
     w = weights[:, delay:]
     weighted = x * w

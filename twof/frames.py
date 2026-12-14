@@ -31,13 +31,9 @@ def _endpoint(reference: torch.Tensor, *, from_end: bool) -> int | None:
     return None
 
 
-def mcgill_frames(reference: torch.Tensor) -> McGillFrames:
-    """Select frames from channel-first 48 kHz decoded CPU PCM16, with file origin zero.
-
-    Return inclusive zero-based sample endpoints and ordered absolute frame
-    indices under the default boundary gate and 1024-sample minimum end length.
-    McGill encodes no activity as (0, 0), which yields an empty frame list.
-    """
+def _frame_range(reference: torch.Tensor) -> tuple[tuple[int, int], range]:
+    if not isinstance(reference, torch.Tensor):
+        raise TypeError("Expected a channel-first decoded PCM16 reference tensor")
     if reference.dtype != torch.int16 or reference.device.type != "cpu":
         raise ValueError("expected decoded CPU int16 PCM")
     if reference.ndim != 2 or reference.shape[0] not in (1, 2):
@@ -50,5 +46,16 @@ def mcgill_frames(reference: torch.Tensor) -> McGillFrames:
         raise ValueError("inconsistent McGill sample endpoints")
     first = low // 1024
     stop = (high + 1) // 1024
-    return McGillFrames((low, high), torch.arange(first, max(first, stop),
-                                                   dtype=torch.int64, device=reference.device))
+    return (low, high), range(first, max(first, stop))
+
+
+def mcgill_frames(reference: torch.Tensor) -> McGillFrames:
+    """Select frames from channel-first 48 kHz decoded CPU PCM16, with file origin zero.
+
+    Return inclusive zero-based sample endpoints and ordered absolute frame
+    indices under the default boundary gate and 1024-sample minimum end length.
+    McGill encodes no activity as (0, 0), which yields an empty frame list.
+    """
+    bounds, retained = _frame_range(reference)
+    return McGillFrames(bounds, torch.arange(retained.start, retained.stop,
+                                            dtype=torch.int64, device=reference.device))
