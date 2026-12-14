@@ -16,11 +16,36 @@ abbrev Reference := List Stereo
 /-- Widen before taking the absolute value so that −32768 has magnitude 32768. -/
 def magnitude (x : Int16) : Nat := x.toInt.natAbs
 
+/-- Exact mathematical sum in PCM counts, independent of a fixed-width accumulator. -/
+def fiveMagnitudeSum (a b c d e : Int) : Nat :=
+  a.natAbs + b.natAbs + c.natAbs + d.natAbs + e.natAbs
+
+/-- Aeneas integers and decoded samples can both use this unbounded-integer contract. -/
+def fiveSampleHit (a b c d e : Int) : Bool :=
+  decide (200 < fiveMagnitudeSum a b c d e)
+
+private theorem pcm16MagnitudeBound (x : Int) (lo : -32768 ≤ x) (hi : x ≤ 32767) :
+    x.natAbs ≤ 32768 := by
+  cases x <;> simp_all [Int.natAbs] <;> omega
+
+/-- Even five copies of the signed minimum are safe to accumulate in signed 32 bits. -/
+theorem fiveMagnitudeSum_le (a b c d e : Int)
+    (ha : -32768 ≤ a ∧ a ≤ 32767) (hb : -32768 ≤ b ∧ b ≤ 32767)
+    (hc : -32768 ≤ c ∧ c ≤ 32767) (hd : -32768 ≤ d ∧ d ≤ 32767)
+    (he : -32768 ≤ e ∧ e ≤ 32767) :
+    fiveMagnitudeSum a b c d e ≤ 163840 := by
+  have := pcm16MagnitudeBound a ha.1 ha.2
+  have := pcm16MagnitudeBound b hb.1 hb.2
+  have := pcm16MagnitudeBound c hc.1 hc.2
+  have := pcm16MagnitudeBound d hd.1 hd.2
+  have := pcm16MagnitudeBound e he.1 he.2
+  unfold fiveMagnitudeSum
+  omega
+
 /-- Test the first five samples of one channel. A partial window has no hit. -/
 def channelHit (ch : Stereo → Int16) : Reference → Bool
   | a :: b :: c :: d :: e :: _ =>
-    decide (200 < magnitude (ch a) + magnitude (ch b) + magnitude (ch c) +
-      magnitude (ch d) + magnitude (ch e))
+    fiveSampleHit (ch a).toInt (ch b).toInt (ch c).toInt (ch d).toInt (ch e).toInt
   | _ => false
 
 def qualifies (suffix : Reference) : Bool :=
@@ -97,6 +122,7 @@ theorem impulseBounds : bounds impulse = some (2, 10) := by decide
 #print axioms qualifies_exchange
 #print axioms starts_exchange
 #print axioms bounds_exchange
+#print axioms fiveMagnitudeSum_le
 #print axioms signedMinimum
 #print axioms thresholdEquality
 #print axioms rightChannelHit
