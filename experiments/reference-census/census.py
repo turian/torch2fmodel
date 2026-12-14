@@ -201,5 +201,14 @@ if __name__ == "__main__":
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "census.json").write_text(json.dumps(result, indent=2) + "\n")
     print("REFERENCE_CENSUS " + json.dumps(result, separators=(",", ":")), flush=True)
-    if not args.capture and result != json.loads(path.read_text()):
-        raise ValueError("The census differs from its archived observation")
+    if not args.capture:
+        archived = json.loads(path.read_text())
+        # Source digests describe the two runs. The numerical contract is the
+        # same observation on the same pinned upstream material after source edits.
+        archived_sources = archived.pop("profile_source_sha256")
+        measured = dict(result)
+        current_sources = measured.pop("profile_source_sha256")
+        if measured != archived:
+            raise ValueError("The census differs from its archived observation")
+        if current_sources != archived_sources:
+            print("Profile sources changed since the original capture; all observations reproduced.")
