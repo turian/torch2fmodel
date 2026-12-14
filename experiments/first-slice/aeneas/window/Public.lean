@@ -1,5 +1,6 @@
 import Complete
 import Boundary
+import Mathlib.Data.Nat.Find
 
 open Aeneas Aeneas.Std Result ControlFlow
 
@@ -31,8 +32,13 @@ private theorem public_of_loop (left right : Slice I16) (aligned : left.len = ri
 private theorem skip_miss (left right : Slice I16) (i : Usize)
     (equalLen : left.val.length = right.val.length) (full : i.val + 5 ≤ left.val.length)
     (miss : stereoHits left right i.val = false) :
-    pcm_start.publications_start_loop.body left right i ⦃ r => SkipAt i r ⦄ := by
-  simpa [miss] using complete_body left right i full (by omega)
+    pcm_start.publications_start_loop.body left right i ⦃ r =>
+      match r with
+      | .cont j => j.val = i.val + 1
+      | .done _ => False ⦄ := by
+  apply WP.spec_mono (complete_body left right i full (by omega))
+  intro flow result
+  cases flow <;> simpa [miss, SkipAt] using result
 
 def AtSample (k : Nat) : Option pcm_start.Start → Prop
   | some s => s.sample.val = k ∧ s.frame.val = Frame.earliest k
@@ -80,6 +86,50 @@ theorem public_none (left right : Slice I16) (aligned : left.len = right.len)
     rintro _ rfl
     rfl
 
+def CorrectStart (left right : Slice I16) : Option pcm_start.Start → Prop
+  | none => ∀ j : Nat, stereoHits left right j = false
+  | some s => stereoHits left right s.sample.val = true ∧
+      (∀ j : Nat, j < s.sample.val → stereoHits left right j = false) ∧
+      s.frame.val = Frame.earliest s.sample.val
+
+/-- Every aligned pair returns a successful no-hit result or its first qualifying sample and frame. -/
+theorem public_aligned (left right : Slice I16) (aligned : left.len = right.len) :
+    pcm_start.publications_start left right ⦃ r => Success (CorrectStart left right) r ⦄ := by
+  by_cases anyHit : ∃ k : Nat, stereoHits left right k = true
+  · let k := Nat.find anyHit
+    have hit : stereoHits left right k = true := Nat.find_spec anyHit
+    have earlier : ∀ j : Nat, j < k → stereoHits left right j = false := by
+      intro j before
+      cases eq : stereoHits left right j with
+      | false => rfl
+      | true => exact (Nat.find_min anyHit before eq).elim
+    apply WP.spec_mono (public_first left right aligned k hit earlier)
+    intro out post
+    cases out with
+    | Err _ => exact post.elim
+    | Ok ans =>
+      cases ans with
+      | none => exact post.elim
+      | some s =>
+        obtain ⟨idx, frame⟩ := post
+        change CorrectStart left right (some s)
+        unfold CorrectStart
+        rw [idx]
+        exact ⟨hit, earlier, frame⟩
+  · have misses (j : Nat) : stereoHits left right j = false := by
+      cases eq : stereoHits left right j with
+      | false => rfl
+      | true => exact (anyHit ⟨j, eq⟩).elim
+    apply WP.spec_mono (public_none left right aligned misses)
+    intro out post
+    cases out with
+    | Err _ => exact post.elim
+    | Ok ans =>
+      change ans = none at post
+      subst ans
+      exact misses
+
+#print axioms public_aligned
 #print axioms public_first
 #print axioms public_none
 

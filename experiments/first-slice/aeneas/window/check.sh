@@ -48,7 +48,7 @@ set +e
   compile "$here" Complete "$original"
   grep -Fx "'FirstSlice.Window.complete_body' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
   compile "$here" Public "$original"
-  for theorem in public_first public_none; do
+  for theorem in public_first public_none public_aligned; do
     grep -Fx "'FirstSlice.Window.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
   done
 )
