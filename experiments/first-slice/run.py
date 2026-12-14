@@ -10,7 +10,7 @@ import tempfile
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
-OUT = Path(os.environ["DEVBOX_OUT_DIR"])
+OUT = Path(os.environ["DEVBOX_OUT_DIR"]) if os.environ.get("DEVBOX_OUT_DIR") else None
 CARGO = ["cargo", "test", "--offline", "--locked"]
 LEAN = HERE / "lean/PcmBounds.lean"
 LOCK = HERE.parent / "torchlean/requirements.lock"
@@ -26,13 +26,16 @@ def stage(name, command, *, cwd=ROOT, env=None, expected_code=0, expected_text=N
         ok = code == expected_code and (expected_text is None or expected_text in output)
     except (OSError, subprocess.TimeoutExpired) as error:
         output, code, ok = str(error), None, False
-    (OUT / (name + ".log")).write_text(output)
     row = {"stage": name, "passed": ok, "exit": code, "expected_exit": expected_code}
-    with (OUT / "first-slice.jsonl").open("a") as receipt:
-        print(json.dumps(row), file=receipt)
+    if OUT is not None:
+        (OUT / (name + ".log")).write_text(output)
+        with (OUT / "first-slice.jsonl").open("a") as receipt:
+            print(json.dumps(row), file=receipt)
     print(json.dumps(row), flush=True)
     if not ok:
         print(output[-2500:], flush=True)
+    elif name == "torch-smoke":
+        print(output.rstrip(), flush=True)
     return ok
 
 
@@ -64,11 +67,20 @@ def formal_checks(work):
 
 
 def main():
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "first-slice.jsonl").write_text("")
+    torch_only = sys.argv[1:] == ["--torch-only"]
+    data_dir = os.environ.get("DEVBOX_DATA_DIR")
+    # Plain jobs get the controller's checkout and scratch paths, without transfer directories.
+    if OUT is None or not data_dir:
+        plain_worker = (sys.platform == "linux" and Path.cwd() == ROOT == Path("/home/agent/src")
+                        and os.environ.get("TMPDIR") == "/home/agent/tmp")
+        if not (torch_only and plain_worker and OUT is None and not data_dir):
+            raise SystemExit("The standalone Torch smoke needs a devbox worker.")
+    if OUT is not None:
+        OUT.mkdir(parents=True, exist_ok=True)
+        (OUT / "first-slice.jsonl").write_text("")
     with tempfile.TemporaryDirectory() as directory:
         work = Path(directory)
-        results = [] if sys.argv[1:] == ["--torch-only"] else formal_checks(work)
+        results = [] if torch_only else formal_checks(work)
         venv = work / "torch-venv"
         python = venv / "bin/python"
         ready = stage("venv", ["uv", "venv", "--python", "/usr/bin/python3", venv])

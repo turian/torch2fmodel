@@ -21,7 +21,16 @@ From the **archived Rust outputs**, the closest interior recording to a rounding
 
 ### Running on warm workers
 
-The PyTorch check runs independently on a warm plain `python` worker with `make test`, the existing hash-locked environment, and an empty seed directory. The Rust and Lean checks need a warm worker with the opt-in `lean` profile. The seed directory contains one empty file named `first-slice`. Inside that worker the admitted `make torchlean-smoke` entry checks both formal implementations and runs the same PyTorch smoke as `make test`. It uses stock Lean. Stage verdicts are in `first-slice.jsonl` and each stage has its own log. A Cargo mutation passes only when the named test fails with its expected signature.
+The standalone PyTorch check uses a plain `python` worker at size `small`, with `make test` and the existing hash-locked environment. All its feature inputs are committed. The normal devbox job log captures the stage verdicts and the numerical JSON output. Passing even an empty seed directory selects a different controller path that requires cold provisioning in the installed release. [Controller source](https://github.com/turian-2027/devbox/blob/8e5d17d0d1ee5506c8eeaa8b32b418bd946e3f85/cmd/devbox/run.go)
+
+Once the installed controller advertises `-warm-only`, use the following command.
+
+```sh
+devbox run -warm-only -workload python -size small -src "$twof_src" \
+  -expect os=debian-13,tool=python3,tool=uv "turian/2f-model@$sha" -- make test
+```
+
+The Rust and Lean checks need a compatible warm worker with the opt-in `lean` profile and saved-data support. Their seed directory contains one empty file named `first-slice`. The admitted `make torchlean-smoke` entry checks both formal implementations and runs the same PyTorch smoke as `make test`. It uses stock Lean. Stage verdicts are in `first-slice.jsonl` and each stage has its own log. A Cargo mutation passes only when the named test fails with its expected signature.
 
 The McGill check uses the [native-audio worker and data recipe](mcgill/README.md). Submit each job only through a devbox path that can claim an existing worker of the appropriate profile and return pending when none are ready. An ordinary pool-preferred run can fall back to creating a VM. Jobs wait when warm capacity is unavailable.
 
