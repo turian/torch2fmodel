@@ -1,0 +1,69 @@
+{
+  "ci_job": "https://github.com/turian-2027/2f-model/actions/runs/49241462134/job/151488755585",
+  "ci_completed_at": "2026-12-14T08:11:13Z",
+  "pull_request_head": "efdac797a3023b2093c3c95224459a43ccfff556",
+  "prediction_commit": "42cfd10ced34f18cdc6f8845aab2c8b248871cd0",
+  "paper": "68a921c33b9aa064972b028e36e310fc595cde0e",
+  "pins": {"rust": "bc70c427edd30b88ae4ff166aed37781fc072e0b", "py": "f6850b207a15d5722ae988b1eb169e2f8a7ba68e", "seabass": "1e4623ed42d0756f41da81a2193624b6e2e0c225"},
+  "mcgill_archive_sha256": "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+  "runtime": {"python": "3.13.5", "octave": "GNU Octave, version 8.4.0", "rustc": "rustc 1.96.0 (ac68faa20 2026-05-25)", "numpy": "2.5.5", "scipy": "1.18.1", "numba": "0.68.1"},
+  "fixtures_sha256": {"continuous": {"reference": "01fb4daecdffe454136e4c40a18bab83955f1d1e11a1ba21e0825ae5bf056915", "test": "01fb4daecdffe454136e4c40a18bab83955f1d1e11a1ba21e0825ae5bf056915"}, "tail": {"reference": "635ea1a6a82f365c434462ebc4779c2dd23ce4ed253da5d6b32452a38b5219ee", "test": "635ea1a6a82f365c434462ebc4779c2dd23ce4ed253da5d6b32452a38b5219ee"}, "exact200": {"reference": "71688f89f3e7dd8c457305ce54f1d0bd723fb1dff3371874744a607754912a42", "test": "71688f89f3e7dd8c457305ce54f1d0bd723fb1dff3371874744a607754912a42"}, "exact201": {"reference": "a2ee84d2e9093a7c17a96933b14a7e3d3764ab5907980f5bf52dea95a6ccee7e", "test": "a2ee84d2e9093a7c17a96933b14a7e3d3764ab5907980f5bf52dea95a6ccee7e"}, "test-extra": {"reference": "a2ee84d2e9093a7c17a96933b14a7e3d3764ab5907980f5bf52dea95a6ccee7e", "test": "0574b81d17a556365e5c34cdc6686cd0496af85a2f0270c8de9db185ea15f08f"}, "right-only": {"reference": "35e87d1ff76ed776d6edc01dc75776fee1c96e2aff4832cd4f50c0e445d9caf9", "test": "35e87d1ff76ed776d6edc01dc75776fee1c96e2aff4832cd4f50c0e445d9caf9"}, "left-only": {"reference": "77e911de690b47fafb788957876589e02aeec0801441fb69df543169a9f5d463", "test": "77e911de690b47fafb788957876589e02aeec0801441fb69df543169a9f5d463"}, "split-120-90": {"reference": "f243f6d1364dec269295eade570ac08233e13c0bf11b612df3f50350b1dea4b1", "test": "f243f6d1364dec269295eade570ac08233e13c0bf11b612df3f50350b1dea4b1"}, "stagger-near": {"reference": "b3381c7a78d89cefd17c787666577b9e0a2bc27564d2a6b9308ffe9f311635ad", "test": "b3381c7a78d89cefd17c787666577b9e0a2bc27564d2a6b9308ffe9f311635ad"}, "stagger-far": {"reference": "efb618f8c5a4f181944d9c23a5243082b3d6920247928c0f9174a6c16ff248ec", "test": "efb618f8c5a4f181944d9c23a5243082b3d6920247928c0f9174a6c16ff248ec"}, "right-2048": {"reference": "7ad4018132fb8e0e00e109e982a358912452b0d543954b9f876e33a60b95b451", "test": "7ad4018132fb8e0e00e109e982a358912452b0d543954b9f876e33a60b95b451"}, "silent-ref": {"reference": "4d330050bc7963a04e6f5066ac0e3f62ae34856583c5bd61eebd3210a3caf241", "test": "1161654167029c7f40c149d9c491eeadfe68ce492add454421808557406eb085"}},
+  "observed": {
+    "McGill": {
+      "continuous": {"bounds": [0, 16383], "frames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "tail": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "exact200": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "exact201": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "test-extra": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "right-only": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "left-only": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "split-120-90": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "stagger-near": {"bounds": [3696, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "stagger-far": {"bounds": [2646, 12291], "frames": [2, 3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "right-2048": {"bounds": [2044, 2052], "frames": [1], "status": "observed", "details": {"no_hit_sentinel": false}},
+      "silent-ref": {"bounds": [0, 0], "frames": [], "status": "observed", "details": {"no_hit_sentinel": true}}
+    },
+    "audioeval-rs": {
+      "continuous": {"bounds": [0, 16383], "frames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15], "status": "TooFewSamples", "details": {"qualifying_bounds": [0, 16383], "raw_scan": [0, 16383], "modulation_delay_in_retained_frames": 24}},
+      "exact200": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [8188, 12291], "raw_scan": [8188, 12291], "modulation_delay_in_retained_frames": 17}},
+      "exact201": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [3072, 12291], "raw_scan": [3072, 12291], "modulation_delay_in_retained_frames": 21}},
+      "left-only": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [8188, 12291], "raw_scan": [8188, 12291], "modulation_delay_in_retained_frames": 17}},
+      "right-2048": {"bounds": [2044, 2052], "frames": [1], "status": "TooFewSamples", "details": {"qualifying_bounds": [2044, 2052], "raw_scan": [2044, 2052], "modulation_delay_in_retained_frames": 23}},
+      "right-only": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [8188, 12291], "raw_scan": [8188, 12291], "modulation_delay_in_retained_frames": 17}},
+      "silent-ref": {"bounds": [0, 0], "frames": [], "status": "TooFewSamples", "details": {"qualifying_bounds": null, "raw_scan": [null, null], "modulation_delay_in_retained_frames": null}},
+      "split-120-90": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [8188, 12291], "raw_scan": [8188, 12291], "modulation_delay_in_retained_frames": 17}},
+      "stagger-far": {"bounds": [4696, 12291], "frames": [4, 5, 6, 7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [4696, 12291], "raw_scan": [4696, 12291], "modulation_delay_in_retained_frames": 20}},
+      "stagger-near": {"bounds": [3696, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [3696, 12291], "raw_scan": [3696, 12291], "modulation_delay_in_retained_frames": 21}},
+      "tail": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [8188, 12291], "raw_scan": [8188, 12291], "modulation_delay_in_retained_frames": 17}},
+      "test-extra": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "TooFewSamples", "details": {"qualifying_bounds": [3072, 12291], "raw_scan": [3072, 12291], "modulation_delay_in_retained_frames": 21}}
+    },
+    "PyEvalAudio": {
+      "continuous": {"bounds": [0, 16383], "frames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "status": "observed", "details": {"returned_frame_limits": [0, 15], "available_fft_columns": 15}},
+      "tail": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [7, 11], "available_fft_columns": 15}},
+      "exact200": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [3, 11], "available_fft_columns": 15}},
+      "exact201": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [3, 11], "available_fft_columns": 15}},
+      "test-extra": {"bounds": [3072, 12291], "frames": [3, 4, 5, 6, 7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [3, 11], "available_fft_columns": 15}},
+      "right-only": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [7, 11], "available_fft_columns": 15}},
+      "left-only": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [7, 11], "available_fft_columns": 15}},
+      "split-120-90": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [7, 11], "available_fft_columns": 15}},
+      "stagger-near": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [7, 11], "available_fft_columns": 15}},
+      "stagger-far": {"bounds": [8188, 12291], "frames": [7, 8, 9, 10, 11], "status": "observed", "details": {"returned_frame_limits": [7, 11], "available_fft_columns": 15}},
+      "right-2048": {"bounds": null, "frames": null, "status": "IndexError", "details": {"message": "index 16384 is out of bounds for axis 1 with size 16384"}},
+      "silent-ref": {"bounds": null, "frames": null, "status": "IndexError", "details": {"message": "index 16384 is out of bounds for axis 1 with size 16384"}}
+    },
+    "Seabass": {
+      "continuous": {"bounds": null, "frames": [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [0, 15], "available_fft_columns": 15}},
+      "tail": {"bounds": null, "frames": [7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [7, 11], "available_fft_columns": 15}},
+      "exact200": {"bounds": null, "frames": [7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [7, 11], "available_fft_columns": 15}},
+      "exact201": {"bounds": null, "frames": [3, 4, 5, 6, 7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [3, 11], "available_fft_columns": 15}},
+      "test-extra": {"bounds": null, "frames": [3, 4, 5, 6, 7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [3, 11], "available_fft_columns": 15}},
+      "right-only": {"bounds": null, "frames": [7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [7, 11], "available_fft_columns": 15}},
+      "left-only": {"bounds": null, "frames": [7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [7, 11], "available_fft_columns": 15}},
+      "split-120-90": {"bounds": null, "frames": [7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [7, 11], "available_fft_columns": 15}},
+      "stagger-near": {"bounds": null, "frames": [7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [7, 11], "available_fft_columns": 15}},
+      "stagger-far": {"bounds": null, "frames": [7, 8, 9, 10], "status": "observed", "details": {"sample_bounds": "not returned", "returned_half_open_slice": [7, 11], "available_fft_columns": 15}},
+      "right-2048": {"bounds": null, "frames": null, "status": "no-bound ValueError", "details": {"message": "Could not find a bound for the reference signal."}},
+      "silent-ref": {"bounds": null, "frames": null, "status": "no-bound ValueError", "details": {"message": "Could not find a bound for the reference signal."}}
+    }
+  }
+}

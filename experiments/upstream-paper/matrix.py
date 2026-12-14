@@ -161,6 +161,39 @@ def run_python(fixtures):
     return py, bass
 
 
+def compare(case, row):
+    expected = case["bounds"]
+    observed = row["bounds"]
+    no_hit = (row["details"].get("no_hit_sentinel") or row["details"].get("raw_scan") == [None, None]
+              or row["status"] == "no-bound ValueError")
+    if no_hit:
+        bounds_verdict = "absent as predicted" if expected is None else "missed an active reference"
+    elif observed is None:
+        bounds_verdict = "sample endpoints unavailable"
+    else:
+        bounds_verdict = "match" if observed == expected else "different endpoints"
+
+    result = {"sample_bounds": bounds_verdict}
+    frames = row["frames"]
+    if frames is None:
+        result["frame_grid"] = "no frame selection returned"
+        return result
+    stop = (PAPER["samples_per_channel"] - 2048) // 1024
+    complete = {k for k in frames if 0 <= k <= stop}
+    window = case["complete_frames"]
+    wanted = set(range(window[0], window[1] + 1)) if window else set()
+    result["missing_complete"] = sorted(wanted - complete)
+    result["extra_complete"] = sorted(complete - wanted)
+    result["outside_complete_grid"] = [k for k in frames if k < 0 or k > stop]
+    if complete != wanted:
+        result["frame_grid"] = "different complete frames"
+    elif result["outside_complete_grid"]:
+        result["frame_grid"] = "complete frames match; extra finite-file candidate"
+    else:
+        result["frame_grid"] = "match"
+    return result
+
+
 def main():
     engines = Path(sys.argv[1]).resolve()
     out = Path(sys.argv[2]).resolve()
@@ -184,7 +217,7 @@ def main():
         # A broken adapter that observes no frames must never pass as a measurement.
         for engine, results in rows.items():
             if (set(results) != set(hashes) or results["continuous"]["frames"][:15] != list(range(15))
-                    or not results["tail"]["frames"]):
+                    or not results["tail"]["frames"] or results["tail"]["frames"][0] <= 0):
                 raise ValueError(f"Incomplete matrix or failed active control for {engine}")
         report = {"paper": PAPER["publication_freeze"], "pins": pins,
                   "mcgill_archive_sha256": ARCHIVES["mcgill"][0], "fixtures_sha256": hashes,
@@ -192,7 +225,9 @@ def main():
                               "octave": subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
                               "rustc": subprocess.check_output(["rustc", "--version"], text=True).strip(),
                               **{pkg: version(pkg) for pkg in ("numpy", "scipy", "numba")}},
-                  "observed": rows}
+                  "observed": rows, "comparison": {
+                      engine: {c["id"]: compare(c, results[c["id"]]) for c in PAPER["cases"]}
+                      for engine, results in rows.items()}}
         out.write_text(json.dumps(report, indent=2, allow_nan=False) + "\n")
         print("UPSTREAM_PAPER_RESULT " + json.dumps(report, allow_nan=False), flush=True)
 
