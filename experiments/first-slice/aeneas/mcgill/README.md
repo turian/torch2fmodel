@@ -1,0 +1,7 @@
+# McGill single-channel search
+
+The historical Rust driver calls `mcgill_channel_start` once per channel in each visited block. The contract here covers every decoded signed PCM16 slice and any valid half-open sample range of at least five samples. A result of `some k` means that the complete five-sample absolute-magnitude sum strictly exceeds 200 at absolute sample index `k`, and all earlier candidate starts in the range missed. A result of `none` means every complete window missed. The postcondition also requires the modeled Rust function to succeed.
+
+The extraction uses the real `mcgill_start` entry point. `complete_channel_first` checks its generated channel helper and reuses the proved five-read gate. A loop invariant counts one valid cursor at a time and remembers that every earlier candidate missed. CI regenerates a second module from Rust with the inclusive loop guard made strict. On the six signed samples `[0,0,0,0,0,201]` and subrange `[1,6)`, that changed helper returns absence despite the qualifying window at 1. The negative witness proves an actual violation of the same postcondition.
+
+The next proof obligation is how the outer historical loop chooses and combines the two channel outcomes on the winning block. Its short-block branch and the production Torch selector require separate evidence. [Historical framing proof scope](https://github.com/turian-2027/2f-model/issues/83)
