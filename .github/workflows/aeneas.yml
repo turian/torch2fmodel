@@ -10,6 +10,7 @@ on:
       - 'research/publications-only/PaperBounds.lean'
       - 'research/publications-only/UpperEndpoint.lean'
       - 'experiments/first-slice/rust/src/**'
+      - 'experiments/first-slice/rust/tests/**'
       - 'experiments/first-slice/rust/Cargo.*'
   push:
     branches: [main]
@@ -20,6 +21,7 @@ on:
       - 'research/publications-only/PaperBounds.lean'
       - 'research/publications-only/UpperEndpoint.lean'
       - 'experiments/first-slice/rust/src/**'
+      - 'experiments/first-slice/rust/tests/**'
       - 'experiments/first-slice/rust/Cargo.*'
 
 permissions:
@@ -120,7 +122,7 @@ jobs:
           cd "$AENEAS_BACKEND"
           lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/check-refinement.sh"
 
-      - name: Verify five borrowed PCM reads and regenerate the absolute-index mutant
+      - name: Verify borrowed reads and upper remapping against regenerated Rust mutants
         if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
         run: |
           cd "$AENEAS_BACKEND"
