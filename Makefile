@@ -8,7 +8,7 @@ help:
 	@$(info make test runs the PyTorch feature and gradient checks on CI or a warm Python devbox.)
 
 verify:
-	@gh api 'repos/turian/2f-model/contents/2f-model-research.md?ref=main' --jq 'if .sha == "$(shell git hash-object 2f-model-research.md)" then .html_url else error("The published report differs from the local file") end'
+	@gh api 'repos/turian-2027/2f-model/contents/2f-model-research.md?ref=main' --jq 'if .sha == "$(shell git hash-object 2f-model-research.md)" then .html_url else error("The published report differs from the local file") end'
 
 check: verify
 

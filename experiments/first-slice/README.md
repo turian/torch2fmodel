@@ -27,10 +27,10 @@ Once the installed controller advertises `-warm-only`, use the following command
 
 ```sh
 devbox run -warm-only -workload python -size small -src "$twof_src" \
-  -expect os=debian-13,tool=python3,tool=uv "turian/2f-model@$sha" -- make test
+  -expect os=debian-13,tool=go,tool=python3,tool=uv "turian-2027/2f-model@$sha" -- make test
 ```
 
-The Rust and Lean checks need a compatible warm worker with the opt-in `lean` profile and saved-data support. Their seed directory contains one empty file named `first-slice`. The admitted `make torchlean-smoke` entry checks both formal implementations and runs the same PyTorch smoke as `make test`. It uses stock Lean. Stage verdicts are in `first-slice.jsonl` and each stage has its own log. A Cargo mutation passes only when the named test fails with its expected signature.
+Blacksmith CI runs the Rust, Lean and McGill jobs under the organization account. To replay them on a warm devbox, the controller must admit the transferred name `turian-2027/2f-model` for the specialized workload and provide compatible saved-data support. Their seed directory contains one empty file named `first-slice`. The admitted `make torchlean-smoke` entry checks both formal implementations and runs the same PyTorch smoke as `make test`. It uses stock Lean. Stage verdicts are in `first-slice.jsonl` and each stage has its own log. A Cargo mutation passes only when the named test fails with its expected signature.
 
 The McGill check uses the [native-audio worker and data recipe](mcgill/README.md). Submit each job only through a devbox path that can claim an existing worker of the appropriate profile and return pending when none are ready. An ordinary pool-preferred run can fall back to creating a VM. Jobs wait when warm capacity is unavailable.
 
