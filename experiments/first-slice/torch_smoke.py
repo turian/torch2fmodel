@@ -8,6 +8,7 @@ from pathlib import Path
 
 import torch
 
+from mcgill.replay_frames import frozen_probes
 from temporal.replay import replay_temporal
 from twof import score_from_features
 
@@ -130,6 +131,7 @@ def main():
     print(json.dumps({
         "torch": str(torch.__version__),
         "calibration": values,
+        "matching_mcgill_frame_probes": frozen_probes(),
         "feature_replays": [
             replay_features("native-retry-ef65456.jsonl", "McGill-v1r0-with-Octave-compat", 6),
             replay_features("sassec-182-79007e9.jsonl", "audioeval-rs", 182),

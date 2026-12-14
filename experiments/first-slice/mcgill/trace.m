@@ -12,11 +12,14 @@ if strcmp(mode, 'original')
   return;
 endif
 
-printed = evalc('[mov, warm, grid, reads, stateHashes] = PQtraceAudio(ref, test);');
+printed = evalc('[mov, warm, grid, reads, stateHashes, stored] = PQtraceAudio(ref, test);');
 lim = regexp(printed, 'PEAQ Data Boundaries: (\d+) \([^)]+\) - (\d+) ', 'tokens', 'once');
 assert(numel(lim) == 2);
 result.bounds = str2double(lim);
 result.driver_frame_limits = grid;
+if strcmp(mode, 'anchor')
+  result.stored_frames = stored;
+endif
 if !strcmp(mode, 'bounds')
   result.adb = mov(5);
   result.avg_mod_diff1 = mov(7);

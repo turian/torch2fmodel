@@ -21,18 +21,19 @@ def instrument(source, shims):
     # original local variables, and the optional counterfactual changes only Fstart.
     text = (source / "PQevalAudio.m").read_text()
     edits = [
-        ("function PQevalAudio (", "function [MOVB, Nwup, grid, reads, stateHashes] = PQtraceAudio ("),
+        ("function PQevalAudio (", "function [MOVB, Nwup, grid, reads, stateHashes, stored] = PQtraceAudio ("),
         ("% Number of PEAQ frames", """stateHashes = cell(1, Fend + 1);
 if strcmp(getenv('TRACE_MODE'), 'overlap-start')
     Fstart = max(0, Fstart - 1);
 end
 grid = [Fstart, Fend];
-reads = [];
+reads = []; stored = [];
 if strcmp(getenv('TRACE_MODE'), 'bounds')
     MOVB = []; Nwup = []; return;
 end
 
 % Number of PEAQ frames"""),
+        ("PQframeMOV (i, MOVI);", "PQframeMOV (i, MOVI); stored(end+1) = is / Nadv - 1;"),
         ("    if (i >= 0)", """    stateHashes{i + Fstart + 1} = PQtraceState(Fmem);
     if (i >= 0)"""),
         ("    is = is + Nadv;", """    reads(end+1,:) = [StartS(1) + is, StartS(2) + is, i];
@@ -182,6 +183,7 @@ def anchors(tmp, source, shims):
         if any(abs(e) > 1e-12 for e in error.values()):
             raise ValueError(f"Archive difference for {ref}/{test}: {error}")
         result = {"reference": ref, "test": test, "bounds": row["bounds"],
+                  "stored_frames": row["stored_frames"],
                   "instrumented": [row["adb"], row["avg_mod_diff1"]],
                   "instrumented_bits": row["feature_bits"], "original_reducer_bits": original,
                   "raw": row["raw"], "difference_vs_archive": error, "start_intervention": intervention}
