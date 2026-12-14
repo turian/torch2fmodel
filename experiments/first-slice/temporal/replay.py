@@ -1,9 +1,7 @@
 """Replay all captured McGill bands and test one cross-frame derivative."""
-import argparse
 from fractions import Fraction
 import json
 import math
-import os
 from pathlib import Path
 
 import torch
@@ -62,8 +60,8 @@ def gradient_case(decay, excitation, original_filtered):
             "detached_previous_gradient": None}
 
 
-def replay_temporal(path):
-    retention, excitation, before, filtered, pattern = load_trace(path)
+def replay_temporal():
+    retention, excitation, before, filtered, pattern = load_trace(Path(__file__).with_name("mcgill-v1r0.tsv"))
     a = retention[0, 0]
     assert torch.equal(retention, a.expand_as(retention))
     state = torch.zeros_like(excitation[0])
@@ -90,9 +88,4 @@ def replay_temporal(path):
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("trace", type=Path, help="TSV produced by the Octave capture")
-    result = json.dumps(replay_temporal(parser.parse_args().trace), allow_nan=False)
-    print(result)
-    if os.environ.get("GITHUB_ACTIONS") == "true":
-        print("::notice title=McGill temporal spreading::" + result)
+    print(json.dumps(replay_temporal(), allow_nan=False))
