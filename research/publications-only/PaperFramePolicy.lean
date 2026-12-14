@@ -35,9 +35,13 @@ theorem enabled_agrees (b : Bounds) (s : Nat) :
   | none => rfl
   | some p =>
     obtain ⟨lo, hi⟩ := p
-    change decide (Int.ofNat s ≤ Int.ofNat hi ∧ Int.ofNat lo < Int.ofNat (s + 2048)) =
+    change decide ((s : Int) ≤ (hi : Int) ∧ (lo : Int) < (s : Int) + 2048) =
       decide (s ≤ hi ∧ lo < s + 2048)
-    simp
+    by_cases hit : s ≤ hi ∧ lo < s + 2048
+    · have signedHit : (s : Int) ≤ (hi : Int) ∧ (lo : Int) < (s : Int) + 2048 := by omega
+      simp only [hit, signedHit]
+    · have signedMiss : ¬ ((s : Int) ≤ (hi : Int) ∧ (lo : Int) < (s : Int) + 2048) := by omega
+      simp only [hit, signedMiss]
 
 theorem silentReference (available : List Int) :
     let b := PaperBounds.bounds (List.replicate 5 (PaperBounds.zero, PaperBounds.zero))
