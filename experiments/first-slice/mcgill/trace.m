@@ -12,7 +12,7 @@ if strcmp(mode, 'original')
   return;
 endif
 
-printed = evalc('[mov, warm, grid, reads] = PQtraceAudio(ref, test);');
+printed = evalc('[mov, warm, grid, reads, stateHashes] = PQtraceAudio(ref, test);');
 lim = regexp(printed, 'PEAQ Data Boundaries: (\d+) \([^)]+\) - (\d+) ', 'tokens', 'once');
 assert(numel(lim) == 2);
 result.bounds = str2double(lim);
@@ -26,6 +26,11 @@ if !strcmp(mode, 'bounds')
   result.driver_reads = reads; % [reference sample, test sample, retained-relative frame]
   result.modulation = MOVC.MDiff.Mt1B;
   result.weights = MOVC.MDiff.Wt;
+  result.filter_history_sha256 = hash('sha256', [stateHashes{:}]);
+  firstShared = floor(result.bounds(1) / 1024) - grid(1) + 1;
+  shared = [MOVC.MDiff.Mt1B(:,firstShared:end); MOVC.MDiff.Wt(:,firstShared:end);
+            MOVC.PD.Pc(:,firstShared:end); MOVC.PD.Qc(:,firstShared:end)];
+  result.shared_precursors_sha256 = hash('sha256', reshape(num2hex(shared(:)).', 1, []));
   result.pc = MOVC.PD.Pc;
   result.qc = MOVC.PD.Qc;
   assert(rows(MOVC.MDiff.Mt1B) == 2 && columns(MOVC.MDiff.Mt1B) == numel(result.pc));

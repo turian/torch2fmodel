@@ -21,10 +21,10 @@ def instrument(source, shims):
     # original local variables, and the optional counterfactual changes only Fstart.
     text = (source / "PQevalAudio.m").read_text()
     edits = [
-        ("function PQevalAudio (", "function [MOVB, Nwup, grid, reads] = PQtraceAudio ("),
-        ("% Number of PEAQ frames", """if strcmp(getenv('TRACE_MODE'), 'include-zero')
-    assert(Fstart == 1);
-    Fstart = 0;
+        ("function PQevalAudio (", "function [MOVB, Nwup, grid, reads, stateHashes] = PQtraceAudio ("),
+        ("% Number of PEAQ frames", """stateHashes = cell(1, Fend + 1);
+if strcmp(getenv('TRACE_MODE'), 'overlap-start')
+    Fstart = max(0, Fstart - 1);
 end
 grid = [Fstart, Fend];
 reads = [];
@@ -33,6 +33,8 @@ if strcmp(getenv('TRACE_MODE'), 'bounds')
 end
 
 % Number of PEAQ frames"""),
+        ("    if (i >= 0)", """    stateHashes{i + Fstart + 1} = PQtraceState(Fmem);
+    if (i >= 0)"""),
         ("    is = is + Nadv;", """    reads(end+1,:) = [StartS(1) + is, StartS(2) + is, i];
     is = is + Nadv;"""),
     ]
@@ -84,6 +86,43 @@ def sparse(tmp, source, shims):
     return rows
 
 
+def start_intervention(historical, overlap):
+    lower, upper = historical["bounds"]
+    start, end = historical["driver_frame_limits"]
+    first_overlap = next(k for k in range(start + 1) if k * 1024 <= lower <= k * 1024 + 2047)
+    if (overlap["bounds"] != [lower, upper] or start != lower // 1024
+            or overlap["driver_frame_limits"] != [first_overlap, end]):
+        raise ValueError("Bounds or retained interval disagreed with the start-only contract")
+    first_average = max(start, 24)
+    for row, first in ((historical, start), (overlap, first_overlap)):
+        if row["driver_reads"] != [[i * 1024, i * 1024, i - first] for i in range(end + 1)]:
+            raise ValueError("Absolute waveform reads or frame membership changed")
+        warmup = row["averager_warmup_argument"]
+        if warmup != first or first + max(0, 24 - warmup) != first_average:
+            raise ValueError("The first absolute frame averaged for modulation changed")
+    for digest in ("filter_history_sha256", "shared_precursors_sha256"):
+        if historical[digest] != overlap[digest]:
+            raise ValueError(f"Start intervention changed {digest}")
+
+    added = list(range(first_overlap, start))
+    scores = {}
+    for name, row in (("historical", historical), ("earliest_overlap", overlap)):
+        scores[name] = {k: row[k] for k in ("adb", "avg_mod_diff1", "raw", "feature_bits")}
+        scores[name]["clipped"] = min(100.0, max(0.0, row["raw"]))
+    if not added and historical["feature_bits"] != overlap["feature_bits"]:
+        raise ValueError("An unexposed pair changed its numerical features")
+    delta = {k: scores["earliest_overlap"][k] - scores["historical"][k]
+             for k in ("adb", "avg_mod_diff1", "raw", "clipped")}
+    return {"bounds": [lower, upper], "historical_frames_inclusive": [start, end],
+            "earliest_overlap_frames_inclusive": [first_overlap, end], "added_frames": added,
+            "added_pooled_detection": [{"frame": k, "pc": overlap["pc"][k - first_overlap],
+                                        "qc": overlap["qc"][k - first_overlap]} for k in added],
+            "read_frames": end + 1, "first_absolute_modulation_frame": first_average,
+            "filter_history_sha256": historical["filter_history_sha256"],
+            "shared_precursors_sha256": historical["shared_precursors_sha256"], **scores,
+            "delta_earliest_minus_historical": delta}
+
+
 def sustained(tmp, source, shims):
     # Integer square waves make the sample hashes independent of trigonometry libraries.
     def pair(i):
@@ -96,24 +135,15 @@ def sustained(tmp, source, shims):
                          (((22000 if (i // 7) % 2 else -22000), 0) if i < 1024 else pair(i)
                           for i in range(65536)))
     original = run(source, shims, ref, test, "historical")
-    overlap = run(source, shims, ref, test, "include-zero")
-    if original["bounds"] != [1500, 65535] or overlap["bounds"] != original["bounds"]:
-        raise ValueError("Sustained fixture did not isolate frame selection")
-    if (original["driver_frame_limits"], overlap["driver_frame_limits"]) != ([1, 63], [0, 63]):
-        raise ValueError("Unexpected frame limits")
-    if (original["averager_warmup_argument"], overlap["averager_warmup_argument"]) != (1, 0):
-        raise ValueError("Unexpected averaging clock")
-    for i, (before, after) in enumerate(zip(original["driver_reads"], overlap["driver_reads"], strict=True)):
-        if before != [i * 1024, i * 1024, i - 1] or after != [i * 1024, i * 1024, i]:
-            raise ValueError(f"Unexpected waveform reads at frame {i}")
-    for field in ("modulation", "weights", "pc", "qc"):
-        old = original[field] if field in ("modulation", "weights") else [original[field]]
-        new = overlap[field] if field in ("modulation", "weights") else [overlap[field]]
-        if any(a != b[1:] for a, b in zip(old, new, strict=True)):
-            raise ValueError(f"Common absolute frames differ in {field}")
+    overlap = run(source, shims, ref, test, "overlap-start")
+    comparison = start_intervention(original, overlap)
+    if (comparison["bounds"] != [1500, 65535] or comparison["added_frames"] != [0]
+            or comparison["historical_frames_inclusive"] != [1, 63]
+            or not -16 < comparison["delta_earliest_minus_historical"]["raw"] < -15):
+        raise ValueError("Synthetic positive control failed")
     return {"reference_sha256": hashlib.sha256(ref.read_bytes()).hexdigest(),
             "test_sha256": hashlib.sha256(test.read_bytes()).hexdigest(),
-            "historical": original, "include_frame_zero": overlap,
+            "historical": original, "include_frame_zero": overlap, "start_intervention": comparison,
             "delta_include_minus_historical": {k: overlap[k] - original[k]
                                                 for k in ("avg_mod_diff1", "adb", "raw")}}
 
@@ -146,13 +176,15 @@ def anchors(tmp, source, shims):
             raise ValueError(f"Binary64 ADB/AvgModDiff1 differ for {ref}/{test}: "
                              f"untouched {original}, instrumented {row['feature_bits']}, "
                              f"untouched repeat {repeat}")
+        overlap = run(source, shims, tmp / ref, tmp / test, "overlap-start")
+        intervention = start_intervention(row, overlap)
         error = {k: row[k] - archived[k] for k in ("avg_mod_diff1", "adb", "raw")}
         if any(abs(e) > 1e-12 for e in error.values()):
             raise ValueError(f"Archive difference for {ref}/{test}: {error}")
         result = {"reference": ref, "test": test, "bounds": row["bounds"],
                   "instrumented": [row["adb"], row["avg_mod_diff1"]],
                   "instrumented_bits": row["feature_bits"], "original_reducer_bits": original,
-                  "raw": row["raw"], "difference_vs_archive": error}
+                  "raw": row["raw"], "difference_vs_archive": error, "start_intervention": intervention}
         print(json.dumps({"anchor": result}, allow_nan=False), flush=True)
         return result
 
@@ -171,6 +203,7 @@ def main():
             shutil.copyfile(SIX_PAIRS / name, shims / name)
         (shims / "PQModPatt.m").symlink_to(source / "Patt/PQmodPatt.m")
         (shims / "PQSpreadCB.m").symlink_to(source / "CB/PQspreadCB.m")
+        shutil.copyfile(HERE / "PQtraceState.m", shims / "PQtraceState.m")
         instrument(source, shims)
         result = {"provenance": {
             "mcgill_archive_sha256": ARCHIVES["mcgill"][0], "sassec_archive_sha256": SASSEC,
