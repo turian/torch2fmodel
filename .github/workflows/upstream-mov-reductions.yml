@@ -1,0 +1,39 @@
+name: Upstream feature reductions
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/upstream-mov-reductions.yml'
+      - 'research/upstream-mov-reductions/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  measure:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          persist-credentials: false
+      - name: Stage the pinned original sources and report tool versions
+        working-directory: ${{ runner.temp }}
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave python3-numpy python3-scipy python3-numba
+          curl --fail --silent --show-error --location --retry 2 -o mcgill.tgz \
+            https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          echo '3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a  mcgill.tgz' | sha256sum --check
+          tar xzf mcgill.tgz PQevalAudio-v1r0/PQevalAudio/MOV
+          curl --fail --silent --show-error --location --retry 2 -o MOVs.py \
+            https://raw.githubusercontent.com/peladeaucome/PyEvalAudio/f6850b207a15d5722ae988b1eb169e2f8a7ba68e/Installation/PyEvalAudio/MOVs.py
+          octave-cli --version | head -1
+          /usr/bin/python3 -c 'import sys, numpy, scipy, numba; print(sys.version, numpy.__version__, scipy.__version__, numba.__version__)'
+      - name: Measure the six preregistered inputs at the upstream reducer boundaries
+        run: |
+          git rev-parse HEAD
+          /usr/bin/python3 research/upstream-mov-reductions/measure.py \
+            "$RUNNER_TEMP/PQevalAudio-v1r0/PQevalAudio" "$RUNNER_TEMP/MOVs.py"
