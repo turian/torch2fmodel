@@ -1,0 +1,248 @@
+[
+  {
+    "reference": "orig/wdrums_inst_sim_1.wav",
+    "test": "Algo14/wdrums_inst_sim_1.wav",
+    "samples": [
+      479998,
+      479998
+    ],
+    "last_read_start": 476160,
+    "last_read_right_padding": [
+      0,
+      0
+    ],
+    "historical": {
+      "first": 3,
+      "last": 465,
+      "warmup": 3,
+      "feature_bits": [
+        "4009b8ada8e33645",
+        "4067525a6c36fa4a"
+      ]
+    },
+    "earlier_start": {
+      "first": 2,
+      "last": 465,
+      "warmup": 2,
+      "feature_bits": [
+        "4009b9a5ab47e97c",
+        "4067525a6c36fa4a"
+      ]
+    },
+    "complete_only": {
+      "first": 3,
+      "last": 465,
+      "warmup": 3,
+      "feature_bits": [
+        "4009b8ada8e33645",
+        "4067525a6c36fa4a"
+      ]
+    },
+    "pyeval_clipped": 0.5330841950466976
+  },
+  {
+    "reference": "orig/wdrums_inst_sim_3.wav",
+    "test": "Algo9/wdrums_inst_sim_3.wav",
+    "samples": [
+      479998,
+      479998
+    ],
+    "last_read_start": 478208,
+    "last_read_right_padding": [
+      258,
+      258
+    ],
+    "historical": {
+      "first": 0,
+      "last": 467,
+      "warmup": 0,
+      "feature_bits": [
+        "4004fbca74f1f6ab",
+        "40515ef42368a4f3"
+      ]
+    },
+    "earlier_start": {
+      "first": 0,
+      "last": 467,
+      "warmup": 0,
+      "feature_bits": [
+        "4004fbca74f1f6ab",
+        "40515ef42368a4f3"
+      ]
+    },
+    "complete_only": {
+      "first": 0,
+      "last": 466,
+      "warmup": 0,
+      "feature_bits": [
+        "4004fb2c7ab14170",
+        "40516097c1d870a7"
+      ]
+    },
+    "pyeval_clipped": 21.41822956325784
+  },
+  {
+    "reference": "orig/female_inst_sim_4.wav",
+    "test": "Algo2/female_inst_sim_4.wav",
+    "samples": [
+      479998,
+      479998
+    ],
+    "last_read_start": 476160,
+    "last_read_right_padding": [
+      0,
+      0
+    ],
+    "historical": {
+      "first": 15,
+      "last": 465,
+      "warmup": 15,
+      "feature_bits": [
+        "40030283bdfae666",
+        "40417d6f40c42156"
+      ]
+    },
+    "earlier_start": {
+      "first": 14,
+      "last": 465,
+      "warmup": 14,
+      "feature_bits": [
+        "400302281403b850",
+        "40417d6f40c42156"
+      ]
+    },
+    "complete_only": {
+      "first": 15,
+      "last": 465,
+      "warmup": 15,
+      "feature_bits": [
+        "40030283bdfae666",
+        "40417d6f40c42156"
+      ]
+    },
+    "pyeval_clipped": 34.5496208480217
+  },
+  {
+    "reference": "orig/wdrums_inst_sim_3.wav",
+    "test": "Algo7/wdrums_inst_sim_3.wav",
+    "samples": [
+      479998,
+      479998
+    ],
+    "last_read_start": 478208,
+    "last_read_right_padding": [
+      258,
+      258
+    ],
+    "historical": {
+      "first": 0,
+      "last": 467,
+      "warmup": 0,
+      "feature_bits": [
+        "3ff9abca9a9f10b9",
+        "402ed7a9f184d5ee"
+      ]
+    },
+    "earlier_start": {
+      "first": 0,
+      "last": 467,
+      "warmup": 0,
+      "feature_bits": [
+        "3ff9abca9a9f10b9",
+        "402ed7a9f184d5ee"
+      ]
+    },
+    "complete_only": {
+      "first": 0,
+      "last": 466,
+      "warmup": 0,
+      "feature_bits": [
+        "3ff9677122793542",
+        "402de7c285ae9ca6"
+      ]
+    },
+    "pyeval_clipped": 64.43577732299482
+  },
+  {
+    "reference": "orig/nodrums_inst_sim_3.wav",
+    "test": "Algo8/nodrums_inst_sim_3.wav",
+    "samples": [
+      479998,
+      479998
+    ],
+    "last_read_start": 478208,
+    "last_read_right_padding": [
+      258,
+      258
+    ],
+    "historical": {
+      "first": 0,
+      "last": 467,
+      "warmup": 0,
+      "feature_bits": [
+        "3feb8671859825f5",
+        "401c57381c5ed25b"
+      ]
+    },
+    "earlier_start": {
+      "first": 0,
+      "last": 467,
+      "warmup": 0,
+      "feature_bits": [
+        "3feb8671859825f5",
+        "401c57381c5ed25b"
+      ]
+    },
+    "complete_only": {
+      "first": 0,
+      "last": 466,
+      "warmup": 0,
+      "feature_bits": [
+        "3feb8671859825f5",
+        "401c520ae55c6c04"
+      ]
+    },
+    "pyeval_clipped": 89.37116299809261
+  },
+  {
+    "reference": "orig/female_inst_sim_1.wav",
+    "test": "orig/female_inst_sim_1.wav",
+    "samples": [
+      479998,
+      479998
+    ],
+    "last_read_start": 439296,
+    "last_read_right_padding": [
+      0,
+      0
+    ],
+    "historical": {
+      "first": 0,
+      "last": 429,
+      "warmup": 0,
+      "feature_bits": [
+        "0000000000000000",
+        "0000000000000000"
+      ]
+    },
+    "earlier_start": {
+      "first": 0,
+      "last": 429,
+      "warmup": 0,
+      "feature_bits": [
+        "0000000000000000",
+        "0000000000000000"
+      ]
+    },
+    "complete_only": {
+      "first": 0,
+      "last": 429,
+      "warmup": 0,
+      "feature_bits": [
+        "0000000000000000",
+        "0000000000000000"
+      ]
+    },
+    "pyeval_clipped": 100.0
+  }
+]

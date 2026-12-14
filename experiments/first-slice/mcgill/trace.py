@@ -11,6 +11,7 @@ import tempfile
 import wave
 import zipfile
 
+import eof
 from probe import ARCHIVES, HERE, SIX_PAIRS, extract
 from compare import DATA, MANIFEST, OUT
 from stage import SASSEC
@@ -46,10 +47,11 @@ end
     (shims / "PQtraceAudio.m").write_text(text)
 
 
-def run(source, shims, reference, test, mode):
+def run(source, shims, reference, test, mode, operands=None):
     result = subprocess.run(
         ["octave", "--quiet", "--no-gui", "--norc", "--path", shims, HERE / "trace.m"],
-        env=dict(os.environ, TRACE_REFERENCE=str(reference), TRACE_TEST=str(test), TRACE_MODE=mode),
+        env=dict(os.environ, TRACE_REFERENCE=str(reference), TRACE_TEST=str(test), TRACE_MODE=mode,
+                 TRACE_OPERANDS=str(operands) if operands else ""),
         cwd=source, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, timeout=420)
     if result.returncode:
         raise RuntimeError(f"{reference} and {test}, {mode}:\n{result.stdout[-5000:]}")
@@ -167,17 +169,23 @@ def anchors(tmp, source, shims):
                 (tmp / name).parent.mkdir(exist_ok=True)
                 (tmp / name).write_bytes(content)
 
+    py_rows = (SIX_PAIRS / "results/pyeval-e724b49.jsonl").read_text().splitlines()
+    py_scores = {(r["reference"], r["test"]): r["score"] for r in map(json.loads, py_rows)
+                 if r.get("engine") == "PyEvalAudio"}
+
     def compare_pair(case):
         ref, test = case["reference"], case["test"]
         archived = expected[ref, test]
         original = run(source, shims, tmp / ref, tmp / test, "original")["feature_bits"]
-        row = run(source, shims, tmp / ref, tmp / test, "anchor")
+        output = (tmp / test).with_suffix(".trace")
+        output.mkdir()
+        row = run(source, shims, tmp / ref, tmp / test, "anchor", output / "historical.tsv")
         if original != row["feature_bits"]:
             repeat = run(source, shims, tmp / ref, tmp / test, "original")["feature_bits"]
             raise ValueError(f"Binary64 ADB/AvgModDiff1 differ for {ref}/{test}: "
                              f"untouched {original}, instrumented {row['feature_bits']}, "
                              f"untouched repeat {repeat}")
-        overlap = run(source, shims, tmp / ref, tmp / test, "overlap-start")
+        overlap = run(source, shims, tmp / ref, tmp / test, "overlap-start", output / "overlap.tsv")
         intervention = start_intervention(row, overlap)
         error = {k: row[k] - archived[k] for k in ("avg_mod_diff1", "adb", "raw")}
         if any(abs(e) > 1e-12 for e in error.values()):
@@ -190,10 +198,13 @@ def anchors(tmp, source, shims):
                   "instrumented_bits": row["feature_bits"], "original_reducer_bits": original,
                   "raw": row["raw"], "difference_vs_archive": error, "start_intervention": intervention}
         print(json.dumps({"anchor": result}, allow_nan=False), flush=True)
-        return result
+        eof_result = eof.analyze(tmp, case, row, overlap, original, output, py_scores[ref, test])
+        return result, eof_result
 
     with ThreadPoolExecutor(max_workers=3) as pool:
-        return list(pool.map(compare_pair, MANIFEST["cases"]))
+        results = list(pool.map(compare_pair, MANIFEST["cases"]))
+    eof.save([record for _, record in results], tmp, OUT)
+    return [trace for trace, _ in results]
 
 
 def main():
@@ -208,6 +219,7 @@ def main():
         (shims / "PQModPatt.m").symlink_to(source / "Patt/PQmodPatt.m")
         (shims / "PQSpreadCB.m").symlink_to(source / "CB/PQspreadCB.m")
         shutil.copyfile(HERE / "PQtraceState.m", shims / "PQtraceState.m")
+        shutil.copyfile(HERE / "capture_reductions.m", shims / "capture_reductions.m")
         instrument(source, shims)
         result = {"provenance": {
             "mcgill_archive_sha256": ARCHIVES["mcgill"][0], "sassec_archive_sha256": SASSEC,

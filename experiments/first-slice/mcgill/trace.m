@@ -21,6 +21,9 @@ if strcmp(mode, 'anchor')
   result.stored_frames = stored;
 endif
 if !strcmp(mode, 'bounds')
+  if !isempty(getenv('TRACE_OPERANDS'))
+    result.complete = capture_reductions(getenv('TRACE_OPERANDS'), MOVC, stored, reads, warm, ref, test, mode);
+  endif
   result.adb = mov(5);
   result.avg_mod_diff1 = mov(7);
   assert(all(isfinite([result.adb result.avg_mod_diff1])));

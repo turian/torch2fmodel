@@ -2,6 +2,20 @@
 
 The [implementation status](../README.md#implementation-status) links the later measurements and proofs for stages discussed here.
 
+## Finish lines and warning signs
+
+**PyTorch.** Pass one synthetic reference/test pair through the public waveform call at 48 kHz, with preroll and at least one modulation-eligible frame. Compare its decoded PCM, ordered reads, padding, state and branch decisions with the original McGill driver, then check both features and the raw and clipped scores. Repeat on the six development pairs. On a smooth interior example, check a local derivative through the same call with the frame and detection decisions fixed. A research harness can supply perfectly matching intermediate arrays while bypassing the code that produces them. Count a stage toward this milestone when the waveform call actually uses it. [Read schedule](https://github.com/turian-2027/2f-model/issues/77) · [Waveform milestone](https://github.com/turian-2027/2f-model/issues/93)
+
+**Rust and Lean.** Finish one historical scanner experiment with a theorem about semantics extracted from the actual Rust, a native witness that exposes a wrong result, and a record of what it cost to recheck the same contract after a behavior-preserving change. A bounded repair failure also answers a learning question. A block-selection identity over supplied hit positions establishes an arithmetic fact. Connecting the Rust loop to those positions requires a separate proof. Torch still needs its own comparison. The proof trial can finish independently of shipping. [Historical scanner](https://github.com/turian-2027/2f-model/issues/83) · [Proof repair trial](https://github.com/turian-2027/2f-model/issues/94)
+
+A proposed 40-hour trial allocates 8 hours to shared work, 16 to formal methods and 16 to Torch. Delivery time remains unmeasured.
+
+**Before adding another check, say which decision it could change.** Stop expanding the experiment when a new backend, a larger corpus or a stronger theorem would leave the same product or learning decision in place.
+
+- Freeze thresholds, tolerances and failure criteria before reading the comparison. Check ordered contributions and the strict detection mask before interpreting a close score. A swapped or repeated frame can survive a set comparison.
+- Keep the native band table for replication. The basis test can localize a coefficient error. Run a new factorial score study only if the individual edge effects would change a decision. [Band grouping](https://github.com/turian-2027/2f-model/issues/68)
+- Record where expected outputs came from. The six development pairs occur within the 182 published SASSEC comparisons. McGill-derived ports can share the same transcription. Freeze a fresh discriminating input and its acceptance criterion before revealing the original result. Identify the oracle's ancestry before claiming independent confirmation. [Experiment priorities](https://github.com/turian-2027/2f-model/issues/74)
+
 ## December 14 decision after the framing and calibrated-power checks
 
 **The panel found sufficient reason to continue porting at the reviewed revision. With two engineers, advance the PyTorch port and the Rust/Lean upper-bound proof in parallel.** With one engineer, Astra and Neon ranked the port first, and Opus ranked the upper endpoint first. In the first round all three chose the PyTorch port first. Opus changed its ranking after learning that Rust exposed only a forward scanner. Reversing the actual buffers must preserve stereo alignment, and mapping the resulting index back to original time must return the right sample. [Reviewed revision](https://github.com/turian-2027/2f-model/tree/f57728b50cc10b2a582066dfa75cbc3ef95db47f) · [First-round replies](https://github.com/turian-2027/2f-model/issues/56#issuecomment-7697239780) · [Final replies and evidence supplied to each reviewer](https://github.com/turian-2027/2f-model/issues/56#issuecomment-7697251371)
