@@ -1,0 +1,30 @@
+"""McGill Basic calibrated spectral power at 48 kHz."""
+import math
+
+import torch
+
+
+def _calibration_gain() -> float:
+    n = 2048
+    width = n - 1
+    tone_bin = 1019.5 * n / 48000
+    offset = abs(tone_bin - round(tone_bin)) * width / n
+    peak = math.sin(math.pi * offset) / (math.pi * offset * (1 - offset**2))
+    return 10**(92 / 20) / (peak * (32768 / 4) * width)
+
+
+def mcgill_frame_power(frame: torch.Tensor) -> torch.Tensor:
+    """Return 1,025 power bins for each 2,048-sample frame in PCM-count units.
+
+    The input is a CPU float64 tensor. Leading dimensions enumerate independent
+    frames or channels. Sample values may vary continuously for autograd.
+    """
+    if not isinstance(frame, torch.Tensor) or frame.dtype != torch.float64:
+        raise TypeError("Power requires float64 samples in PCM-count units")
+    if frame.device.type != "cpu" or frame.ndim == 0 or frame.shape[-1] != 2048:
+        raise ValueError("Expected CPU frames ending in 2048 samples")
+    if frame.numel() == 0:
+        return frame[..., :1025].square()
+    window = torch.hann_window(2048, periodic=False, dtype=frame.dtype, device=frame.device)
+    spectrum = torch.fft.rfft(frame * (window * _calibration_gain()), dim=-1, norm="backward")
+    return spectrum.real.square() + spectrum.imag.square()
