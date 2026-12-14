@@ -1,0 +1,165 @@
+import Std
+
+
+
+
+
+
+
+
+
+
+
+
+
+namespace PaperSpectrum
+
+universe u
+
+abbrev Waveform (R : Type u) := Nat → R
+abbrev FrameOffset := Fin 2048
+
+abbrev FrequencyBin := Fin 2048
+
+
+def sampleIndex (n : Nat) (k : FrameOffset) : Nat := 1024 * n + k.val
+
+def frameSample {R : Type u} (x : Waveform R) (n : Nat) (k : FrameOffset) : R :=
+  x (sampleIndex n k)
+
+def firstHalf (r : Fin 1024) : FrameOffset :=
+  ⟨r.val, Nat.lt_trans r.isLt (by decide)⟩
+
+def secondHalf (r : Fin 1024) : FrameOffset :=
+  ⟨1024 + r.val, by have h := r.isLt; omega⟩
+
+theorem adjacentFrameOverlap (n : Nat) (r : Fin 1024) :
+    sampleIndex n (secondHalf r) = sampleIndex (n + 1) (firstHalf r) := by
+  simp [sampleIndex, secondHalf, firstHalf, Nat.mul_succ, Nat.add_assoc]
+
+theorem adjacentFrameSample {R : Type u} (x : Waveform R) (n : Nat) (r : Fin 1024) :
+    frameSample x n (secondHalf r) = frameSample x (n + 1) (firstHalf r) :=
+  congrArg x (adjacentFrameOverlap n r)
+
+example : sampleIndex 0 1024 = sampleIndex 1 0 := by decide
+example : sampleIndex 9 2047 = 11263 := by decide
+
+
+
+def completeFrameCount (length : Nat) : Nat :=
+  if length < 2048 then 0 else (length - 2048) / 1024 + 1
+
+example : completeFrameCount 2047 = 0 := by decide
+example : completeFrameCount 2048 = 1 := by decide
+example : completeFrameCount 3071 = 1 := by decide
+example : completeFrameCount 3072 = 2 := by decide
+example : completeFrameCount 11264 = 10 := by decide
+
+
+
+
+structure ScalarOps (R : Type u) where
+  ofNat : Nat → R
+  add : R → R → R
+  sub : R → R → R
+  mul : R → R → R
+  div : R → R → R
+  neg : R → R
+  sqrt : R → R
+  exp10 : R → R
+  cosTurns : Nat → Nat → R
+  sinTurns : Nat → Nat → R
+  max : R → R → R
+
+structure Coefficient (R : Type u) where
+  re : R
+  im : R
+
+variable {R : Type u}
+
+
+
+def hann (a : ScalarOps R) (k : FrameOffset) : R :=
+  let prefactor := a.mul (a.div (a.ofNat 1) (a.ofNat 2))
+                         (a.sqrt (a.div (a.ofNat 8) (a.ofNat 3)))
+  a.mul prefactor (a.sub (a.ofNat 1) (a.cosTurns (k.val % 2047) 2047))
+
+theorem hannEndpoints (a : ScalarOps R) : hann a 0 = hann a 2047 := rfl
+
+theorem hannAt512 (a : ScalarOps R) :
+    hann a 512 =
+      a.mul (a.mul (a.div (a.ofNat 1) (a.ofNat 2))
+                   (a.sqrt (a.div (a.ofNat 8) (a.ofNat 3))))
+            (a.sub (a.ofNat 1) (a.cosTurns 512 2047)) := rfl
+
+
+def windowedSample (a : ScalarOps R) (x : Waveform R) (n : Nat) (k : FrameOffset) : R :=
+  a.mul (hann a k) (frameSample x n k)
+
+
+def forwardKernel (a : ScalarOps R) (b : FrequencyBin) (k : FrameOffset) : Coefficient R :=
+  let p := (b.val * k.val) % 2048
+  ⟨a.cosTurns p 2048, a.neg (a.sinTurns p 2048)⟩
+
+theorem forwardQuarterTurn (a : ScalarOps R) :
+    forwardKernel a 1 512 = ⟨a.cosTurns 512 2048, a.neg (a.sinTurns 512 2048)⟩ := rfl
+
+def timesCoefficient (a : ScalarOps R) (s : R) (z : Coefficient R) : Coefficient R :=
+  ⟨a.mul s z.re, a.mul s z.im⟩
+
+
+def frameSum (a : ScalarOps R) (x : Waveform R) (n : Nat) (b : FrequencyBin) :
+    Coefficient R :=
+  (List.finRange 2048).foldl (fun acc k =>
+    let term := timesCoefficient a (windowedSample a x n k) (forwardKernel a b k)
+    ⟨a.add acc.re term.re, a.add acc.im term.im⟩)
+    (⟨a.ofNat 0, a.ofNat 0⟩ : Coefficient R)
+
+
+def rawSpectrum (a : ScalarOps R) (x : Waveform R) (n : Nat) (b : FrequencyBin) :
+    Coefficient R :=
+  timesCoefficient a (a.div (a.ofNat 1) (a.ofNat 2048)) (frameSum a x n b)
+
+theorem rawImaginaryNormalization (a : ScalarOps R) (x : Waveform R)
+    (n : Nat) (b : FrequencyBin) :
+    (rawSpectrum a x n b).im =
+      a.mul (a.div (a.ofNat 1) (a.ofNat 2048)) (frameSum a x n b).im := rfl
+
+
+
+def calibrationSine (a : ScalarOps R) (fullScalePeak : R) : Waveform R :=
+  fun j => a.mul fullScalePeak (a.sinTurns ((2039 * j) % 96000) 96000)
+
+def magnitude (a : ScalarOps R) (z : Coefficient R) : R :=
+  a.sqrt (a.add (a.mul z.re z.re) (a.mul z.im z.im))
+
+
+
+def maxMagnitudeTen (a : ScalarOps R) (tone : Waveform R) : R :=
+  (List.range 10).foldl (fun peak n =>
+    (List.finRange 2048).foldl (fun peakAtBin b =>
+      a.max peakAtBin (magnitude a (rawSpectrum a tone n b))) peak)
+    (a.ofNat 0)
+
+
+
+def playbackFactor (a : ScalarOps R) (lp norm : R) : R :=
+  a.div (a.exp10 (a.div lp (a.ofNat 20))) norm
+
+
+def recommendedLevel (a : ScalarOps R) (known : Option R) : R :=
+  known.getD (a.ofNat 92)
+
+
+def calibratedSpectrum (a : ScalarOps R) (fac : R) (x : Waveform R)
+    (n : Nat) (b : FrequencyBin) : Coefficient R :=
+  timesCoefficient a fac (rawSpectrum a x n b)
+
+
+def fromWaveform (a : ScalarOps R) (knownLp : Option R) (fullScalePeak : R)
+    (x : Waveform R) : Nat → FrequencyBin → Coefficient R :=
+  let norm := maxMagnitudeTen a (calibrationSine a fullScalePeak)
+  let fac := playbackFactor a (recommendedLevel a knownLp) norm
+  calibratedSpectrum a fac x
+
+end PaperSpectrum
