@@ -99,6 +99,7 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
     Use int16 reference samples and int16 or float64 test samples in PCM counts,
     at 48 kHz with one or two channels. chunk_frames bounds the spectral forward
     work per tile. Gradients through earlier chunks and frames are retained.
+    At ties, rounding in different kernels can select different subgradients.
     """
     rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
     if rows.steps.size(-1) == 0:

@@ -29,6 +29,13 @@ schedule on CPU. Scoring runs in float64 on the input device. Use
 `twof.features_batch` for the two unrounded features. The optional
 `chunk_frames` argument (default 16) bounds the number of frames per spectral
 tile. Autograd retains information across tiles when the test requires gradients.
+The historical scorer contains absolute values and maxima. On a sustained
+fixture, the A100 and standalone CPU returned the same raw score and the same
+derivative along the tested preroll disturbance. Roundoff changed which side
+of an absolute-value tie some bands occupied, producing a largest samplewise
+gradient difference of 2.16 × 10⁻⁶ or less. On an asymmetric fixture with
+matching branch decisions, the largest raw-score gradient difference was
+4.75 × 10⁻²⁰ or less. [Batch verification](experiments/batch/probe_gradients.py)
 
 ## Implementation status
 
