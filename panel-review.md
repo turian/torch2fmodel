@@ -359,3 +359,104 @@ REQUESTS FOR COORDINATOR
 - Devbox provisioning root cause, MATLAB availability, and measured devbox Lean build time.
 
 </details>
+
+## Rust, Lean and the first PyTorch deliverable
+
+Neon (agy, Gemini 4 Neon High), Claude Opus 5.5 and GPT-6.3 Astra were each requested at high effort through their subscription CLIs. They received the same 30,352-word research manuscript at commit `34812923f20a786602b5c59e66e116635856a611`, SHA-256 `48fd9c76c1f4443480bfc1d4a709f2f8de0d677b38b6fa42ef66347647fcf46a`. Neon reported that its initial input was truncated. All three received the same follow-up containing the complete text of sections 12–15, all three first-round replies, the trace and licensing answers, and the partial-block counterexample. All three returned a final response confirming receipt of the Anneal and Invariant DB material. The replies below are advice. The suggested proof and instrumentation remain unexecuted. [Reviewed manuscript](https://github.com/turian/2f-model/blob/34812923f20a786602b5c59e66e116635856a611/2f-model-research.md) · [Synthesis in the report](2f-model-research.md#16-what-the-three-experts-would-build-first)
+
+The quoted “Expert A/B/C” follow-up labels denote Astra, Opus and Neon respectively. The 59.8% and 80.5% figures for all 87 paraphrases apply to the default retrieval path that includes clusters. The quoted raw 118.5309 value follows from two zero features and was observed on the identity in the six-pair set. The clipped score is what was checked on all 14 identities.
+
+### Gemini 4 Neon on the first implementation
+
+<details><summary>Final reply at high effort</summary>
+
+**Receipt confirmed:** Received §§12–15, including **Google Anneal** (alpha scalar MIR-to-Lean verifier) and the **Invariant DB 48-paraphrase subset** (60.4%/85.4%/89.6% recall@1/3/5; card retrieval, not McGill truth).
+
+### Ranked Plan (Private Research)
+
+1. **Octave traces (empirical check):** On devbox, export `Es`, `Ehs`, `Pc`, `edB`, and starts from McGill-on-Octave for the six anchors, a degraded staggered-onset fixture, and all 182 SASSEC pairs (all-182 boundary agreement and staggered score impact remain unmeasured). Keep McGill-derived work internal (licensing unverified).
+2. **First deliverable — eager CPU `float64` PyTorch scorer:** Ship `features()`, `score_from_features()`, and `score()` for 48 kHz mono/stereo audio, ported stage-by-stage against Octave (independent `audioeval-rs` comparator). Require exact bounds (frame 0 on staggered onset), masks, truncations, frozen MOV tolerances, unclipped raw identity (~118.5309), and 182/182 within 0.0005 in a devbox journey report.
+3. **Theorem (formal assurance, core Lean 4):** On devbox Lean 4.36.0 without Mathlib, prove (zero `sorry`, axioms printed) that for equal-length `Int16` stereo arrays with widened 5-sample `|x|` sums `>200` and 2,048-sample blocks stepping by 2,044, once the first *complete* active block fixes start `s`, any equal-length suffix preserves `s`.
+4. **Linkage (empirical check, not formal refinement):** Diff Lean `#eval` against PyTorch and Octave via Cedar-style fuzzing and mutations (`>`→`>=`, `trunc`→`floor`, Rust's frame-3 rule, partial-block appends, detached tensors). Reserve Aeneas or scalar Anneal only if shipping Rust; park TorchLean (no RFFT emitter, open AD-tape issue, unproven allocator).
+5. **Gradients and portability (deferred):** Check exact-branch directional finite differences on unclipped inputs separately from smooth training surrogates. Defer Keras 3/adapters until 182/182 passes with a named JAX/TF consumer.
+
+**Stopping condition:** Halt porting on any unlocalized stage mismatch after two devbox rounds; cap the Lean proof at three days; block gradients, optimization, and multi-backend work until 182/182 passes.
+
+**Unique follow-up finding:** The hand-derived 8→9 sample partial-first-block counterexample (start 0→4) refutes unrestricted prefix stability (Expert B), requiring the *complete*-block hypothesis; logged `Pc` margins (Expert C) are empirical checks, not formal branch-stability assurance, absent a proved binary64 enclosure.
+
+**Strongest dissent:** Core Lean proves one discrete rule (SASSEC impact unmeasured) while continuous FFT/excitation drift and PyTorch equivalence remain empirically checked; a patched Rust binding ships forward scores faster, albeit without native gradients.
+
+</details>
+
+### Claude Opus 5.5 on the first implementation
+
+<details><summary>Final reply at high effort</summary>
+
+**Receipt confirmed.** I received §§12–15 in full, including the Google Anneal discussion (alpha status, the pointer-free scalar profile, the five-scalar PCM16 experiment) and the Invariant DB benchmark. Its 60.4/85.4/89.6% recall at ranks 1, 3 and 5 applies only to the 48-paraphrase subset. On the full 87-fixture split the figures are 59.8/80.5%.
+
+**Ranked plan**
+
+1. **First deliverable: a McGill-on-Octave trace export.** For the six pairs plus synthetic fixtures, export the start index, frame membership, `Es`, `Ehs`, per-frame `Pc` and both unrounded MOVs. Fixtures:
+   - the staggered onset
+   - the coordinator's 8→9-sample partial block
+   - `−32768`
+   - window sums of 199, 200 and 201
+
+   Also record McGill and Rust start indices for all 182 pairs. Both the minimum `Pc` margin and start-index agreement are currently unmeasured, and the Torch port's acceptance criteria depend on them. This is an empirical result.
+
+2. **Eager CPU binary64 PyTorch port, stage by stage, boundary stage first.** Accept on:
+   - exact start index (frame 0 on the staggered fixture)
+   - exact masks and truncations
+   - preregistered MOV tolerances
+   - 182/182 pairs within 0.0005
+   - identity raw score 118.5309
+
+   Training is of interest, so test gradients separately with directional finite differences inside a fixed branch.
+
+3. **Theorem in standalone Lean, core only, no Mathlib.** Over equal-length PCM16 arrays: *if the first active 2,048-sample block (2,044 advance, strict five-sample sum > 200) is complete within the input, appending any equal-length suffix preserves the start.* The Lean kernel checks it (formal). The hypothesis that the block is complete is necessary. The coordinator's hand example shows that without it the start moves from 0 to 4. Expert B's "any n" statement is false as written.
+
+4. **Linkage.** Run the Lean spec with `#eval` against the Torch boundary function and McGill on generated inputs, Cedar-style. This is empirical. No formal link to Torch is claimed. Anneal's five-argument predicate check (one day) is optional.
+
+5. **Parked:** TorchLean, which is at most one 15-minute allocator retry once devbox connectivity returns, and Keras, which has no named consumer.
+
+**Stopping conditions**
+- Stop and write up any stage divergence that is still unlocalized after two days.
+- Time-box the theorem to three days.
+- Stop the theorem if it holds only over block summaries.
+
+**Unique to this follow-up**
+- Expert C's linkage, which checks logged `Pc` margins against the theorem's hypotheses, does not yield a formal result. A measured `Pc` without a valid error enclosure proves nothing about branch stability, and a clipped identity hides drift.
+- AFsp's two misses fall outside six-digit printing bounds.
+- Licensing for reusing McGill-derived material is unverified, so keep the Lean spec private.
+
+**Strongest dissent (Expert B).** No SASSEC pair is known to exercise the boundary corner, and continuous drift in excitation and modulation is the likelier risk. I accept the risk. The trace export in step 1 addresses it directly, which is why it comes first.
+
+</details>
+
+### GPT-6.3 Astra on the first implementation
+
+<details><summary>Final reply at high effort</summary>
+
+**Final recommendation:** Build an eager binary64 PyTorch scorer, retain Rust as an independent comparator, and use standalone Lean to formalize the first demonstrated algorithmic disagreement.
+
+I received the complete discussion of Anneal and Invariant DB, including the 48-independent-paraphrase subset and the larger 87-fixture split.
+
+### Ranked plan
+
+1. **First deliverable — an executable reference journey.** Produce a private research package exposing `features`, `score_from_features`, and `score` for aligned 48 kHz waveforms. Re-run McGill under Octave to capture missing intermediate arrays, frame indices, detection probabilities and branch decisions. Include the six anchors and a staggered-onset pair with early degradation. Measure the boundary disagreement’s downstream score impact by replaying both starting positions.
+
+2. **Implement the native Torch forward path.** Compare stages sequentially against those traces. Require exact discrete decisions, preregistered numerical tolerances, both unrounded MOVs and raw scores, and all 182 published scores within 0.0005 with exact identities. Preserve McGill behavior wherever Rust disagrees.
+
+3. **Prove the boundary theorem in standalone Lean.** For equal-length PCM16 channels, if the earliest active 2,048-sample block is complete, appending arbitrary channel suffixes preserves the selected start. Define the 2,044-sample advance, five-sample widened magnitude sum, strict threshold and within-block channel maximum. Prove the executable scanner refines that definition.
+
+   **Linkage:** Differentially test Lean, McGill and Torch through waveform inputs. Require rejection of whole-channel search and threshold-equality mutations. This establishes empirical implementation agreement. Formal assurance extends only to the kernel-checked Lean definitions and theorem.
+
+4. **Validate training separately.** Check waveform directional derivatives on unclipped, branch-stable examples. Treat threshold crossings and surrogate objectives separately. Defer Keras until a named consumer exists. Reserve Aeneas for shipping Rust and Anneal for a scalar MIR experiment. Park TorchLean.
+
+**Stopping condition:** Freeze expansion at the first unexplained structural mismatch. Time-box the initial Lean work to three engineering days.
+
+**Strongest dissent:** Excitation and modulation drift could matter more to training than boundary correctness. Prioritize trace acquisition over extending the proof.
+
+**Follow-up finding:** The eight-to-nine-sample counterexample invalidates unconditional prefix stability. Both starts nevertheless map to frame zero, demonstrating that even exact frame-index agreement can conceal a boundary defect. Retain sample-level assertions independently.
+
+</details>
