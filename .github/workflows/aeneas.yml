@@ -1,0 +1,104 @@
+name: Rust to Lean extraction
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - '.github/workflows/aeneas.yml'
+      - 'experiments/first-slice/aeneas/**'
+      - 'experiments/first-slice/rust/src/**'
+      - 'experiments/first-slice/rust/Cargo.*'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/aeneas.yml'
+      - 'experiments/first-slice/aeneas/**'
+      - 'experiments/first-slice/rust/src/**'
+      - 'experiments/first-slice/rust/Cargo.*'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aeneas-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  extract:
+    name: Extract and elaborate the PCM16 selectors
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 40
+    env:
+      RUSTUP_TOOLCHAIN: nightly-2026-11-25
+      AENEAS_VERSION: nightly-2026.12.13-b89ab1e
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the paired Aeneas and Charon release
+        run: |
+          release="$RUNNER_TEMP/aeneas-release"
+          mkdir -p "$release"
+          cd "$release"
+          curl --fail --location --silent --show-error --retry 2 -o aeneas.tar.gz \
+            "https://github.com/AeneasVerif/aeneas/releases/download/$AENEAS_VERSION/aeneas-linux-x86_64.tar.gz"
+          echo 'd661466249327c371c45b4f3e07acccc9e0df3242091f0b9a3576579726bf0f9  aeneas.tar.gz' | sha256sum --check
+          tar -xzf aeneas.tar.gz
+          for binary in aeneas charon; do
+            executable=$(find "$release" -type f -name "$binary" -executable -print -quit)
+            test -n "$executable"
+            dirname "$executable" >> "$GITHUB_PATH"
+          done
+          test -f "$release/backends/lean/lake-manifest.json"
+          echo "AENEAS_BACKEND=$release/backends/lean" >> "$GITHUB_ENV"
+      - name: Install the exact Charon compiler and check the source
+        working-directory: experiments/first-slice/rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustc-dev,rust-src,llvm-tools-preview
+          rustc -vV
+          charon version
+          test "$(charon toolchain-version)" = "$RUSTUP_TOOLCHAIN"
+          aeneas -version
+          sha256sum Cargo.toml Cargo.lock src/lib.rs
+      - name: Extract each real Rust entry point
+        id: translate
+        run: |
+          status=0
+          for entry in five_sample_hit publications_start mcgill_start; do
+            bash experiments/first-slice/aeneas/extract.sh "$entry" || status=1
+          done
+          exit "$status"
+      - name: Install Lean and restore pinned backend dependencies
+        if: ${{ !cancelled() && steps.translate.outcome != 'skipped' }}
+        id: backend
+        run: |
+          cd "$RUNNER_TEMP"
+          curl --fail --location --silent --show-error --retry 2 -o lean.tar.zst \
+            https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst
+          echo '2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  lean.tar.zst' | sha256sum --check
+          tar --zstd -xf lean.tar.zst
+          export PATH="$RUNNER_TEMP/lean-4.36.0-linux/bin:$PATH"
+          echo "$RUNNER_TEMP/lean-4.36.0-linux/bin" >> "$GITHUB_PATH"
+          cd "$AENEAS_BACKEND"
+          lean --version
+          lake exe cache get
+          lake build Aeneas
+      - name: Elaborate the generated Lean modules
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: |
+          cd "$AENEAS_BACKEND"
+          status=0
+          for entry in five_sample_hit publications_start mcgill_start; do
+            dir="$RUNNER_TEMP/pcm-aeneas/$entry"
+            if test -s "$dir/PcmStart.lean"; then
+              if lake env lean -DwarningAsError=true --root="$dir" -o "$dir/PcmStart.olean" "$dir/PcmStart.lean"; then
+                echo "Elaborated $entry"
+              else
+                status=1
+              fi
+            else
+              echo "No translated module for $entry"
+              status=1
+            fi
+          done
+          exit "$status"
