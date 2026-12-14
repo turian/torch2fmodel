@@ -17,6 +17,8 @@ The first reader used ITU-R BS.1387-1, Kabal’s v2 report and the cited calibra
 
 The module proves two definitional consequences, reference-only dependence and the absent-bound frame rule. Concrete kernel examples cover a short signal, strict equality, a right-channel hit, signed minimum, an impulse and overlap at supplied frame starts. On 14 December 2026 Blacksmith’s `paper-bounds` stage checked the frozen file with stock Lean 4.36.0 and warnings as errors, exiting 0. [Kernel run](https://github.com/turian-2027/2f-model/actions/runs/49238867747/job/151480247988) · [Formal workflow](../../.github/workflows/first-slice.yml) · [Standard runner](../../experiments/first-slice/run.py)
 
+The post-review frame-policy companion adds the disabled boundary gate and signed physical frame starts. It checks the negative half-frame origin and the three candidate grids from the original English reading. [Acceptance criteria and provenance](frame-policy.md) · [Lean companion](PaperFramePolicy.lean)
+
 ## Coverage of the published metric
 
 | Quantity | Source-derived English | Lean coverage in this track | Open choices or work |
