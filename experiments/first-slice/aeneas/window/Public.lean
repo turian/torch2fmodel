@@ -38,7 +38,10 @@ private theorem skip_miss (left right : Slice I16) (i : Usize)
       | .done _ => False ⦄ := by
   apply WP.spec_mono (complete_body left right i full (by omega))
   intro flow result
-  cases flow <;> simpa [miss, SkipAt] using result
+  have skipped : SkipAt i flow := by simpa [miss] using result
+  cases flow with
+  | cont j => exact skipped
+  | done _ => exact skipped.elim
 
 def AtSample (k : Nat) : Option pcm_start.Start → Prop
   | some s => s.sample.val = k ∧ s.frame.val = Frame.earliest k
@@ -112,8 +115,9 @@ theorem public_aligned (left right : Slice I16) (aligned : left.len = right.len)
       | none => exact post.elim
       | some s =>
         obtain ⟨idx, frame⟩ := post
-        change CorrectStart left right (some s)
-        unfold CorrectStart
+        change stereoHits left right s.sample.val = true ∧
+          (∀ j : Nat, j < s.sample.val → stereoHits left right j = false) ∧
+          s.frame.val = Frame.earliest s.sample.val
         rw [idx]
         exact ⟨hit, earlier, frame⟩
   · have misses (j : Nat) : stereoHits left right j = false := by
