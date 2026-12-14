@@ -19,10 +19,12 @@ def main():
         source = extract("mcgill", tmp) / "PQevalAudio"
         write_signal(tmp / "test.wav", degraded=True)
         with wave.open(str(tmp / "test.wav"), "rb") as wav:
-            assert wav.getparams()[:3] == (2, 2, 48000)
+            if wav.getparams()[:3] != (2, 2, 48000):
+                raise ValueError("Expected stereo PCM16 at 48 kHz")
             frame = [left for left, _ in struct.iter_unpack("<hh", wav.readframes(2048))]
         frame_bytes = struct.pack("<2048h", *frame)
-        assert hashlib.sha256(frame_bytes).hexdigest() == "3d067bd7cc8e2679683721383422180c5155a7f00e3babd19728a30d43fd4e48"
+        if hashlib.sha256(frame_bytes).hexdigest() != "3d067bd7cc8e2679683721383422180c5155a7f00e3babd19728a30d43fd4e48":
+            raise ValueError("Decoded power-probe samples differ from the frozen input")
         (tmp / "counts").write_text("".join(f"{x}\n" for x in frame))
         subprocess.run(["octave", "--no-gui", "--quiet", "--norc", HERE / "capture.m"],
                        check=True, env=dict(os.environ, MCGILL_SOURCE=str(source),

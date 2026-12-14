@@ -1,5 +1,7 @@
 # The next PyTorch milestone and the Rust/Lean experiment
 
+The [implementation status](../README.md#implementation-status) links the later measurements and proofs for stages discussed here.
+
 ## December 14 decision after the framing and calibrated-power checks
 
 **The panel found sufficient reason to continue porting at the reviewed revision. With two engineers, advance the PyTorch port and the Rust/Lean upper-bound proof in parallel.** With one engineer, Astra and Neon ranked the port first, and Opus ranked the upper endpoint first. In the first round all three chose the PyTorch port first. Opus changed its ranking after learning that Rust exposed only a forward scanner. Reversing the actual buffers must preserve stereo alignment, and mapping the resulting index back to original time must return the right sample. [Reviewed revision](https://github.com/turian-2027/2f-model/tree/f57728b50cc10b2a582066dfa75cbc3ef95db47f) · [First-round replies](https://github.com/turian-2027/2f-model/issues/56#issuecomment-7697239780) · [Final replies and evidence supplied to each reviewer](https://github.com/turian-2027/2f-model/issues/56#issuecomment-7697251371)

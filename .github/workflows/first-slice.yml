@@ -21,6 +21,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check frame comparison and reject disabled verification assertions
+        run: python3 experiments/first-slice/test_replay_integrity.py -v
       - &install-torch
         name: Install PyTorch 2.13.0 for CPU
         run: |
@@ -51,6 +53,8 @@ jobs:
           echo "$RUNNER_TEMP/lean-4.36.0-linux/bin" >> "$GITHUB_PATH"
       - name: Check the Lean theorems, Rust tests and two mutation controls
         run: python3 experiments/first-slice/run.py --formal-only
+      - name: Check the McGill first-block selection model
+        run: lean -DwarningAsError=true experiments/frame-pilot/McGillBlock.lean
       - name: Compare 32 shared PCM fixtures in Rust and executable Lean
         run: python3 experiments/paper-replay/replay.py
 

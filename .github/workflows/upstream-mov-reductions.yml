@@ -5,6 +5,15 @@ on:
     paths:
       - '.github/workflows/upstream-mov-reductions.yml'
       - 'research/upstream-mov-reductions/**'
+      - 'twof/reducers.py'
+      - 'twof/__init__.py'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/upstream-mov-reductions.yml'
+      - 'research/upstream-mov-reductions/**'
+      - 'twof/reducers.py'
+      - 'twof/__init__.py'
   workflow_dispatch:
 
 permissions:
@@ -26,6 +35,8 @@ jobs:
           sudo apt-get -qy install --no-install-recommends octave python3-venv
           /usr/bin/python3 -m venv reducer-venv
           reducer-venv/bin/pip install --only-binary=:all: numpy==2.1.3 scipy==1.14.1 numba==0.61.2 llvmlite==0.44.0
+          reducer-venv/bin/pip install --only-binary=:all: \
+            'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
           curl --fail --silent --show-error --location --retry 2 -o mcgill.tgz \
             https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
           echo '3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a  mcgill.tgz' | sha256sum --check
@@ -39,3 +50,10 @@ jobs:
           git rev-parse HEAD
           "$RUNNER_TEMP/reducer-venv/bin/python" research/upstream-mov-reductions/measure.py \
             "$RUNNER_TEMP/PQevalAudio-v1r0/PQevalAudio" "$RUNNER_TEMP/MOVs.py"
+
+      - name: Compare Torch reductions to the original McGill function under Octave
+        env:
+          PYTHONPATH: .
+        run: |
+          "$RUNNER_TEMP/reducer-venv/bin/python" research/upstream-mov-reductions/replay_torch.py \
+            "$RUNNER_TEMP/PQevalAudio-v1r0/PQevalAudio"
