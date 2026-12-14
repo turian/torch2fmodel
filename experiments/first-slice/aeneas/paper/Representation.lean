@@ -13,8 +13,10 @@ def encode (x : I16) : PaperBounds.PCM16 :=
 
 theorem decode_encode (x : I16) : Int.ofNat (encode x).val - 32768 = x.val := by
   have lo : -32768 ≤ x.val := by scalar_tac
-  unfold encode
-  simp only
+  have cast : Int.ofNat (x.val + 32768).toNat = x.val + 32768 :=
+    Int.toNat_of_nonneg (by omega)
+  change Int.ofNat (x.val + 32768).toNat - 32768 = x.val
+  rw [cast]
   omega
 
 @[simp] theorem magnitude_encode (x : I16) : PaperBounds.magnitude (encode x) = x.val.natAbs :=
@@ -76,7 +78,7 @@ theorem starts_exchange (left right : Slice I16) (aligned : left.val.length = ri
   exact Bool.or_comm _ _
 
 -- Both signed extremes and zero use their unambiguous offset-binary values.
-example : ((encode (-32768#i16)).val, (encode 0#i16).val, (encode 32767#i16).val) =
+example : ((encode core.num.I16.MIN).val, (encode 0#i16).val, (encode core.num.I16.MAX).val) =
     (0, 32768, 65535) := by decide +kernel
 
 private def silent : Slice I16 := Slice.from [0#i16, 0#i16, 0#i16, 0#i16, 0#i16] (by scalar_tac)
