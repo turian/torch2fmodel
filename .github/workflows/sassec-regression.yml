@@ -1,4 +1,4 @@
-name: Full SASSEC Rust score regression
+name: Full SASSEC waveform score regression
 
 on:
   pull_request:
@@ -6,7 +6,11 @@ on:
       - '.github/workflows/sassec-regression.yml'
       - 'experiments/six-pairs/sassec.py'
       - 'experiments/six-pairs/test_sassec.py'
+      - 'experiments/six-pairs/torch_sassec.py'
+      - 'experiments/first-slice/results/sassec-start-49235425984.json'
+      - 'experiments/original-mcgill-182/results.jsonl'
       - 'experiments/six-pairs/results/sassec-182-79007e9.jsonl'
+      - 'experiments/six-pairs/results/sassec-native-torch.jsonl'
       - 'experiments/six-pairs/inputs.json'
       - 'experiments/six-pairs/compare.py'
       - 'experiments/six-pairs/boundary.py'
@@ -19,6 +23,12 @@ on:
     branches: [main]
     paths: *inputs
   workflow_dispatch:
+    inputs:
+      engine:
+        description: Waveform scorer
+        type: choice
+        options: [audioeval-rs, native-torch]
+        default: audioeval-rs
 
 permissions:
   contents: read
@@ -41,10 +51,14 @@ jobs:
             https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/ReferenceNumbers.csv.zip
           unzip -p "$RUNNER_TEMP/targets.zip" ReferenceNumbers.csv > "$DEVBOX_DATA_DIR/ReferenceNumbers.csv"
           python3 experiments/six-pairs/test_sassec.py -v
-      - name: Stage the waveform corpus and pinned Rust sources
+      - name: Stage the pinned waveform corpus
         run: |
-          curl --fail --location --silent --show-error --retry 2 -o "$DEVBOX_DATA_DIR/SASSEC.part-00" \
+          curl --fail --location --silent --show-error --retry 2 -o "$DEVBOX_DATA_DIR/SASSEC.zip" \
             https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
+      - name: Stage the pinned Rust sources
+        if: inputs.engine != 'native-torch'
+        run: |
+          mv "$DEVBOX_DATA_DIR/SASSEC.zip" "$DEVBOX_DATA_DIR/SASSEC.part-00"
           pin=$(python3 -c 'import json; print(json.load(open("experiments/six-pairs/inputs.json"))["revisions"]["audioeval-rs"])')
           git init -q "$DEVBOX_DATA_DIR/audioeval-rs"
           git -C "$DEVBOX_DATA_DIR/audioeval-rs" fetch --quiet --depth=1 https://github.com/valadaptive/audioeval-rs.git "$pin"
@@ -59,5 +73,15 @@ jobs:
           PY
           rustup toolchain install 1.96.0 --profile minimal
           echo 'RUSTUP_TOOLCHAIN=1.96.0' >> "$GITHUB_ENV"
-      - name: Score the 182 waveform pairs and enforce the published targets
+      - name: Score the 182 audioeval-rs waveform pairs and enforce the published targets
+        if: inputs.engine != 'native-torch'
         run: make compare-sassec
+      - name: Score native Torch waveforms on explicit dispatch
+        if: inputs.engine == 'native-torch'
+        env:
+          PYTHONPATH: .
+        run: |
+          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
+          "$RUNNER_TEMP/torch/bin/pip" install --only-binary=:all: \
+            'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
+          "$RUNNER_TEMP/torch/bin/python" experiments/six-pairs/torch_sassec.py

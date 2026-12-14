@@ -29,7 +29,12 @@ def published_cases(reference_csv):
                 for row in csv.DictReader(f, delimiter=";")]
 
 
-def check_results(result, cases):
+def signals_member(name):
+    path = "anker_mix/" + name[7:] if name.startswith("anchor/") else name
+    return "SASSEC/Signals/" + path
+
+
+def check_results(result, cases, *, engine="audioeval-rs"):
     expected = {(c["reference"], c["test"]): c for c in cases}
     if len(expected) != 182 or len(cases) != 182:
         raise ValueError("Expected 182 unique ordered pairs in the published CSV")
@@ -38,10 +43,10 @@ def check_results(result, cases):
     upstream_matches = 0
     for line in result.read_text().splitlines():
         row = json.loads(line)
-        if "score" not in row and row.get("engine") != "audioeval-rs":
+        if "score" not in row and row.get("engine") != engine:
             continue  # provenance, boundary diagnostic or previous run summary
         pair = (row["reference"], row["test"])
-        if row.get("engine") != "audioeval-rs" or pair not in expected:
+        if row.get("engine") != engine or pair not in expected:
             raise ValueError(f"Unexpected scorer or pair: {row.get('engine')} {pair}")
         if pair in seen:
             raise ValueError(f"Duplicate score for {pair}")
@@ -82,8 +87,7 @@ def main():
             for name in sorted(names):
                 audio_path = root / name
                 audio_path.parent.mkdir(exist_ok=True)
-                source = "anker_mix/" + name[7:] if name.startswith("anchor/") else name
-                audio_path.write_bytes(archive.read("SASSEC/Signals/" + source))
+                audio_path.write_bytes(archive.read(signals_member(name)))
         record(source_revision=MANIFEST["revisions"]["audioeval-rs"], corpus_sha256=SASSEC,
                target_csv_sha256=REFERENCE_SHA256, pairs=len(cases))
         run_rust(root, cases=cases, audio_root=root)
