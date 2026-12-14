@@ -1,0 +1,42 @@
+name: McGill waveform trace
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/mcgill-trace.yml'
+      - 'experiments/first-slice/mcgill/**'
+      - 'experiments/six-pairs/**'
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/mcgill-trace.yml'
+      - 'experiments/first-slice/mcgill/**'
+      - 'experiments/six-pairs/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  trace:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 30
+    env:
+      DEVBOX_DATA_DIR: ${{ github.workspace }}/.trace-inputs
+      DEVBOX_OUT_DIR: ${{ github.workspace }}/.trace-results
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install Octave and stage the published archives
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          octave --version
+          mkdir -p "$DEVBOX_DATA_DIR/extras"
+          curl --fail --silent --show-error --location --retry 2 -o "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" \
+            https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          curl --fail --silent --show-error --location --retry 2 -o "$DEVBOX_DATA_DIR/SASSEC.zip" \
+            https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
+      - name: Compare the original and observed drivers and isolate the retained frame
+        run: /usr/bin/python3 experiments/first-slice/mcgill/trace.py
