@@ -21,6 +21,9 @@ compile "$support/window" Window
 compile "$here" Channel | tee "$work/positive.log"
 grep -Fx "'FirstSlice.Historical.complete_channel_first' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/positive.log"
 
+compile "$here" Outer | tee "$work/outer.log"
+grep -Fx "'FirstSlice.Historical.public_blocks' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/outer.log"
+
 mkdir -p "$work/control/aeneas" "$work/control/rust"
 cp "$support/extract.sh" "$work/control/aeneas/"
 cp "$support/../rust"/Cargo.{toml,lock} "$work/control/rust/"
