@@ -7,6 +7,7 @@ on:
       - '.github/workflows/aeneas.yml'
       - 'experiments/first-slice/aeneas/**'
       - 'experiments/first-slice/lean/PcmBounds.lean'
+      - 'research/publications-only/PaperBounds.lean'
       - 'experiments/first-slice/rust/src/**'
       - 'experiments/first-slice/rust/Cargo.*'
   push:
@@ -15,6 +16,7 @@ on:
       - '.github/workflows/aeneas.yml'
       - 'experiments/first-slice/aeneas/**'
       - 'experiments/first-slice/lean/PcmBounds.lean'
+      - 'research/publications-only/PaperBounds.lean'
       - 'experiments/first-slice/rust/src/**'
       - 'experiments/first-slice/rust/Cargo.*'
 
