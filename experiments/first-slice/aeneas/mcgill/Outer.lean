@@ -131,7 +131,7 @@ theorem public_blocks (l r : Slice I16) (aligned : l.len = r.len)
         | some s =>
           unfold pcm_start.HOP
           have hop : s / 1024#usize ⦃ q => q.val = s.val / 1024 ⦄ := by
-            step* <;> scalar_tac
+            step*
           apply WP.spec_bind hop
           intro frame frameEq
           have result : BlockReport l r (.Hit ⟨s, frame⟩ b al ar) :=
