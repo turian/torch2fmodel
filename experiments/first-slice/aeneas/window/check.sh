@@ -42,25 +42,33 @@ for theorem in earliest_covers earliest_le_of_covers; do
   grep -Fx "'FirstSlice.Frame.$theorem' depends on axioms: [propext, Quot.sound]" "$log"
 done
 verify_window "$original"
+verify_reverse() {
+  local dir=$1
+  compile "$support/borrowed" Boundary "$dir"
+  compile "$here" Complete "$dir"
+  grep -Fx "'FirstSlice.Window.complete_body' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+  compile "$here" Public "$dir"
+  for theorem in public_first public_none public_aligned; do
+    grep -Fx "'FirstSlice.Window.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+  done
+  compile "$GITHUB_WORKSPACE/research/publications-only" PaperBounds "$dir"
+  compile "$support/paper" Representation "$dir"
+  compile "$support/paper" PaperPublic "$dir"
+  grep -Fx "'FirstSlice.PaperRepresentation.public_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+  compile "$GITHUB_WORKSPACE/research/publications-only" UpperEndpoint "$dir"
+  compile "$support/paper" ReversePublic "$dir"
+}
+verify_end() {
+  local dir=$1
+  compile "$support/paper" End "$dir"
+  grep -Fx "'FirstSlice.PaperRepresentation.public_end_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+}
 # A failing composition still leaves the independent Rust and Lean controls observable.
 set +e
 (
   set -e
-  compile "$support/borrowed" Boundary "$original"
-  compile "$here" Complete "$original"
-  grep -Fx "'FirstSlice.Window.complete_body' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
-  compile "$here" Public "$original"
-  for theorem in public_first public_none public_aligned; do
-    grep -Fx "'FirstSlice.Window.$theorem' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
-  done
-  compile "$GITHUB_WORKSPACE/research/publications-only" PaperBounds "$original"
-  compile "$support/paper" Representation "$original"
-  compile "$support/paper" PaperPublic "$original"
-  grep -Fx "'FirstSlice.PaperRepresentation.public_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
-  compile "$GITHUB_WORKSPACE/research/publications-only" UpperEndpoint "$original"
-  compile "$support/paper" ReversePublic "$original"
-  compile "$support/paper" End "$original"
-  grep -Fx "'FirstSlice.PaperRepresentation.public_end_agrees' depends on axioms: [propext, Classical.choice, Quot.sound]" "$log"
+  verify_reverse "$original"
+  verify_end "$original"
 )
 composition_status=$?
 set -e
@@ -104,24 +112,28 @@ rebuild_control() {
 rebuild_control
 support_for "$control"
 compile "$here" AbsoluteMutant "$control"
-if lean -DwarningAsError=true --json "$here/Window.lean" > "$work/errors.jsonl"; then
-  echo "The absolute-index mutant unexpectedly satisfied the general theorem" >&2
-  exit 1
-fi
-python3 - "$work/errors.jsonl" "$here/Window.lean" <<'PY'
+reject_theorem() {
+  local source=$1 theorem=$2
+  if lean -DwarningAsError=true --json "$source" > "$work/errors.jsonl"; then
+    echo "The changed source unexpectedly satisfied $theorem" >&2
+    return 1
+  fi
+  python3 - "$work/errors.jsonl" "$source" "$theorem" <<'PYTH'
 import json
 from pathlib import Path
 import sys
 
 rows = [json.loads(line) for line in Path(sys.argv[1]).read_text().splitlines()]
 source = Path(sys.argv[2]).read_text().splitlines()
-begin = next(i for i, line in enumerate(source, 1) if line.startswith("theorem full_window_hit_refines"))
+begin = next(i for i, line in enumerate(source, 1) if line.startswith("theorem " + sys.argv[3] + " "))
 end = next(i for i, line in enumerate(source, 1) if i > begin and line.startswith("#print axioms"))
 errors = [row for row in rows if row.get("severity") == "error"]
 if not errors or any(not begin <= e["pos"]["line"] < end for e in errors):
     raise SystemExit("Unexpected mutation diagnostics: " + repr(errors))
-print("The unchanged window theorem rejects the freshly translated absolute-index Rust mutant.")
-PY
+print(f"The unchanged {sys.argv[3]} proof fails within its declaration on the freshly translated mutant.")
+PYTH
+}
+reject_theorem "$here/Window.lean" full_window_hit_refines
 
 # Restore the original bytes, regenerate in the same staging crate, and rerun the theorem.
 cp "$support/../rust/src/lib.rs" "$rust"
@@ -130,4 +142,41 @@ rebuild_control
 cmp "$original/PcmStart.lean" "$control/PcmStart.lean"
 verify_window "$control"
 echo "::notice title=Window restoration::The restored Rust produced identical Lean and passed the original window theorem again."
-exit "$composition_status"
+if (( composition_status != 0 )); then exit "$composition_status"; fi
+
+upper_case() {
+  cargo test --manifest-path "$work/control/rust/Cargo.toml" --locked --offline \
+    --test starts inclusive_upper_remap_at_threshold -- --exact
+}
+upper_case
+python3 - "$rust" <<'PYTH'
+from pathlib import Path
+import sys
+source = Path(sys.argv[1])
+original = source.read_text()
+subtraction = 'Ok(Some(left.len() - 1 - hit.sample))'
+if original.count(subtraction) != 1:
+    raise SystemExit("Expected one original-time upper remap in the staging crate")
+source.write_text(original.replace(subtraction, 'Ok(Some(left.len() - hit.sample))'))
+PYTH
+if upper_case > "$work/upper-mutant.log" 2>&1; then
+  echo "The native upper-remap witness accepted the changed Rust" >&2
+  exit 1
+fi
+cat "$work/upper-mutant.log"
+grep -Fq 'left: [Ok(Some(5)), Ok(Some(6))]' "$work/upper-mutant.log"
+grep -Fq 'right: [Ok(Some(4)), Ok(Some(5))]' "$work/upper-mutant.log"
+rebuild_control
+verify_window "$control"
+verify_reverse "$control"
+compile "$support/paper" EndMutant "$control"
+reject_theorem "$support/paper/End.lean" public_end_agrees
+
+cp "$support/../rust/src/lib.rs" "$rust"
+upper_case
+rebuild_control
+cmp "$original/PcmStart.lean" "$control/PcmStart.lean"
+verify_window "$control"
+verify_reverse "$control"
+verify_end "$control"
+echo "::notice title=Upper remap control::Native and extracted mutants returned 5 and 6 in place of 4 and 5. Restored Rust regenerated byte-identical Lean and passed public_end_agrees."

@@ -142,3 +142,15 @@ fn delaying_one_channel_across_a_block_edge_moves_the_historical_onset_earlier()
         }));
     }
 }
+
+#[test]
+fn inclusive_upper_remap_at_threshold() {
+    let mut left = [201, 0, 0, 0, 0, 0];
+    left.reverse();
+    let actual = [40, 41].map(|last| {
+        let mut right = [0, 40, 40, 40, 40, last];
+        right.reverse();
+        publications_end_from_reversed(&left, &right)
+    });
+    assert_eq!(actual, [Ok(Some(4)), Ok(Some(5))]);
+}
