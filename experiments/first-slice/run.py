@@ -94,6 +94,7 @@ def formal_checks(work):
         stage("lean-version", ["lean", "--version"], expected_text="4.36.0"),
         stage("pcm-bounds", ["lean", "-DwarningAsError=true", LEAN]),
         stage("paper-bounds", ["lean", "-DwarningAsError=true", PAPER / "PaperBounds.lean"]),
+        stage("paper-spectrum", ["lean", "-DwarningAsError=true", PAPER / "PaperSpectrum.lean"]),
         stage("rust-version", ["rustc", "--version"]),
         stage("rust-boundaries", [*CARGO, "--manifest-path", HERE / "rust/Cargo.toml",
                                   "--", "--show-output"], env=env),
