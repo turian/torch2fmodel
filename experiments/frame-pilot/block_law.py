@@ -50,10 +50,37 @@ def challenge():
     yield "extended-block", prefix + [(0, 201)], [0, 1], [], {"bounds": [1, 5], "frames": []}
 
 
+def check_reverse_counterexample(root, source, shims):
+    # Reuse the exact prefix-9 waveform from the original McGill helper replay.
+    pcm = [(400, 0)] + [(0, 0)] * 7 + [(0, 400)]
+    digest = save_wav(root / "reference.wav", pcm)
+    save_wav(root / "test.wav", pcm)
+    receipt = Path(__file__).resolve().parents[1] / "first-slice/results/blacksmith-49215899305.json"
+    archived = next(row for row in json.loads(receipt.read_text())["mcgill"] if row["case"] == "prefix-9")
+    if digest != archived["wav_sha256"]:
+        raise ValueError(f"prefix-9 changed: {digest}")
+
+    reference = torch.tensor(pcm, dtype=torch.int16).T
+    native = read_native(mcgill_frames, reference)
+    observed = observe_mcgill(source, shims, root)
+    expected = {"bounds": archived["observed_helper_bounds_inclusive"], "frames": []}
+    if native != expected or any(observed[key] != expected[key] for key in expected):
+        raise ValueError(f"prefix-9: expected {expected}, Octave {observed}, Torch {native}")
+    # The reflected forward scanner picks the later *reversed* channel start.
+    # McGill's backward scanner picks the later end in original coordinates.
+    reversed_low = mcgill_frames(reference.flip(1)).bounds[0]
+    reflected = len(pcm) - 1 - reversed_low
+    if native["bounds"] != [4, 8] or reflected != 4 or reflected == native["bounds"][1]:
+        raise ValueError(f"prefix-9: historical {native}, reflected forward high {reflected}")
+    print("MCGILL_REVERSE " + json.dumps(dict(wav_sha256=digest, historical=native,
+          reversed_low=reversed_low, reflected_forward_high=reflected)), flush=True)
+
+
 def main():
     with TemporaryDirectory() as folder:
         root = Path(folder)
         source, shims = install_mcgill_observer(root)
+        check_reverse_counterexample(root, source, shims)
         for name, pcm, starts, paper, expected in challenge():
             actual = predictions(pcm)
             if actual != (starts, paper, expected):

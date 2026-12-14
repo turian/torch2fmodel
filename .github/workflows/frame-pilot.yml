@@ -4,6 +4,7 @@ on:
     paths:
       - 'twof/frames.py'
       - 'experiments/frame-pilot/**'
+      - 'experiments/first-slice/results/blacksmith-49215899305.json'
       - 'experiments/upstream-paper/matrix.py'
       - '.github/workflows/frame-pilot.yml'
   push:
@@ -11,6 +12,7 @@ on:
     paths:
       - 'twof/frames.py'
       - 'experiments/frame-pilot/**'
+      - 'experiments/first-slice/results/blacksmith-49215899305.json'
       - 'experiments/upstream-paper/matrix.py'
       - '.github/workflows/frame-pilot.yml'
   workflow_dispatch:
