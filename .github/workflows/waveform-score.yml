@@ -39,6 +39,6 @@ jobs:
       - name: Exercise the public waveform input and empty-result contracts
         run: PYTHONPATH=. python experiments/first-slice/waveform/contract.py
       - name: Compare waveform inputs, ordered precursor rows, features and scores
-        run: PYTHONPATH=. python experiments/first-slice/waveform/replay_six.py "$RUNNER_TEMP/SASSEC.zip"
+        run: PYTHONPATH=. /usr/bin/time -v python experiments/first-slice/waveform/replay_six.py "$RUNNER_TEMP/SASSEC.zip"
       - name: Compare local derivatives through the public waveform score
         run: PYTHONPATH=.:experiments/first-slice python experiments/first-slice/waveform/gradient.py
