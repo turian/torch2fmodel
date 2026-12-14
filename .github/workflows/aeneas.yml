@@ -115,3 +115,9 @@ jobs:
         run: |
           cd "$AENEAS_BACKEND"
           lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/check-refinement.sh"
+
+      - name: Verify five borrowed PCM reads and regenerate the absolute-index mutant
+        if: ${{ !cancelled() && steps.backend.outcome == 'success' }}
+        run: |
+          cd "$AENEAS_BACKEND"
+          lake env bash "$GITHUB_WORKSPACE/experiments/first-slice/aeneas/window/check.sh"
