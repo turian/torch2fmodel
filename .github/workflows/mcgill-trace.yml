@@ -42,6 +42,17 @@ jobs:
             https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
       - name: Compare the original and observed drivers and isolate the retained frame
         run: /usr/bin/python3 experiments/first-slice/mcgill/trace.py
+      - name: Stage the first native capture for the reducer port
+        if: ${{ github.event_name == 'pull_request' && hashFiles('experiments/first-slice/results/sassec-reducer-inputs.tsv') == '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sassec-reducer-inputs
+          path: |
+            .trace-results/sassec-reducer-inputs.tsv
+            .trace-results/sassec-reducer-arms.json
+          include-hidden-files: true
+          if-no-files-found: error
+          retention-days: 1
       - name: Install PyTorch 2.13.0 for CPU
         run: |
           /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
