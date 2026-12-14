@@ -16,8 +16,10 @@ theorem public_end_agrees (left right : Slice I16) (aligned : left.len = right.l
     pcm_start.publications_end_from_reversed (reverseSlice left) (reverseSlice right)
       ⦃ out => EndResult (reference left right) out ⦄ := by
   have length_eq : (reverseSlice left).len.val = (reference left right).length := by
-    rw [reference_length left right (congrArg (fun u : Usize => u.val) aligned), reverseSlice_len]
-    <;> rfl
+    calc
+      _ = left.len.val := congrArg (fun u : Usize => u.val) (reverseSlice_len left)
+      _ = left.val.length := rfl
+      _ = _ := (reference_length left right (congrArg (fun u : Usize => u.val) aligned)).symm
   unfold pcm_start.publications_end_from_reversed
   apply WP.spec_bind (reverse_public_agrees left right aligned)
   intro out post
