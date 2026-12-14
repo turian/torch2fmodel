@@ -21,8 +21,22 @@ compile "$support/window" Window
 compile "$here" Channel | tee "$work/positive.log"
 grep -Fx "'FirstSlice.Historical.complete_channel_first' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/positive.log"
 
-compile "$here" Outer | tee "$work/outer.log"
-grep -Fx "'FirstSlice.Historical.public_blocks' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/outer.log"
+# Check the disjoint outer-loop and trailing-window obligations in one CI run.
+errors=0
+for proof in ShortTail Outer; do
+  if ! compile "$here" "$proof" | tee "$work/$proof.log"; then
+    python3 - "$work/$proof.log" <<'PYERR'
+import sys
+from pathlib import Path
+message = Path(sys.argv[1]).read_text()[-16000:]
+print("::error title=Historical scanner proof::" + message.replace("%", "%25").replace("\n", "%0A"))
+PYERR
+    errors=1
+  fi
+done
+test "$errors" = 0
+grep -Fx "'FirstSlice.Historical.covered_short_none' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/ShortTail.log"
+grep -Fx "'FirstSlice.Historical.public_blocks' depends on axioms: [propext, Classical.choice, Quot.sound]" "$work/Outer.log"
 
 mkdir -p "$work/control/aeneas" "$work/control/rust"
 cp "$support/extract.sh" "$work/control/aeneas/"
