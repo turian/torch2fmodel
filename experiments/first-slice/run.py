@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[1]
@@ -17,16 +18,19 @@ LOCK = HERE.parent / "torchlean/requirements.lock"
 
 
 def stage(name, command, *, cwd=ROOT, env=None, expected_code=0, expected_text=None):
+    started = time.monotonic()
     try:
         result = subprocess.run(command, cwd=cwd, env=env, stdout=subprocess.PIPE,
                                 stderr=subprocess.STDOUT, text=True, errors="replace",
                                 timeout=1200, check=False)
         output = result.stdout
         code = result.returncode
-        ok = code == expected_code and (expected_text is None or expected_text in output)
+        markers = [expected_text] if isinstance(expected_text, str) else (expected_text or ())
+        ok = code == expected_code and all(marker in output for marker in markers)
     except (OSError, subprocess.TimeoutExpired) as error:
         output, code, ok = str(error), None, False
-    row = {"stage": name, "passed": ok, "exit": code, "expected_exit": expected_code}
+    row = {"stage": name, "passed": ok, "exit": code, "expected_exit": expected_code,
+           "elapsed_seconds": round(time.monotonic() - started, 3)}
     if OUT is not None:
         (OUT / (name + ".log")).write_text(output)
         with (OUT / "first-slice.jsonl").open("a") as receipt:
@@ -39,7 +43,7 @@ def stage(name, command, *, cwd=ROOT, env=None, expected_code=0, expected_text=N
     return ok
 
 
-def rust_mutant(work, name, before, after, test):
+def rust_mutant(work, name, before, after, test, *, suite="starts", witness=None):
     crate = work / name
     shutil.copytree(HERE / "rust", crate, ignore=shutil.ignore_patterns("target"))
     source = crate / "src/lib.rs"
@@ -47,8 +51,36 @@ def rust_mutant(work, name, before, after, test):
     if body.count(before) != 1:
         raise ValueError(f"Expected one source location for {name}")
     source.write_text(body.replace(before, after))
-    return stage(name, [*CARGO, "--test", "starts", test, "--", "--exact"], cwd=crate,
-                 expected_code=101, expected_text=f"test {test} ... FAILED")
+    markers = [f"test {test} ... FAILED"]
+    if witness is not None:
+        markers.append(witness)
+    return stage(name, [*CARGO, "--test", suite, test, "--", "--exact"], cwd=crate,
+                 expected_code=101, expected_text=markers)
+
+
+def matched_mutations(work):
+    scalar = "scalar_matches_integer_sum"
+    scanner = "borrowed_onset_matches_independent_windows_and_frames"
+    cases = [
+        ("matched-threshold", "    sum > THRESHOLD\n", "    sum >= THRESHOLD\n", scalar,
+         "tuple=[-40, 40, -40, 40, -40]"),
+        ("matched-narrow-abs",
+         "    let wide = sample as i32;\n    if wide < 0 { -wide } else { wide }",
+         "    i32::from(sample.wrapping_abs())", scalar, "tuple=[-32768, 0, 0, 0, 0]"),
+        ("matched-skipped-window", "        i += 1;\n    }\n    Ok(None)",
+         "        i += 2;\n    }\n    Ok(None)", scanner, "case=only-start-1"),
+        ("matched-ignore-right", "full_window_hit(left, i) || full_window_hit(right, i)",
+         "full_window_hit(left, i)", scanner, "case=right-only-start-0"),
+    ]
+    results = [rust_mutant(work, name, before, after, test, suite="differential", witness=witness)
+               for name, before, after, test, witness in cases]
+    # Revert the threshold edit and recheck the same test with its existing Cargo target.
+    threshold_crate = work / "matched-threshold"
+    shutil.copyfile(HERE / "rust/src/lib.rs", threshold_crate / "src/lib.rs")
+    results.append(stage("matched-threshold-restored",
+                         [*CARGO, "--test", "differential", scalar, "--", "--exact"],
+                         cwd=threshold_crate, expected_text=f"test {scalar} ... ok"))
+    return results
 
 
 def formal_checks(work):
@@ -57,12 +89,14 @@ def formal_checks(work):
         stage("lean-version", ["lean", "--version"], expected_text="4.36.0"),
         stage("pcm-bounds", ["lean", "-DwarningAsError=true", LEAN]),
         stage("rust-version", ["rustc", "--version"]),
-        stage("rust-boundaries", [*CARGO, "--manifest-path", HERE / "rust/Cargo.toml"], env=env),
+        stage("rust-boundaries", [*CARGO, "--manifest-path", HERE / "rust/Cargo.toml",
+                                  "--", "--show-output"], env=env),
         rust_mutant(work, "threshold-mutant", "    sum > THRESHOLD\n", "    sum >= THRESHOLD\n",
                     "strict_threshold_and_widened_magnitude"),
         rust_mutant(work, "stride-mutant", "const STRIDE: usize = BLOCK - (WINDOW - 1);",
                     "const STRIDE: usize = BLOCK;",
                     "four_sample_overlap_preserves_the_only_qualifying_window"),
+        *matched_mutations(work),
     ]
 
 
