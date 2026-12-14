@@ -46,7 +46,7 @@ def expected(data):
         return None, [None, [], candidates]
     retained = [s for s in candidates if s <= hi and lo < s + 2048]
     earliest = next(s // 1024 for s in candidates if 0 <= s <= lo < s + 2048)
-    return [lo, earliest], [[lo, hi], retained, candidates]
+    return [lo, earliest, hi], [[lo, hi], retained, candidates]
 
 
 def run_rows(command, paths, **kwargs):
@@ -92,7 +92,7 @@ def main():
             print(json.dumps(dict(name=path.stem, pcm_sha256=hashlib.sha256(data).hexdigest(),
                                   rust_hit=hit, lean_bounds=selection[0],
                                   lean_enabled=selection[1], lean_disabled=selection[2])))
-        assert rust[-3:] == [[0, 0], [0, 0], None]
+        assert rust[-3:] == [[0, 0, 4], [0, 0, 4], None]
         assert lean[-3] == lean[-2] == [[0, 4], [-1024, 0], [-1024, 0]]
         assert lean[-1] == [None, [], [-1024, 0]]
 

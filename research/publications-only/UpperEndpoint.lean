@@ -26,8 +26,8 @@ private theorem backward_some_iff (p : Nat → Bool) (n k : Nat) :
   | zero => simp [backward]
   | succ n ih =>
     unfold backward
-    by_cases hit : p n = true
-    · rw [if_pos hit]
+    split
+    next hit =>
       constructor
       · intro h
         have eq := Option.some.inj h
@@ -36,7 +36,8 @@ private theorem backward_some_iff (p : Nat → Bool) (n k : Nat) :
       · rintro ⟨inside, _, last⟩
         have lower := last n (by omega) hit
         congr 1 <;> omega
-    · rw [if_neg hit, ih]
+    next hit =>
+      rw [ih]
       constructor
       · rintro ⟨inside, good, last⟩
         refine ⟨by omega, good, ?_⟩
@@ -75,7 +76,7 @@ theorem absent_iff_no_window (r : Reference) :
     bounds r = none ↔ ∀ j, ¬qualifies r j := by
   have mem (j : Nat) : j ∈ starts r ↔ qualifies r j := by
     simp only [starts, List.mem_filter, List.mem_range, qualifies]
-    omega
+    constructor <;> rintro ⟨inside, hit⟩ <;> exact ⟨by omega, hit⟩
   have empty : bounds r = none ↔ starts r = [] := by
     unfold bounds
     cases hs : starts r with
