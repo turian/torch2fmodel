@@ -18,3 +18,24 @@ The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
 tolerances, changed inputs and verdicts. We keep private recordings and
 per-pair observations on the authorized worker.
+
+## Which installation do we expect?
+
+We pin one reviewed observer commit in both Verify workflows. We set
+`TORCH2FMODEL_EXPECTED_VERSION` in the verifier before launching each probe,
+including the portable, mutated and restored runs. We use **0.9.1** for
+the qualified candidate and **0.9.0** for the development and published
+PyPI controls. We take this value from the verifier's reviewed release or
+control metadata. The installed distribution and any supplied wheel name
+must both match. In the Torch workflow we omit the variable and use the
+[project version](../../pyproject.toml) from the checkout that built the wheel.
+
+We retain the [historical ODAQ driver](https://github.com/turian/torch2fmodel/blob/491f4d35d0210c5cdd0daead2003980547bd8a46/experiments/odaq/score_stage.py)
+for both versions. Its `wheel_hash` checks the installed Python sources
+against the wheel and returns the digest for Verify to check. We leave the
+driver revision, observer revision and wheel identity separate.
+
+We can check the two pins and swapped installations and filenames with
+`uv run --locked python -I experiments/verification/test_installation.py`
+on a warm devbox. These controls exercise the guards only. We still need
+the installed replays for evidence about either wheel.

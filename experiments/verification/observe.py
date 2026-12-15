@@ -1,6 +1,5 @@
 """Observe the installed public API, without loading expected answers."""
 import hashlib
-from importlib import metadata
 import io
 import json
 from pathlib import Path
@@ -25,15 +24,11 @@ def read_stereo():
 
 
 def main():
-    dist = metadata.distribution("torch2fmodel")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from installation import check_installation
+
+    check_installation()
     install = Path(product.__file__).resolve()
-    owned = {dist.locate_file(file).resolve() for file in dist.files or []}
-    loaded = {Path(mod.__file__).resolve() for name, mod in sys.modules.items()
-              if name == "torch2fmodel" or name.startswith("torch2fmodel.")}
-    prefix = Path(sys.prefix).resolve()
-    if (dist.version != "0.9.0" or not sys.flags.isolated or not loaded <= owned
-            or not all(path.is_relative_to(prefix) for path in loaded) or sys.byteorder != "little"):
-        raise RuntimeError(f"Unexpected installation: {dist.version} {install} in {prefix}")
     torch.set_num_threads(1)
     if platform.python_version() != "3.12.12" or torch.__version__ != "2.13.0+cpu":
         raise RuntimeError(f"Unexpected runtime: {platform.python_version()}, {torch.__version__}")
