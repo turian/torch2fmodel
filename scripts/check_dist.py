@@ -1,12 +1,19 @@
-"""Check a private release rehearsal against the intended Python-only payload."""
-import hashlib
+"""Check the release archive pair against the checkout, release mode and optional prior digests."""
+import argparse
+from email import policy
 from email.parser import BytesParser
+import hashlib
 from pathlib import Path
+import stat
 import tarfile
 import tomllib
 import zipfile
 
 from packaging.metadata import Metadata
+
+
+ROOT = Path(__file__).resolve().parents[1]
+PRIVATE = "Private :: Do Not Upload"
 
 
 def check_metadata(data, description):
@@ -18,21 +25,61 @@ def check_metadata(data, description):
         raise ValueError("Expected the complete description from PACKAGE.md")
 
 
+def check_project_metadata(data, project, mode):
+    classifiers = project["classifiers"]
+    private = [value for value in classifiers if value.startswith("Private ::")]
+    if private != ([PRIVATE] if mode == "private" else []):
+        raise ValueError(f"Unexpected private classifiers in {mode} project: {private}")
+    expected = {
+        "Name": ["torch2fmodel"],
+        "Version": [project["version"]],
+        "Summary": [project["description"]],
+        "Keywords": [",".join(project["keywords"])],
+        "Author": ["Joseph Turian"],
+        "Maintainer": ["Joseph Turian"],
+        "Requires-Dist": ["torch>=2.13"],
+        "Requires-Python": [project["requires-python"]],
+        "License-Expression": ["Apache-2.0"],
+        "License-File": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
+        "Project-URL": [f"{label}, {url}" for label, url in project["urls"].items()],
+        "Classifier": classifiers,
+    }
+    headers = BytesParser(policy=policy.default).parsebytes(data)
+    allowed = {field.lower() for field in expected} | {"metadata-version", "description-content-type"}
+    extra = {field.lower() for field in headers.keys()} - allowed
+    if extra:
+        raise ValueError(f"Unexpected metadata fields: {sorted(extra)}")
+    for field, values in expected.items():
+        actual = headers.get_all(field, [])
+        if sorted(actual) != sorted(values):
+            raise ValueError(f"Unexpected {field} metadata: {actual} (expected {values})")
+
+
 def check_files(actual, expected):
     if sorted(actual) != sorted(expected):
         raise ValueError(f"Unexpected archive contents: {actual} (expected {sorted(expected)})")
 
 
-def main():
-    root = Path(__file__).resolve().parents[1]
-    dist = root / "dist"
+def check_dist(root, dist, mode, checksums=None):
+    if mode not in ("private", "public"):
+        raise ValueError(f"Unknown distribution mode: {mode}")
     project = tomllib.loads((root / "pyproject.toml").read_text())["project"]
     name = "torch2fmodel"
     version = project["version"]
     base = f"{name}-{version}"
     wheel = dist / f"{base}-py3-none-any.whl"
     source = dist / f"{base}.tar.gz"
-    check_files(list(dist.iterdir()), [wheel, source])
+    artifacts = [source, wheel]
+    inventory = artifacts.copy()
+    if checksums is not None and checksums.parent.resolve() == dist.resolve():
+        inventory.append(dist / checksums.name)
+    check_files(list(dist.iterdir()), inventory)
+    if any(p.is_symlink() or not p.is_file() for p in inventory):
+        raise ValueError("Expected regular distribution files")
+    receipt = "".join(f"{hashlib.sha256(p.read_bytes()).hexdigest()}  {p.name}\n" for p in artifacts)
+    if checksums is not None and checksums.read_bytes() != receipt.encode("ascii"):
+        raise ValueError("Distribution hashes differ from the qualified checksums")
+
     modules = {f"{name}/{part}.py" for part in (
         "__init__", "_basic_bands", "batch", "detection", "excitation", "frames", "functional", "metric",
         "modulation", "power", "read_plan", "reducers", "score", "temporal", "waveform",
@@ -43,10 +90,17 @@ def main():
             raise ValueError("Unexpected special file in source archive")
         sources = modules | licenses | {"pyproject.toml", "pyproject.toml.orig", "PACKAGE.md", "PKG-INFO"}
         check_files([item.name for item in sdist if item.isfile()], {f"{base}/{p}" for p in sources})
+        check_files([item.name for item in sdist if item.isdir()], {base, f"{base}/{name}"})
         info = f"{base}.dist-info"
         metadata = {"WHEEL", "METADATA", "RECORD"} | {f"licenses/{p}" for p in licenses}
+        for item in whl.infolist():
+            file_type = stat.S_IFMT(item.external_attr >> 16)
+            if file_type and file_type != (stat.S_IFDIR if item.is_dir() else stat.S_IFREG):
+                raise ValueError(f"Unexpected special file in wheel: {item.filename}")
         check_files([p.filename for p in whl.infolist() if not p.is_dir()],
                     modules | {f"{info}/{p}" for p in metadata})
+        check_files([p.filename for p in whl.infolist() if p.is_dir()],
+                    {f"{name}/", f"{info}/", f"{info}/licenses/"})
         # uv preserves the original and emits a TOML 1.0-compatible copy.
         config = (root / "pyproject.toml").read_bytes()
         if sdist.extractfile(f"{base}/pyproject.toml.orig").read() != config:
@@ -64,17 +118,17 @@ def main():
                     raise ValueError(f"Wheel differs in {path}")
         for data in (sdist.extractfile(f"{base}/PKG-INFO").read(), whl.read(f"{info}/METADATA")):
             check_metadata(data, (root / "PACKAGE.md").read_text(encoding="utf-8"))
-            meta = BytesParser().parsebytes(data)
-            if (meta["Name"] != name or meta["Version"] != version
-                    or meta.get_all("Author") != ["Joseph Turian"]
-                    or meta.get_all("Maintainer") != ["Joseph Turian"]
-                    or meta.get_all("Requires-Dist") != ["torch>=2.13"]
-                    or meta["Requires-Python"] != project["requires-python"]
-                    or meta["License-Expression"] != "Apache-2.0"
-                    or "Private :: Do Not Upload" not in meta.get_all("Classifier", [])):
-                raise ValueError(f"Unexpected project metadata or missing private upload guard: {meta.items()}")
-    for artifact in (source, wheel):
-        print(f"{hashlib.sha256(artifact.read_bytes()).hexdigest()}  {artifact.name}")
+            check_project_metadata(data, project, mode)
+    return receipt
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--mode", choices=("private", "public"), default="private")
+    parser.add_argument("--dist-dir", type=Path, default=ROOT / "dist")
+    parser.add_argument("--checksums", type=Path, help="verify both archives against this prior checker output")
+    args = parser.parse_args()
+    print(check_dist(ROOT, args.dist_dir, args.mode, args.checksums), end="")
 
 
 if __name__ == "__main__":
