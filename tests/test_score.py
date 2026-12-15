@@ -33,6 +33,9 @@ class Calibration(unittest.TestCase):
         # clamp in isolation, then check that the feature head uses its rule.
         endpoints = torch.tensor([0., 100.], dtype=torch.float64, requires_grad=True)
         endpoint_grad, = torch.autograd.grad(torch.clamp(endpoints, 0., 100.).sum(), endpoints)
+        print(f"CLIP_ENDPOINTS Torch {torch.__version__} at [0, 100] "
+              f"clamp={endpoint_grad.tolist()} ADBB={clipped_grad[[1, 4]].tolist()}", flush=True)
+        self.assertTrue(torch.isfinite(endpoint_grad).all())
         measured_cpu = {"2.13.0+cpu": [1., 1.], "2.14.1+cpu": [0., 0.]}
         if torch.__version__ in measured_cpu:
             self.assertEqual(endpoint_grad.tolist(), measured_cpu[torch.__version__])

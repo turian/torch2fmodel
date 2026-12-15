@@ -9,6 +9,10 @@ import tomllib
 import unittest
 import zipfile
 
+from packaging.metadata import Metadata
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
+
 from check_dist import PRIVATE, ROOT, check_dist, check_metadata
 
 
@@ -70,6 +74,26 @@ class ArchiveTests(unittest.TestCase):
                 other = "public" if mode == "private" else "private"
                 with self.assertRaisesRegex(ValueError, "private classifiers"):
                     check_dist(root, root / "dist", other)
+
+    def test_compatibility_pins_do_not_cap_public_dependencies(self):
+        source, = self.dist.glob("*.tar.gz")
+        base = source.name.removesuffix(".tar.gz")
+        with tarfile.open(source) as sdist, zipfile.ZipFile(self.wheel) as wheel:
+            for name, data in (
+                ("sdist", sdist.extractfile(f"{base}/PKG-INFO").read()),
+                ("wheel", wheel.read(f"{base}.dist-info/METADATA")),
+            ):
+                with self.subTest(archive=name):
+                    metadata = Metadata.from_email(data, validate=True)
+                    self.assertEqual(metadata.requires_dist, [Requirement("torch>=2.13")])
+                    self.assertEqual(metadata.requires_python, SpecifierSet(">=3.11"))
+                    torch = metadata.requires_dist[0].specifier
+                    self.assertNotIn("2.12.99", torch)
+                    for version in ("2.13.0+cpu", "2.15.0+cpu", "3.0.0"):
+                        self.assertIn(version, torch)
+                    self.assertNotIn("3.10.99", metadata.requires_python)
+                    self.assertIn("3.11", metadata.requires_python)
+                    self.assertIn("3.16", metadata.requires_python)
 
     def change_wheel(self, change):
         original = self.wheel.rename(self.wheel.with_suffix(".original"))

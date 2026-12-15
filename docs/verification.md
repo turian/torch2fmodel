@@ -28,15 +28,27 @@ summary. Each test job verifies those hashes, installs the wheel into a clean
 CPU environment, and runs the examples and API checks outside the
 checkout. The optional timing study is separate from acceptance.
 
-We use one [shared CPU configuration](https://github.com/turian/torch2fmodel/issues/136#issuecomment-7728592268)
-to test each audio package on the same Python and Torch versions.
-On Linux x86-64, we pair CPython 3.13.18 with the exact Torch 2.14.1+cpu
-wheel from the [torchzimtohrli lock](https://github.com/turian/torchzimtohrli/blob/2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00/uv.lock).
-We replace only Torch in that job and require its SHA-256. We recheck
-dependencies and actual versions before exercising the installed scorer.
+Our [shared CPU job](https://github.com/turian/torch2fmodel/issues/210)
+targets CPython 3.13.18 and Torch 2.15.0+cpu on Linux x86-64. We replace
+only Torch, require the [wheel SHA-256](../.github/workflows/waveform-score.yml)
+and check dependencies and actual versions. We keep the
+[earlier 2.14.1 result](https://github.com/turian/torch2fmodel/issues/136#issuecomment-7729094135)
+separate. We check that the [sdist and wheel metadata](../scripts/test_check_dist.py)
+retain Python ≥3.11 and Torch ≥2.13 without upper bounds. A permitted version
+still needs its own execution evidence. We have yet to test both audio
+packages installed together.
+
 The [public tests](../tests/test_api.py) check a known score, batch results
-and a finite, nonzero waveform gradient. Each package runs its own tests.
-We have yet to test both packages installed together.
+and a finite, nonzero waveform gradient. In the shared job we also time
+[the stereo replay](../experiments/first-slice/waveform/replay_six.py)
+with `--synthetic-only`. We verify both WAV hashes, the 63 retained frames,
+six precursor columns, both features and the raw and clipped scores against
+the [McGill trace](../experiments/first-slice/results/mcgill-trace-49228900211.json).
+Adding 0.00001 to the expected raw score preserves the displayed 57.233.
+We require the comparison to reject that change and accept the restored
+value with the existing absolute tolerance of 4 × 10⁻⁸.
+At exactly 0 and 100 we [record Torch’s clamp gradients](../tests/test_score.py)
+and compare the score head with that runtime’s rule.
 
 We keep the other jobs on the project lock. CPython 3.12.12 with Torch
 2.13.0+cpu remains our numerical reference. We run the full corpus once
