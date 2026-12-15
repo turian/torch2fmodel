@@ -11,7 +11,8 @@ class TwoFModel(torch.nn.Module):
     Calling the module returns the current batch mean and updates the running
     mean without retaining its computation graph. Use update for accumulation
     alone, compute for the local example-weighted mean, and reset between runs.
-    Move the module to the input device before use. State is process-local.
+    Move the module to the input device before use. The process-local sum stays
+    in float64 across module dtype conversions, including casts on a parent.
     """
 
     higher_is_better = True
@@ -24,6 +25,17 @@ class TwoFModel(torch.nn.Module):
         self.chunk_frames = chunk_frames
         self.register_buffer("_total", torch.zeros((), dtype=torch.float64), persistent=False)
         self.register_buffer("_count", torch.zeros((), dtype=torch.long), persistent=False)
+
+    def _apply(self, fn, recurse=True):
+        # Parent modules also use _apply for casts and device moves. Preserve
+        # the original accumulator values directly when a cast would narrow them.
+        def convert(tensor):
+            converted = fn(tensor)
+            if (tensor is self._total or tensor is self._count) and converted.dtype != tensor.dtype:
+                return tensor.to(device=converted.device)
+            return converted
+
+        return super()._apply(convert, recurse=recurse)
 
     def forward(self, preds: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """Return the differentiable current mean and accumulate each example once."""
