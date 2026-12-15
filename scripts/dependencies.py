@@ -11,7 +11,6 @@ import subprocess
 import tomllib
 from urllib.request import Request, urlopen
 
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +20,18 @@ def require(ok, message):
         raise SystemExit(message)
 
 
+def remote_ref(ref):
+    # A reusable workflow is identified by its own repository commit, including
+    # when that repository has never published a versioned marketplace action.
+    match = re.fullmatch(r"([\w.-]+/[\w.-]+)(/\.github/workflows/[\w.-]+\.ya?ml)?@([0-9a-f]{40})", ref)
+    require(match, f"Expected an exact action or reusable workflow commit: {ref}")
+    repository, workflow, commit = match.groups()
+    return repository, bool(workflow), commit
+
+
 def inventory(root):
+    import yaml
+
     config = yaml.safe_load((root / ".github/dependabot.yml").read_bytes())
     expected = {("github-actions", "/")}
     packages, actions = set(), set()
@@ -64,9 +74,11 @@ def inventory(root):
                 ref = step.get("uses", "")
                 if not ref or ref.startswith("./"):
                     continue
-                match = re.fullmatch(r"([\w.-]+/[\w.-]+)@([0-9a-f]{40})", ref)
-                require(match, f"Expected a pinned action in {filename}")
-                actions.add(match.groups())
+                repository, workflow_call, commit = remote_ref(ref)
+                if workflow_call:
+                    packages.add(("Git commit", repository, commit))
+                    continue
+                actions.add((repository, commit))
                 if ref.startswith("astral-sh/setup-uv@"):
                     packages.add(("PyPI", "uv", step["with"]["version"]))
             packages.update(("PyPI", name.lower(), v) for name, v in re.findall(r"--with ([\w-]+)==([\w.]+)", text))
@@ -103,7 +115,8 @@ def audit(packages, actions):
         require(len(versions) == 1, f"Check the release tag for {name}@{sha}")
         packages.add(("GitHub Actions", name, versions.pop()))
     rows = sorted(packages)
-    queries = [{"package": {"ecosystem": e, "name": n}, "version": v} for e, n, v in rows]
+    queries = [{"commit": v} if e == "Git commit" else {"package": {"ecosystem": e, "name": n}, "version": v}
+               for e, n, v in rows]
     req = Request("https://api.osv.dev/v1/querybatch", json.dumps({"queries": queries}).encode(),
                   {"Content-Type": "application/json"})
     with urlopen(req, timeout=30) as response:
