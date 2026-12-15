@@ -17,6 +17,8 @@ covers neither the remaining PEAQ features nor ITU conformance.
 | Waveform autograd | [Fixed-branch checks and detachment control](../experiments/first-slice/waveform/gradient.py) | Derivatives are local. Absolute-value ties can change samplewise gradients. Listener benefit remains unmeasured. |
 | Formal refinement | [Extracted Rust and Lean proofs](../experiments/first-slice/aeneas/README.md) | Selected discrete algorithms and their stated preconditions. PyTorch execution has empirical coverage only. |
 
+The [stage-by-stage results](../README.md#implementation-status) identify the tests and remaining gaps for each computation.
+
 ## Reproduce a private wheel check
 
 Run the [wheel workflow](../.github/workflows/waveform-score.yml) on the

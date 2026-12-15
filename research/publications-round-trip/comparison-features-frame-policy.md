@@ -43,7 +43,7 @@ The comparisons below treat 3-target as a separate text. An attribution in one o
 
 ## Input isolation and frozen inputs
 
-For this follow-up I read only 3-A, 3-B, 3-target, 4-A and 4-B. The earlier two-pair comparison was not reopened or changed. I did not inspect code, repository files, source publications, identities, test runs or third-party judgments. Claims of proof, source fidelity and execution in the accounts are reported as claims. SHA-256 digests of the comparison inputs follow.
+We limited this comparison to 3-A, 3-B, 3-target, 4-A and 4-B. The earlier two-pair comparison was not reopened or changed. We did not inspect code, repository files, source publications, identities, test runs or third-party judgments. Claims of proof, source fidelity and execution in the accounts are reported as claims. SHA-256 digests of the comparison inputs follow.
 
 ~~~text
 3-A       269c78a178f60bdfff43807788ee521b90027baa4e77ea887f263457aae7fbff
@@ -52,3 +52,5 @@ For this follow-up I read only 3-A, 3-B, 3-target, 4-A and 4-B. The earlier two-
 4-A       fc100c59c0f90d3d410d9d5658aeeb82f437172c62b8b680ccb2f18414b233e1
 4-B       a5eb5e657af402a3e1c85de9394bc7a7c0c701ef974ca25b3cc54745f3c7f7dc
 ~~~
+
+[Original comparison with its frozen wording and digest](comparison-features-frame-policy.txt)

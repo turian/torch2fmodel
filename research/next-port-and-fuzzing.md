@@ -1,41 +1,22 @@
-# The next PyTorch milestone and the Rust/Lean experiment
+# How we test the historical waveform scorer
 
-The [implementation status](../README.md#implementation-status) links the later measurements and proofs for stages discussed here.
+We compare two claims separately. For historical replication we ask whether
+the scorer agrees with the pinned McGill Basic driver. For a publication
+reading we ask whether a particular interpretation accounts for the same
+observations. A single input can support the first claim and contradict the
+second.
 
 ## Finish lines and warning signs
 
-**PyTorch.** Pass one synthetic reference/test pair through the public waveform call at 48 kHz, with preroll and at least one modulation-eligible frame. Compare its decoded PCM, ordered reads, padding, state and branch decisions with the original McGill driver, then check both features and the raw and clipped scores. Repeat on the six development pairs. On a smooth interior example, check a local derivative through the same call with the frame and detection decisions fixed. A research harness can supply perfectly matching intermediate arrays while bypassing the code that produces them. Count a stage toward this milestone when the waveform call actually uses it. [Read schedule](https://github.com/turian-2027/2f-model/issues/77) · [Waveform milestone](https://github.com/turian-2027/2f-model/issues/93)
+We require exact sample bounds, frame order and branch decisions. For
+continuous quantities we set tolerances before a confirmatory comparison.
+When the results diverge, we locate the first different operands and replay
+that operation. We keep the smallest distinguishing input and the control
+that still passes. A matching clipped score cannot recover a lost frame or
+identify which exceptional branch ran.
 
-**Rust and Lean.** Finish one historical scanner experiment with a theorem about semantics extracted from the actual Rust, a native witness that exposes a wrong result, and a record of what it cost to recheck the same contract after a behavior-preserving change. A bounded repair failure also answers a learning question. A block-selection identity over supplied hit positions establishes an arithmetic fact. Connecting the Rust loop to those positions requires a separate proof. Torch still needs its own comparison. The proof trial can finish independently of shipping. [Historical scanner](https://github.com/turian-2027/2f-model/issues/83) · [Proof repair trial](https://github.com/turian-2027/2f-model/issues/94)
-
-A proposed 40-hour trial allocates 8 hours to shared work, 16 to formal methods and 16 to Torch. Delivery time remains unmeasured.
-
-**Before adding another check, say which decision it could change.** Stop expanding the experiment when a new backend, a larger corpus or a stronger theorem would leave the same product or learning decision in place.
-
-- Freeze thresholds, tolerances and failure criteria before reading the comparison. Check ordered contributions and the strict detection mask before interpreting a close score. A swapped or repeated frame can survive a set comparison.
-- Keep the native band table for replication. The basis test can localize a coefficient error. Run a new factorial score study only if the individual edge effects would change a decision. [Band grouping](https://github.com/turian-2027/2f-model/issues/68)
-- Record where expected outputs came from. The six development pairs occur within the 182 published SASSEC comparisons. McGill-derived ports can share the same transcription. Freeze a fresh discriminating input and its acceptance criterion before revealing the original result. Identify the oracle's ancestry before claiming independent confirmation. [Experiment priorities](https://github.com/turian-2027/2f-model/issues/74)
-
-## December 14 decision after the framing and calibrated-power checks
-
-**The panel found sufficient reason to continue porting at the reviewed revision. With two engineers, advance the PyTorch port and the Rust/Lean upper-bound proof in parallel.** With one engineer, Astra and Neon ranked the port first, and Opus ranked the upper endpoint first. In the first round all three chose the PyTorch port first. Opus changed its ranking after learning that Rust exposed only a forward scanner. Reversing the actual buffers must preserve stereo alignment, and mapping the resulting index back to original time must return the right sample. [Reviewed revision](https://github.com/turian-2027/2f-model/tree/f57728b50cc10b2a582066dfa75cbc3ef95db47f) · [First-round replies](https://github.com/turian-2027/2f-model/issues/56#issuecomment-7697239780) · [Final replies and evidence supplied to each reviewer](https://github.com/turian-2027/2f-model/issues/56#issuecomment-7697251371)
-
-| Work | Evidence that would justify the next step | When to stop or narrow the claim |
-| --- | --- | --- |
-| PyTorch from calibrated power to unsmeared excitation (`Es`) | On the two traced consecutive frames of both reference and test left channels, compare ear weighting, band grouping, internal noise, spreading and temporal state to the original Octave checkpoints. Declare CPU float64 tolerances before comparison. Exercise a single powered FFT bin in the native band-table overlap around 4.6 kHz followed by silence, and check that substituting a table regenerated from a smooth Bark formula changes an observation. | Stop at the first unexplained stage discrepancy. Check derivatives by centered differences on smooth, fixed frame selections. File decoding, discrete selection and the final score need independent checks. |
-| Rust/Lean upper endpoint of the frozen publication reading | For aligned PCM16 channels, connect the extracted forward scan on reversed samples to the **inclusive last sample** of the last qualifying complete window in original time, or to absence. Construct an asymmetric stereo tail with window sums of exactly 200 (no hit) and 201 (hit). Include a remap deliberately changed from `n − 1 − i` to `n − i`. Exercise the short partial-window case separately under each named profile. | Require a kernel-checked statement and replay on native Rust. Name every unproved step in reversal, index mapping or the wrapper. Label any partial result accordingly. The rest of the retained frame list is a further theorem. |
-
-A blind reader should translate the new Lean theorem back to English, then a second reader should compare it with the intended publication claim. The 32-case replay already demonstrates that McGill and the publication reading can differ on the same audio. On those clips, Torch reproduced McGill’s endpoints and stored frame list. Full waveform-to-score parity is still open. A deliberately inclusive threshold is a known fault in an otherwise strict scanner and tests whether the check can detect one. [Prior blind comparisons](publications-round-trip/README.md) · [Rust/Lean implementation PR](https://github.com/turian-2027/2f-model/pull/57) · [PyTorch implementation PR](https://github.com/turian-2027/2f-model/pull/59)
-
-The proof budget divided the reviewers. Neon proposed one PR of at most two days, stopping at an extraction blocker that needs a new axiom. Astra and Opus allowed up to two weeks. Opus would revisit real cosine, normalization and logarithms when a numerical discrepancy points there. Neon would revisit trigonometry, logarithms or floating-point bounds after full 2f parity, or sooner if a parity or gradient error implicates them. Astra would pursue real cosine and positive normalization directly after the endpoint attempt and require a downstream use before proving a real-log enclosure. Today the spectrum accepts a caller-supplied cosine, and the feature calculation can represent a symbolic logarithm. Proving facts about either abstraction requires additional assumptions to say something about actual floating-point evaluation. [Spectrum comparison](publications-round-trip/comparison-bounds-spectrum.md) · [Feature comparison](publications-round-trip/comparison-features-frame-policy.md)
-
-After the panel, a source comparison identified three band boundaries where McGill’s table differs from the printed ITU-R limits. Driving a single FFT bin into one of those bands can test whether that numerical difference propagates through the historical port. [Three band boundaries, values and primary sources](https://github.com/turian-2027/2f-model/issues/56#issuecomment-7697284935)
-
-Each PR gets a separate, named Claude Opus subagent judgment of its exact commit. Reconcile the diff with its linked requirements, check all CI results and review threads, reread the head before recording the verdict, and link the judgment on the PR. [Pinned upstream Loom judge instructions](https://github.com/2AMLogic/loom/blob/3d42b09cd181756addc2e977a4b07f13d00c49ca/defaults/.agents/skills/loom-judge/SKILL.md)
-
-## Earlier decision on the first port milestone
-
-**All three reviewers chose native McGill frame selection as the first PyTorch PR.** It would take actual decoded PCM as input and return two inspectable quantities before any spectral or perceptual arithmetic can hide a difference. The original McGill driver already gives us both inclusive sample endpoints and the absolute frame indices it stored. In one measured interior case the project’s publication reading retained frames 6–12, McGill retained 7–11, and Seabass retained 7–10. These are small enough outputs to compare exactly and explain by hand. [Four-implementation study](../experiments/upstream-paper/README.md) · [Existing McGill observation hook](../experiments/upstream-paper/matrix.py)
+The [verification guide](../docs/verification.md) covers the installed
+package. We use the examples below to explain how we design its checks.
 
 ## Implementation and verification
 
@@ -43,7 +24,7 @@ Each PR gets a separate, named Claude Opus subagent judgment of its exact commit
 
 **Native Torch matched the original McGill driver on every tested input.** `torch2fmodel.mcgill_frames(reference)` takes decoded CPU PCM16 in channel-first order. It returns inclusive zero-based sample endpoints and a tensor of absolute retained frame indices. The first twelve synthetic probes matched. Across the six SASSEC pairs, all twelve endpoints and all 2,748 stored frame indices matched. Those pairs contain five distinct reference waveforms. [Port and merged-main verification](https://github.com/turian-2027/2f-model/pull/50#issuecomment-7696816592)
 
-The follow-up froze a seeded generator of 32 distinct sparse stereo WAVs before observing the new outputs. Native Torch reproduced both McGill endpoints and the entire stored frame list for every clip. Twenty-two clips produced at least one stored frame. For this pilot we used Python’s standard library to generate the corpus and a bounded reducer to shrink witnesses; the proposed Hypothesis versus Rust proptest comparison remains unmeasured. Thirty-two original-Octave invocations took 17.765 seconds in the first run and 21.213 seconds in the second. These timings exclude setup and shrinking and apply to these short signals. [Pilot and frozen observations](https://github.com/turian-2027/2f-model/pull/49) · [First Blacksmith measurement](https://github.com/turian-2027/2f-model/actions/runs/49258255552/job/151545359223)
+We froze a seeded generator of 32 distinct sparse stereo WAVs before observing the new outputs. Native Torch reproduced both McGill endpoints and the entire stored frame list for every clip. Twenty-two clips produced at least one stored frame. For this pilot we used Python’s standard library to generate the corpus and a bounded reducer to shrink witnesses; the proposed Hypothesis versus Rust proptest comparison remains unmeasured. Thirty-two original-Octave invocations took 17.765 seconds in the first run and 21.213 seconds in the second. These timings exclude setup and shrinking and apply to these short signals. [Pilot and frozen observations](https://github.com/turian-2027/2f-model/pull/49) · [First Blacksmith measurement](https://github.com/turian-2027/2f-model/actions/runs/49258255552/job/151545359223)
 
 All three seeded faults disagreed with original McGill and survived reduction and independent replay. The inclusive-threshold variant kept three extra frames. Dropping the right channel lost the single retained frame on a right-only input. An upper endpoint shifted by one gave [0, 1] on a one-sample, full-scale-positive clip, against McGill’s [0, 0]. Both frame lists were empty. Thus [0, 0] can also be a genuine endpoint pair on short input. Scorers returning only a frame list would conceal this particular error. [Reduced fixtures](../experiments/frame-pilot/reference.jsonl)
 
@@ -67,21 +48,24 @@ For example, `pilot-01` has 6,149 samples per channel. Both readings yield inclu
 
 `torch2fmodel.power.mcgill_frame_power(frame)` takes 2,048 CPU float64 samples in PCM-count units and returns 1,025 calibrated power bins. The trace used the degraded left channel at sample zero of the existing 65,536-sample fixture. The original Octave routine received exactly that frame, bypassing file reads and frame selection. All 1,025 Torch bins met their predeclared per-bin bounds. The largest absolute difference was 1.1921 × 10⁻⁷ in power units. A one-sample misalignment violated the comparison as intended. A weighted sum of the bins had directional derivative 1,247,642,596.8688152 by autograd and 1,247,642,596.8687744 by centered differences. This tests a derivative with respect to floating sample amplitudes for that fixed frame. [Power stage and controls](https://github.com/turian-2027/2f-model/pull/51) · [Measured Torch replay](https://github.com/turian-2027/2f-model/actions/runs/49273098237/job/151596150505)
 
-**Next port milestone.** Connect the measured power bins to the existing unsmeared excitation (`Es`) trace on this same frame and stream. Capture checkpoints for outer/middle-ear weighting, critical-band grouping, internal noise and frequency spreading from the original driver. Compare each stage in CPU float64, then feed the reproduced `Es` sequence to the already tested temporal state update. This closes a gap between two existing traces. Waveform-to-score gradients, the complete two-feature extractor, and listener validity each remain separate. [Existing downstream inputs and outputs](../experiments/first-slice/temporal/README.md)
+### State, timing and reduction
 
-## Starting evidence at the panel review
+We distinguish every physical FFT read from the observations stored for
+feature reduction. In the [preroll fixture](../experiments/first-slice/mcgill/README.md)
+the first frame updates the filters but does not enter the feature arrays.
+We compare the emitted values on the next frame before measuring any
+score difference. For the [end-of-file intervention](../experiments/first-slice/mcgill/sassec-end.md)
+we keep the preceding observations and the clock fixed and change only the
+membership of the last observation.
 
-The PyTorch package computes a score and its gradients from supplied features. The score head reproduces six archived McGill rows and 182 archived Rust rows against the published rounding criterion. It also replays two successive temporal-spreading frames from supplied excitation. Its current FFT control uses an unwindowed signal. Waveform feature extraction and waveform-to-score derivatives still need their own evidence. [PyTorch results and limits](../experiments/first-slice/README.md) · [Two-frame state and derivative check](../experiments/first-slice/temporal/README.md)
+For numerical differences we compare the unrounded features independently.
+For autograd we perturb the test waveform along a direction with stable branch
+decisions and compare the derivative with centered differences. Deliberately
+detaching a carried state must break the corresponding gradient check.
+[Waveform probe](../experiments/first-slice/waveform/gradient.py) ·
+[Batch probes](../experiments/batch/probe_gradients.py)
 
-The new Rust/Lean result gives the publication comparison a strong starting point. For every aligned pair of decoded PCM16 channels, the extracted Rust scanner agrees with the frozen paper reading’s inclusive **first** sample, or agrees that there is no hit. It also returns the first covering frame on its stated grid. A separate proof checks channel-swap symmetry. File decoding, the high endpoint and all the other retained frames have separate proof obligations. The blinding exercise also found real gaps in the spec, including a missing gate switch and the assumptions required by the spectrum equations. [Rust theorem and control](../experiments/first-slice/aeneas/paper/README.md) · [Four blind semantic comparisons](publications-round-trip/README.md)
-
-## Original acceptance criteria for the first PyTorch PR
-
-Implement McGill Basic v1r0 frame selection for aligned 48 kHz PCM16. Preserve reference-channel identities, widen samples before taking magnitudes, and record both inclusive sample endpoints and the ordered absolute retained frame indices. Record silence using the pinned driver’s observed convention. Include a test changing only the test waveform, so an accidental dependence on it can be seen. Compare with the original driver on the 12 frozen probes. Also replay the six archived pairs, which contain five distinct reference signals. When an archive contains only limits, capture the actual frame list from McGill before treating it as expected. [Frozen probes](../experiments/upstream-paper/predictions.json) · [Six-pair record](../experiments/first-slice/mcgill/sassec-start.md)
-
-**Acceptance.** Reproduce the McGill intermediates exactly on the agreed domain. Require passing unmodified controls and a witness for each deliberate change: accept equality at 200, drop the right channel, or shift the high endpoint by one. A high-endpoint error need not change the frame list; compare the endpoint too. Preserve a discrepancy among upstream packages as a separate observation. The replication target is the pinned McGill driver. [Upstream intermediate observations](../experiments/upstream-paper/README.md)
-
-## How fuzzing could find something new
+## How we design new challenges
 
 Generate structured stereo clips. Place the first qualifying burst on one channel, the last on the other, then vary their separation and the file length around a hop or McGill block boundary. Include windows with magnitude sums 199, 200 and 201, signed extrema, silence and incomplete tails. These combinations probe interactions that single examples can miss. Uniform full-range PCM usually triggers at the beginning and gives little information about the onset search.
 
@@ -94,22 +78,14 @@ Run each chosen input under two named comparisons.
 
 The scope of a clause matters when naming a discrepancy. The finite-file origin and padding admit alternatives in the reading. The five-sample boundary criterion says **strictly greater than 200**. Accepting exactly 200 conflicts with that clause when the gate is applied under the same PCM scale. The two ADB numerator interpretations concern a different stage. They yield different numbers on the existing reducer fixture, where McGill and its Python port both produce log₁₀(2). [Boundary criterion, ITU-R BS.1387-1 (2001), Annex 2 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67) · [Two-reducer measurement](upstream-mov-reductions/README.md)
 
-**A proposed starting budget is 32 novel clips.** This is Astra’s pilot size. Opus proposed 50, and Neon proposed 50–100 before considering a larger corpus and a 15-minute CI budget. Existing Octave batch throughput is unknown. Record generator version, seed, decoded operands or lossless fixture, profile, observed endpoints and frame list. Shrink the first unexplained case while preserving its discrepancy class and reproduce it independently in Octave. Store the minimized fixture, since a seed alone can change meaning with a generator upgrade. Report novel differences separately from rediscovery of frozen cases and deliberate faults. Passing a finite pilot establishes the result for those cases.
+We concentrate new cases at thresholds, block crossings, partial windows and
+asymmetric channel onsets. We vary one condition at a time when attributing
+a difference. For example, a five-sample sum of 200 distinguishes strict
+from inclusive comparison. A length change near the end of a recording
+distinguishes implicit zero extension from a complete-window requirement.
 
-**Tool choice.** Astra and Opus favor Python Hypothesis for the first generator, near the Torch caller. Neon favors Rust `proptest` in the existing scanner crate and exporting its cases for Torch, which gives the learning objective immediate weight. Both routes can share the same fixed corpus. The Rust crate does not currently expose a Python binding or command-line entry point. Lean’s integer definitions can be evaluated on concrete inputs; running a compiled batch evaluator would be a new trial. A small serialized adapter avoids committing to a production FFI. The panel would extend a proof when a minimized case identifies a consequential uncovered invariant, such as upper-endpoint inclusion. An elapsed-time advantage over ordinary tests remains unmeasured. [Rust source](../experiments/first-slice/rust/src/lib.rs) · [Frozen Lean boundary contract](publications-only/PaperBounds.lean) · [Signed frame policy](publications-only/PaperFramePolicy.lean)
-
-## Work that can proceed in parallel
-
-Capture the original McGill calibrated power spectrum on a specified decoded frame. Its `PQDFTFrame` folds gain into a symmetric 2,048-sample Hann and returns 1,025 squared-magnitude bins. The published complex spectrum and McGill’s returned power use different representations. Record the input scale, window and calibration before comparing numbers. Freeze frame samples, the actual bins and downstream `Es` where available. A standalone CPU float64 Torch implementation can then replay the same frames even while the frame selector is being tested. [McGill original source archive](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz) · [Publication-derived spectrum](publications-only/spectrum.md) · [Existing downstream trace](../experiments/first-slice/temporal/README.md)
-
-Compare DC, an endpoint impulse and an interior signal with energy in several bins. Set an absolute tolerance near zero and a justified relative or ULP criterion away from zero before examining parity results. On a smooth floating waveform, compare autograd with centered directional differences on an explicitly chosen nonconstant scalar of the bins. Preserve the same frame selection through both perturbations. A power match cannot detect an FFT phase-sign error, and a power-stage derivative covers only that stage. The pure integer frame selector has a different acceptance test.
-
-## How the panel changed its mind
-
-| Reviewer | Independent first choice | Final choice and remaining disagreement |
-| --- | --- | --- |
-| Claude Opus 5.5 High | PCM frame selection | Kept framing first. Favors Hypothesis, a 50-case pilot and three deliberate faults. Ranks reducers second but would capture power traces immediately. |
-| Astra 6.3 High | Native feature reducers | Moved framing first after reviewing the available McGill observation hook. Favors Hypothesis, 32 novel clips, and calibrated power as the next continuous waveform computation. |
-| Neon High | Waveform to unsmeared excitation | Moved framing first because the exact boundaries already separate implementations. Favors Rust `proptest` now. Would pursue the power frontend in parallel and retain further Lean proofs for a concrete discrepancy. |
-
-All three received the same evidence from merged main at `8813ae0`. The second round added every anonymized first response and answers about actual McGill intermediates, Lean evaluability, the Rust interface and unknown Octave throughput. These are proposals. No randomized campaign, complete waveform port or listening comparison was run for this advisory. [Evidence snapshot](https://github.com/turian-2027/2f-model/commit/8813ae04c14cd98f23122fd40c235ed9e1e402d3)
+We separate development examples from new challenges, save minimized PCM
+and generation parameters, and distinguish rediscovered behavior from new
+failures. We stop adding cases when they no longer exercise a new distinction.
+A universal claim about indices or arithmetic needs a separate
+[mathematical argument](../formal-methods-trials.md).

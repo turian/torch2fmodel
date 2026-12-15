@@ -76,7 +76,7 @@
   "earlier_feature_requirements_input_sha256": "d22bf548d7c643c1766d5a0b6c0283b8b5d2ba21fbd7efaae374fb9691dd9a35",
   "verdicts": {
     "comparison-bounds-spectrum.md": "970399c222edb564473f69dd90db5a10df1101de7c89f2a127c0fa2c6b094727",
-    "comparison-features-frame-policy.md": "cbedb00d81c7338cbdd76ca1c20966edd28270a72bd4e8bbb4b1b499969efe8f"
+    "comparison-features-frame-policy.txt": "cbedb00d81c7338cbdd76ca1c20966edd28270a72bd4e8bbb4b1b499969efe8f"
   },
   "earlier_feature_requirements_input": "inputs/3-target.txt"
 }

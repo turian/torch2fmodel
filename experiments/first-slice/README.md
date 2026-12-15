@@ -1,10 +1,10 @@
 # First implementation and checks
 
-The [implementation status](../../README.md#implementation-status) links the later measurements and proofs for stages discussed here.
+The [implementation status](../../README.md#implementation-status) summarizes the scope of the measurements and proofs.
 
 The [GitHub Actions workflow](../../.github/workflows/first-slice.yml) runs three independent checks on Blacksmith Ubuntu 24.04 x86-64 runners. The PyTorch job uses the pinned 2.13.0 CPU wheel, the formal job uses Rust 1.96.0 and Lean 4.36.0, and the reference job runs the digest-checked McGill release under Octave. Each job writes its numerical results or proof output to its log. The warm devbox recipe is also available below.
 
-The first public function accepts two already-computed, same-shape CPU float64 tensors. For example, `torch2fmodel.score_from_features(avg_mod_diff_1b, adb_b).clipped` returns the April 2020 AudioLabs score in [0, 100]. The same call exposes the raw score. The separate temporal-spreading check exercises autograd across two frames of supplied per-band excitations.
+The calibration function accepts two already-computed, same-shape CPU float64 tensors. For example, `torch2fmodel.score_from_features(avg_mod_diff_1b, adb_b).clipped` returns the April 2020 AudioLabs score in [0, 100]. The same call exposes the raw score. The separate temporal-spreading check exercises autograd across two frames of supplied per-band excitations.
 
 | Component | Question the worker checks |
 |---|---|
@@ -39,9 +39,9 @@ Rust passed eight scanner tests. Changing the threshold from `>` to `>=` failed 
 
 Original McGill v1r0 under Octave confirmed all five predeclared stereo witnesses. The two 1504-onset cases retained 31 frames. Moving the right onset to 4096 with the left active from zero retained 32. Appending one right-channel impulse to the eight-sample prefix moved the helper’s start from 0 to 4. Together these distinguish the channel-boundary rule from the frame-retention rule and give us a regression test for each. [Fixture-level observations](mcgill/README.md) · [Original McGill job](https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153089)
 
-### Regression for the panel’s hop-boundary witness
+### Why a single impulse distinguishes the hop boundary
 
-With a silent right channel, a 2048-sample left channel containing +201 at samples 1024 through 1028 first qualifies at **1020**. Keeping +201 only at sample 1028 moves the first qualifying window to **1024**. Both onsets belong to frame 0 under the earliest-overlapping-frame rule. Stock Lean proves both earliest indices for the full fixtures by induction on the silent prefix. The independent frame oracle and the public Rust scanner check both inputs. CI also replaces the frame calculation with the unadjusted hop in an isolated copy of the Rust crate. The five-loud-sample fixture must still pass before the isolated impulse fails specifically on frame 1 versus frame 0. [Regression test](rust/tests/differential.rs) · [Original panel discussion](../../panel-review.md#review-of-the-merged-rust-and-pytorch-evidence)
+With a silent right channel, a 2048-sample left channel containing +201 at samples 1024 through 1028 first qualifies at **1020**. Keeping +201 only at sample 1028 moves the first qualifying window to **1024**. Both onsets belong to frame 0 under the earliest-overlapping-frame rule. Stock Lean proves both earliest indices for the full fixtures by induction on the silent prefix. The independent frame oracle and the public Rust scanner check both inputs. CI also replaces the frame calculation with the unadjusted hop in an isolated copy of the Rust crate. The five-loud-sample fixture must still pass before the isolated impulse fails specifically on frame 1 versus frame 0. [Regression test](rust/tests/differential.rs)
 
 ### Matched Rust test baseline
 
