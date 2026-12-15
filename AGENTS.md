@@ -1,4 +1,4 @@
-# 2f-model agent notes
+# torch2fmodel agent notes
 
 - For what the project is and where it stands, read [README.md](README.md) and
   [docs/omnibus.md](docs/omnibus.md). Read the omnibus first, then the open issues.
@@ -18,6 +18,7 @@
   Pin the observer independently of the installed wheel. Give it inputs only.
   Keep independent expectations, tolerances, mutations and verdicts in the verifier.
 - **DO: Match release versions within each pair.** Use the same release version for the PyTorch package and its companion verifier.
+- **DO: Write our repository and package names in lowercase, even at the start of a sentence.** Preserve the exact case of code identifiers, file paths and environment variables.
 - **DO: Write Markdown in the scientific “we”.** Organize each document around the question, findings, evidence and limitations so it reads coherently from start to finish. Explain consequential disagreements through their technical tradeoffs. Keep reviewer names, deliberations and chronological work logs out of the narrative.
 - **DO: Start with the decision.** Which product requirement or formal-methods learning goal does this serve? What would change if it failed? Choose the simplest sufficient check and a stopping point. Budget the two goals independently.
 - **DO: Define the claim.** Name its authority, inputs, units, indexing, state and exceptional cases. Reproduce pinned McGill v1r0 Basic behavior in the historical PyTorch profile. Give a differing publication interpretation or proposed correction its own name.
