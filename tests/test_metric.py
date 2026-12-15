@@ -51,6 +51,23 @@ class AudioMetric(unittest.TestCase):
         torch.testing.assert_close(two_f_model(preds[0], target[0]), mono[0])
         self.assertEqual(twof.two_f_model(batch, refs).shape, (2, 2))
 
+    def test_parent_cast_preserves_running_precision(self):
+        preds, target = self.signals()
+        metric = twof.TwoFModel(channel_dim=-2)
+        parent = torch.nn.ModuleList([metric])
+        metric.update(preds, target)
+        original = metric.compute()
+        parent.half()
+        torch.testing.assert_close(metric.compute(), original, rtol=0, atol=0)
+
+        # Empty analyses clip to 100. Their sum of 70,000 overflows float16.
+        perfect = torch.zeros(700, 1, 1)
+        metric.update(perfect, perfect)
+        expected = (original + 70_000) / 701
+        torch.testing.assert_close(metric.compute(), expected, rtol=0, atol=0)
+        parent.to(dtype=torch.float32)
+        torch.testing.assert_close(metric.compute(), expected, rtol=0, atol=0)
+
     def test_quantization_endpoints_and_fractional_counts(self):
         preds, target = (x.double() for x in self.signals())
         preds[0, :3] = torch.tensor([-1., 1., 0.5 / 32768])
