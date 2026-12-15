@@ -44,13 +44,16 @@ def frozen_probes():
     return len(originals)
 
 
-def decode_pcm(content, digest, name):
+def decode_pcm(content, digest, name, *, pcm_digest=None):
     if hashlib.sha256(content).hexdigest() != digest:
         raise ValueError(f"WAV hash mismatch: {name}")
     with wave.open(io.BytesIO(content)) as wav:
         if (wav.getframerate(), wav.getsampwidth(), wav.getnchannels()) != (48000, 2, 2):
             raise ValueError(f"Expected stereo 48 kHz PCM16: {name}")
-        pcm = torch.frombuffer(bytearray(wav.readframes(wav.getnframes())), dtype=torch.int16)
+        raw = bytearray(wav.readframes(wav.getnframes()))
+        if pcm_digest is not None and hashlib.sha256(raw).hexdigest() != pcm_digest:
+            raise ValueError(f"Decoded PCM hash mismatch: {name}")
+        pcm = torch.frombuffer(raw, dtype=torch.int16)
     return pcm.reshape(-1, 2).T
 
 

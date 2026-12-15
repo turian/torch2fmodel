@@ -1,15 +1,12 @@
 name: Historical reference frame census
 
 on:
+  workflow_call:
   pull_request:
     paths: &inputs
       - '.github/workflows/reference-census.yml'
-      - '.github/actions/locked-python/**'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - '.python-version'
       - 'experiments/reference-census/**'
-      - 'torch2fmodel/frames.py'
+      - '!experiments/reference-census/replay_wheel.py'
       - 'experiments/paper-replay/replay.py'
       - 'experiments/frame-pilot/corpus.py'
       - 'research/publications-only/PaperBounds.lean'
@@ -31,7 +28,7 @@ permissions:
 
 jobs:
   census:
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     env:
       DEVBOX_DATA_DIR: ${{ github.workspace }}/.census-inputs
@@ -54,6 +51,5 @@ jobs:
           fetch "$RUNNER_TEMP/targets.zip" "$base/ReferenceNumbers.csv.zip"
           unzip -p "$RUNNER_TEMP/targets.zip" ReferenceNumbers.csv > "$DEVBOX_DATA_DIR/ReferenceNumbers.csv"
           fetch "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
-      - uses: ./.github/actions/locked-python
       - name: Observe reference bounds, stored frames and final reads
-        run: python experiments/reference-census/census.py
+        run: /usr/bin/python3 experiments/reference-census/census.py

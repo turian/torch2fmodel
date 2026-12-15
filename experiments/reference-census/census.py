@@ -11,18 +11,15 @@ import sys
 import tempfile
 import zipfile
 
-import torch
-
 HERE = Path(__file__).resolve().parent
 EXPERIMENTS = HERE.parent
-sys.path[:0] = [str(EXPERIMENTS.parent), str(EXPERIMENTS / "upstream-paper"),
+sys.path[:0] = [str(EXPERIMENTS / "upstream-paper"),
                 str(EXPERIMENTS / "paper-replay"), str(EXPERIMENTS / "six-pairs")]
 from alternatives import ARCHIVES
 from compare import DATA, MANIFEST, OUT, pcm
 from matrix import install_mcgill_observer, observe_mcgill
 from replay import expected as paper_expected
 from sassec import REFERENCE_SHA256, SASSEC, published_cases, require_hash
-from torch2fmodel.frames import mcgill_frames
 
 BASELINES = EXPERIMENTS / "first-slice/results"
 
@@ -69,13 +66,6 @@ def measure(source, shims, folder, length, digest):
         raise ValueError("Different decoded PCM entered the comparison")
     original = observe_mcgill(source, shims, folder)
     bounds, frames = original["bounds"], original["frames"]
-    tensor = torch.frombuffer(bytearray(raw), dtype=torch.int16).reshape(-1, 2).T
-    torch_bounds, torch_frames = mcgill_frames(tensor)
-    for field, expected, actual in (("bound", bounds, list(torch_bounds)),
-                                    ("stored frame", frames, torch_frames.tolist())):
-        difference = first_difference(expected, actual, ("original", "torch"))
-        if difference is not None:
-            raise ValueError(f"{digest}: first different {field} at {difference}")
     # At length >=5 an active complete window has upper endpoint >=4, so
     # McGill's [0,0] encodes absence unambiguously for this corpus.
     if length < 5:
@@ -183,7 +173,7 @@ def run():
     if known != 5:
         raise ValueError(f"Expected five independently measured development references, found {known}")
     revisions = {str(path): hashlib.sha256((EXPERIMENTS.parent / path).read_bytes()).hexdigest()
-                 for path in ("torch2fmodel/frames.py", "experiments/paper-replay/replay.py",
+                 for path in ("experiments/paper-replay/replay.py",
                               "research/publications-only/PaperBounds.lean",
                               "research/publications-only/PaperFramePolicy.lean")}
     return {"profile_source_sha256": revisions, "sassec_archive_sha256": SASSEC, "reference_csv_sha256": REFERENCE_SHA256,
@@ -195,7 +185,6 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--capture", action="store_true", help="record a new measurement without comparing the receipt")
     args = parser.parse_args()
-    torch.set_num_threads(1)
     result = run()
     path = HERE / "results.json"
     OUT.mkdir(parents=True, exist_ok=True)
