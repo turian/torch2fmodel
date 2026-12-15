@@ -6,6 +6,10 @@ state the required result independently in Lean and compare the extracted
 Rust semantics with that statement. We also test the corresponding PyTorch
 code against recorded inputs. Each method establishes a different claim.
 
+## Differential testing before extraction
+
+**The Rust baseline detected all four seeded faults.** Its 386,733 scalar comparisons and 5,569 stereo onset comparisons include overlapping input families. Accepting equality at 200, taking the magnitude in narrow signed arithmetic, skipping alternate windows and ignoring the right channel each failed its expected behavior check. Restoring the original strict threshold made the same test pass again. The entire Rust/Lean job took 16 seconds. Comparing that time directly with the extraction job would mix different workloads and would omit the cost of authoring and maintaining the proofs. [Rust results and negative controls](https://github.com/turian-2027/2f-model/pull/23#issuecomment-7689811499) · [Verified on main](https://github.com/turian-2027/2f-model/actions/runs/49228426974)
+
 ## Results from the Rust-to-Lean trial
 
 | Question | What we establish | Boundary of the claim |
@@ -81,3 +85,6 @@ FFT or modulation history. We choose the method according to the claim.
 We evaluate formal-methods learning independently of the product release.
 A useful counterexample, a stronger theorem or a measured tool limitation can
 justify an experiment even when the shipped package needs no proof toolchain.
+
+See the [complete trial data and tool references](https://github.com/turian-2027/2f-model/blob/8cc7ebf8492bcc21d8666a0f827bbbcfbb6be525/formal-methods-trials.md)
+for the baseline environments, measurements and source citations.

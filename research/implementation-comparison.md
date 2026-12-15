@@ -148,3 +148,20 @@ The source explains the difference. The audioeval-rs code finds the first qualif
 - **SCOREQ**, the Python/Torch repository associated with Ragano et al., implements a learned speech-quality metric. Its file loader defaults to 16 kHz and its reference score uses the distance between two embeddings. There is no 2f predicted score to enter in this table. **lsg1213/PEAQ_python**, another distinct Python repository, does compute the two relevant PEAQ features in Torch, but its published time-axis and channel handling support our mono experiment only. Downmixing these six recordings would change the experiment. [SCOREQ implementation](https://github.com/alessandroragano/scoreq/blob/878039ea4a3c785849bceddb826e9b88963448a4/src/scoreq/scoreq.py) · [Torch mono study and backward result](#other-implementations-and-training-interfaces)
 
 The Welch and Cohen teaching repository is another genuine Python PEAQ implementation. Its class implements critical-band excitation, bandwidth and noise-to-mask ratio. It omits the modulation and detection features used by the 2f score and explicitly simplifies channel handling. Its bundled MATLAB serves as a reference for those notebooks. [Python class](https://github.com/stephencwelch/Perceptual-Coding-In-Python/blob/2993f57570663768c02745019185091a23f021fe/PEAQPython/PEAQ.py)
+
+## A shared mono excerpt
+
+On the first 33,792 samples from [the Torch PEAQ example](https://github.com/lsg1213/PEAQ_python/tree/147a868fe2cf966db410e0fca43635e5be6ab01f),
+we compared `test_clean.wav` with `test_recons.wav` at 48 kHz. We used CPU Torch 2.10.0
+in float64 with `Amax=32768` and multiplied normalized inputs by 32,768. We ran
+[Seabass 0.1.0](https://pypi.org/project/seabass-2f/0.1.0/) on independent normalized
+copies with NumPy 1.26.4 and Numba JIT disabled.
+
+| Implementation | AvgModDiff1B | ADBB | Clipped 2f |
+| --- | ---: | ---: | ---: |
+| Torch PEAQ with the April 2020 calibration | 60.9287 | 3.0647 | 10.487407 |
+| Seabass | 62.8294 | 3.06566 | 10.202656 |
+
+McGill agreement on this excerpt remains unmeasured. On the full ten-second pair,
+Seabass returned 9.829040. The printed MATLAB features imply 9.81152 at their
+published precision. The full-length Torch attempt yielded no score within 28 seconds.
