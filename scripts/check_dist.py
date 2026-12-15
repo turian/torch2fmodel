@@ -23,7 +23,7 @@ def main():
     source = dist / f"{base}.tar.gz"
     check_files(list(dist.iterdir()), [wheel, source])
     modules = {f"{name}/{part}.py" for part in (
-        "__init__", "_basic_bands", "batch", "detection", "excitation", "frames",
+        "__init__", "_basic_bands", "batch", "detection", "excitation", "frames", "functional", "metric",
         "modulation", "power", "read_plan", "reducers", "score", "temporal", "waveform",
     )}
     licenses = {"LICENSE", "THIRD_PARTY_NOTICES.md"}
