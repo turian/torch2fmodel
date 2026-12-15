@@ -45,8 +45,25 @@ class PublicScorer(unittest.TestCase):
         test = torch.full_like(ref, 32767, dtype=torch.float64)
         test[0, 0] = -32768
         test[0, 1] = 0.125
-        self.assertFalse(twof.mcgill_read_plan(ref).retained)
-        self.assertEqual(twof.score(ref, test).clipped.item(), 100)
+        # A short active reference, silence, and an active identity can all
+        # report 100. Inspect the frame plan and both unrounded features.
+        short = torch.tensor([[201]], dtype=torch.int16)
+        for reference, estimate in ((ref, test), (short, short), (ref[:, :0], test[:, :0])):
+            with self.subTest(samples=reference.size(-1)):
+                self.assertFalse(twof.mcgill_read_plan(reference).retained)
+                features = twof.features(reference, estimate)
+                self.assertEqual(features._fields, ("avg_mod_diff_1b", "adb_b"))
+                zero = torch.zeros((), dtype=torch.float64)
+                for field in features:
+                    torch.testing.assert_close(field, zero, atol=0, rtol=0)
+                score = twof.score(reference, estimate)
+                self.assertEqual(score._fields, ("raw", "clipped"))
+                raw, clipped = score
+                self.assertAlmostEqual(raw.item(), 118.530892825, places=8)
+                self.assertEqual(clipped.item(), 100)
+        active = torch.full_like(ref, 201)
+        self.assertGreater(len(twof.mcgill_read_plan(active).retained), 0)
+        self.assertEqual(twof.score(active, active).clipped.item(), 100)
         with self.assertRaises(TypeError):
             twof.score(ref, test.float())
         with self.assertRaises(ValueError):
@@ -57,6 +74,39 @@ class PublicScorer(unittest.TestCase):
                 twof.score(ref, test)
             with self.assertRaises(ValueError):
                 twof.score_batch(ref[None], test[None])
+
+    def test_pcm_input_contract(self):
+        ref = torch.zeros((1, 4096), dtype=torch.int16)
+        test = ref.double()
+        for scorer in (twof.score, twof.features):
+            for reference, estimate in ((ref[0], test[0]), (ref, test.expand(2, -1))):
+                with self.subTest(call=scorer.__name__, shape=estimate.shape), self.assertRaises(ValueError):
+                    scorer(reference, estimate)
+            with self.assertRaises(ValueError):
+                scorer(ref, test, sample_rate=44100)
+        for chunk in (0, -1, 1.5, True):
+            with self.subTest(chunk=chunk), self.assertRaises(ValueError):
+                twof.score_batch(ref[None], test[None], chunk_frames=chunk)
+
+    def test_empty_pcm_batch(self):
+        ref = torch.empty((0, 2, 1024), dtype=torch.int16)
+        test = ref.double()
+        for pair in (twof.features_batch(ref, test), twof.score_batch(ref, test)):
+            for field in pair:
+                self.assertEqual(field.shape, (0,))
+                self.assertEqual(field.dtype, torch.float64)
+                self.assertEqual(field.device, test.device)
+
+    def test_quiet_float_estimate_uses_count_units(self):
+        # Use a loud reference so the selector actually reads the one-count estimate.
+        sign = (2 * ((torch.arange(32768) // 37) % 2) - 1)[None].short()
+        ref = 6000 * sign
+        quiet = twof.features(ref, sign)
+        float_counts = twof.features(ref, sign.double())
+        torch.testing.assert_close(float_counts, quiet, rtol=0, atol=0)
+        full_scale = torch.where(sign > 0, 32767, -32768).short()
+        loud = twof.features(ref, full_scale)
+        self.assertNotEqual(loud.adb_b.item(), quiet.adb_b.item())
 
     def test_wav_example(self):
         example = Path(__file__).resolve().parents[1] / "examples/score_wav.py"
