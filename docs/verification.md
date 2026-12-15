@@ -67,3 +67,39 @@ do not publish packages or measure CUDA.
 For a release, cite the workflow run, source revision, environment and both
 artifact hashes. Any rebuild needs new qualification. The research results
 above do not qualify a new archive. [Release record](https://github.com/turian-2027/2f-model/issues/141)
+
+### Read the versioned CPU record
+
+We identify a run of `0.9.0` by the source commit and the SHA-256 of **both**
+archives. In `evidence.json`, `reference_cpu.scalar` and `reference_cpu.batch`
+give the maximum absolute differences from unrounded McGill features and
+scores for the two paths separately. The collector recomputes them from 182
+ordered waveform pairs, checks both decoded PCM hashes for every pair and
+rejects a changed maximum. The six detailed traces share five of the 14
+references. The 188 supplied-feature comparisons above use two overlapping
+sources. The 182 waveform comparisons also include those six development
+pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md).
+
+We preserve the full-vector gradient verdict alongside the fixed-branch
+checks. At revision `0f779b4`, the historical A100 run matched the forward
+scores but missed the sustained waveform's original coordinatewise tolerance
+on 59,804 of 131,072 samples. The largest raw-score derivative difference was
+2.15231 × 10⁻⁶. The asymmetric input passed. A CPU receipt labels candidate
+CUDA **unmeasured**. A GPU claim requires a separate run on the same wheel.
+[Historical input, environment and measurements](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172)
+
+The reference CPU job runs the [collector](../scripts/release_evidence.py)
+after all input-producing commands exit successfully. With their outputs in
+`$results`, the build's manifest digest in `$manifest` and the candidate
+commit in `$commit`, reproduce the record in that installed environment with
+
+```sh
+python -I scripts/release_evidence.py --results "$results" --dist dist \
+  --manifest-sha256 "$manifest" --commit "$commit" --output evidence.json
+```
+
+A private rehearsal identifies its upload guard in `environment.private_rehearsal`.
+Check the workflow's success and its digest of the record before relying on it.
+A changed package, missing run or failed check requires new evidence. Agreement
+with McGill on these inputs does not establish ITU conformance, a preferred
+training loss or listener preference.
