@@ -10,6 +10,8 @@ on:
     paths: &inputs
       - '.github/workflows/waveform-score.yml'
       - '.github/actions/locked-python/**'
+      - 'scripts/ci_pair.sh'
+      - 'scripts/test_ci_pair.sh'
       - '.python-version'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -120,8 +122,11 @@ jobs:
           python "$root/first-slice/waveform/replay_six.py" "$RUNNER_TEMP/SASSEC.zip"
           python "$root/first-slice/waveform/gradient.py"
           python "$root/batch/probe_gradients.py" --device cpu
-          python "$root/batch/verify.py" --device cpu --corpus-dir "$RUNNER_TEMP"
-          python "$root/six-pairs/torch_sassec.py"
+          source "$GITHUB_WORKSPACE/scripts/ci_pair.sh"
+          # Each census uses one Torch thread and reads the same immutable corpus.
+          batch() { python "$root/batch/verify.py" --device cpu --corpus-dir "$RUNNER_TEMP"; }
+          scalar() { python "$root/six-pairs/torch_sassec.py"; }
+          run_ci_pair batch scalar
           (cd "$GITHUB_WORKSPACE/dist" && sha256sum --check --strict checksums.sha256)
       - name: Time batch and independent CPU forward and backward on the same inputs
         if: ${{ !cancelled() && inputs.full_batch_study && matrix.python == '3.12.12' }}
