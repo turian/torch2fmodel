@@ -25,7 +25,42 @@ short reference can retain zero frames even when the estimate contains
 audible errors. Check `len(twof.mcgill_read_plan(reference).retained)` for
 a single CPU reference.
 
-## Score tensors
+## Score normalized model outputs
+
+We follow the [TorchMetrics Audio call convention](https://lightning.ai/docs/torchmetrics/stable/audio/signal_distortion_ratio).
+Pass predictions first and the fixed reference second. Both tensors contain
+aligned 48 kHz float32 or float64 samples in [−1, 1] on the same CPU or CUDA device.
+
+```pycon
+>>> import torch
+>>> from torch2fmodel import TwoFModel
+>>> from torch2fmodel.functional import two_f_model
+>>> target = torch.full((3, 8192), 0.125)  # three mono clips
+>>> preds = target.clone()
+>>> two_f_model(preds, target, fs=48000).shape
+torch.Size([3])
+>>> metric = TwoFModel().to(preds.device)
+>>> metric(preds, target).item()  # mean of this batch
+100.0
+>>> metric.update(preds[:1], target[:1])
+>>> metric.compute().item()  # mean over all four examples
+100.0
+>>> metric.reset()
+
+```
+
+Each leading index in `[..., time]` gets its own score. For joint stereo,
+pass `channel_dim=-2` to the function or constructor. This turns `[B, 2, T]`
+into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips.
+The module uses ordinary PyTorch buffers and accumulates locally within each
+process. We require only PyTorch. Use the functional scores for custom reductions.
+
+We multiply by 32,768 in float64, round the target to nearest-even PCM16 and
+cap both signals at 32,767 counts. We reject out-of-range or nonfinite input.
+Predictions keep fractional counts and local gradients up to saturation.
+The return value is clipped to 0–100. For raw scores use the PCM interface.
+
+## Score PCM tensors
 
 ```python
 import torch2fmodel as twof
@@ -51,8 +86,7 @@ print(result.raw.item())      # Before clipping
 
 Use `twof.features` or `twof.features_batch` to inspect `.avg_mod_diff_1b`
 and `.adb_b`. Apply `twof.score_from_features` to those values in that order.
-These three functions and the two scoring functions form the supported user
-API. Intermediate modules expose diagnostic operations that can evolve.
+We support these five PCM and feature functions alongside the normalized API. Intermediate modules expose diagnostic operations that can evolve.
 
 ## Batch on CPU or CUDA
 
