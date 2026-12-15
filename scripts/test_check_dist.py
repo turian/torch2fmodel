@@ -163,9 +163,14 @@ class ArchiveTests(unittest.TestCase):
                                               f"\nVersion: {changed_version}\n".encode(), 1)
                     self.assertNotEqual(metadata, before)
                     item.size = len(metadata)
+                    # A PAX size overrides TarInfo.size and can truncate the description.
+                    item.pax_headers.pop("size", None)
                     data = io.BytesIO(metadata)
                 dest.addfile(item, data)
         original.unlink()
+        with tarfile.open(archive) as changed:
+            self.assertEqual(changed.extractfile(f"{archive.name.removesuffix('.tar.gz')}/PKG-INFO").read(),
+                             metadata)
         with self.assertRaises(ValueError) as rejected:
             check_dist(ROOT, self.dist, self.mode)
         self.assertEqual(str(rejected.exception),
