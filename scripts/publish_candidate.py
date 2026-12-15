@@ -39,7 +39,7 @@ def filenames(version):
     return (f"{base}.tar.gz", f"{base}-py3-none-any.whl")
 
 
-def check_run(run, artifact, jobs, *, sha, run_id, artifact_id, archive_hash, version):
+def check_run(run, artifact, jobs, *, sha, run_id, artifact_id, archive_hash, version, mode):
     require(run["id"] == run_id and run["repository"]["full_name"] == REPO
             and run["head_repository"]["full_name"] == REPO and run["head_sha"] == sha
             and run["head_branch"] in {"main", f"v{version}"}
@@ -49,12 +49,14 @@ def check_run(run, artifact, jobs, *, sha, run_id, artifact_id, archive_hash, ve
     require(artifact["id"] == artifact_id and artifact["name"] == "qualified-dist" and not artifact["expired"]
             and artifact["digest"] == "sha256:" + archive_hash and artifact["workflow_run"]["id"] == run_id
             and artifact["workflow_run"]["head_sha"] == sha, "Wrong or expired qualification artifact")
-    for label, matches in (
-            ("independent verifier", [job for job in jobs if job["name"] == "Independent verifier / Replay installed archives"]),
-            ("qualification", [job for job in jobs if job["name"] == "Qualify distributions"])):
-        require(len(matches) == 1 and all(job["conclusion"] == "success" and job["status"] == "completed"
-                                and job["run_attempt"] == run["run_attempt"] for job in matches),
-                f"Missing or unsuccessful {label} job on this attempt")
+    required_jobs = ["Independent verifier / Replay installed archives", "Qualify distributions"]
+    if mode == "public":
+        required_jobs.append("ODAQ full-reference replay / ODAQ original-driver comparison")
+    for name in required_jobs:
+        matches = [job for job in jobs if job["name"] == name]
+        require(len(matches) == 1 and matches[0]["conclusion"] == "success" and matches[0]["status"] == "completed"
+                and matches[0]["run_attempt"] == run["run_attempt"], f"Missing or unsuccessful {name} on this attempt")
+
 
 
 def unpack(data, archive_hash, destination, *, sha, run_id, attempt, version, mode):
@@ -175,7 +177,7 @@ def main():
     jobs = api(f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")
     require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete job list")
     check_run(run, api(f"actions/artifacts/{artifact_id}"), jobs["jobs"], sha=sha, run_id=run_id,
-              artifact_id=artifact_id, archive_hash=archive_hash, version=version)
+              artifact_id=artifact_id, archive_hash=archive_hash, version=version, mode=mode)
     archive = Path(env["RUNNER_TEMP"]) / "qualified.zip"
     with archive.open("xb") as output:
         subprocess.run(["gh", "api", f"repos/{REPO}/actions/artifacts/{artifact_id}/zip"], stdout=output, check=True)

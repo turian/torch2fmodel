@@ -89,9 +89,9 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing passing CPU evidence"):
             self.qualify()
 
-    def check_jobs(self):
+    def check_jobs(self, mode="private"):
         check_run(self.qual_run, self.artifact, self.jobs, sha=self.sha, run_id=12, artifact_id=13,
-                  archive_hash="a"*64, version=self.version)
+                  archive_hash="a"*64, version=self.version, mode=mode)
 
     def test_actions_provenance(self):
         self.check_jobs()
@@ -102,6 +102,15 @@ class Handoff(unittest.TestCase):
             with self.subTest(values=values), patch.dict(target, values):
                 with self.assertRaises(ValueError):
                     self.check_jobs()
+
+    def test_public_release_requires_real_odaq_replay(self):
+        with self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
+            self.check_jobs("public")
+        job = dict(self.jobs[0], name="ODAQ full-reference replay / ODAQ original-driver comparison")
+        self.jobs.append(job)
+        self.check_jobs("public")
+        with patch.dict(job, {"conclusion": "skipped"}), self.assertRaisesRegex(ValueError, "ODAQ"):
+            self.check_jobs("public")
 
     def test_served_files(self):
         entries = [dict(filename=n, yanked=False, digests={"sha256": h},
