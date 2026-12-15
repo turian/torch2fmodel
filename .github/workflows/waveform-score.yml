@@ -37,7 +37,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 10
     outputs:
       manifest: ${{ steps.check.outputs.manifest }}
@@ -69,12 +69,17 @@ jobs:
 
   waveform:
     needs: build
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        python: ['3.10.19', '3.12.12', '3.15.0']
+        # Run quick compatibility checks across every supported minor on main.
+        # Only the reference job runs the full corpus, including on pull requests.
+        python: >-
+          ${{ fromJSON(github.ref == 'refs/heads/main'
+            && '["3.10.19","3.11.14","3.12.12","3.13.9","3.14.0","3.15.0"]'
+            || '["3.10.19","3.12.12","3.15.0"]') }}
     env:
       OMP_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
