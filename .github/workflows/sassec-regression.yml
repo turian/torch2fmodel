@@ -22,7 +22,6 @@ on:
       - 'experiments/six-pairs/stage.py'
       - 'experiments/six-pairs/Cargo.*'
       - 'experiments/six-pairs/score-pcm.rs'
-      - 'experiments/six-pairs/run.go'
       - 'Makefile'
   push:
     branches: [main]

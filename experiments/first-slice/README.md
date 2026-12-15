@@ -55,14 +55,14 @@ The four matched controls change the threshold comparison, wrap the absolute val
 
 The standalone PyTorch check uses a plain `python` worker at size `small`, with `make test` and the existing hash-locked environment. All its feature inputs are committed. The normal devbox job log captures the stage verdicts and the numerical JSON output. Passing even an empty seed directory selects a different controller path that requires cold provisioning in the installed release. [Controller source](https://github.com/turian-2027/devbox/blob/8e5d17d0d1ee5506c8eeaa8b32b418bd946e3f85/cmd/devbox/run.go)
 
-Once the installed controller advertises `-warm-only`, use the following command.
+Use this example when the installed controller supports `-warm-only` and admits the repository. The Make target invokes Python directly.
 
 ```sh
 devbox run -warm-only -workload python -size small -src "$twof_src" \
-  -expect os=debian-13,tool=go,tool=python3,tool=uv "turian-2027/2f-model@$sha" -- make test
+  -expect os=debian-13,tool=python3,tool=uv "turian/torch2fmodel@$sha" -- make test
 ```
 
-Blacksmith CI runs the Rust, Lean and McGill jobs under the organization account. To replay them on a warm devbox, the controller must admit the transferred name `turian-2027/2f-model` for the specialized workload and provide compatible saved-data support. Their seed directory contains one empty file named `first-slice`. The admitted `make torchlean-smoke` entry checks both formal implementations and runs the same PyTorch smoke as `make test`. It uses stock Lean. Stage verdicts are in `first-slice.jsonl` and each stage has its own log. A Cargo mutation passes only when the named test fails with its expected signature.
+GitHub-hosted Linux runners execute the Rust, Lean and McGill checks. To replay them on a warm devbox, the controller must admit `turian/torch2fmodel` for the specialized workload and provide compatible saved-data support. Their seed directory contains one empty file named `first-slice`. The admitted `make torchlean-smoke` entry checks both formal implementations and runs the same PyTorch smoke as `make test`. It uses stock Lean. Stage verdicts are in `first-slice.jsonl` and each stage has its own log. A Cargo mutation passes only when the named test fails with its expected signature.
 
 The McGill check uses the [native-audio worker and data recipe](mcgill/README.md). Submit each job only through a devbox path that can claim an existing worker of the appropriate profile and return pending when none are ready. An ordinary pool-preferred run can fall back to creating a VM. Jobs wait when warm capacity is unavailable.
 
