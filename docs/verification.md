@@ -25,8 +25,22 @@ Run the [wheel workflow](../.github/workflows/waveform-score.yml) on the
 revision being evaluated. It builds the source archive and its wheel once,
 checks metadata and file contents, and records SHA-256 values in the build
 summary. Each test job verifies those hashes, installs the wheel into a clean
-locked CPU environment, and runs the examples and API checks outside the
+CPU environment, and runs the examples and API checks outside the
 checkout. The optional timing study is separate from acceptance.
+
+We use one [shared CPU configuration](https://github.com/turian/torch2fmodel/issues/136#issuecomment-7728592268)
+to test each audio package on the same Python and Torch versions.
+On Linux x86-64, we pair CPython 3.13.18 with the exact Torch 2.14.1+cpu
+wheel from the [torchzimtohrli lock](https://github.com/turian/torchzimtohrli/blob/2c9413c9c4509fd9ac7cf3a4c2fdb70988a77c00/uv.lock).
+We replace only Torch in that job and require its SHA-256. We recheck
+dependencies and actual versions before exercising the installed scorer.
+The [public tests](../tests/test_api.py) check a known score, batch results
+and a finite, nonzero waveform gradient. Each package runs its own tests.
+We have yet to test both packages installed together.
+
+We keep the other jobs on the project lock. CPython 3.12.12 with Torch
+2.13.0+cpu remains our numerical reference. We run the full corpus once
+so a compatibility check does not multiply the cost of the reference run.
 
 On every scorer change, we check the [pinned McGill observations](../experiments/mcgill-reference/README.md)
 and their SHA-256 digests. The installed wheel must reproduce all five
