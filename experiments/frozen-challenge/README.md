@@ -11,3 +11,26 @@ The A/D comparison checks inclusive reference sample bounds and ordered retained
 The workflow log includes scores, coordinates, the first control mismatch, source identifiers and WAV hashes. For replay on the worker, the complete observed traces are written under `$DEVBOX_OUT_DIR/frozen-challenge` as binary64 hex TSV (absolute frame, Mt1B L/R, Wt L/R, Pc, Qc) and JSON metadata. [Measurements and outstanding branches](https://github.com/turian-2027/2f-model/issues/111)
 
 The native replay decodes each hashed WAV and calls both public CPU PyTorch entries. A second call through the same score path captures signed dB and truncation decisions, both channel winner sets including ties, filter and modulation branches, calibrated power and excitation, and the ordered reducer inputs. The observed and pristine scores must agree exactly. For the registered B/C comparisons the evaluator exchanges physical channel labels only for B. As a separate replication check it compares each case against the original driver's simultaneous captures using the pre-existing [six-pair stage budgets](https://github.com/turian-2027/2f-model/issues/93#issuecomment-7699635323). This leaves original-versus-Torch signed per-band equality unmeasured on these five files.
+
+## Installed batch replay
+
+We score A–E together at the default tile size of 16 frames. We compare the
+actual FFT input for both streams with the decoded PCM at the original driver's
+ordered read offsets, including preroll. All five recordings end after the
+last 2,048-sample window. We check retained and eligible frames, the detection
+mask, six ordered precursor columns, both MOVs, both scores and clipping
+against the original observations using the [registered budgets](https://github.com/turian/torch2fmodel/issues/126).
+For signed dB, the level branch, signed truncation and both stereo winner sets
+(including ties), we compare batch with standalone CPU Torch on each retained frame.
+
+Run from outside the checkout with the candidate wheel installed. The default
+CPU command and optional CUDA command use the same tracked inputs.
+
+```sh
+env -u PYTHONPATH -u DEVBOX_OUT_DIR "$WHEEL_PYTHON" "$REPO/experiments/frozen-challenge/native.py" --device cpu
+env -u PYTHONPATH -u DEVBOX_OUT_DIR "$WHEEL_PYTHON" "$REPO/experiments/frozen-challenge/native.py" --device cuda
+```
+
+A successful run prints `FROZEN_BATCH_ORIGINAL` and
+`FROZEN_BATCH_SCALAR_BRANCHES` once per pair, then `FROZEN_BATCH_PASS` with
+the device and frame counts. A CUDA run requires an available CUDA device.
