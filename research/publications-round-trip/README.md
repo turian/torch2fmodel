@@ -11,13 +11,14 @@ Two independent readers compared four publication-derived contracts. The first r
 
 ## What the readers could see
 
-Both reader roles started in separate fresh conversations without the project history. They shared a filesystem. The first reader had instructions to read only the named declaration files. For the last two modules a staging script placed companion English beside the Lean files, so isolation depended on following the instructions. Asked afterward about its actual reads, the reader reported:
-
-> I read `module-1.lean` and `module-2.lean` in one batch before writing either translation, so both declarations were visible while I wrote `back-1.md` and `back-2.md`. I next read `module-4.lean` and used my existing knowledge of `module-1.lean` for its import. I read `module-3.lean` last. It was the sole semantic source for `back-3.md`, although the previous rounds remained in my conversation context.
->
-> I saw no companion English specification, paper, test file, judge output, or other agent’s translation at any point before freezing the four outputs. I did see the task instructions and my own English drafts. I reread `back-3.md` to edit punctuation, and checksum commands read each finished output. I did not inspect directory listings or the project checkout.
->
-> This account is from memory of my actions. The translations were blind to the comparison material, but the four modules were not isolated from one another in separate sessions.
+We separated the translation and comparison tasks and withheld the project
+history. The readers shared a filesystem, so the separation depended on
+following the input restrictions. The translator reported seeing the first
+two modules together and reusing the first module when interpreting the
+fourth. The third module was read last. Earlier context and the translator’s
+own drafts remained available. The translator reported no exposure to the
+companion English or comparison results before freezing the outputs.
+This is a self-report. The four translations were not isolated from one another.
 
 The second reader's two verdicts each include its input disclosure. The [archived inputs](inputs) preserve the stripped Lean given to the translator and the intended English used by the comparator. The corresponding A/B partners are the four back-translations linked in the table.
 

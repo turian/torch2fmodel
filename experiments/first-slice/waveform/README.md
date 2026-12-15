@@ -1,6 +1,6 @@
 # Waveform features and score
 
-For equal-length CPU or CUDA pairs, see the [batch API and measured throughput](../../../README.md#score-equal-length-clips-together).
+For equal-length CPU or CUDA pairs, see the [batch API and measured throughput](../../../README.md#batch-on-cpu-or-cuda).
 
 The single-pair historical McGill Basic waveform API takes a decoded, aligned reference and test recording at 48 kHz. Supply CPU tensors shaped `[channels, samples]` with one or two channels, in the same order in both recordings. The reference uses signed int16 PCM counts. The test accepts either int16 or continuous float64 values in PCM-count units, including fractional amplitudes in [−32768, 32767]. At this interface, 1.0 means one PCM count. The caller handles decoding and scale conversion.
 
