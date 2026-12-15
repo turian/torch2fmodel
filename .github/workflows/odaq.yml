@@ -1,0 +1,38 @@
+name: ODAQ adapter smoke test
+on:
+  pull_request:
+    paths: &inputs
+      - '.github/workflows/odaq.yml'
+      - 'experiments/odaq/**'
+  push:
+    branches: [main]
+    paths: *inputs
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/locked-python
+      - name: Stage the pinned Torch reader and install the local wheel
+        run: |
+          rev=ece944926a161d2cd4dab900d4e70b8ee0d942d8
+          curl --fail --silent --show-error --location --retry 2 \
+            "https://raw.githubusercontent.com/turian/torchzimtohrli/$rev/benchmarks/odaq.py" \
+            -o "$RUNNER_TEMP/odaq.py"
+          uv build --no-sources --no-create-gitignore
+          python -I scripts/check_dist.py
+          uv pip install --no-index --no-deps --python "$(command -v python)" dist/*.whl
+      - name: Check the full manifest shape and stereo scoring with synthetic PCM only
+        working-directory: ${{ runner.temp }}
+        run: python -I "$GITHUB_WORKSPACE/experiments/odaq/test_stage.py" odaq.py "$GITHUB_WORKSPACE"/dist/*.whl
