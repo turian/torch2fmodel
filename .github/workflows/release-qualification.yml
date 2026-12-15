@@ -46,7 +46,7 @@ jobs:
 
   prepare:
     name: Prepare tested archives for independent verification
-    needs: [reference, census, wheel]
+    needs: wheel
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -91,13 +91,15 @@ jobs:
 
   qualified:
     name: Qualify distributions
-    needs: [prepare, independent]
+    needs: [reference, census, prepare, independent]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - name: Record the independent verdict and immutable handoff
         env:
+          REFERENCE: ${{ needs.reference.result }}
+          CENSUS: ${{ needs.census.result }}
           PREPARED: ${{ needs.prepare.result }}
           VERIFIED: ${{ needs.independent.result }}
           RECEIPT: ${{ needs.independent.outputs.receipt_sha256 }}
@@ -106,7 +108,19 @@ jobs:
           WHEEL: ${{ needs.prepare.outputs.wheel_sha256 }}
           SDIST: ${{ needs.prepare.outputs.sdist_sha256 }}
         run: |
-          if [[ "$PREPARED" != success || "$VERIFIED" != success ]]; then
+          passed() { [[ "$*" == 'success success success success' ]]; }
+          for state in failure skipped; do
+            for i in 0 1 2 3; do
+              results=(success success success success)
+              results[i]="$state"
+              if passed "${results[@]}"; then
+                echo "::error::A $state job at position $i passed the release gate"
+                exit 1
+              fi
+            done
+          done
+          if ! passed "$REFERENCE" "$CENSUS" "$PREPARED" "$VERIFIED"; then
+            echo "reference=$REFERENCE census=$CENSUS prepare=$PREPARED independent=$VERIFIED"
             echo "::error::Qualification requires completed reference, wheel and independent checks. Select a branch for a private rehearsal or main for a public candidate."
             exit 1
           fi
