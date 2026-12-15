@@ -1,7 +1,19 @@
-Original project code is licensed under Apache-2.0. Vendored code used for
-port verification retains its own license and is excluded from these distributions.
+# Numerical sources and third-party material
 
-The historical critical-band boundaries and centers in
-`torch2fmodel/_basic_bands.py` reproduce the McGill PQevalAudio Basic v1r0
-table. The project license covers our code. It grants no additional rights
-to third-party material.
+We license our original code under Apache-2.0. We use two sets of numerical
+parameters to reproduce the historical 2f-model.
+
+- **Critical bands.** The 109 triples of lower, centre and upper frequencies in
+  `torch2fmodel/_basic_bands.py` match the Basic table in `CB/PQCB.m` from
+  Peter Kabal’s [PQevalAudio v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Software/)
+  (McGill University, February 2004). We use the tabulated frequencies in Hz
+  for compatibility with the implementation used for calibration.
+- **Score.** The five coefficients in `torch2fmodel/score.py` implement the
+  [April 2020 AudioLabs calibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
+  of [Kastner and Herre’s 2f-model](https://doi.org/10.1109/WASPAA.2019.8937179)
+  for the McGill features AvgModDiff1B and ADBB.
+
+The wheel and source distribution exclude the reference implementations,
+audio, listener ratings and verification traces. Vendored code used for port
+verification retains its own license. Our license grants no additional
+rights to third-party material.
