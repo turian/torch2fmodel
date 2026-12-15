@@ -9,7 +9,7 @@ auditory model. Higher scores indicate better quality on a 0–100 scale.
 ## Score two WAV files
 
 We are qualifying the first release. From the repository root, install
-into a Python 3.10+ environment with a compatible PyTorch 2.13+ build.
+into a Python 3.11+ environment with a compatible PyTorch 2.13+ build.
 
 ```sh
 uv pip install .

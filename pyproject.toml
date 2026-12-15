@@ -11,7 +11,7 @@ maintainers = [{name = "Joseph Turian"}]
 readme = "PACKAGE.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 dependencies = ["torch>=2.13"]
 keywords = ["2f-model", "pytorch", "PEAQ", "audio-quality", "source-separation"]
 classifiers = [
