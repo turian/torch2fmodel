@@ -1,20 +1,38 @@
 # torch2fmodel
 
-We implement the 2f-model in native PyTorch for batched audio quality
-evaluation and differentiation with respect to the estimated waveform.
+**torch2fmodel implements the 2f-model perceptual quality score in native PyTorch.**
+It supports GPU-accelerated batch scoring and experimental [backpropagation](#waveform-gradients).
+[verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies a Rust implementation of the activity test.
 
-- In source separation, 2f predicts how listeners would rate a separated
-  source against the isolated recording. It combines two auditory features
-  that capture changes in modulation and the detectability of distortion.
-  Higher scores indicate better quality on a 0–100 scale.
-- On CPU and an NVIDIA A100, we matched [all 182 scores](#implementation-status)
-  published by AudioLabs for a source separation benchmark, to three
-  decimal places. On a separate sustained signal, scoring individually
-  and in batches gave different [waveform gradients](#waveform-gradients).
-- The reference determines which intervals enter the score.
-  [verify2fmodel](https://github.com/turian/verify2fmodel) tests frame selection
-  in PyTorch. For a separate Rust function, a Lean proof covers every
-  five-sample input, including exact ties at the activity threshold.
+## Background
+
+The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
+([Kastner & Herre, 2019](https://doi.org/10.1109/WASPAA.2019.8937179))
+estimates perceptual audio quality relative to an aligned reference recording.
+
+Some implementations disagree on which audio to score. None of the three
+below supports GPU-accelerated batch scoring or backpropagation in PyTorch.
+
+- Across [14 listening tests](https://arxiv.org/abs/2110.11438), the 2f-model
+  had the highest aggregate correlation with listener ratings in both audio
+  coding and source separation.
+- We compared [McGill’s PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf)
+  (MATLAB), [audioeval-rs](https://github.com/valadaptive/audioeval-rs) (Rust)
+  and [Seabass](https://github.com/kwatcharasupat/2f-model) (Python).
+- McGill and audioeval-rs reproduced the same 182 published scores.
+  On a separate stereo example, they [started scoring 4,092 samples apart](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#different-starts-on-the-same-recording).
+
+## Our contribution
+
+- We reproduced [all 182 published scores](#implementation-status) to three
+  decimal places on CPU and GPU. Scores range from 0 to 100. Higher is better.
+- Scoring eight 1.37-second stereo pairs together gave [7.6× the throughput](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md)
+  of individual calls on an NVIDIA A100.
+- We found [three frequency boundaries](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
+  where McGill differs from the published standard. Separately, we
+  [proved in Lean](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
+  that the translated Rust activity test meets its specification for all
+  2⁸⁰ sequences of five signed 16-bit samples.
 
 ## Install
 
