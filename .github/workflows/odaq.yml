@@ -5,6 +5,7 @@ on:
       - '.github/workflows/odaq.yml'
       - 'experiments/odaq/**'
       - 'scripts/check_dist.py'
+      - 'pyproject.toml'
   push:
     branches: [main]
     paths: *inputs
@@ -34,7 +35,7 @@ jobs:
             "https://raw.githubusercontent.com/turian/torchzimtohrli/$rev/benchmarks/odaq.py" \
             -o "$RUNNER_TEMP/odaq.py"
           uv build --no-sources --no-create-gitignore
-          python -I scripts/check_dist.py
+          python -I scripts/check_dist.py --mode public
           uv pip install --no-index --no-deps --python "$(command -v python)" dist/*.whl
       - name: Check the full manifest shape and stereo scoring with synthetic PCM only
         working-directory: ${{ runner.temp }}

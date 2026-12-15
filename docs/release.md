@@ -10,7 +10,7 @@ repo=turian/torch2fmodel
 commit=$(git rev-parse HEAD)
 test "$commit" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
 test -z "$(git status --porcelain)"
-uv run --script scripts/citation.py --check
+uv --no-config run --no-project --python 3.12 --script scripts/citation.py --check
 gh workflow view release-qualification.yml -R "$repo" --ref "$commit" --yaml
 ```
 
@@ -28,7 +28,7 @@ gh workflow run release-qualification.yml -R "$repo" --ref main -f mode=public -
 
 ```sh
 gh run view "${run:?qualification run ID}" -R turian/torch2fmodel
-uv run --no-project python scripts/release.py --ref "${commit:?reviewed SHA}" \
+uv --no-config run --no-project --python 3.12 python scripts/release.py --ref "${commit:?reviewed SHA}" \
   --run "$run" --mode "${mode:?private or public}"
 ```
 
