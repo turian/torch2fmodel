@@ -53,6 +53,9 @@ class Handoff(unittest.TestCase):
                       attempt=1, version=self.version, mode=mode)
 
     def test_accept_exact_pair(self):
+        if target := os.getenv("CONTROL_OUTPUT"):
+            self.dest = Path(target)
+            self.dest.mkdir()
         self.assertEqual(self.qualify(), self.hashes)
         for name in self.names:
             self.assertEqual((self.dest / name).read_bytes(), self.files[name])

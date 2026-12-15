@@ -43,9 +43,17 @@ jobs:
       - name: Exercise private handoff with real archives and negative controls
         env:
           CONTROL_ARCHIVES: ${{ runner.temp }}/qualification-control
+          CONTROL_OUTPUT: ${{ github.workspace }}/dist
         run: |
           uv build --no-sources --out-dir "$CONTROL_ARCHIVES" --no-create-gitignore
           python -B scripts/test_publish_candidate.py -v
+      - name: Install the two-file control's wheel and run the examples outside the checkout
+        working-directory: ${{ runner.temp }}
+        env:
+          OMP_NUM_THREADS: 1
+        run: |
+          uv --no-config pip install --no-index --no-deps "$GITHUB_WORKSPACE"/dist/*.whl --python "$(command -v python)"
+          python -I "$GITHUB_WORKSPACE/scripts/check_installed.py" --python 3.12.12 --torch 2.13.0+cpu
 
   preflight:
     if: github.event_name == 'workflow_dispatch'
