@@ -21,6 +21,7 @@ on:
       - 'README.md'
       - 'PACKAGE.md'
       - 'scripts/check_*.py'
+      - 'scripts/test_check_dist.py'
       - 'tests/**'
       - 'examples/**'
       - 'torch2fmodel/**'
@@ -62,7 +63,7 @@ jobs:
         run: |
           uv lock --check
           uv build --no-sources --no-create-gitignore
-          python -m twine check --strict dist/*
+          python -B scripts/test_check_dist.py
           python -I scripts/check_dist.py > "$RUNNER_TEMP/checksums.sha256"
           mv "$RUNNER_TEMP/checksums.sha256" dist/
           cat dist/checksums.sha256
@@ -88,8 +89,8 @@ jobs:
         # Only the reference job runs the full corpus, including on pull requests.
         python: >-
           ${{ fromJSON(github.event_name != 'pull_request'
-            && '["3.10.19","3.11.14","3.12.12","3.13.9","3.14.0","3.15.0"]'
-            || '["3.10.19","3.12.12","3.15.0"]') }}
+            && '["3.11.14","3.12.12","3.13.9","3.14.0","3.15.0"]'
+            || '["3.11.14","3.12.12","3.15.0"]') }}
         torch: ["2.13.0+cpu"]
         # A single combination shared with torchzimtohrli. Preserve all locked rows.
         include:
