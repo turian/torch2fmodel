@@ -12,3 +12,18 @@ classifiers = ["Private :: Do Not Upload"]
 
 [tool.setuptools]
 packages = ["twof"]
+
+[project.readme]
+content-type = "text/markdown"
+text = """
+# 2f-model
+
+Score an estimate against an aligned 48 kHz mono or stereo reference with
+`twof.score(reference=reference, test=estimate)`. Use signed PCM16 for the
+reference and PCM16 or float64 PCM-count amplitudes for the estimate.
+`result.clipped` reports quality on the historical 0–100 scale, with higher
+values indicating better quality. `result.raw` gives the score before clipping.
+
+Use `twof.score_batch` for equal-length pairs on CPU or CUDA. Its inputs have
+shape `[batch, channels, samples]` and it returns one score per pair.
+"""
