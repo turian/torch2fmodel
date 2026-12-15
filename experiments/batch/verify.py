@@ -28,27 +28,65 @@ def branch_fields(result):
     }
 
 
-def observed_features(reference, test, chunk_frames):
-    captured = []
+def observed_score(reference, test, chunk_frames, expected_reads, names):
     chunks = []
-    original = batch._batch_precursors
+    start = 0
+    power = batch._frame_power
     detect = batch._detection
+    processed = max(reads.size(1) for reads in expected_reads)
 
-    def observe(*args, **kwargs):
-        value = original(*args, **kwargs)
-        captured.append(value)
-        return value
+    def observe_power(samples, window):
+        # Observe what the FFT consumes, including preroll and the padded tail.
+        nonlocal start
+        count = min(chunk_frames, processed - start)
+        if samples.shape[:3] != (2, len(names), count):
+            raise ValueError(f"Unexpected FFT chunk at frame {start}: {samples.shape}, expected {count} frames")
+        for lane, expected in enumerate(expected_reads):
+            block = expected[:, start:start + count]
+            if block.size(1):
+                value = samples[:, lane, :block.size(1)].cpu()
+                check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+        start += count
+        return power(samples, window)
 
     def observe_detection(*args, **kwargs):
         result = detect(*args, **kwargs)
         chunks.append(branch_fields(result))
         return result
 
-    with patch.object(batch, "_batch_precursors", observe), patch.object(batch, "_detection", observe_detection):
-        values = twof.features_batch(reference, test, chunk_frames=chunk_frames)
-    rows, = captured
+    rows_seen = []
+    precursors = batch._batch_precursors
+
+    def observe(*args, **kwargs):
+        value = precursors(*args, **kwargs)
+        rows_seen.append(value)
+        return value
+
+    with (patch.object(batch, "_batch_precursors", observe),
+          patch.object(batch, "_frame_power", observe_power),
+          patch.object(batch, "_detection", observe_detection),
+          patch.object(batch, "score_from_features", wraps=batch.score_from_features) as head):
+        scores = twof.score_batch(reference, test, chunk_frames=chunk_frames)
+    if start != processed:
+        raise ValueError(f"Observed {start} FFT reads, expected {processed}")
+    head.assert_called_once()
+    values = waveform.WaveformFeatures(*head.call_args.args)
+    rows, = rows_seen
     discrete = {k: torch.cat([d[k] for d in chunks], dim=1) for k in chunks[0]} if chunks else {}
-    return values, rows, discrete
+    return values, scores, rows, discrete
+
+
+def check_samples(name, field, start, actual, expected, *, atol=0, rtol=0):
+    if actual.shape != expected.shape:
+        raise ValueError(f"{name} {field}: shape {actual.shape}, expected {expected.shape}")
+    if atol or rtol:
+        equal = torch.isclose(actual, expected, atol=atol, rtol=rtol)
+    else:
+        equal = actual == expected
+    if not equal.all():
+        index = tuple((~equal).nonzero()[0].tolist())
+        raise ValueError(f"{name} frame {start + index[0]} {field}{index[1:]}: "
+                         f"{actual[index].item()} != {expected[index].item()}")
 
 
 def standalone(reference, test):
@@ -109,24 +147,66 @@ def verify_mixed(device):
         plans = [item[0].plan.retained for item in oracle]
         if len(set(plans)) != 3 or not (0 < oracle[0][2].clipped < 100 and oracle[1][2].raw > 100):
             raise ValueError("Fixture lost its distinct read plans, interior or clipped case")
-        for indices, chunk in (([0], 16), ([0, 1], 16), ([0, 1, 2], 8), ([2, 1, 0], 5)):
+        names = ("sustained", "late-identity", "silent-reference")
+        reads = []
+        for i, (native, _, _, _) in enumerate(oracle):
+            plan = native.plan
+            streams = [[row.samples.double() for row in plan.reads(x)] for x in (ref[i], test[i])]
+            reads.append(torch.stack([torch.stack(frames) for frames in streams])
+                         if streams[0] else torch.empty((2, 0, ref.size(1), 2048)))
+        if reads[0].size(1) != 64 or reads[0].size(1) % 7 != 1:
+            raise ValueError("Expected a one-frame tail after nine seven-frame state updates")
+
+        def check(indices, chunk, *, strided=False):
+            ids = [names[j] for j in indices]
             r, t = ref[indices].to(device), test[indices].to(device)
-            values, rows, discrete = observed_features(r, t, chunk)
-            scores = twof.score_batch(r, t, chunk_frames=chunk)
+            if strided:
+                r, t = (torch.stack((x, x), -1)[..., 0] for x in (r, t))
+                if r.is_contiguous() or t.is_contiguous():
+                    raise ValueError("Strided inputs became contiguous")
+            print(json.dumps(dict(device=device, order=ids, samples=r.size(-1), chunk=chunk, strided=strided,
+                                  processed=[reads[j].size(1) for j in indices])), flush=True)
+            values, scores, rows, discrete = observed_score(r, t, chunk, [reads[j] for j in indices], ids)
+            if not torch.equal(r.cpu(), ref[indices]) or not torch.equal(t.cpu(), test[indices]):
+                raise ValueError(f"Scoring modified an input in {ids}")
             for field in (*values, *scores):
                 if field.shape != (len(indices),) or field.device != r.device:
                     raise ValueError(f"Wrong batch output shape or device: {field.shape}, {field.device}")
             for i, j in enumerate(indices):
                 native, expected, expected_score, decisions = oracle[j]
-                check_public(values, scores, expected, expected_score, i)
                 actual = retained_rows(rows, i, native.plan)
-                torch.testing.assert_close(actual.probability > .5, native.probability > .5)
-                times = slice(native.plan.retained.start, native.plan.retained.stop)
+                start, stop = native.plan.retained.start, native.plan.retained.stop
                 for name, field in decisions.items():
-                    torch.testing.assert_close(discrete[name][i, times].cpu(), field, rtol=0, atol=0)
+                    check_samples(ids[i], name, start, discrete[name][i, start:stop].cpu(), field)
+                check_samples(ids[i], "detected", start, actual.probability > .5, native.probability > .5)
                 for name, atol, rtol in (("modulation", 1e-9, 1e-9), ("weights", 1e-10, 1e-10),
                                          ("probability", 1e-10, 0), ("steps", 1e-9, 1e-9)):
-                    torch.testing.assert_close(getattr(actual, name), getattr(native, name), atol=atol, rtol=rtol)
+                    check_samples(ids[i], name, start, getattr(actual, name).movedim(-1, 0),
+                                  getattr(native, name).movedim(-1, 0), atol=atol, rtol=rtol)
+                check_public(values, scores, expected, expected_score, i)
+
+        # Swap the plans during a real extraction, retain intact waveform rows,
+        # and require the verifier to reject the misassociated lane.
+        with patch.object(batch, "mcgill_read_plan", side_effect=[oracle[1][0].plan, oracle[0][0].plan]):
+            wrong = batch._batch_precursors(ref[:2].to(device), test[:2].to(device))
+        if plans[0].start != 1 or plans[1].start != 30 or wrong.retained_mask[0, 1].item():
+            raise ValueError("Plan mutation lost its distinguishing witness")
+        try:
+            retained_rows(wrong, 0, oracle[0][0].plan)
+        except ValueError as exc:
+            if not str(exc).startswith("Example 0 plan differs"):
+                raise
+        else:
+            raise ValueError("A swapped plan passed the batch check")
+
+        check([0, 1], 16)  # restored plans
+        for order in ([0], [0, 1, 2], [2, 1, 0], [1, 0, 1]):
+            check(order, 16)
+        check([0, 1, 2], 16, strided=True)
+        for chunk in (1, 7, 65):
+            check([0], chunk)
+        check([0, 1, 2], 8)
+        check([2, 1, 0], 5)
         check_scalar(oracle[0][2].raw.item(), 57.23275430556345, 4e-8, "Historical synthetic")
     slopes = []
     for indices, active in (([0, 1], 0), ([1, 0], 1)):
