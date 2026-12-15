@@ -2,7 +2,11 @@ name: McGill native frame differential pilot
 on:
   pull_request:
     paths:
-      - 'twof/frames.py'
+      - 'torch2fmodel/frames.py'
+      - '.github/actions/locked-python/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.python-version'
       - 'experiments/frame-pilot/**'
       - 'experiments/first-slice/results/blacksmith-49215899305.json'
       - 'experiments/upstream-paper/matrix.py'
@@ -10,7 +14,11 @@ on:
   push:
     branches: [main]
     paths:
-      - 'twof/frames.py'
+      - 'torch2fmodel/frames.py'
+      - '.github/actions/locked-python/**'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - '.python-version'
       - 'experiments/frame-pilot/**'
       - 'experiments/first-slice/results/blacksmith-49215899305.json'
       - 'experiments/upstream-paper/matrix.py'
@@ -26,13 +34,11 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install Octave and CPU Torch
+      - uses: ./.github/actions/locked-python
+      - name: Install Octave
         run: |
           sudo apt-get -qq update
           sudo apt-get -qy install --no-install-recommends octave
-          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
-          "$RUNNER_TEMP/torch/bin/python" -m pip install --only-binary=:all: \
-            'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
       - name: Replay 32 native decisions, shrink witnesses, and challenge the three mutants
         env:
           DEVBOX_DATA_DIR: ${{ runner.temp }}/data

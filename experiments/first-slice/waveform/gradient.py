@@ -9,7 +9,7 @@ import wave
 
 import torch
 
-import twof.waveform as waveform
+import torch2fmodel.waveform as waveform
 from temporal.fixture import write_signal
 
 

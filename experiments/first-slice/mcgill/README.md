@@ -18,7 +18,7 @@ The original loop updates the filters from file frame 0 and stores precursors fr
 
 ## Reading aligned waveforms in Torch
 
-Pass the channel-first decoded PCM16 reference to `twof.mcgill_read_plan` at 48 kHz. Apply the resulting plan to both streams in order. Each read yields 2,048 PCM-count samples per channel and identifies how many came from the file. The test stream can also use float64 PCM-count amplitudes for autograd. Both streams must have the same shape and start at file sample zero.
+Pass the channel-first decoded PCM16 reference to `torch2fmodel.mcgill_read_plan` at 48 kHz. Apply the resulting plan to both streams in order. Each read yields 2,048 PCM-count samples per channel and identifies how many came from the file. The test stream can also use float64 PCM-count amplitudes for autograd. Both streams must have the same shape and start at file sample zero.
 
 ```python
 plan = mcgill_read_plan(reference)

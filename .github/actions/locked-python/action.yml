@@ -1,0 +1,30 @@
+name: Locked Python for the CPU scorer
+description: Select the reference Python and synchronize a clean environment from uv.lock
+inputs:
+  group:
+    description: Optional additional tools for a verification job
+    default: ""
+  python:
+    description: Optional compatibility interpreter
+    default: ""
+runs:
+  using: composite
+  steps:
+    - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+      with:
+        version: '0.13.8'
+        enable-cache: true
+        cache-dependency-glob: uv.lock
+    - shell: bash
+      env:
+        EXTRA_GROUP: ${{ inputs.group }}
+        INTERPRETER: ${{ inputs.python }}
+      run: |
+        args=()
+        if [[ -n "$EXTRA_GROUP" ]]; then args+=(--group "$EXTRA_GROUP"); fi
+        if [[ -n "$INTERPRETER" ]]; then args+=(--python "$INTERPRETER"); fi
+        export UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/torch"
+        uv sync --locked --no-default-groups --no-install-project "${args[@]}"
+        echo "$UV_PROJECT_ENVIRONMENT/bin" >> "$GITHUB_PATH"
+        echo "UV_PROJECT_ENVIRONMENT=$UV_PROJECT_ENVIRONMENT" >> "$GITHUB_ENV"
+        "$UV_PROJECT_ENVIRONMENT/bin/python" --version

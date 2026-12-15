@@ -30,8 +30,18 @@ class PublishedScoreRegression(unittest.TestCase):
             row = json.loads(line)
             if "score" in row:
                 pair = (row["reference"], row["test"])
-                if pair in original:
-                    compare_original(pair, dict(row, clipped=row["score"]), original[pair])
+                compare_original(pair, dict(row, clipped=row["score"]), original[pair])
+
+    def test_required_original_receipt(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "results.jsonl"
+            with self.assertRaises(FileNotFoundError):
+                original_rows(self.cases, path)
+            path.write_text("{}\n")
+            with self.assertRaisesRegex(ValueError, "Unexpected bytes"):
+                original_rows(self.cases, path)
+        with self.assertRaisesRegex(ValueError, "published order"):
+            original_rows(self.cases[::-1])
 
     def test_other_engine_cannot_claim_the_rust_measurement(self):
         with self.assertRaisesRegex(ValueError, "Unexpected scorer or pair"):

@@ -7,7 +7,7 @@ import sys
 
 import torch
 
-from twof.modulation import ModulationState, mcgill_modulation
+from torch2fmodel.modulation import ModulationState, mcgill_modulation
 
 
 def read_fields(path, coordinates, expected_keys, fields, shape):

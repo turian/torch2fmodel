@@ -5,7 +5,7 @@ For equal-length CPU or CUDA pairs, see the [batch API and measured throughput](
 The single-pair historical McGill Basic waveform API takes a decoded, aligned reference and test recording at 48 kHz. Supply CPU tensors shaped `[channels, samples]` with one or two channels, in the same order in both recordings. The reference uses signed int16 PCM counts. The test accepts either int16 or continuous float64 values in PCM-count units, including fractional amplitudes in [−32768, 32767]. At this interface, 1.0 means one PCM count. The caller handles decoding and scale conversion.
 
 ```python
-from twof import features, score, score_from_features
+from torch2fmodel import features, score, score_from_features
 
 movs = features(reference_pcm16, test_samples, sample_rate=48000)
 result = score_from_features(movs.avg_mod_diff_1b, movs.adb_b)

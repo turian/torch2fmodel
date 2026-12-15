@@ -9,7 +9,7 @@ import torch
 from mcgill.replay_frames import check_reads, decode_pcm
 from temporal.fixture import write_signal
 from temporal.replay import load_trace
-from twof import mcgill_read_plan, temporal_spread
+from torch2fmodel import mcgill_read_plan, temporal_spread
 
 
 HERE = Path(__file__).resolve().parent
@@ -34,7 +34,7 @@ def replay_read_plan():
 
     # Move modulation eligibility one hop while leaving physical and retained
     # reads unchanged. The native clock comparison itself must reject this.
-    with patch("twof.read_plan.MODULATION_DELAY_FRAMES", 25):
+    with patch("torch2fmodel.read_plan.MODULATION_DELAY_FRAMES", 25):
         try:
             check_reads(reference, test, row, list(range(first, last + 1)), "shifted clock")
         except AssertionError as error:

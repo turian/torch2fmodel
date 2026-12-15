@@ -5,9 +5,9 @@ import torch
 
 from excitation.replay import read_frames
 from temporal.replay import load_trace
-from twof.excitation import mcgill_excitation
-from twof.power import mcgill_frame_power
-from twof.temporal import temporal_spread
+from torch2fmodel.excitation import mcgill_excitation
+from torch2fmodel.power import mcgill_frame_power
+from torch2fmodel.temporal import temporal_spread
 
 
 def evaluate(waveform, retention, *, detach_power=False, detach_state=False):

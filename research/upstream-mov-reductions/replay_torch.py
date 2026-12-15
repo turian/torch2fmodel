@@ -8,7 +8,7 @@ from pathlib import Path
 
 import torch
 
-from twof import adb_b, avg_mod_diff_1b, score_from_features
+from torch2fmodel import adb_b, avg_mod_diff_1b, score_from_features
 
 
 def f64(values):

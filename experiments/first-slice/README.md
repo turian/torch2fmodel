@@ -4,7 +4,7 @@ The [implementation status](../../README.md#implementation-status) links the lat
 
 The [GitHub Actions workflow](../../.github/workflows/first-slice.yml) runs three independent checks on Blacksmith Ubuntu 24.04 x86-64 runners. The PyTorch job uses the pinned 2.13.0 CPU wheel, the formal job uses Rust 1.96.0 and Lean 4.36.0, and the reference job runs the digest-checked McGill release under Octave. Each job writes its numerical results or proof output to its log. The warm devbox recipe is also available below.
 
-The first public function accepts two already-computed, same-shape CPU float64 tensors. For example, `twof.score_from_features(avg_mod_diff_1b, adb_b).clipped` returns the April 2020 AudioLabs score in [0, 100]. The same call exposes the raw score. The separate temporal-spreading check exercises autograd across two frames of supplied per-band excitations.
+The first public function accepts two already-computed, same-shape CPU float64 tensors. For example, `torch2fmodel.score_from_features(avg_mod_diff_1b, adb_b).clipped` returns the April 2020 AudioLabs score in [0, 100]. The same call exposes the raw score. The separate temporal-spreading check exercises autograd across two frames of supplied per-band excitations.
 
 | Component | Question the worker checks |
 |---|---|

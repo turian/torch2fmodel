@@ -9,7 +9,7 @@ import zipfile
 
 import torch
 
-from twof import mcgill_frames, mcgill_read_plan
+from torch2fmodel import mcgill_frames, mcgill_read_plan
 
 
 HERE = Path(__file__).resolve().parent

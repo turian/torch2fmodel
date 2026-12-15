@@ -38,27 +38,26 @@ def decode(archive, name):
     return samples, hashlib.sha256(pcm).hexdigest()
 
 
-def original_rows(cases):
-    full = HERE.parent / "original-mcgill-182/results.jsonl"
-    if full.exists():
-        with full.open() as source:
-            if "profile" not in json.loads(next(source)):
-                raise ValueError("Missing original McGill measurement profile")
-            rows = [json.loads(line) for line in source]
-        expected = cases
-    else:
-        six = HERE.parent / "first-slice/results/sassec-start-49235425984.json"
-        rows = [dict(reference=row["reference"], test=row["test"], **row["historical"])
-                for row in json.loads(six.read_text())["cases"]]
-        expected = MANIFEST["cases"]
-    by_pair = {(row["reference"], row["test"]): row for row in rows}
-    if len(by_pair) != len(rows) or set(by_pair) != {(c["reference"], c["test"]) for c in expected}:
-        raise ValueError("Incomplete or duplicate original McGill feature measurements")
-    return by_pair
+ORIGINAL = HERE.parent / "original-mcgill-182/results.jsonl"
+
+
+def original_rows(cases, path=ORIGINAL):
+    require_hash(path, ORIGINAL.with_suffix(".sha256").read_text().strip())
+    with path.open() as source:
+        profile = json.loads(next(source))["profile"]
+        rows = [json.loads(line) for line in source]
+    if profile["sassec_sha256"] != SASSEC or profile["csv_sha256"] != REFERENCE_SHA256:
+        raise ValueError("McGill profile does not match the pinned corpus")
+    expected = [(c["reference"], c["test"], c["target"]) for c in cases]
+    if len(expected) != 182 or len(set(pair[:2] for pair in expected)) != 182 or [
+        (r["reference"], r["test"], r["target"]) for r in rows
+    ] != expected:
+        raise ValueError("Expected 182 McGill observations in published order")
+    return {(row["reference"], row["test"]): row for row in rows}
 
 
 def compare_original(pair, observed, expected):
-    if "pcm_sha256" in expected and observed["pcm_sha256"] != expected["pcm_sha256"]:
+    if observed["pcm_sha256"] != expected["pcm_sha256"]:
         raise ValueError(f"{pair}: decoded PCM hashes {observed['pcm_sha256']} != {expected['pcm_sha256']}")
     for key, budget in (("avg_mod_diff1", 1e-8), ("adb", 1e-9), ("raw", 4e-8), ("clipped", 4e-8)):
         if not math.isclose(observed[key], expected[key], abs_tol=budget, rel_tol=0):
@@ -89,7 +88,7 @@ def reject_changed_score(path, cases):
 
 def main():
     import torch
-    from twof import features, score_from_features
+    from torch2fmodel import features, score_from_features
 
     start = time.monotonic()
     torch.set_num_threads(1)
@@ -122,8 +121,7 @@ def main():
                 score(ENGINE, case, observed["clipped"], raw=observed["raw"], avg_mod_diff1=observed["avg_mod_diff1"],
                       adb=observed["adb"], pcm_sha256=observed["pcm_sha256"])
                 key = (case["reference"], test_name)
-                if key in original:
-                    compare_original(key, observed, original[key])
+                compare_original(key, observed, original[key])
             except (ValueError, TypeError, RuntimeError) as error:
                 record(measurement="partial", pairs_scored_before_failure=index, failing_pair=[case["reference"], test_name],
                        historical_regression="failed", detail=str(error))

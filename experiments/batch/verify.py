@@ -8,10 +8,10 @@ from unittest.mock import patch
 
 import torch
 
-import twof
-import twof.batch as batch
-from twof import waveform
-from twof.detection import _pool_detection
+import torch2fmodel as twof
+import torch2fmodel.batch as batch
+from torch2fmodel import waveform
+from torch2fmodel.detection import _pool_detection
 
 EXPERIMENTS = Path(__file__).resolve().parents[1]
 SLICE = EXPERIMENTS / "first-slice"
