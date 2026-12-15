@@ -11,8 +11,8 @@ its two PEAQ Basic inputs. We make three distinct comparisons.
 | Question | Evidence |
 | --- | --- |
 | Does the code reproduce the historical implementation? | We compare against pinned McGill PQevalAudio Basic v1r0 under GNU Octave, including the two unrounded features. |
-| Does a rule follow the publications? | We state our [reading of the relevant clauses](research/publications-only/spec.md) and give inputs that distinguish alternative readings. |
-| Does a predicted quality difference matter to listeners? | We examine [listening tests by task and material](research/listening-evidence.md). A numerical match alone cannot answer this. |
+| Does a rule follow the publications? | We state our [reading of the relevant clauses](../research/publications-only/spec.md) and give inputs that distinguish alternative readings. |
+| Does a predicted quality difference matter to listeners? | We examine [listening tests by task and material](../research/listening-evidence.md). A numerical match alone cannot answer this. |
 
 ## From a waveform to two features
 
@@ -57,15 +57,15 @@ saturation, rounding and cancellation between the two features can hide others.
 
 ### Different starts on the same recording
 
-A test outside SASSEC supplies 32,768 stereo sample frames. The left channel stays at PCM16 level 400. The right stays at zero for 4,096 samples and then steps to 400. On the same WAV (SHA-256 `4d0788eb20bffdc24eec9ec121f85c4ff632f629a05a2b56f6604771d6e83e13`), the pinned audioeval-rs boundary functions returned **[4092, 32767]**. Both the McGill audioread fork’s boundary finder on GNU Octave and the released McGill AFsp C program reported **[0, 32767]**. With the shared 1,024-sample hop those starts select frames **3** and **0**. This test measures boundary selection only. The effect on a final score depends on the degraded signal and the per-frame features. [Rust diagnostic](experiments/six-pairs/results/sassec-182-79007e9.jsonl) · [McGill MATLAB diagnostic on Octave](experiments/six-pairs/results/boundary-2c07c1c.jsonl) · [McGill C diagnostic](experiments/six-pairs/results/native-retry-ef65456.jsonl)
+A test outside SASSEC supplies 32,768 stereo sample frames. The left channel stays at PCM16 level 400. The right stays at zero for 4,096 samples and then steps to 400. On the same WAV (SHA-256 `4d0788eb20bffdc24eec9ec121f85c4ff632f629a05a2b56f6604771d6e83e13`), the pinned audioeval-rs boundary functions returned **[4092, 32767]**. Both the McGill audioread fork’s boundary finder on GNU Octave and the released McGill AFsp C program reported **[0, 32767]**. With the shared 1,024-sample hop those starts select frames **3** and **0**. This test measures boundary selection only. The effect on a final score depends on the degraded signal and the per-frame features. [Rust diagnostic](../experiments/six-pairs/results/sassec-182-79007e9.jsonl) · [McGill MATLAB diagnostic on Octave](../experiments/six-pairs/results/boundary-2c07c1c.jsonl) · [McGill C diagnostic](../experiments/six-pairs/results/native-retry-ef65456.jsonl)
 
 The source explains the difference. The audioeval-rs code finds the first qualifying five-sample window separately over each complete channel, then takes the later of those starts. McGill’s MATLAB routine searches 2,048-sample blocks, accepts the first block containing any active channel, then takes the later qualifying start *within that block*. The right channel's delayed onset falls in a later block, so MATLAB's original code does not consult it for the starting position. We preserve the block search and keep this fixture as well as the real-file comparisons. [Rust search](https://github.com/valadaptive/audioeval-rs/blob/bc70c427edd30b88ae4ff166aed37781fc072e0b/crates/2f/src/lib.rs#L651-L674) · [McGill MATLAB routine](https://github.com/jholfelt/PEAQ/blob/362996fd5041c6bfdf9a5d31d5d137d9ce29d512/PQevalAudio/Misc/PQdataBoundary.m)
 
-The independent [publication reading](research/publications-only/frame-policy.md)
+The independent [publication reading](../research/publications-only/frame-policy.md)
 chooses the earliest qualifying channel. McGill uses the later qualifying
 channel start within the first active search block. A whole-file maximum
 is a third rule. On the staggered example the first two return sample zero
-and the third returns 4,092. In the [structured comparison](research/next-port-and-fuzzing.md#implementation-and-verification),
+and the third returns 4,092. In the [structured comparison](../research/next-port-and-fuzzing.md#implementation-and-verification),
 we also find cases with identical sample endpoints but different retained frames.
 
 ### History before the first retained frame
@@ -76,14 +76,14 @@ different purposes. In a 65,536-sample synthetic example only the first
 starts at frame one. This yields a score near 57.233. Starting at frame one
 with zero state would hide the disturbance. Including frame zero in the
 reduction while preserving the original state and clock instead lowers the
-score by about 15.94 points. [Controlled preroll experiment](experiments/first-slice/mcgill/README.md)
+score by about 15.94 points. [Controlled preroll experiment](../experiments/first-slice/mcgill/README.md)
 
 ### A padded final observation
 
 The Algo7 drums recording ends after 1,790 physical samples of its last FFT
 window. McGill supplies the remaining 258 samples as zeros. Dropping that
 one observation while retaining filter history changes the score by about
-0.722. The [cross-implementation comparison](research/implementation-comparison.md)
+0.722. The [cross-implementation comparison](../research/implementation-comparison.md)
 shows how this explains a numerical pattern and where the causal claim stops.
 
 ### Three historical frequency boundaries
@@ -91,9 +91,9 @@ shows how this explains a numerical pattern and where the causal claim stops.
 The McGill table contains two gaps and an overlap relative to the printed
 band edges. Replacing all three with the printed values changes the score on
 each of the five nonidentity calibration pairs. We keep the historical
-geometry for replication. The [basis tests](experiments/first-slice/excitation/README.md)
+geometry for replication. The [basis tests](../experiments/first-slice/excitation/README.md)
 check each of the 111,725 bin-to-band coefficients, and the
-[waveform intervention](experiments/band-edge-impact/README.md) measures
+[waveform intervention](../experiments/band-edge-impact/README.md) measures
 the downstream changes.
 
 ## Which source decides a disagreement?
@@ -118,7 +118,7 @@ We start with matching decoded PCM hashes, then compare sample bounds, read
 addresses, padding, state updates, retained frame order and discrete decisions.
 For the six development pairs we can compare **2,748 retained rows** with
 full-precision McGill observations. We compare both feature values and both
-scores independently across the full corpus. The [verification guide](docs/verification.md)
+scores independently across the full corpus. The [verification guide](verification.md)
 gives the numerical budgets, controls and scope for each check.
 
 ### Selection of the six development pairs
@@ -136,7 +136,7 @@ These six rows were selected from the published CSV before running a reference s
 
 ### How we recover the unrounded values
 
-**The original McGill scoring source passed all six pairs under Octave.** We supplied its legacy WAV calls through `audioinfo` and `audioread` and added two case-sensitive filename aliases. The original entry point, feature calculations and reducer were unedited. After the program returned, we replayed its own reducer on the saved global precursors using its original warm-up count. Both full-precision MOVs matched its original printed output at the original precision for every pair. The full-precision results, raw scores and clipped scores also equaled those from the published audioread fork on all six. The native retry then repeated the audioread fork on two files before its one-hour deadline. The exported JSONL includes the six completed original-source rows and the two partial repeat rows. The independent first run of the fork supplies its full six. [Native run](experiments/six-pairs/results/native-retry-ef65456.jsonl) · [Reducer replay and checks](experiments/six-pairs/mcgill_compat.m) · [PCM16 reader adapter](experiments/six-pairs/wavread.m)
+**The original McGill scoring source passed all six pairs under Octave.** We supplied its legacy WAV calls through `audioinfo` and `audioread` and added two case-sensitive filename aliases. The original entry point, feature calculations and reducer were unedited. After the program returned, we replayed its own reducer on the saved global precursors using its original warm-up count. Both full-precision MOVs matched its original printed output at the original precision for every pair. The full-precision results, raw scores and clipped scores also equaled those from the published audioread fork on all six. The native retry then repeated the audioread fork on two files before its one-hour deadline. The exported JSONL includes the six completed original-source rows and the two partial repeat rows. The independent first run of the fork supplies its full six. [Native run](../experiments/six-pairs/results/native-retry-ef65456.jsonl) · [Reducer replay and checks](../experiments/six-pairs/mcgill_compat.m) · [PCM16 reader adapter](../experiments/six-pairs/wavread.m)
 
 ### Where the gradients are informative
 
@@ -157,18 +157,18 @@ We connect selected integer and search operations in our Rust code to
 independent predicates in Lean. The statements distinguish the historical
 forward rule from the publication-based scan. They do not extend automatically
 to PyTorch kernels, other Rust projects, or the complete PEAQ model.
-[Proof scope and assumptions](formal-methods-trials.md)
+[Proof scope and assumptions](../formal-methods-trials.md)
 
-**Why the complete-block hypothesis matters.** We conjecture that appending samples preserves the onset when the earliest active block is complete. The existing theorem concerns fixed block summaries. Extending it to the PCM scanner requires a separate proof. Consider an eight-sample stereo prefix with a 400-count PCM16 impulse at sample 0 on the left and silence on the right. Its first qualifying window starts at 0. Append one sample with a 400-count impulse on the right and zero on the left. The new right-hand window starts at 4. McGill takes the larger channel start in the first active block, so the predicted selected sample moves from 0 to 4. Both samples still map to frame 0 at a 1,024-sample hop. The original McGill helper confirmed both predicted intervals, [0, 4] and [4, 8], under Octave 8.4.0. [Short-prefix measurements](experiments/first-slice/mcgill/README.md) The separate, longer staggered fixture already produced the measured frame-0 versus frame-3 discrepancy. The short example distinguishes a valid mathematical claim about immutable block summaries from a false claim about arbitrary waveform prefixes. [McGill rule](https://github.com/jholfelt/PEAQ/blob/362996fd5041c6bfdf9a5d31d5d137d9ce29d512/PQevalAudio/Misc/PQdataBoundary.m) · [Measured long fixture](#different-starts-on-the-same-recording)
+**Why the complete-block hypothesis matters.** We conjecture that appending samples preserves the onset when the earliest active block is complete. The existing theorem concerns fixed block summaries. Extending it to the PCM scanner requires a separate proof. Consider an eight-sample stereo prefix with a 400-count PCM16 impulse at sample 0 on the left and silence on the right. Its first qualifying window starts at 0. Append one sample with a 400-count impulse on the right and zero on the left. The new right-hand window starts at 4. McGill takes the larger channel start in the first active block, so the predicted selected sample moves from 0 to 4. Both samples still map to frame 0 at a 1,024-sample hop. The original McGill helper confirmed both predicted intervals, [0, 4] and [4, 8], under Octave 8.4.0. [Short-prefix measurements](../experiments/first-slice/mcgill/README.md) The separate, longer staggered fixture already produced the measured frame-0 versus frame-3 discrepancy. The short example distinguishes a valid mathematical claim about immutable block summaries from a false claim about arbitrary waveform prefixes. [McGill rule](https://github.com/jholfelt/PEAQ/blob/362996fd5041c6bfdf9a5d31d5d137d9ce29d512/PQevalAudio/Misc/PQdataBoundary.m) · [Measured long fixture](#different-starts-on-the-same-recording)
 
 ## Interpreting the results
 
 **What listeners rated.** BAQ lets listeners penalize any audible deviation from a target, including interference, artifacts and coloration. 2f can evaluate changes to a known reference stem. It cannot identify intelligibility, speaker or instrument identity, the cleanliness of a new performance, production aesthetics, or the quality of a remix directly from that score. When the desired comparison forgives any residual interferer, the published `SI-SA2f` uses a different reference built from BSSEval decomposition. Even that study found artifacts-only judgments appreciably harder than overall BAQ. Score calibration depends on what the listening instructions asked. [Torcoli et al., Sections II-M, V and VI](https://arxiv.org/pdf/2110.11438)
 
 We use separate evidence for numerical agreement and perceptual validity.
-The [listening-study guide](research/listening-evidence.md) covers music,
+The [listening-study guide](../research/listening-evidence.md) covers music,
 speech, coding, separation, stereo impairments and learned alternatives.
-The [project guide](docs/omnibus.md) links the reference data, source
+The [project guide](omnibus.md) links the reference data, source
 comparisons, measurement code and formal statements.
 
 The [complete source bibliography and comparison data](https://github.com/turian-2027/2f-model/blob/8cc7ebf8492bcc21d8666a0f827bbbcfbb6be525/2f-model-research.md)

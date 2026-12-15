@@ -184,7 +184,7 @@ lock covers Linux x86-64 CPU and Apple Silicon. Independent research
 reproductions have separate toolchain pins.
 
 - [Independent Rust and Lean verification roadmap](https://github.com/turian/verify2fmodel/issues/1)
-- [How the score works](2f-model-research.md)
+- [How the score works](docs/research.md)
 - [Why implementations differ](research/implementation-comparison.md)
 - [What the Rust and Lean proofs establish](formal-methods-trials.md)
 - [What listener studies tell us](research/listening-evidence.md)
@@ -192,7 +192,7 @@ reproductions have separate toolchain pins.
 
 ## Citation and license
 
-Cite the [software version](CITATION.cff) and the
+Cite [Joseph Turian’s torch2fmodel](CITATION.cff) and the
 [AudioLabs model and calibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
 We license original project code under [Apache-2.0](LICENSE). The historical
 band table and vendored verification code retain their own terms.

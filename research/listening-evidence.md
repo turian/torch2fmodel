@@ -3,7 +3,7 @@
 We use 2f to compare a processed signal with a specific reference. Whether a score
 predicts a listening judgment depends on the distortion, the listener task and
 the population of recordings. This guide separates those questions from the
-[numerical replication study](../2f-model-research.md).
+[numerical replication study](../docs/research.md).
 
 ## Interpreting the score
 
