@@ -42,3 +42,10 @@ updates:
       cargo-updates:
         applies-to: version-updates
         patterns: ["*"]
+  - package-ecosystem: "rust-toolchain"
+    directory: "/"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    cooldown:
+      default-days: 14

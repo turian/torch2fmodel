@@ -4,6 +4,8 @@ on:
   pull_request:
     paths: &inputs
       - '.github/workflows/sassec-regression.yml'
+      - '.github/stage-rust.sh'
+      - 'rust-toolchain.toml'
       - '.github/actions/locked-python/**'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -75,8 +77,7 @@ jobs:
               if "checksum" in package:
                   stage_crate(package, Path(os.environ["DEVBOX_DATA_DIR"]) / "vendor")
           PY
-          rustup toolchain install 1.96.0 --profile minimal
-          echo 'RUSTUP_TOOLCHAIN=1.96.0' >> "$GITHUB_ENV"
+          bash .github/stage-rust.sh
       - name: Score the 182 audioeval-rs waveform pairs and enforce the published targets
         if: inputs.engine != 'native-torch'
         run: make compare-sassec

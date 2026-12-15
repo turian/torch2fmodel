@@ -1,0 +1,68 @@
+"""Replay a digest-pinned release wheel in one ephemeral five-minute A100 sandbox."""
+import argparse
+import hashlib
+from pathlib import Path
+import re
+import shutil
+import subprocess
+import tempfile
+
+
+IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
+WHEEL = "torch2fmodel-0.9.0-py3-none-any.whl"
+HARNESSES = ["experiments/cuda", "experiments/batch", "experiments/first-slice",
+             "experiments/six-pairs", "experiments/original-mcgill-182",
+             "experiments/frozen-challenge", "experiments/mcgill-reference"]
+
+
+def prepare(args, directory):
+    if not re.fullmatch("[0-9a-f]{40}", args.commit):
+        raise ValueError("Supply the full qualification commit")
+    if args.wheel.name != WHEEL or not re.fullmatch("[0-9a-f]{64}", args.sha256):
+        raise ValueError("Supply the release wheel and its expected build SHA-256")
+    staged = directory / WHEEL
+    shutil.copyfile(args.wheel, staged)
+    if hashlib.sha256(staged.read_bytes()).hexdigest() != args.sha256:
+        raise ValueError("Wheel SHA-256 differs from the build receipt")
+    subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(directory / "harness.tar.gz"),
+                    args.commit, *HARNESSES], cwd=Path(__file__).resolve().parents[2], check=True)
+
+
+def measure(args, directory):
+    import modal
+
+    image = modal.Image.from_registry(IMAGE).add_local_dir(directory, remote_path="/inputs")
+    app = modal.App("torch2fmodel-release-cuda")
+    with modal.enable_output(), app.run():
+        sandbox = modal.Sandbox.create("sleep", "300", app=app, image=image, gpu="A100-40GB",
+                                       cpu=(2, 2), memory=(16384, 16384), timeout=300)
+        try:
+            print(f"app={app.app_id} sandbox={sandbox.object_id} modal={modal.__version__} "
+                  f"image={IMAGE} commit={args.commit}",
+                  flush=True)
+            # The archive contains only the harnesses and data tracked at the requested revision.
+            command = ('set -eu; cd /tmp; tar xzf /inputs/harness.tar.gz; '
+                       'exec python -I -u experiments/cuda/check_wheel.py "$@" 2>&1')
+            process = sandbox.exec("sh", "-c", command, "cuda-replay",
+                                   f"/inputs/{WHEEL}", args.sha256, args.commit)
+            for line in process.stdout:
+                print(line, end="", flush=True)
+            if process.wait() != 0:
+                raise RuntimeError("CUDA qualification failed; see the preceding output")
+        finally:
+            sandbox.terminate()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--wheel", type=Path, required=True)
+    parser.add_argument("--sha256", required=True)
+    parser.add_argument("--commit", required=True)
+    parser.add_argument("--run", action="store_true", help="Allocate the metered sandbox after staging")
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        directory = Path(tmp)
+        prepare(args, directory)
+        print(f"Prepared {WHEEL} sha256={args.sha256} harness={args.commit}", flush=True)
+        if args.run:
+            measure(args, directory)

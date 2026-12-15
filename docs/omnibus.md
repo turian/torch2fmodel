@@ -61,6 +61,23 @@ the affected code. An empty result applies only to the versions we queried
 that day. System packages, toolchain binaries and vendored sources require
 separate checks.
 
+## Replaying the Rust experiments
+
+We select stable Rust from [the root pin](../rust-toolchain.toml) for the
+scanners and staged sources. We use [Lean 4.36](../lean-toolchain) for both
+the model and the translator backend. We keep the [extraction pins](../extraction.toml)
+together because Charon reads compiler internals. The exact Rust nightly,
+Charon revision, Aeneas release, Lean backend and Mathlib revision must agree.
+These are development tools. Installing the Python package needs none of them.
+
+We retain the original experiments while [the independent verifier](https://github.com/turian/verify2fmodel/issues/4)
+replays them. We transfer one obligation at a time, starting with
+[the five-sample gate](https://github.com/turian/verify2fmodel/issues/51).
+We check the original program, require the changed comparison to fail at
+equality, and check the restored program before retiring duplicate coverage.
+The [installed Torch check](https://github.com/turian/torch2fmodel/issues/220)
+stays here because a Rust proof alone cannot detect an edit to the caller.
+
 ## Software citation
 
 We read the software version from `pyproject.toml`.
