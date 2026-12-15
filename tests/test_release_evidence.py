@@ -59,6 +59,33 @@ class ReleaseEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'another revision'):
             evidence.corpus_records(logs, '0'*40)
 
+    def test_backward_record_keeps_tie_disagreement(self):
+        # Exercise the same five result families on a deliberately small parser fixture.
+        frames = json.loads((evidence.EXPERIMENTS / 'mcgill-reference/mcgill-frame-trace.json').read_bytes())
+        six = [('synthetic-early-distortion-float-counts', 63)]
+        six.extend((r['test'], len(r['stored_frames'])) for r in frames['anchors'])
+        mono = [f'MONO_CASE {case} ' + json.dumps(dict(native=[0.]*4, scalar=[0.]*4, batch=[0.]*4,
+                channels=2 if case=='duplicated-stereo' else 1, retained=4)) for case in evidence.MONO]
+        mono.append('MONO_PASS 6 pairs; restored preroll and final-frame controls')
+        challenge = dict(device='cpu', cases=list('ABCDE'), processed_frames=[184]*5, chunk_frames=16,
+                         retained_frames=[173]*4+[71], retained_total=763)
+        gradient = [dict(fixture=name, active=active, device='cpu', gradients={'raw': {'failed': failures}},
+                         full_gradient_trial='FAIL' if failures else 'PASS')
+                    for name, active, failures in [('sustained', 0, 3), ('asymmetric', 0, 0), ('asymmetric', 1, 0)]]
+        gradient += [dict(autograd=-2, bilateral_steps=[dict(fixed=True, centered=-2)]*2),
+                     dict(cross_chunk=[{'mode':m} for m in ['connected', 'detached', 'restored']]),
+                     dict(rejected_gradient_faults=['invalid'])]
+        scalar_gradient = dict(autograd=-2, sweep=[dict(stable=True, centered=-2)]*2, detached_score=3, clipped=3)
+        logs = {'six.log': '\n'.join('WAVEFORM_PARITY '+json.dumps(dict(case=n,frames=f)) for n,f in six),
+                'mono.log': '\n'.join(mono), 'gradients.log': '\n'.join(map(json.dumps, gradient)),
+                'challenge.log': '\n'.join(f'{tag} {case} {{}}' for tag in ['FROZEN_BATCH_ORIGINAL',
+                                 'FROZEN_BATCH_SCALAR_BRANCHES'] for case in 'ABCDE')+'\nFROZEN_BATCH_PASS '+json.dumps(challenge),
+                'scalar-gradient.log': '::notice title=Waveform gradient::'+json.dumps(scalar_gradient)}
+        self.assertEqual(evidence.other_checks(logs)['gradient_diagnostics'][0]['full_gradient_trial'], 'FAIL')
+        for name in logs:
+            with self.subTest(name=name), self.assertRaises(ValueError):
+                evidence.other_checks({**logs, name: ''})
+
     def test_substituted_build_outputs(self):
         with tempfile.TemporaryDirectory() as temp:
             dist = Path(temp)

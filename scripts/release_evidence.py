@@ -1,6 +1,6 @@
 """Collect the installed 0.9.0 reference CPU run into a digest-bound JSON record."""
 import argparse
-from decimal import Decimal
+from fractions import Fraction
 from email.parser import BytesParser
 import hashlib
 from importlib.metadata import distribution
@@ -21,7 +21,7 @@ LIMITS = {"avg_mod_diff1": 1e-8, "adb": 1e-9, "raw": 4e-8, "clipped": 4e-8}
 EXPERIMENTS = ROOT / "experiments"
 ORACLE = EXPERIMENTS / "original-mcgill-182/results.jsonl"
 MONO = ["identity", "broadband", "delayed-identity", "preroll", "padded-eof", "duplicated-stereo"]
-LOGS = ["scalar.jsonl", "batch.log", "mono.log", "challenge.log", "gradients.log", "six.log"]
+LOGS = ["scalar.jsonl", "batch.log", "mono.log", "challenge.log", "gradients.log", "scalar-gradient.log", "six.log"]
 
 
 def require(condition, explanation):
@@ -70,8 +70,8 @@ def corpus(observations, expected, path):
                 f"{path} {pair}: clipping decision differs")
         identity = pair[0] == pair[1]
         clipped = obs['score' if path == 'scalar' else 'clipped']
-        delta = abs(Decimal.from_float(clipped) - Decimal(ref['target']))
-        require(clipped == 100 if identity else delta <= Decimal('0.0005'), f"{path} {pair}: published score")
+        delta = abs(Fraction(clipped) - Fraction(ref['target']))
+        require(clipped == 100 if identity else delta <= Fraction(1, 2000), f"{path} {pair}: published score")
         printed_max = max(printed_max, abs(clipped - float(ref['target'])))
         identities += identity
     refs = len({row['reference'] for row in expected})
@@ -111,6 +111,14 @@ def corpus_records(logs, commit):
     return scalar_result, {**batch_result, 'order_chunk_matrix': matrix}, source
 
 
+def fixed_sweep(record, steps, flag):
+    stable = [step for step in record[steps] if step[flag]]
+    slope = record['autograd']
+    require(math.isfinite(slope) and slope != 0 and len(stable) >= 2 and
+            all(math.isclose(step['centered'], slope, abs_tol=1e-8, rel_tol=2e-4) for step in stable),
+            'Invalid fixed-branch derivative evidence')
+
+
 def other_checks(logs):
     six = rows(logs['six.log'], 'WAVEFORM_PARITY ')
     manifest = json.loads((EXPERIMENTS / 'mcgill-reference/mcgill-frame-trace.json').read_bytes())
@@ -146,14 +154,15 @@ def other_checks(logs):
         require(r['full_gradient_trial'] == ('FAIL' if r['gradients']['raw']['failed'] else 'PASS') and
                 (r['fixture'] == 'sustained' or r['full_gradient_trial'] == 'PASS'), 'Inconsistent vector verdict')
     fixed = one(gradients, 'bilateral_steps')
-    stable = [step for step in fixed['bilateral_steps'] if step['fixed']]
-    require(len(stable) >= 2 and all(math.isclose(step['centered'], fixed['autograd'], abs_tol=1e-8, rel_tol=2e-4)
-                                     for step in stable), 'Invalid fixed-branch derivative evidence')
+    fixed_sweep(fixed, 'bilateral_steps', 'fixed')
+    scalar_grad = one(rows(logs['scalar-gradient.log'], '::notice title=Waveform gradient::'), 'autograd')
+    fixed_sweep(scalar_grad, 'sweep', 'stable')
+    require(scalar_grad['clipped'] == scalar_grad['detached_score'], 'Scalar graph cut changed the forward score')
     restored = one(gradients, 'cross_chunk')['cross_chunk']
     require([r['mode'] for r in restored] == ['connected', 'detached', 'restored'], 'Missing carried-state control')
     one(gradients, 'rejected_gradient_faults')
     return dict(six_pairs=dict(pairs=6, retained=sum(n for _, n in expected), synthetic=six[0]['frames']),
-                mono=mono, frozen_challenge=challenge, gradient_diagnostics=gradients)
+                mono=mono, frozen_challenge=challenge, scalar_gradient=scalar_grad, gradient_diagnostics=gradients)
 
 
 def environment(wheel):

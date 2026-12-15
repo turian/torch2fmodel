@@ -10,14 +10,14 @@ covers neither the remaining PEAQ features nor ITU conformance.
 | Claim | Evidence | Scope |
 | --- | --- | --- |
 | Calibration | [Six McGill and 182 Rust feature pairs](../experiments/first-slice/README.md) | Supplied features bypass the auditory model. |
-| Reference frames | [14 original-driver reference schedules](../experiments/reference-census/README.md) and [32 structured cases](../experiments/frame-pilot/README.md) | Reference-only gating, including a stereo onset discontinuity. |
+| Reference frames | [14 original-driver reference schedules](../experiments/reference-census/README.md), [12 fixed probes](../research/next-port-and-fuzzing.md) and [32 structured cases](../experiments/frame-pilot/README.md) | Reference-only gating, including a stereo onset discontinuity. |
 | Waveform computation | [Six-pair replay](../experiments/first-slice/waveform/README.md) | 2,748 retained observations. Processing also advances state on preroll frames. |
 | CPU comparisons | [Original-driver receipt](../experiments/original-mcgill-182/README.md), [scalar results](../experiments/six-pairs/results/sassec-native-torch.jsonl) and [batch run](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7716098608) | 182 ordered pairs share 14 references. The six development pairs are included. |
 | CUDA batches | [A100 forward results](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715522929) and [gradient comparison](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715480172) | Historical run on one GPU configuration. A later wheel needs its own CUDA measurement. |
 | Waveform autograd | [Fixed-branch checks and detachment control](../experiments/first-slice/waveform/gradient.py) | Derivatives are local. Absolute-value ties can change samplewise gradients. Listener benefit remains unmeasured. |
-| Formal refinement | [Extracted Rust and Lean proofs](../experiments/first-slice/aeneas/README.md) | Selected discrete algorithms and their stated preconditions. PyTorch execution has empirical coverage only. |
+| Formal refinement | [Extracted historical Rust onset](../experiments/first-slice/aeneas/mcgill/README.md). For aligned PCM16 channels of at least five samples, the historical onset can lag the earliest qualifying complete window by at most 2,043 samples. | This quantified theorem assumes the pinned extraction and primitive models. The publication examples, [reverse search](https://github.com/turian/verify2fmodel/issues/5) and empirical Torch comparisons have separate evidence. |
 
-The [stage-by-stage results](../README.md#implementation-status) identify the tests and remaining gaps for each computation.
+The [stage-by-stage results](stages.md) identify the tests and remaining gaps for each computation.
 
 ## Test an installed wheel
 
@@ -78,7 +78,7 @@ ordered waveform pairs, checks both decoded PCM hashes for every pair and
 rejects a changed maximum. The six detailed traces share five of the 14
 references. The 188 supplied-feature comparisons above use two overlapping
 sources. The 182 waveform comparisons also include those six development
-pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md).
+pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the public `features` and `score_from_features` functions. The six detailed pairs also exercise `score` directly.
 
 We preserve the full-vector gradient verdict alongside the fixed-branch
 checks. At revision `0f779b4`, the historical A100 run matched the forward
