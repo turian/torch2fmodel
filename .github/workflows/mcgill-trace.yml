@@ -5,6 +5,8 @@ on:
     paths:
       - '.github/workflows/mcgill-trace.yml'
       - '.github/actions/locked-python/**'
+      - 'scripts/ci_pair.sh'
+      - 'scripts/test_ci_pair.sh'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.python-version'
@@ -20,6 +22,8 @@ on:
     paths:
       - '.github/workflows/mcgill-trace.yml'
       - '.github/actions/locked-python/**'
+      - 'scripts/ci_pair.sh'
+      - 'scripts/test_ci_pair.sh'
       - 'pyproject.toml'
       - 'uv.lock'
       - '.python-version'
@@ -56,10 +60,15 @@ jobs:
             https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
           curl --fail --silent --show-error --location --retry 2 -o "$DEVBOX_DATA_DIR/SASSEC.zip" \
             https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
-      - name: Evaluate the frozen five-pair challenge with the original McGill driver
-        run: /usr/bin/python3 experiments/frozen-challenge/evaluate.py
-      - name: Compare the original and observed drivers and isolate the retained frame
-        run: /usr/bin/python3 experiments/first-slice/mcgill/trace.py
+      - name: Run the five frozen cases alongside the six-pair trace and frame intervention
+        shell: bash
+        run: |
+          bash scripts/test_ci_pair.sh
+          source scripts/ci_pair.sh
+          # Three Octave workers in trace.py and one in the independent challenge.
+          challenge() { /usr/bin/python3 experiments/frozen-challenge/evaluate.py; }
+          trace() { /usr/bin/python3 experiments/first-slice/mcgill/trace.py; }
+          run_ci_pair challenge trace
       - uses: ./.github/actions/locked-python
       - name: Run the public PyTorch waveform scorer on the frozen five pairs
         run: PYTHONPATH=. python experiments/frozen-challenge/native.py
