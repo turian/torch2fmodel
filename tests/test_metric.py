@@ -25,12 +25,30 @@ class AudioMetric(unittest.TestCase):
         result = metric(preds=preds, target=target)
         self.assertEqual(result.shape, ())
         self.assertAlmostEqual(result.item(), 57.233, places=3)
+        self.assertIsInstance(metric, torch.nn.Module)
+        self.assertEqual(list(metric.parameters()), [])
+        # A checkpoint contains neither learned weights nor previous scores.
+        checkpoint = metric.state_dict()
+        self.assertEqual(list(checkpoint), [])
+        restored = twof.TwoFModel(channel_dim=-2, chunk_frames=7)
+        restored.load_state_dict(checkpoint)
+        with self.assertRaises(RuntimeError):
+            restored.compute()
         self.assertFalse(metric.compute().requires_grad)
         result.backward()
         self.assertIsNone(target.grad)
         self.assertTrue(torch.isfinite(preds.grad).all())
         self.assertGreater(preds.grad[0, :1024].abs().max().item(), 0)
         torch.testing.assert_close(metric.compute(), result.detach())
+
+        # This fixture is strictly inside both the PCM and score clamp ranges.
+        # Compare with the public PCM path in count units, then apply the chain rule.
+        counts = (preds.detach().double() * 32768).requires_grad_()
+        reference = (target.detach() * 32768).short()
+        reported = twof.score_batch(reference[None], counts[None], chunk_frames=7).clipped
+        count_gradient, = torch.autograd.grad(reported.sum(), counts)
+        torch.testing.assert_close(preds.grad, (32768 * count_gradient).to(preds.dtype),
+                                   rtol=0, atol=0)
 
     def test_leading_dimensions_and_weighted_mean(self):
         preds, target = self.signals()
