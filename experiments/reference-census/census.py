@@ -9,6 +9,7 @@ from pathlib import Path
 import struct
 import sys
 import tempfile
+import time
 import zipfile
 
 HERE = Path(__file__).resolve().parent
@@ -165,9 +166,13 @@ def run():
             raise ValueError(f"Found {len(identities)} canonical PCM references for {len(paths)} WAV paths")
         def observe(item):
             digest, (folder, length, sources) = item
-            return {"pcm_sha256": digest, "sources": sources, **measure(source, shims, folder, length, digest)}
+            start = time.monotonic()
+            result = measure(source, shims, folder, length, digest)
+            print(f"Observed {sources[0]['path']} in {time.monotonic() - start:.1f}s", flush=True)
+            return {"pcm_sha256": digest, "sources": sources, **result}
 
-        with ThreadPoolExecutor(max_workers=3) as workers:
+        # Three concurrent drivers can exceed the per-recording deadline on hosted runners.
+        with ThreadPoolExecutor(max_workers=2) as workers:
             rows = list(workers.map(observe, identities.items()))
     known = compare_baselines(rows)
     if known != 5:
