@@ -12,7 +12,7 @@ predict performance for another device or recording length.
 | Blacksmith 4-vCPU runner, one thread | 28.1 | 26.6 | 8.6 | 6.4 |
 | NVIDIA A100 40 GB | 23.3 | 176.8 | 10.0 | 79.5 |
 
-At this clip and chunk size, batching increased A100 throughput and reduced single-thread CPU throughput. The A100 batch used 198 MiB of peak PyTorch allocations for forward and 824 MiB with backward. The separate host-to-device input transfer took 2.3 ms. [CPU benchmark and chunk-size sweep](https://github.com/turian-2027/2f-model/actions/runs/49408780755) · [A100 timings, memory and environment](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715522929)
+At this clip and chunk size, batching increased A100 throughput and reduced single-thread CPU throughput. The A100 batch used 198 MiB of peak PyTorch allocations for forward and 824 MiB with backward. The separate host-to-device input transfer took 2.3 ms. [CPU benchmark and chunk-size sweep](https://github.com/turian/torch2fmodel/actions/runs/49408780755) · [A100 timings, memory and environment](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929)
 
 ## Why gradients can differ
 
@@ -22,7 +22,7 @@ derivative along the tested preroll disturbance. Roundoff changed which side
 of an absolute-value tie some bands occupied, producing a largest samplewise
 gradient difference of 2.16 × 10⁻⁶ or less. On an asymmetric fixture with
 matching branch decisions, the largest raw-score gradient difference was
-4.75 × 10⁻²⁰ or less. [A100 gradient measurements](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715480172)
+4.75 × 10⁻²⁰ or less. [A100 gradient measurements](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172)
 
 On the [sustained CPU fixture](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731318862),
 29,165 of 131,072 coordinates exceeded the original tolerance. In a controlled

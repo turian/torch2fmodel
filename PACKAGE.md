@@ -1,6 +1,15 @@
 # torch2fmodel
 
-Compare an estimate with an aligned reference using the April 2020 AudioLabs
+Score aligned 48 kHz audio in PyTorch. We support mono and stereo, CPU
+and CUDA batches, and gradients with respect to the estimate.
+
+```sh
+python -m pip install torch2fmodel
+```
+
+[Examples](https://github.com/turian/torch2fmodel#readme) · [Score two WAV files](https://github.com/turian/torch2fmodel#score-two-wav-files) · [Release evidence](https://github.com/turian/verify2fmodel/tree/main/results/torch2fmodel)
+
+We implement the April 2020 AudioLabs
 2f-model and the historical McGill Basic auditory model. Scoring runs in native
 PyTorch float64 without MATLAB or Octave. We combine two auditory features
 using [five fitted coefficients](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
@@ -36,9 +45,9 @@ for the calibration alone. For equal-length CPU or CUDA batches, pass
 `[batch, channels, samples]` to `twof.score_batch` or `twof.features_batch`.
 
 The reference determines activity. A silent or short reference can retain no
-frames and yield 100 even with an audible test signal. Check your inputs before
-interpreting a perfect score. Autograd gives derivatives local to the selected
-branches. Training utility requires separate evaluation.
+frames and yield 100 even with an audible test signal. Exclude pairs with
+no retained frames from quality averages and report the count of usable
+pairs. Autograd gives derivatives local to the selected branches. Training utility requires separate evaluation.
 
 Original project code is licensed under Apache-2.0. See the accompanying
 third-party notices for the historical band table, calibration and verification materials.

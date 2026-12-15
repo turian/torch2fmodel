@@ -1,6 +1,15 @@
 # Qualify one release
 
-We resume from the [release issue](https://github.com/turian/torch2fmodel/issues/138). Save the reviewed commit, mode and qualification run URL there. Run each block separately. Stop on a failed command.
+We published [0.9.0](https://pypi.org/project/torch2fmodel/0.9.0/) and
+[verified both downloads and the installed wheel](https://github.com/turian/torch2fmodel/issues/142).
+The [release tracker](https://github.com/turian/torch2fmodel/issues/138)
+records that completed run.
+
+For each new version, open a release issue. Review the README, package
+description, citation, changelog and examples before freezing the files.
+Check the exact tag allowed by the GitHub `pypi` environment before starting
+qualification. The initial policy allows only `v0.9.0`.
+Save the reviewed commit, mode and qualification run URL on the new issue. Run each block separately. Stop on a failed command.
 
 ## Start once on reviewed main
 

@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.0 (unreleased)
+## [0.9.0](https://pypi.org/project/torch2fmodel/0.9.0/) (2026-12-15)
 
 - Require Python 3.11 or newer so every supported interpreter can use a patched filelock.
 - Use `torch2fmodel` for the distribution and Python import. Replace the
@@ -13,6 +13,6 @@
 - Check gradients on fixed branches. At the exact clipping endpoints, the
   tested Torch 2.13 and 2.14 CPU builds select different derivatives. At
   modulation ties, scalar and batch gradients can differ even when scores agree.
-- On the A100, the private wheel passed the five frozen score comparisons
-  and failed exact agreement on intermediate detection branches.
-  See the [measured differences](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366).
+- On the A100 the published wheel reproduced all 182 scores. Strict branch
+  agreement and the sustained samplewise gradient comparison failed.
+  See the [0.9.0 measurements](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).

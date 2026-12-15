@@ -5,6 +5,14 @@ April 2020 AudioLabs calibration. The reference is McGill PQevalAudio Basic
 v1r0 running under GNU Octave with a WAV compatibility adapter. The comparison
 covers neither the remaining PEAQ features nor ITU conformance.
 
+## What passed on 0.9.0?
+
+The [release record](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0)
+ties the published files to the installed CPU and A100 measurements,
+including disagreements. The [public reinstall](https://github.com/turian/torch2fmodel/actions/runs/49610755898/job/152780027081)
+checked both file hashes, installed the served wheel and ran the examples.
+The earlier research runs below explain individual stages and controls.
+
 ## Evidence from the research runs
 
 | Claim | Evidence | Scope |
@@ -12,8 +20,8 @@ covers neither the remaining PEAQ features nor ITU conformance.
 | Calibration | [Six McGill and 182 Rust feature pairs](../experiments/first-slice/README.md) | Supplied features bypass the auditory model. |
 | Reference frames | [14 original-driver reference schedules](../experiments/reference-census/README.md), [12 fixed probes](../research/next-port-and-fuzzing.md) and [32 structured cases](../experiments/frame-pilot/README.md) | Reference-only gating, including a stereo onset discontinuity. |
 | Waveform computation | [Six-pair replay](../experiments/first-slice/waveform/README.md) | 2,748 retained observations. Processing also advances state on preroll frames. |
-| CPU comparisons | [Original-driver receipt](../experiments/original-mcgill-182/README.md), [scalar results](../experiments/six-pairs/results/sassec-native-torch.jsonl) and [batch run](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7716098608) | 182 ordered pairs share 14 references. The six development pairs are included. |
-| CUDA batches | [A100 forward results](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715522929) and [gradient comparison](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715480172) | Historical run on one GPU configuration. A later wheel needs its own CUDA measurement. |
+| CPU comparisons | [Original-driver receipt](../experiments/original-mcgill-182/README.md), [scalar results](../experiments/six-pairs/results/sassec-native-torch.jsonl) and [batch run](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7716098608) | 182 ordered pairs share 14 references. The six development pairs are included. |
+| CUDA batches | [A100 forward results](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929) and [gradient comparison](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172) | Historical run on one GPU configuration. A later wheel needs its own CUDA measurement. |
 | Waveform autograd | [Fixed-branch checks and detachment control](../experiments/first-slice/waveform/gradient.py) | Derivatives are local. Absolute-value ties can change samplewise gradients. Listener benefit remains unmeasured. |
 | Formal refinement | [Extracted historical Rust onset](../experiments/first-slice/aeneas/mcgill/README.md). For aligned PCM16 channels of at least five samples, the historical onset can lag the earliest qualifying complete window by at most 2,043 samples. | This quantified theorem assumes the pinned extraction and primitive models. The publication examples, [reverse search](https://github.com/turian/verify2fmodel/issues/5) and empirical Torch comparisons have separate evidence. |
 
@@ -82,7 +90,7 @@ and records its own receipt. The run summary identifies whether ODAQ executed.
 
 For a release, cite the workflow run, source revision, environment and both
 artifact hashes. Any rebuild needs new qualification. The research results
-above do not qualify a new archive. [Release record](https://github.com/turian-2027/2f-model/issues/141)
+above do not qualify a new archive. [Release record](https://github.com/turian/torch2fmodel/issues/141)
 
 ### Read the versioned CPU record
 
@@ -96,7 +104,13 @@ references. The 188 supplied-feature comparisons above use two overlapping
 sources. The 182 waveform comparisons also include those six development
 pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the public `features` and `score_from_features` functions. The six detailed pairs also exercise `score` directly.
 
-**The private 0.9.0 wheel failed the strict CUDA comparison.** In the
+**CUDA results depend on the tested build.** For the [published 0.9.0 wheel](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/cuda.json),
+the A100 reproduced all 182 scores. We counted 189 sign differences and
+141 changed detector decisions. The sustained samplewise gradient check
+failed on CPU and A100. We report these results separately from the
+earlier private build.
+
+In the private build’s
 [A100 replay of five frozen pairs](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366),
 180 of 166,334 channel and band observations differed in the sign of a dB
 difference. This changed 138 detector branch choices. Each affected band
