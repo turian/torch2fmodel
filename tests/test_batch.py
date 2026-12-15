@@ -19,13 +19,13 @@ class BatchReduction(unittest.TestCase):
         q = p.new_tensor([[42, 73, 19], [0, 42, 73], [93, 10, 55]])
         retained = torch.tensor([[True, True, False], [True, True, True], [True, True, True]])
         eligible = torch.zeros_like(retained)
-        channel = p.new_ones(3, 1, 3)
+        channel = p.new_ones((3, 1, 3))
         supplied = batch._BatchPrecursors((), retained, eligible, channel, channel, p, q)
         ref = torch.zeros((3, 1, 1), dtype=torch.int16)
         with patch.object(batch, "_batch_precursors", return_value=supplied):
             features = torch2fmodel.features_batch(ref, ref)
         torch.testing.assert_close(features.adb_b, p.new_tensor([0, -0.5, 1]), rtol=0, atol=0)
-        torch.testing.assert_close(features.avg_mod_diff_1b, p.new_zeros(3), rtol=0, atol=0)
+        torch.testing.assert_close(features.avg_mod_diff_1b, p.new_zeros((3,)), rtol=0, atol=0)
 
     def test_short_active_lanes(self):
         for channels in (1, 2):
