@@ -101,14 +101,16 @@ def tag_commit(version):
 
 
 def pypi_files(version):
+    """Return the file list, reserving None for an HTTP 404."""
     try:
         with urlopen(f"https://pypi.org/pypi/{PROJECT}/{version}/json", timeout=30) as response:
             info = json.load(response)
     except HTTPError as error:
         if error.code == 404:
-            return []
+            return None
         raise
     require(info["info"]["name"] == PROJECT and info["info"]["version"] == version, "Unexpected PyPI release identity")
+    require(isinstance(info["urls"], list), "Unexpected PyPI file list")
     return info["urls"]
 
 
@@ -126,7 +128,7 @@ def validate_index(files, hashes):
 def fetch_served(version, hashes, destination):
     # Briefly allow the immutable release list to propagate after the registry accepts the upload.
     for poll in range(6):
-        files = pypi_files(version)
+        files = pypi_files(version) or []
         print("Visible PyPI files:", [e["filename"] for e in files], flush=True)
         if len(files) >= len(hashes) or poll == 5:
             break
@@ -172,7 +174,8 @@ def main():
                 and [(p["type"], p["name"]) for p in policies["branch_policies"]] == [("tag", f"v{version}")],
                 "Expected the pypi environment restricted to this release tag")
         files = pypi_files(version)
-        require(not files, f"Release already exists: {[entry['filename'] for entry in files]}")
+        if files is not None:
+            raise ValueError(f"Release already exists: {[entry['filename'] for entry in files]}")
     run = api(f"actions/runs/{run_id}")
     jobs = api(f"actions/runs/{run_id}/attempts/{run['run_attempt']}/jobs?per_page=100")
     require(jobs["total_count"] == len(jobs["jobs"]), "Incomplete job list")

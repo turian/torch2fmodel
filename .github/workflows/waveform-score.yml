@@ -94,6 +94,7 @@ jobs:
           sha256sum "$RUNNER_TEMP/checksums.sha256" | cut -d' ' -f1 | sed 's/^/manifest=/' >> "$GITHUB_OUTPUT"
           python -B scripts/test_check_dist.py
           python -B scripts/test_qualify_candidate.py
+          python -IB experiments/verification/test_installation.py
           mv "$RUNNER_TEMP/checksums.sha256" dist/
           (cd dist && sha256sum --check --strict checksums.sha256)
       - id: archives
