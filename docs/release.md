@@ -1,11 +1,45 @@
 # Release torch2fmodel and verify2fmodel together
 
-We plan **0.9.1** for both GitHub Releases. Preserve [0.9.0 and its receipts](https://github.com/turian/torch2fmodel/issues/142).
-We leave Torch PRs open for Joseph's review. The [product plan](https://github.com/turian/torch2fmodel/issues/268)
-and [paired distribution decision](https://github.com/turian/verify2fmodel/issues/106#issuecomment-7746161510)
-grant no publication approval.
+We use one version for both tags and keep the original verifier revision and
+distribution digests in the [paired record](https://github.com/turian/verify2fmodel/issues/106#issuecomment-7746161510).
+We require separate authorization for publication.
 
-## Prepare one release issue
+## Complete the existing 0.9.0 pair
+
+The [0.9.0 files](https://pypi.org/project/torch2fmodel/0.9.0/) and Torch tag
+already exist. We can add GitHub notes without rebuilding, moving the tag
+or uploading again. For [this release](https://github.com/turian/torch2fmodel/issues/268)
+we stop after this section. First verify the existing target and
+[qualified hashes](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).
+
+```sh
+set -eu
+repo=turian/torch2fmodel
+tag=v0.9.0
+commit=db8aaf3b7fcc9f891ed99d7ac1905360dbef516f
+test "$commit" = "$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha)"
+gh run view 49541653586 -R "$repo" --attempt 1 --json headSha,conclusion,url
+gh release list -R "$repo"
+```
+
+Once the [verifier procedure](https://github.com/turian/verify2fmodel/pull/119)
+lands, complete its checks and release. Review the [changelog](../CHANGELOG.md)
+and link the matching verifier release, original evidence, limitations and PyPI
+files in the Torch notes. Only if the Torch GitHub Release is missing and its
+publication is approved, use the existing tag.
+
+```sh
+test "${verify_release:?approved Verify SHA}" = "$(gh api "repos/turian/verify2fmodel/commits/refs/tags/$tag" --jq .sha)"
+gh release view "$tag" -R turian/verify2fmodel --json url,isDraft,body
+test -s "${notes:?approved Torch notes}"
+gh release create "$tag" -R "$repo" --verify-tag --title "$tag" --notes-file "$notes"
+gh release view "$tag" -R "$repo" --json url,tagName,isDraft,publishedAt,body
+```
+
+## Prepare the next pair
+
+We use 0.9.1 as an example. Choose the next approved version on the release
+issue. Keep main at the reviewed commit through the PyPI reinstall.
 
 - The agent schedules hosted CPU and verifier checks, decides which claims
   need dedicated CPU or GPU runs and books approved capacity before the
@@ -13,10 +47,10 @@ grant no publication approval.
 - Match Torch metadata and lock, Verify Cargo, lock and root Lake versions, citations, dates and notes.
   Check examples, limitations and evidence links in README and the rendered
   package description built from `PACKAGE.md`.
-- Review observer version guards in `experiments/verification`, 0.9.0 constants in `scripts/release_evidence.py`, both CUDA wheel
+- If [the observers](https://github.com/turian/torch2fmodel/pull/272) have landed, review their version guards. Review 0.9.0 constants in `scripts/release_evidence.py`, both CUDA wheel
   scripts and Verify's bundle and RECORD checks. Ensure the version mutation
   in `scripts/test_check_dist.py` still changes bytes. Keep historical fixtures.
-- Check both reusable workflows pin one patch-compatible Verify SHA.
+- Check both reusable workflows pin the same Verify SHA that accepts the new version.
   Record the [observer SHA](https://github.com/turian/torch2fmodel/pull/272)
   separately when [Verify replay](https://github.com/turian/verify2fmodel/pull/118)
   uses it. Never infer a pin from a PR head.
@@ -57,7 +91,8 @@ gh workflow run release-qualification.yml -R "$repo" --ref main \
 ```
 
 Save mode, SHA, UTC time and URL. For a missing ID after either workflow
-dispatch, recover before retrying. Stop unless one run matches ref and inputs.
+dispatch, recover before retrying. The list identifies candidates by SHA and time. Check the run details
+against the saved dispatch. Stop if the match is ambiguous.
 
 ```sh
 gh run list -R "$repo" -w "${workflow:?workflow filename}" -e workflow_dispatch \
@@ -103,7 +138,7 @@ at the final Verify SHA (`verify_release`). Test the archive and pinned public L
 with an independent consumer. Cross-link notes with commands, hashes, scope,
 failures and the original qualification SHA even if Verify advanced.
 
-After independent review and Joseph's approval of both SHAs, notes and file
+After independent review and the operator's approval of both SHAs, notes and file
 hashes, recheck gates. Push the Torch tag first so Verify can check the
 matching tag before publication.
 On interruption, resume only missing steps. Never replace a tag.
@@ -112,12 +147,13 @@ On interruption, resume only missing steps. Never replace a tag.
 test "$mode" = public
 test -s "${notes:?approved Torch notes}"
 test "$commit" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
-git tag -a "$tag" "$commit" -m "$tag"
+uv run --no-project --python 3.12 python -c 'import sys,tomllib; sys.exit(tomllib.load(open("pyproject.toml","rb"))["project"]["version"] != sys.argv[1])' "$version"
+TZ=UTC git tag -a "$tag" "$commit" -m "$tag"
 git push "https://github.com/$repo.git" "refs/tags/$tag"
 test "$commit" = "$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha)"
 ```
 
-Follow Verify's runbook for its public consumer checks, annotated tag and
+After [the verifier procedure](https://github.com/turian/verify2fmodel/pull/119) lands, follow it for the public consumer checks, annotated tag and
 GitHub Release of source, Lake and cleared evidence. Keep Verify off PyPI
 and crates.io. Check the matching revision before publishing the Torch notes.
 
@@ -130,7 +166,7 @@ gh release view "$tag" -R turian/verify2fmodel --json url,tagName,isDraft,publis
 
 ## Promote Torch to PyPI separately
 
-For public upload require Joseph's separate approval for this commit and both hashes.
+For public upload require the operator's separate approval for this commit and both hashes.
 Recheck protection, publisher, tag, main, unused version and receipt. Use
 the qualification ID and **ZIP** digest without rebuilding. Private runs
 exercise preflight only.
