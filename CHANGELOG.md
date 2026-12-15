@@ -13,3 +13,6 @@
 - Check gradients on fixed branches. At the exact clipping endpoints, the
   tested Torch 2.13 and 2.14 CPU builds select different derivatives. At
   modulation ties, scalar and batch gradients can differ even when scores agree.
+- On the A100, the private wheel passed the five frozen score comparisons
+  and failed exact agreement on intermediate detection branches.
+  See the [measured differences](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366).

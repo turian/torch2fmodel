@@ -84,6 +84,14 @@ references. The 188 supplied-feature comparisons above use two overlapping
 sources. The 182 waveform comparisons also include those six development
 pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the public `features` and `score_from_features` functions. The six detailed pairs also exercise `score` directly.
 
+**The private 0.9.0 wheel failed the strict CUDA comparison.** In the
+[A100 replay of five frozen pairs](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366),
+180 of 166,334 channel and band observations differed in the sign of a dB
+difference. This changed 138 detector branch choices. Each affected band
+contributed zero probability and zero disturbance steps on both devices.
+All five scores met their numerical bounds. We keep the branch check failing
+and make no claim of identical CPU and CUDA decisions.
+
 We preserve the full-vector gradient verdict alongside the fixed-branch
 checks. At revision `0f779b4`, the historical A100 run matched the forward
 scores but missed the sustained waveform's original coordinatewise tolerance
