@@ -33,7 +33,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@96f6673cc6c200c890160c43fc0acd79dbc98a30
+    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@ad8246a21c2c8f405012b760e1a99446313bfd60
     with:
       source_sha: ${{ github.sha }}
       run_id: ${{ format('{0}', github.run_id) }}
