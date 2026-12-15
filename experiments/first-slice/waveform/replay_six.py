@@ -183,16 +183,38 @@ def synthetic(record):
         raise ValueError("Replacing only test samples changed the frame schedule")
     variants = twof.score(reference, test)
     check_scalar(variants.raw.item(), row["raw"], 4e-8, "Integer-count synthetic raw score")
+    return variants.raw.item()
+
+
+def check_compatibility(record):
+    """Exercise the installed scorer and a difference hidden by three-place rounding."""
+    actual = synthetic(record)
+    expected = record["historical"]["raw"]
+    changed = expected + 1e-5
+    if f"{changed:.3f}" != f"{expected:.3f}":
+        raise ValueError("Expected the control to preserve the printed score")
+    try:
+        check_scalar(actual, changed, 4e-8, "Changed synthetic raw score")
+    except ValueError as exc:
+        print(f"Rejected same-rounding control: {exc}")
+    else:
+        raise ValueError("Missed a raw score change of 1e-5")
+    check_scalar(actual, expected, 4e-8, "Restored synthetic raw score")
 
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("archive", type=Path)
+    inputs = parser.add_mutually_exclusive_group(required=True)
+    inputs.add_argument("archive", type=Path, nargs="?")
+    inputs.add_argument("--synthetic-only", action="store_true")
     args = parser.parse_args()
     torch.set_num_threads(1)
     trace = json.loads((RESULTS / "mcgill-trace-49228900211.json").read_text())
     failures = []
     with torch.inference_mode():
+        if args.synthetic_only:
+            check_compatibility(trace["sustained"])
+            return
         try:
             synthetic(trace["sustained"])
         except ValueError as exc:
