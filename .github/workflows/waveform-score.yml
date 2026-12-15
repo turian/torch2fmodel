@@ -106,14 +106,6 @@ jobs:
       - uses: ./.github/actions/locked-python
         with:
           python: ${{ matrix.python }}
-      - name: Select the same CPU Torch wheel as torchzimtohrli
-        if: matrix.torch == '2.14.1+cpu'
-        run: |
-          # Change only Torch in this job's clean environment. Keep locked dependencies.
-          wheel='https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl'
-          digest=331fa474e26e428e2e6af1143b2fdab19cee492d7d21897b8899ce1c14755662
-          uv --no-config pip install --python "$(command -v python)" --no-index --no-deps \
-            --require-hashes "torch @ $wheel#sha256=$digest"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: private-dist
@@ -127,6 +119,36 @@ jobs:
           sha256sum --check --strict checksums.sha256
           uv pip install --no-index --no-deps --python "$(command -v python)" ./*.whl
           uv pip check --python "$(command -v python)"
+      - name: Run the frozen gradient cases on Torch 2.13.0+cpu
+        id: reference_probe
+        if: matrix.torch == '2.14.1+cpu'
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}/experiments/first-slice
+        run: python "$GITHUB_WORKSPACE/experiments/batch/compare_cpu_builds.py" 2.13.0+cpu "$RUNNER_TEMP"
+      - name: Select the same CPU Torch wheel as torchzimtohrli
+        if: matrix.torch == '2.14.1+cpu'
+        run: |
+          # Change only Torch in this job's clean environment. Keep locked dependencies.
+          wheel='https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl'
+          digest=331fa474e26e428e2e6af1143b2fdab19cee492d7d21897b8899ce1c14755662
+          uv --no-config pip install --python "$(command -v python)" --no-index --no-deps \
+            --require-hashes "torch @ $wheel#sha256=$digest"
+      - name: Run the frozen gradient cases on Torch 2.14.1+cpu
+        id: paired_probe
+        if: matrix.torch == '2.14.1+cpu'
+        continue-on-error: true
+        working-directory: ${{ runner.temp }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}/experiments/first-slice
+        run: python "$GITHUB_WORKSPACE/experiments/batch/compare_cpu_builds.py" 2.14.1+cpu "$RUNNER_TEMP"
+      - name: Require both registered gate verdicts
+        if: matrix.torch == '2.14.1+cpu'
+        env:
+          REFERENCE: ${{ steps.reference_probe.outcome }}
+          PAIRED: ${{ steps.paired_probe.outcome }}
+        run: test "$REFERENCE" = success && test "$PAIRED" = success
       - name: Exercise installed imports, packaged example, README and WAV CLI
         working-directory: ${{ runner.temp }}
         run: |
