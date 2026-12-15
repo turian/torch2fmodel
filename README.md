@@ -3,6 +3,8 @@
 Compare an audio estimate with an aligned reference using the **2f-model in native PyTorch**.
 We implement the April 2020 AudioLabs calibration with the historical McGill Basic
 auditory model. Higher scores indicate better quality on a 0–100 scale.
+We compute two features and combine them with five fitted coefficients.
+`TwoFModel` has no trainable parameters and needs no model download.
 
 [Score WAV files](#score-two-wav-files) · [Batch on CPU or CUDA](#batch-on-cpu-or-cuda) · [Waveform gradients](#waveform-gradients) · [Verification](docs/verification.md)
 
@@ -209,6 +211,6 @@ from the clean checkout used in the study.
 ```
 <!-- citation:end -->
 
-We license original project code under [Apache-2.0](LICENSE). The historical
-band table and vendored verification code retain their own terms.
+We license original project code under [Apache-2.0](LICENSE). We credit the
+critical-band table and score calibration in the accompanying notices.
 [Third-party notices](THIRD_PARTY_NOTICES.md) · [Changelog](CHANGELOG.md)
