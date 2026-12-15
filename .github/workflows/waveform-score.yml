@@ -36,6 +36,7 @@ on:
       - 'scripts/test_check_dist.py'
       - 'scripts/test_check_installed.py'
       - 'scripts/qualify_candidate.py'
+      - 'scripts/test_qualify_candidate.py'
       - 'scripts/release_evidence.py'
       - 'experiments/mono/**'
       - 'tests/**'
@@ -80,16 +81,19 @@ jobs:
         env:
           MODE: ${{ inputs.mode || 'private' }}
         run: |
+          set -o pipefail
           uv lock --check
           uv build --no-sources --no-create-gitignore --sdist --out-dir dist
           uv build --no-sources --no-create-gitignore --wheel --out-dir dist dist/*.tar.gz
-          python -B scripts/test_check_dist.py
           python -I scripts/check_dist.py --mode "$MODE" > "$RUNNER_TEMP/checksums.sha256"
+          echo "$MODE distribution build at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          stat --printf='    %n %s bytes\n' dist/*.tar.gz dist/*.whl >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' "$RUNNER_TEMP/checksums.sha256" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$RUNNER_TEMP/checksums.sha256" | cut -d' ' -f1 | sed 's/^/manifest=/' >> "$GITHUB_OUTPUT"
+          python -B scripts/test_check_dist.py
+          python -B scripts/test_qualify_candidate.py
           mv "$RUNNER_TEMP/checksums.sha256" dist/
-          cat dist/checksums.sha256
-          echo "manifest=$(sha256sum dist/checksums.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "$MODE distribution check at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-          sed 's/^/    /' dist/checksums.sha256 >> "$GITHUB_STEP_SUMMARY"
+          (cd dist && sha256sum --check --strict checksums.sha256)
       - id: archives
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
