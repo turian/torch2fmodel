@@ -61,14 +61,15 @@ jobs:
           persist-credentials: false
       - name: Install the reference toolchains
         run: |
-          rustup toolchain install 1.96.0 --profile minimal
-          echo 'RUSTUP_TOOLCHAIN=1.96.0' >> "$GITHUB_ENV"
+          bash .github/stage-rust.sh
+          version=$(sed -n 's/^leanprover\/lean4:v//p' lean-toolchain)
+          [[ "$version" =~ ^4[.][0-9]+[.][0-9]+$ ]]
           cd "$RUNNER_TEMP"
-          curl --fail --location --silent --show-error --retry 2 -o lean.tar.zst \
-            https://github.com/leanprover/lean4/releases/download/v4.36.0/lean-4.36.0-linux.tar.zst
+          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --retry 2 -o lean.tar.zst \
+            "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst"
           echo '2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  lean.tar.zst' | sha256sum --check
           tar --zstd -xf lean.tar.zst
-          echo "$RUNNER_TEMP/lean-4.36.0-linux/bin" >> "$GITHUB_PATH"
+          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
       - name: Check the Lean theorems, Rust tests and two mutation controls
         run: python3 experiments/first-slice/run.py --formal-only
       - name: Check the McGill first-block selection model
