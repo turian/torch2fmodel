@@ -128,6 +128,25 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
             check_dist(ROOT, self.dist, self.mode)
 
+    def test_observer_excluded_from_both_archives(self):
+        observer = "experiments/verification/observe.py"
+        with zipfile.ZipFile(self.wheel, "a") as wheel:
+            wheel.writestr(observer, b"")
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents") as error:
+            check_dist(ROOT, self.dist, self.mode)
+        self.assertIn(observer, str(error.exception))
+        shutil.copyfile(ROOT / "dist" / self.wheel.name, self.wheel)
+
+        archive, = self.dist.glob("*.tar.gz")
+        base = archive.name.removesuffix(".tar.gz")
+        with tarfile.open(ROOT / "dist" / archive.name) as source, tarfile.open(archive, "w:gz") as dest:
+            for item in source:
+                dest.addfile(item, source.extractfile(item) if item.isfile() else None)
+            dest.addfile(tarfile.TarInfo(f"{base}/{observer}"))
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents") as error:
+            check_dist(ROOT, self.dist, self.mode)
+        self.assertIn(observer, str(error.exception))
+
     def test_changed_sdist_version(self):
         archive, = self.dist.glob("*.tar.gz")
         original = archive.rename(archive.with_suffix(".original"))
