@@ -21,7 +21,8 @@ def avg_mod_diff_1b(modulation: torch.Tensor, weights: torch.Tensor, *,
     warmup_frames is McGill's Nwup argument, measured in 1024-sample hops at
     48 kHz. Frame zero here is the first retained frame. An empty eligible
     interval gives zero; a channel with eligible frames but zero total weight
-    yields NaN, as in the historical routine.
+    yields NaN, as in the historical routine. Products, accumulated totals
+    and the resulting channel average must fit in float64.
     """
     _check(modulation, "modulation", 2)
     _check(weights, "weights", 2)
@@ -35,8 +36,17 @@ def avg_mod_diff_1b(modulation: torch.Tensor, weights: torch.Tensor, *,
     weighted = x * w
     if x.size(1) == 0:
         return weighted.sum()
-    channel_means = weighted.cumsum(1)[:, -1] / w.cumsum(1)[:, -1]
-    return channel_means.mean()
+    # The terms are nonnegative, so a product or prefix overflow persists
+    # in its final sum. Check both totals before they can hide one another.
+    weighted_totals = weighted.cumsum(1)[:, -1]
+    weight_totals = w.cumsum(1)[:, -1]
+    if not (torch.isfinite(weighted_totals) & torch.isfinite(weight_totals)).all():
+        raise ValueError("Weighted modulation or accumulated weight exceeds the float64 range")
+    channel_means = weighted_totals / weight_totals
+    average = channel_means.mean()
+    if channel_means.isinf().any() or average.isinf():
+        raise ValueError("Modulation mean exceeds the float64 range")
+    return average
 
 
 def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
@@ -45,6 +55,7 @@ def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
     ADB uses its own strict probability threshold and no modulation delay.
     On a fixed detected mask the positive-mean branch differentiates through
     its steps. The discrete predicate supplies no gradient to probability.
+    A positive total and its mean must be representable in float64.
     """
     _check(probability, "probability", 1)
     _check(steps, "steps", 1)
@@ -54,6 +65,11 @@ def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
     if detected_steps.numel() == 0:
         return detected_steps.sum()
     total = detected_steps.cumsum(0)[-1]
+    if not total.isfinite():
+        raise ValueError("Accumulated detected steps exceed the float64 range")
     if total == 0:
         return total * 0.0 - 0.5
-    return torch.log10(total / detected_steps.numel())
+    mean = total / detected_steps.numel()
+    if mean == 0:
+        raise ValueError("Positive mean of detected steps underflows float64")
+    return torch.log10(mean)
