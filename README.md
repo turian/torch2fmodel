@@ -136,3 +136,7 @@ Read the [research report](2f-model-research.md) for the numerical parity plan, 
 - [Panel feedback and the three follow-up experiments](2f-model-research.md#11-panel-review-of-the-expanded-report-and-follow-up-work)
 - [Full replies from all three panelists](panel-review.md)
 - [First reference-trace milestone](https://github.com/turian/2f-model/issues/1)
+
+## License
+
+Original project code is licensed under [Apache-2.0](LICENSE). Third-party materials, including vendored code used for port verification and the McGill band table, retain their upstream terms.

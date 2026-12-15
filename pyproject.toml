@@ -26,4 +26,6 @@ values indicating better quality. `result.raw` gives the score before clipping.
 
 Use `twof.score_batch` for equal-length pairs on CPU or CUDA. Its inputs have
 shape `[batch, channels, samples]` and it returns one score per pair.
+
+Original project code is licensed under Apache-2.0. Third-party materials, including vendored code used for port verification and the McGill band table, retain their upstream terms.
 """
