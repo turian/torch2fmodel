@@ -6,6 +6,17 @@ import tarfile
 import tomllib
 import zipfile
 
+from packaging.metadata import Metadata
+
+
+def check_metadata(data, description):
+    """Validate every Core Metadata field and the exact Markdown shown on PyPI."""
+    metadata = Metadata.from_email(data, validate=True)
+    if metadata.description_content_type != "text/markdown":
+        raise ValueError("Expected the Markdown content type")
+    if not description.strip() or metadata.description != description:
+        raise ValueError("Expected the complete description from PACKAGE.md")
+
 
 def check_files(actual, expected):
     if sorted(actual) != sorted(expected):
@@ -52,6 +63,7 @@ def main():
                 if whl.read(entry) != expected:
                     raise ValueError(f"Wheel differs in {path}")
         for data in (sdist.extractfile(f"{base}/PKG-INFO").read(), whl.read(f"{info}/METADATA")):
+            check_metadata(data, (root / "PACKAGE.md").read_text(encoding="utf-8"))
             meta = BytesParser().parsebytes(data)
             if (meta["Name"] != name or meta["Version"] != version
                     or meta.get_all("Author") != ["Joseph Turian"]

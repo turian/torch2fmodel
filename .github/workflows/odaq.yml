@@ -24,6 +24,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/locked-python
+        with:
+          group: dev
       - name: Stage the pinned Torch reader and install the local wheel
         run: |
           rev=ece944926a161d2cd4dab900d4e70b8ee0d942d8

@@ -21,6 +21,7 @@ on:
       - 'README.md'
       - 'PACKAGE.md'
       - 'scripts/check_*.py'
+      - 'scripts/test_check_dist.py'
       - 'tests/**'
       - 'examples/**'
       - 'torch2fmodel/**'
@@ -62,7 +63,7 @@ jobs:
         run: |
           uv lock --check
           uv build --no-sources --no-create-gitignore
-          python -m twine check --strict dist/*
+          python -B scripts/test_check_dist.py
           python -I scripts/check_dist.py > "$RUNNER_TEMP/checksums.sha256"
           mv "$RUNNER_TEMP/checksums.sha256" dist/
           cat dist/checksums.sha256
