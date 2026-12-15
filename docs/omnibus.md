@@ -6,7 +6,8 @@ for the same recording, which operation accounts for the difference?
 | To understand | Read |
 | --- | --- |
 | Inputs, units and the reported score | [Quickstart](../README.md) and [WAV example](../examples/score_wav.py) |
-| Which claims have evidence | [Verification methods and limits](verification.md) |
+| Which claims have evidence | [Verification methods and limits](verification.md) and [stage evidence](stages.md) |
+| How we qualify a version and verify the PyPI install | [Release runbook](release.md) |
 | How the two features determine the score | [The 2f-model study](research.md) |
 | Why the same formula can yield different numbers | [Implementation comparison](../research/implementation-comparison.md) |
 | How we separate the publications from historical code | [Publication reading](../research/publications-only/spec.md) and [structured challenges](../research/next-port-and-fuzzing.md) |

@@ -5,6 +5,8 @@ on:
       - '.github/workflows/publish.yml'
       - 'scripts/publish_candidate.py'
       - 'scripts/test_publish_candidate.py'
+      - 'scripts/release.py'
+      - 'scripts/test_release.py'
   workflow_dispatch:
     inputs:
       mode:
@@ -48,6 +50,7 @@ jobs:
         run: |
           uv build --no-sources --out-dir "$CONTROL_ARCHIVES" --no-create-gitignore
           python -B scripts/test_publish_candidate.py -v
+          python -B scripts/test_release.py -v
       - name: Install the two-file control's wheel and run the examples outside the checkout
         working-directory: ${{ runner.temp }}
         env:
