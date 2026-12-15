@@ -29,3 +29,38 @@ For a fresh comparison, enable the optional timing study in the
 The [benchmark](../experiments/batch/timing.py) separates forward and
 backward work. Keep the device, thread count, batch size, tile size, input
 placement and synchronization policy fixed when comparing two runs.
+
+## Comparable release measurements
+
+We keep correctness checks on hosted CI. For performance we reserve the
+machine for one benchmark at a time and record its actual resources. A
+vCPU count or an accelerator family alone cannot identify a comparable run.
+
+| Profile | Resources and software to hold fixed | Status |
+| --- | --- | --- |
+| CPU reference | One Hetzner CCX53, 32 dedicated vCPUs, 128 GB, no concurrent jobs. Record the CPU model, affinity, quota and RAM at runtime. Use Linux x86-64, Python 3.12.12 and Torch 2.13.0+cpu with one Torch, OMP and MKL thread. | Proposed baseline. No dedicated CPU timing yet. |
+| GPU reference | One full NVIDIA A100-SXM4 40 GB, driver 620.70.10, CUDA 12.6, Python 3.12.3 and Torch 2.13.0+cu126. Record CPU model and allocation for the host planner, GPU memory, sharing status, driver and image digest. | [Earlier measurement](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929). Candidate timing unmeasured. |
+
+A different CPU model, CCX63 fallback, GPU partition, L4, driver or Torch
+build gets its own row. If we cannot establish exclusive use, we label
+the result diagnostic. The Blacksmith row above cannot serve as the
+dedicated CPU baseline.
+
+We install the same wheel on each worker, check its digest and import path
+and use the same stereo fixture at 48 kHz. From outside the source tree,
+with `repo` pointing at the reviewed checkout and `device` set to `cpu` or
+`cuda`, we run the benchmark in that installation.
+
+```sh
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONPATH="$repo/experiments/first-slice" \
+  python "$repo/experiments/batch/timing.py" --device "$device" \
+  --sizes 1 8 --chunks 16 --repeats 10
+```
+
+We compare the single-pair and batched calls to the same API. We record the
+input digests, sample count, warmup, individual timings, median latency,
+clips/s, audio seconds/s and peak memory. We report forward alone and
+forward plus backward of the raw score sum separately. We synchronize CUDA
+and measure input transfers separately. The CPU planner stays in the timed
+operation. We verify scores and gradients before interpreting a speedup.
+The older three-repeat measurements have their own scope.
