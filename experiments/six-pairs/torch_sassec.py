@@ -46,7 +46,9 @@ def original_rows(cases, path=ORIGINAL):
     with path.open() as source:
         profile = json.loads(next(source))["profile"]
         rows = [json.loads(line) for line in source]
-    if profile["sassec_sha256"] != SASSEC or profile["csv_sha256"] != REFERENCE_SHA256:
+    if (profile["scorer"] != "McGill PQevalAudio Basic v1r0 with Octave WAV compatibility"
+            or profile["mcgill_sha256"] != "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a"
+            or profile["sassec_sha256"] != SASSEC or profile["csv_sha256"] != REFERENCE_SHA256):
         raise ValueError("McGill profile does not match the pinned corpus")
     expected = [(c["reference"], c["test"], c["target"]) for c in cases]
     if len(expected) != 182 or len(set(pair[:2] for pair in expected)) != 182 or [
