@@ -151,31 +151,28 @@ True
 
 ## Implementation status
 
-We reproduced **182 of 182** published SASSEC scores in the
-[installed CPU wheel check](https://github.com/turian-2027/2f-model/actions/runs/49466930837/job/152277682264).
-The 182 pairs share 14 references. We compared both unrounded features and
-raw and clipped scores with the original McGill v1r0 source running under
-GNU Octave. On six pairs we also checked **2,748 retained observations**.
-A separate [A100 run](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715522929)
-covered CUDA batches on that configuration.
+We reproduced **182 of 182 published SASSEC scores** on CPU and checked both
+unrounded features against McGill PQevalAudio Basic v1r0 under GNU Octave.
+Those pairs share 14 references. We also checked 2,748 retained frames on
+six of the pairs. These are development measurements. A new wheel needs its
+own [release record](docs/release.md).
 
-These comparisons measure numerical replication. They do not establish
-perceptual validity on new material, full PEAQ conformance or a formal proof
-of PyTorch execution. The [verification guide](docs/verification.md) describes
-each check and its limits.
-
-### Evidence by computation stage
-
-| Stage and profile | What the evidence establishes | Remaining gap |
+| Tested configuration | Forward scoring | Backpropagation |
 | --- | --- | --- |
-| PCM16 bounds, publication reading | Lean refines the extracted Rust five-sample gate and lower-bound scan on aligned channels. The upper theorem covers the inclusive endpoint or absence given correctly reversed slices. A regenerated remap fault returned [5, 6] on two inputs whose correct ends are [4, 5]. [Endpoints](https://github.com/turian-2027/2f-model/pull/57#issuecomment-7697768456) · [Remap control](https://github.com/turian-2027/2f-model/pull/87#issuecomment-7699244552) | WAV decoding and the native caller's buffer reversal sit outside the upper theorem. |
-| [Frame selection](torch2fmodel/frames.py), McGill | Torch matched Octave's ordered frame indices on 12 probes, 32 structured cases and six SASSEC pairs (2,748 retained indices). Delaying one channel's onset by one sample on a block boundary moved the native start 2,043 samples earlier. [Six pairs](https://github.com/turian-2027/2f-model/pull/50#issuecomment-7696816592) · [Structured cases](https://github.com/turian-2027/2f-model/pull/49#issuecomment-7696942109) · [Block-boundary witness](https://github.com/turian-2027/2f-model/pull/80#issuecomment-7699011643) | Torch agreement here is empirical. |
-| [Waveform read schedule](torch2fmodel/read_plan.py), McGill | On six pairs Torch matched the 2,766 ordered paired read addresses and 2,748 retained frames. A synthetic preroll case exercised 64 reads, 63 stored frames and 40 modulation-eligible frames. [Read and clock controls](https://github.com/turian-2027/2f-model/pull/101#issuecomment-7699792155) · [Merged six-pair run](https://github.com/turian-2027/2f-model/actions/runs/49292543763/job/151663440395) | Window contents were checked against decoded PCM at the observed addresses. Octave’s in-memory sample buffers were not captured. |
-| Rust forward scan, McGill | Lean proves the extracted Rust stereo selector implements the historical block rule for every pair of equal-length decoded PCM16 channels with at least five samples, including partial final blocks. Its onset can lag the earliest qualifying window by at most 2,043 samples when activity exists. [Merged proof and regenerated mutant](https://github.com/turian-2027/2f-model/pull/108#issuecomment-7700471562) | The proof assumes the pinned extraction and primitive models. The Torch selector and reverse search have separate evidence. |
-| [Spectral power](torch2fmodel/power.py) and [band grouping](torch2fmodel/excitation.py), McGill | All four available raw spectra met the FFT budgets. All 111,725 floored unit-basis outputs matched Octave exactly, including the band overlaps. [Merged spectral checks](https://github.com/turian-2027/2f-model/pull/84#issuecomment-7699015944) | The basis check isolates one input bin at a time. General floating-point accumulation and FFT error bounds remain open. |
-| [Frequency spreading](torch2fmodel/excitation.py) and [temporal state](torch2fmodel/temporal.py), McGill | Torch reproduced 436 excitation values on two frames from the left reference and test channels. On one fixed-branch probe, the derivative from earlier test PCM to the next emitted band-63 value matched centered differences. Detaching the carried state zeroed the later derivative. [Excitation replay](https://github.com/turian-2027/2f-model/pull/59#issuecomment-7697540329) · [Composed gradient](https://github.com/turian-2027/2f-model/pull/81#issuecomment-7698959742) | This derivative used supplied frame starts and temporal coefficients. The public waveform derivative agreed with centered differences along one direction at two branch-stable step sizes. Crossing a detection truncation boundary changed the measured slope. [Waveform gradient](https://github.com/turian-2027/2f-model/issues/93#issuecomment-7699932378) |
-| [Feature reduction](torch2fmodel/reducers.py), McGill | Native Torch produces AvgModDiff1B and ADBB from supplied ordered observations. It reproduced six reducer fixtures and two exceptional outcomes. On McGill observations for the six pairs, both MOVs matched in every historical, earlier-start and complete-frame-only run (36 values). [Fixtures](https://github.com/turian-2027/2f-model/pull/86#issuecomment-7698990523) · [Six-pair replay](https://github.com/turian-2027/2f-model/pull/88#issuecomment-7699590201) | The waveform driver now generates these values. Intermediate comparisons cover selected traces. [Modulation history](https://github.com/turian-2027/2f-model/pull/110#issuecomment-7699968621) · [Detection branches](https://github.com/turian-2027/2f-model/pull/109#issuecomment-7700245770) |
-| [Feature-to-score calibration](torch2fmodel/score.py), AudioLabs | From six archived McGill feature pairs and 182 archived Rust feature pairs, Torch reproduced the published rounded scores. A centered difference checked a local feature-space derivative. [Score replay](https://github.com/turian-2027/2f-model/actions/runs/49215899305/job/151406153596) | Waveform parity is measured on the SASSEC corpus below. Training utility and listener agreement on new material remain open. |
+| [Linux CPU, Python 3.12.12, Torch 2.13.0+cpu](https://github.com/turian/torch2fmodel/actions/runs/49514544334/job/152437852527) | All 182 pairs individually and in batches | [Fixed-branch and cross-chunk checks passed](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731137501). Samplewise gradients differ near ties. |
+| [Linux CPU, Python 3.13.18, Torch 2.13.0 and 2.14.1](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731227426) | Same scores across builds on two synthetic fixtures | Same-path gradients agreed within tolerance. Scalar and batch gradients differed near ties on both builds. |
+| [A100-SXM4 40 GB, CUDA 12.6, Torch 2.13.0+cu126](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929) | Earlier batch run passed all 182 pairs | [Asymmetric input passed. The sustained input failed the full-vector comparison.](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172) |
+| [Five mono WAV pairs and a stereo duplicate](https://github.com/turian/torch2fmodel/actions/runs/49513867640/job/152435313157) | Both CPU paths matched the original driver across 353 retained frames | Forward-only comparison |
+
+At raw scores exactly 0 and 100, [Torch 2.13.0+cpu on Python 3.12.12](https://github.com/turian/torch2fmodel/actions/runs/49514982029/job/152439379262)
+passed the raw derivative through clipping. [Torch 2.14.1+cpu on Python 3.13.18](https://github.com/turian/torch2fmodel/actions/runs/49514982029/job/152439379326)
+returned zero. The forward scores agreed.
+
+We report local derivatives. Numerical agreement alone cannot establish
+listening quality, training utility or full PEAQ conformance. The Rust and
+Lean proofs cover selected discrete algorithms. We test PyTorch empirically.
+
+[Stage evidence](docs/stages.md) · [Verification methods](docs/verification.md) · [Performance profiles](docs/performance.md) · [ODAQ study](https://github.com/turian/verify2fmodel/issues/30)
 
 ## Development and research
 

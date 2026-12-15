@@ -3,7 +3,7 @@ import hashlib
 import json
 import math
 import os
-from decimal import Decimal
+from fractions import Fraction
 from pathlib import Path
 import shutil
 import subprocess
@@ -34,9 +34,10 @@ def pcm(name, audio_root=DATA):
 def score_matches(case, value):
     if not math.isfinite(value):
         raise ValueError(f"Nonfinite score for {case['test']}: {value}")
-    delta = abs(Decimal.from_float(value) - Decimal(case["target"]))
-    match = value == 100 if case["reference"] == case["test"] else delta <= Decimal("0.0005")
-    return match, delta < Decimal("0.001")
+    # Compare the exact binary64 result with the exact published decimal.
+    delta = abs(Fraction(value) - Fraction(case["target"]))
+    match = value == 100 if case["reference"] == case["test"] else delta <= Fraction("0.0005")
+    return match, delta < Fraction("0.001")
 
 
 def score(engine, case, value, **extra):
