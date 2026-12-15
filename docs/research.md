@@ -171,5 +171,5 @@ speech, coding, separation, stereo impairments and learned alternatives.
 The [project guide](omnibus.md) links the reference data, source
 comparisons, measurement code and formal statements.
 
-The [complete source bibliography and comparison data](https://github.com/turian-2027/2f-model/blob/8cc7ebf8492bcc21d8666a0f827bbbcfbb6be525/2f-model-research.md)
+The [complete source bibliography and comparison data](https://github.com/turian/torch2fmodel/blob/8cc7ebf8492bcc21d8666a0f827bbbcfbb6be525/2f-model-research.md)
 preserve the underlying measurements and references for this synthesis.

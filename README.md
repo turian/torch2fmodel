@@ -1,31 +1,45 @@
 # torch2fmodel
 
-Compare an audio estimate with an aligned reference using the **2f-model in native PyTorch**.
-We implement the April 2020 AudioLabs calibration with the historical McGill Basic
-auditory model. Higher scores indicate better quality on a 0–100 scale.
-We compute two features and combine them with five fitted coefficients.
-`TwoFModel` has no trainable parameters and needs no model download.
+Score an audio estimate against an aligned reference with the **2f-model in
+native PyTorch**. We support mono and stereo waveforms, CPU and CUDA batches,
+and gradients with respect to the estimate. Higher scores indicate better
+quality on a 0–100 scale. No model download, MATLAB or Octave is needed.
 
-[Score WAV files](#score-two-wav-files) · [Batch on CPU or CUDA](#batch-on-cpu-or-cuda) · [Waveform gradients](#waveform-gradients) · [Verification](docs/verification.md)
+## Install
+
+```sh
+python -m pip install torch2fmodel
+```
+
+[Version 0.9.0](https://pypi.org/project/torch2fmodel/0.9.0/) requires Python 3.11+
+and PyTorch 2.13+. For CUDA, install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
+first. Use aligned **48 kHz** audio. We leave resampling and gain choices to the caller.
+
+| Input | Call | Result |
+| --- | --- | --- |
+| Normalized floating-point tensors | [`two_f_model(preds, target)`](#score-normalized-model-outputs) | Score per example |
+| A stream of batches | [`TwoFModel()`](#score-normalized-model-outputs) | Batch or running mean |
+| Signed PCM16 reference, estimate in PCM counts | [`score(reference, test)`](#score-pcm-tensors) or [`score_batch`](#batch-on-cpu-or-cuda) | Raw and clipped scores |
+| Two WAV files | [WAV example](#score-two-wav-files) | Retained frame count and both scores |
+
+**Check for an empty reference before averaging scores.** A silent, very
+quiet or short reference can leave zero frames to compare. The historical
+model then reports 100 even if the estimate is audible. Exclude that pair
+from the mean and report how many pairs contributed. The [WAV example](#score-two-wav-files)
+checks the frame count.
 
 ## Score two WAV files
 
-We are qualifying the first release. From the repository root, install
-into a Python 3.11+ environment with a compatible PyTorch 2.13+ build.
+Download [score_wav.py](https://raw.githubusercontent.com/turian/torch2fmodel/v0.9.0/examples/score_wav.py)
+and run it with two aligned 48 kHz PCM16 files of the same length and channel count.
 
 ```sh
-uv pip install .
-python examples/score_wav.py reference.wav estimate.wav
+python score_wav.py reference.wav estimate.wav
 ```
 
-The [example](examples/score_wav.py) reads PCM16 WAV files and prints the
-retained frame count, raw score and clipped score. Scoring needs neither
-MATLAB nor Octave.
-
-**A reported 100 can mean there was nothing to score.** A silent or very
-short reference can retain zero frames even when the estimate contains
-audible errors. Check `len(twof.mcgill_read_plan(reference).retained)` for
-a single CPU reference.
+The [script](examples/score_wav.py) reports the number of retained frames,
+the raw score and the clipped score. For a single CPU PCM16 reference,
+`len(twof.mcgill_read_plan(reference).retained)` gives that same count.
 
 ## Score normalized model outputs
 
@@ -151,18 +165,24 @@ True
 
 ## Implementation status
 
-We reproduced **182 of 182 published SASSEC scores** on CPU and checked both
-unrounded features against McGill PQevalAudio Basic v1r0 under GNU Octave.
-Those pairs share 14 references. We also checked 2,748 retained frames on
-six of the pairs. These are development measurements. A new wheel needs its
-own [release record](docs/release.md).
+We implement the April 2020 AudioLabs calibration with the historical
+McGill Basic auditory model. The [independent 0.9.0 report](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0)
+identifies the exact wheel, reference programs, inputs and numerical limits.
+We [downloaded the published wheel](https://github.com/turian/torch2fmodel/actions/runs/49610755898/job/152780027081)
+and ran all 37 quickstart examples outside the checkout.
 
-| Tested configuration | Forward scoring | Backpropagation |
-| --- | --- | --- |
-| [Linux CPU, Python 3.12.12, Torch 2.13.0+cpu](https://github.com/turian/torch2fmodel/actions/runs/49514544334/job/152437852527) | All 182 pairs individually and in batches | [Fixed-branch and cross-chunk checks passed](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731137501). Samplewise gradients differ near ties. |
-| [Linux CPU, Python 3.13.18, Torch 2.13.0 and 2.14.1](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731227426) | Same scores across builds on two synthetic fixtures | Same-path gradients agreed within tolerance. Scalar and batch gradients differed near ties on both builds. |
-| [A100-SXM4 40 GB, CUDA 12.6, Torch 2.13.0+cu126](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929) | Earlier batch run passed all 182 pairs | [Asymmetric input passed. The sustained input failed the full-vector comparison.](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172) |
-| [Five mono WAV pairs and a stereo duplicate](https://github.com/turian/torch2fmodel/actions/runs/49513867640/job/152435313157) | Both CPU paths matched the original driver across 353 retained frames | Forward-only comparison |
+We tested on Linux x86-64. The full SASSEC CPU run used Python 3.12.12,
+Torch 2.13.0+cpu and one Torch thread. The A100-SXM4 40 GB run used
+Python 3.12.3 and Torch 2.13.0+cu126. We report [throughput and timing
+conditions](docs/performance.md) separately.
+
+| Test on the released wheel | Result |
+| --- | --- |
+| CPU, individual and batched | All 182 published SASSEC scores matched to three decimals across 14 references. |
+| CPU, ODAQ | Across 210 trials and 194 distinct decoded pairs, raw and clipped scores differed from McGill by less than 2.85 × 10⁻¹⁴ points. |
+| A100, batched | All 182 published SASSEC scores matched. |
+| A100, five separate frozen cases | We found 141 differences in detector decisions compared with CPU. |
+| [Gradients](#waveform-gradients) | Fixed-branch checks passed. Full samplewise gradients differed on the sustained test signal on both CPU and A100. |
 
 At raw scores exactly 0 and 100, [Torch 2.13.0+cpu on Python 3.12.12](https://github.com/turian/torch2fmodel/actions/runs/49514982029/job/152439379262)
 passed the raw derivative through clipping. [Torch 2.14.1+cpu on Python 3.13.18](https://github.com/turian/torch2fmodel/actions/runs/49514982029/job/152439379326)
@@ -172,7 +192,7 @@ We report local derivatives. Numerical agreement alone cannot establish
 listening quality, training utility or full PEAQ conformance. The Rust and
 Lean proofs cover selected discrete algorithms. We test PyTorch empirically.
 
-[Stage evidence](docs/stages.md) · [Verification methods](docs/verification.md) · [Performance profiles](docs/performance.md) · [ODAQ study](https://github.com/turian/verify2fmodel/issues/30)
+[Stage evidence](docs/stages.md) · [Verification methods](docs/verification.md) · [Performance profiles](docs/performance.md) · [Release checks](docs/release.md)
 
 ## Development and research
 
@@ -202,7 +222,7 @@ from the clean checkout used in the study.
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
   version = {0.9.0},
-  note = {Development snapshot},
+  year = {2026},
   url = {https://github.com/turian/torch2fmodel}
 }
 ```

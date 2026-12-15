@@ -1,7 +1,8 @@
 # Guide to the 2f-model
 
-We start with a practical question. If two programs produce different scores
-for the same recording, which operation accounts for the difference?
+Start with the [installed PyTorch scorer](../README.md#install) to compare
+an estimate with a reference. For the exact files and measured limits of
+0.9.0, see the [independent report](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).
 
 | To understand | Read |
 | --- | --- |
@@ -86,5 +87,5 @@ Run `make update-citation` to refresh the citation and `make cite` to print
 BibTeX for a clean checkout.
 CI checks for drift, validates the file
 against the [CFF 1.2.0 schema](https://github.com/citation-file-format/citation-file-format/blob/396f738fb025b1d8acdb02a56ffc923f95dc8999/schema.json) and rejects a numeric family name.
-Until we set `date-released` in the citation file, the entry describes a
-development snapshot. Include a top-level `doi` only for that release.
+Use the release date for the published version and cite the exact commit
+for development results. Include a top-level `doi` only for that release.
