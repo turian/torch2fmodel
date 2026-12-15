@@ -1,0 +1,16 @@
+name: Qualify a release against fresh McGill evidence
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: read
+
+# Both jobs use the same commit and the same hash-checked expectations.
+jobs:
+  reference:
+    uses: ./.github/workflows/mcgill-trace.yml
+  wheel:
+    uses: ./.github/workflows/waveform-score.yml

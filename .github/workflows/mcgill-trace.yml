@@ -1,47 +1,38 @@
-name: McGill waveform trace
+name: Regenerate McGill reference observations
 
 on:
+  workflow_call:
+  workflow_dispatch:
   pull_request:
-    paths:
+    paths: &inputs
       - '.github/workflows/mcgill-trace.yml'
-      - '.github/actions/locked-python/**'
+      - '.github/workflows/release-qualification.yml'
       - 'scripts/ci_pair.sh'
       - 'scripts/test_ci_pair.sh'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - '.python-version'
-      - 'torch2fmodel/**'
-      - 'experiments/first-slice/waveform/gradient.py'
-      - 'experiments/first-slice/waveform/replay_six.py'
+      - 'experiments/mcgill-reference/**'
       - 'experiments/first-slice/results/sassec-reducer-*'
       - 'experiments/first-slice/mcgill/**'
+      - '!experiments/first-slice/mcgill/replay_*.py'
       - 'experiments/frozen-challenge/**'
-      - 'experiments/six-pairs/**'
+      - '!experiments/frozen-challenge/native.py'
+      - 'experiments/six-pairs/inputs.json'
+      - 'experiments/six-pairs/*.m'
+      - 'experiments/six-pairs/alternatives.py'
+      - 'experiments/six-pairs/boundary.py'
+      - 'experiments/six-pairs/compare.py'
+      - 'experiments/six-pairs/stage.py'
+      - 'experiments/six-pairs/results/native-retry-ef65456.jsonl'
+      - 'experiments/six-pairs/results/pyeval-e724b49.jsonl'
   push:
     branches: [main]
-    paths:
-      - '.github/workflows/mcgill-trace.yml'
-      - '.github/actions/locked-python/**'
-      - 'scripts/ci_pair.sh'
-      - 'scripts/test_ci_pair.sh'
-      - 'pyproject.toml'
-      - 'uv.lock'
-      - '.python-version'
-      - 'torch2fmodel/**'
-      - 'experiments/first-slice/waveform/gradient.py'
-      - 'experiments/first-slice/waveform/replay_six.py'
-      - 'experiments/first-slice/results/sassec-reducer-*'
-      - 'experiments/first-slice/mcgill/**'
-      - 'experiments/frozen-challenge/**'
-      - 'experiments/six-pairs/**'
-  workflow_dispatch:
+    paths: *inputs
 
 permissions:
   contents: read
 
 jobs:
   trace:
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
       DEVBOX_DATA_DIR: ${{ github.workspace }}/.trace-inputs
@@ -50,6 +41,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Verify reference inventory and hashes before running Octave
+        run: /usr/bin/python3 experiments/mcgill-reference/check.py
       - name: Install Octave and stage the published archives
         run: |
           sudo apt-get -qq update
@@ -69,10 +62,5 @@ jobs:
           challenge() { /usr/bin/python3 experiments/frozen-challenge/evaluate.py; }
           trace() { /usr/bin/python3 experiments/first-slice/mcgill/trace.py; }
           run_ci_pair challenge trace
-      - uses: ./.github/actions/locked-python
-      - name: Run the public PyTorch waveform scorer on the frozen five pairs
-        run: PYTHONPATH=. python experiments/frozen-challenge/native.py
-      - name: Replay native per-frame operands through both Torch reducers
-        run: PYTHONPATH=. python experiments/first-slice/mcgill/replay_reducers.py
-      - name: Compare native sample bounds and every stored McGill frame on six real pairs
-        run: PYTHONPATH=. python experiments/first-slice/mcgill/replay_frames.py
+      - name: Compare fresh schedules and five complete traces with the pinned observations
+        run: /usr/bin/python3 experiments/mcgill-reference/check.py --compare "$DEVBOX_OUT_DIR"
