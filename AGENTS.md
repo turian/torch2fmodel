@@ -14,6 +14,7 @@
 
 ## Development and review
 
+- **DO: Write Markdown in the scientific “we”.** Organize each document around the question, findings, evidence and limitations so it reads coherently from start to finish. Explain consequential disagreements through their technical tradeoffs. Keep reviewer names, deliberations and chronological work logs out of the narrative.
 - **DO: Start with the decision.** Which product requirement or formal-methods learning goal does this serve? What would change if it failed? Choose the simplest sufficient check and a stopping point. Budget the two goals independently.
 - **DO: Define the claim.** Name its authority, inputs, units, indexing, state and exceptional cases. Reproduce pinned McGill v1r0 Basic behavior in the historical PyTorch profile. Give a differing publication interpretation or proposed correction its own name.
 - **DO: Ask what could still pass.** What evidence would falsify the claim? Could a wrong implementation pass? Which assumptions remain unchecked, and does the evidence cover the code we use? For a consequential experiment, freeze a distinguishing prediction, tolerance, control and budget before inspecting the result.
@@ -26,6 +27,7 @@
 
 ## Where things run
 
+- **DO: Run project Python with uv (`uv run --locked`).** Keep `uv.lock` in sync with `pyproject.toml`. Use `uv lock` for local resolution. Run `uv sync`, `uv run` and Torch checks on CI or a warm devbox.
 - **DO: Run builds, tests and lint on Blacksmith CI or an existing warm devbox.** Use the [Makefile](Makefile) for available entry points. `make verify` checks publication of the research report; the computational jobs exercise the scorer.
 - **DO: Make a regression gate fail on a wrong result.** Verify expected rows, order and multiplicity when they matter. Report blocked, unsupported, skipped or unmeasured work explicitly. Link the tested commit, input hashes, configuration and result. Preserve diagnostic values when hashes cannot explain a difference, subject to source permissions.
 
