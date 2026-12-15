@@ -4,6 +4,7 @@ on:
     paths: &inputs
       - '.github/workflows/odaq.yml'
       - 'experiments/odaq/**'
+      - 'scripts/check_dist.py'
   push:
     branches: [main]
     paths: *inputs
