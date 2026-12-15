@@ -26,11 +26,18 @@ class Calibration(unittest.TestCase):
         high = math.nextafter(100., math.inf)
         self.assertEqual(result.raw.tolist(), [-near_zero, 0., near_zero, low, 100., 100., high])
         self.assertEqual(result.clipped.tolist(), [0., 0., near_zero, low, 100., 100., 100.])
-        # Torch's clamp propagates the raw derivative at either exact limit.
         raw_grad, = torch.autograd.grad(result.raw.sum(), adb, retain_graph=True)
         clipped_grad, = torch.autograd.grad(result.clipped.sum(), adb)
         self.assertEqual(raw_grad.tolist(), [-27.1451] * len(adb))
-        self.assertEqual(clipped_grad.tolist(), [0., *([-27.1451] * 5), 0.])
+        # Clipping at a kink has no unique derivative. Exercise plain Torch
+        # clamp in isolation, then check that the feature head uses its rule.
+        endpoints = torch.tensor([0., 100.], dtype=torch.float64, requires_grad=True)
+        endpoint_grad, = torch.autograd.grad(torch.clamp(endpoints, 0., 100.).sum(), endpoints)
+        measured_cpu = {"2.13.0+cpu": [1., 1.], "2.14.1+cpu": [0., 0.]}
+        if torch.__version__ in measured_cpu:
+            self.assertEqual(endpoint_grad.tolist(), measured_cpu[torch.__version__])
+        lower, upper = (-27.1451 * endpoint_grad).tolist()
+        self.assertEqual(clipped_grad.tolist(), [0., lower, -27.1451, -27.1451, upper, upper, 0.])
 
     def test_nonfinite_features_and_overflow_before_clipping(self):
         zero = torch.tensor(0., dtype=torch.float64)
