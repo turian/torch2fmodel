@@ -1,6 +1,5 @@
 """Call the installed public selector on raw mono PCM16LE. We receive no predictions."""
 from hashlib import sha256
-from importlib import metadata
 import inspect
 import json
 from pathlib import Path
@@ -38,12 +37,12 @@ def portable(wheel):
 
 
 def main():
-    dist = metadata.distribution("torch2fmodel")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from installation import check_installation
+
     wheel = Path(sys.argv[1])
+    owned = check_installation(wheel)
     module = Path(inspect.getfile(product.mcgill_frames)).resolve()
-    owned = {dist.locate_file(file).resolve() for file in dist.files or []}
-    if not sys.flags.isolated or sys.byteorder != "little" or dist.version != "0.9.0":
-        raise RuntimeError("Expected isolated little-endian run with torch2fmodel 0.9.0")
     with zipfile.ZipFile(wheel) as archive:
         for source in [Path(product.__file__).resolve(), module,
                        Path(inspect.getfile(product.score_from_features)).resolve()]:

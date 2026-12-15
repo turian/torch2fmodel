@@ -154,17 +154,18 @@ def study(tool, product, request):
 
 
 def main():
-    if not sys.flags.isolated or sys.byteorder != "little":
-        raise RuntimeError("isolated little-endian interpreter required")
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from installation import check_installation
+
     product, wheel = map(Path, sys.argv[1:])
+    check_installation(wheel)
     # Import the installed scorer first. Only experiment folders join the import path.
     experiments = product.resolve() / "experiments"
-    sys.path[:0] = [str(experiments / "odaq"), str(experiments / "frozen-challenge")]
+    sys.path[1:1] = [str(experiments / "odaq"), str(experiments / "frozen-challenge")]
     import score_stage as tool
     emit(dict(wheel=tool.wheel_hash(wheel), limits=tool.LIMITS))
     request = json.loads(input())
     if request.get("synthetic"):
-        sys.path.insert(0, str(Path(__file__).resolve().parent))
         from test_observation import synthetic
         synthetic(tool, sys.modules[__name__])
     else:
