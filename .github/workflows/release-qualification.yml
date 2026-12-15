@@ -8,8 +8,6 @@ on:
         type: choice
         options: [private, public]
         default: private
-  push:
-    tags: ['v*']
 
 permissions:
   contents: read
