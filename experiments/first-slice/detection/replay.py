@@ -6,7 +6,7 @@ import struct
 
 import torch
 
-from twof.detection import mcgill_detection, pool_detection
+from torch2fmodel.detection import mcgill_detection, pool_detection
 
 
 def read_row(lines, key, width):

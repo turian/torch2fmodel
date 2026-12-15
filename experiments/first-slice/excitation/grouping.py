@@ -4,8 +4,8 @@ from pathlib import Path
 
 import torch
 
-from twof._basic_bands import BANDS_HZ
-from twof.excitation import _group_power
+from torch2fmodel._basic_bands import BANDS_HZ
+from torch2fmodel.excitation import _group_power
 
 FLOOR = 1e-12
 ATOL = 2e-13

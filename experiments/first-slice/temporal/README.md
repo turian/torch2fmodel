@@ -1,6 +1,6 @@
 # Temporal spreading across two frames
 
-The CPU float64 entry point `twof.temporal_spread(excitation, previous, retention)` consumes the per-band unsmeared excitation Es and retention coefficient a. The first filtered state Ef starts at zero. Carry the returned `filtered` into the next call. The emitted excitation pattern Ehs is the larger of the current Es and the updated Ef in each band. Waveform-to-excitation processing and the calculation of a from the band center frequencies are outside this experiment.
+The CPU float64 entry point `torch2fmodel.temporal_spread(excitation, previous, retention)` consumes the per-band unsmeared excitation Es and retention coefficient a. The first filtered state Ef starts at zero. Carry the returned `filtered` into the next call. The emitted excitation pattern Ehs is the larger of the current Es and the updated Ef in each band. Waveform-to-excitation processing and the calculation of a from the band center frequencies are outside this experiment.
 
 ## Reference
 

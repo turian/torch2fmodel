@@ -12,9 +12,9 @@ import wave
 
 import torch
 
-from twof.excitation import mcgill_excitation
-from twof.power import mcgill_frame_power
-from twof.temporal import temporal_spread
+from torch2fmodel.excitation import mcgill_excitation
+from torch2fmodel.power import mcgill_frame_power
+from torch2fmodel.temporal import temporal_spread
 from excitation.grouping import replay_grouping
 from temporal.fixture import write_signal
 from temporal.replay import load_trace

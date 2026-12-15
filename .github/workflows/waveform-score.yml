@@ -1,15 +1,28 @@
-name: PyTorch waveform score on six native anchors
+name: Qualify the installed torch2fmodel wheel
 on:
   workflow_dispatch:
     inputs:
       full_batch_study:
-        description: Compare the batch over 182 pairs and measure CPU throughput and memory
+        description: Also measure CPU throughput and memory
         type: boolean
         default: false
   pull_request:
     paths: &inputs
       - '.github/workflows/waveform-score.yml'
-      - 'twof/**'
+      - '.github/actions/locked-python/**'
+      - '.python-version'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'LICENSE'
+      - 'THIRD_PARTY_NOTICES.md'
+      - 'README.md'
+      - 'PACKAGE.md'
+      - 'scripts/check_*.py'
+      - 'tests/**'
+      - 'examples/**'
+      - 'torch2fmodel/**'
+      - 'experiments/original-mcgill-182/results.*'
+      - 'experiments/six-pairs/*.py'
       - 'experiments/batch/**'
       - 'experiments/first-slice/waveform/**'
       - 'experiments/first-slice/temporal/fixture.py'
@@ -17,16 +30,51 @@ on:
       - 'experiments/first-slice/results/mcgill-trace-49228900211.json'
       - 'experiments/first-slice/results/sassec-reducer-*'
       - 'experiments/six-pairs/inputs.json'
-      - 'experiments/six-pairs/stage.py'
   push:
     branches: [main]
     paths: *inputs
 permissions:
   contents: read
 jobs:
+  build:
+    runs-on: blacksmith-4vcpu-ubuntu-2404
+    timeout-minutes: 10
+    outputs:
+      manifest: ${{ steps.check.outputs.manifest }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/locked-python
+        with:
+          group: dev
+      - name: Build the sdist and its wheel once and check both payloads
+        id: check
+        run: |
+          uv lock --check
+          uv build --no-sources --no-create-gitignore
+          python -m twine check --strict dist/*
+          python -I scripts/check_dist.py > "$RUNNER_TEMP/checksums.sha256"
+          mv "$RUNNER_TEMP/checksums.sha256" dist/
+          cat dist/checksums.sha256
+          echo "manifest=$(sha256sum dist/checksums.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
+          echo "Private rehearsal at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' dist/checksums.sha256 >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: private-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 1
+
   waveform:
+    needs: build
     runs-on: blacksmith-4vcpu-ubuntu-2404
     timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.10.19', '3.12.12', '3.15.0']
     env:
       OMP_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
@@ -34,39 +82,50 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Install CPU PyTorch and fetch pinned SASSEC inputs
-        run: |
-          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
-          "$RUNNER_TEMP/torch/bin/pip" install --only-binary=:all: \
-            'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
-          echo "$RUNNER_TEMP/torch/bin" >> "$GITHUB_PATH"
-          curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/SASSEC.zip" \
-            https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
-      - name: Exercise the public waveform input and empty-result contracts
-        run: PYTHONPATH=. python experiments/first-slice/waveform/contract.py
-      - name: Compare waveform inputs, ordered precursor rows, features and scores
-        run: PYTHONPATH=. /usr/bin/time -v python experiments/first-slice/waveform/replay_six.py "$RUNNER_TEMP/SASSEC.zip"
-      - name: Compare local derivatives through the public waveform score
-        run: PYTHONPATH=.:experiments/first-slice python experiments/first-slice/waveform/gradient.py
-      - name: Compare gradients on asymmetric waveforms and diagnose branch ties
-        run: PYTHONPATH=.:experiments/first-slice python experiments/batch/probe_gradients.py --device cpu
-      - name: Compare fixed-length batch outputs, discrete decisions and gradients to standalone CPU
-        run: PYTHONPATH=.:experiments/first-slice python experiments/batch/verify.py --device cpu
-      - name: Compare 182 batched CPU pairs to the historical feature and score receipts
-        if: ${{ !cancelled() && inputs.full_batch_study }}
+      - uses: ./.github/actions/locked-python
+        with:
+          python: ${{ matrix.python }}
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: private-dist
+          path: dist/
+      - name: Verify the build handoff and install only the wheel
+        working-directory: dist
         env:
-          PYTHONPATH: .:experiments/first-slice:experiments/batch
+          MANIFEST: ${{ needs.build.outputs.manifest }}
         run: |
-          curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/targets.zip" \
-            https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/ReferenceNumbers.csv.zip
-          unzip -p "$RUNNER_TEMP/targets.zip" ReferenceNumbers.csv > "$RUNNER_TEMP/ReferenceNumbers.csv"
-          python - "$RUNNER_TEMP" <<'PYTHON'
-          import sys
-          from pathlib import Path
-          from verify import retained_rows
-          from corpus import verify_corpus
-          verify_corpus(Path(sys.argv[1]), "cpu", retained_rows)
-          PYTHON
+          echo "$MANIFEST  checksums.sha256" | sha256sum --check
+          sha256sum --check --strict checksums.sha256
+          uv pip install --no-index --no-deps --python "$(command -v python)" ./*.whl
+          uv pip check --python "$(command -v python)"
+      - name: Exercise installed imports, packaged example, README and WAV CLI
+        working-directory: ${{ runner.temp }}
+        run: |
+          python -I "$GITHUB_WORKSPACE/scripts/check_installed.py"
+          python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+      - name: Check waveform contracts, both gradient paths, six traces and all 182 pairs
+        if: matrix.python == '3.12.12'
+        working-directory: ${{ runner.temp }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}/experiments/first-slice
+          DEVBOX_DATA_DIR: ${{ runner.temp }}
+          DEVBOX_OUT_DIR: ${{ runner.temp }}/results
+        run: |
+          root="$GITHUB_WORKSPACE/experiments"
+          base=https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS
+          curl --fail --silent --show-error --location --retry 2 -o SASSEC.zip "$base/SASSEC.zip"
+          curl --fail --silent --show-error --location --retry 2 -o targets.zip "$base/ReferenceNumbers.csv.zip"
+          unzip -p targets.zip ReferenceNumbers.csv > ReferenceNumbers.csv
+          python "$root/first-slice/waveform/contract.py"
+          python "$root/first-slice/waveform/replay_six.py" "$RUNNER_TEMP/SASSEC.zip"
+          python "$root/first-slice/waveform/gradient.py"
+          python "$root/batch/probe_gradients.py" --device cpu
+          python "$root/batch/verify.py" --device cpu --corpus-dir "$RUNNER_TEMP"
+          python "$root/six-pairs/torch_sassec.py"
+          (cd "$GITHUB_WORKSPACE/dist" && sha256sum --check --strict checksums.sha256)
       - name: Time batch and independent CPU forward and backward on the same inputs
-        if: ${{ !cancelled() && inputs.full_batch_study }}
-        run: PYTHONPATH=.:experiments/first-slice /usr/bin/time -v python experiments/batch/timing.py --device cpu
+        if: ${{ !cancelled() && inputs.full_batch_study && matrix.python == '3.12.12' }}
+        working-directory: ${{ runner.temp }}
+        env:
+          PYTHONPATH: ${{ github.workspace }}/experiments/first-slice
+        run: /usr/bin/time -v python "$GITHUB_WORKSPACE/experiments/batch/timing.py" --device cpu

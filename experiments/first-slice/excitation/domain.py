@@ -3,10 +3,10 @@ import unittest
 
 import torch
 
-from twof.excitation import mcgill_excitation
-from twof.power import mcgill_frame_power
-from twof.score import score_from_features
-from twof.temporal import temporal_spread
+from torch2fmodel.excitation import mcgill_excitation
+from torch2fmodel.power import mcgill_frame_power
+from torch2fmodel.score import score_from_features
+from torch2fmodel.temporal import temporal_spread
 
 
 def check_stage_domains():

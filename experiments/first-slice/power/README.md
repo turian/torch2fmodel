@@ -1,6 +1,6 @@
 # McGill calibrated frame power
 
-`twof.power.mcgill_frame_power(frame)` accepts CPU float64 sample amplitudes in signed PCM16-count units, including fractional amplitudes for differentiation. Each final dimension holds exactly 2,048 samples. The leading dimensions enumerate independent channels or frames. The result contains 1,025 squared magnitudes in original FFT-bin order from DC to Nyquist. This stage assumes aligned audio at 48 kHz and a caller-selected frame.
+`torch2fmodel.power.mcgill_frame_power(frame)` accepts CPU float64 sample amplitudes in signed PCM16-count units, including fractional amplitudes for differentiation. Each final dimension holds exactly 2,048 samples. The leading dimensions enumerate independent channels or frames. The result contains 1,025 squared magnitudes in original FFT-bin order from DC to Nyquist. This stage assumes aligned audio at 48 kHz and a caller-selected frame.
 
 The McGill v1r0 Basic routine folds calibration into its symmetric Hann window. The window spans 2,047 sample intervals; the calibration sets 92 dB SPL for the full-scale sine and corrects for the 1019.5 Hz tone’s offset from the nearest DFT bin. The code applies a forward real FFT without an extra normalization. Reconstructing a complex phase from the power outputs is impossible. [McGill source archive, CB/PQDFTFrame.m and Misc/PQHannWin.m](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz)
 

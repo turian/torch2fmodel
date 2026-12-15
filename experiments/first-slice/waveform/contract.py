@@ -4,9 +4,9 @@ from pathlib import Path
 
 import torch
 
-from twof import features, score, score_from_features
-from twof._basic_bands import BANDS_HZ
-from twof.temporal import mcgill_retention
+from torch2fmodel import features, score, score_from_features
+from torch2fmodel._basic_bands import BANDS_HZ
+from torch2fmodel.temporal import mcgill_retention
 
 
 def main():

@@ -1,0 +1,40 @@
+# What the 2f-model checks establish
+
+The historical profile reproduces the two PEAQ Basic features used by the
+April 2020 AudioLabs calibration. The reference is McGill PQevalAudio Basic
+v1r0 running under GNU Octave with a WAV compatibility adapter. The comparison
+covers neither the remaining PEAQ features nor ITU conformance.
+
+## Evidence from the research runs
+
+| Claim | Evidence | Scope |
+| --- | --- | --- |
+| Calibration | [Six McGill and 182 Rust feature pairs](../experiments/first-slice/README.md) | Supplied features bypass the auditory model. |
+| Reference frames | [14 original-driver reference schedules](../experiments/reference-census/README.md) and [32 structured cases](../experiments/frame-pilot/README.md) | Reference-only gating, including a stereo onset discontinuity. |
+| Waveform computation | [Six-pair replay](../experiments/first-slice/waveform/README.md) | 2,748 retained observations. Processing also advances state on preroll frames. |
+| CPU comparisons | [Original-driver receipt](../experiments/original-mcgill-182/README.md), [scalar results](../experiments/six-pairs/results/sassec-native-torch.jsonl) and [batch run](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7716098608) | 182 ordered pairs share 14 references. The six development pairs are included. |
+| CUDA batches | [A100 forward results](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715522929) and [gradient comparison](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715480172) | Historical run on one GPU configuration. A later wheel needs its own CUDA measurement. |
+| Waveform autograd | [Fixed-branch checks and detachment control](../experiments/first-slice/waveform/gradient.py) | Derivatives are local. Absolute-value ties can change samplewise gradients. Listener benefit remains unmeasured. |
+| Formal refinement | [Extracted Rust and Lean proofs](../experiments/first-slice/aeneas/README.md) | Selected discrete algorithms and their stated preconditions. PyTorch execution has empirical coverage only. |
+
+## Reproduce a private wheel check
+
+Run the [wheel workflow](../.github/workflows/waveform-score.yml) on the
+revision being evaluated. It builds the source archive and its wheel once,
+checks metadata and file contents, and records SHA-256 values in the build
+summary. Each test job verifies those hashes, installs the wheel into a clean
+locked CPU environment, and runs the examples and API checks outside the
+checkout. The optional timing study is separate from acceptance.
+
+The reference Python job also runs waveform and gradient probes and scores all
+182 pairs individually and in batches. It fetches SASSEC separately. Input
+archive, CSV, frozen original-driver receipt and decoded PCM hashes must match.
+The [comparison](../experiments/six-pairs/torch_sassec.py) checks absolute
+errors of at most 1e-8 for AvgModDiff1B, 1e-9 for ADBB and 4e-8 for raw and
+clipped scores. It compares clipping decisions separately. All 168 interior
+scores must fall within 0.0005 inclusive of the published values and all 14
+identities must clip to exactly 100.
+
+For a release, cite the workflow run, source revision, environment and both
+artifact hashes. Any rebuild needs new qualification. The research results
+above do not qualify a new archive. [Release record](https://github.com/turian-2027/2f-model/issues/141)

@@ -10,7 +10,7 @@ import struct
 
 import torch
 
-from twof.power import mcgill_frame_power
+from torch2fmodel.power import mcgill_frame_power
 
 HERE = Path(__file__).resolve().parent
 N = 2048

@@ -7,8 +7,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 import torch
-import twof
-from twof import waveform
+import torch2fmodel as twof
+from torch2fmodel import waveform
 
 from inputs import CASES, HERE, verify_inputs, require
 

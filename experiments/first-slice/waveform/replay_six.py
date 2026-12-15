@@ -15,8 +15,8 @@ import zipfile
 
 import torch
 
-import twof
-from twof import waveform
+import torch2fmodel as twof
+from torch2fmodel import waveform
 
 HERE = Path(__file__).resolve().parent
 SLICE = HERE.parent
@@ -198,7 +198,10 @@ def main():
         except ValueError as exc:
             failures.append(f"synthetic: {exc}")
             print(f"WAVEFORM_MISMATCH {failures[-1]}", flush=True)
-        for name, reference, test, expected, published in real_cases(args.archive, trace["anchors"]):
+        real = list(real_cases(args.archive, trace["anchors"]))
+        if len(real) != 6 or sum(len(expected["frames"]) for _, _, _, expected, _ in real) != 2748:
+            raise ValueError("Expected 2,748 retained rows across the six native traces")
+        for name, reference, test, expected, published in real:
             try:
                 check_case(name, reference, test, expected, published)
             except ValueError as exc:

@@ -22,7 +22,7 @@ from compare import DATA, MANIFEST, OUT, pcm
 from matrix import install_mcgill_observer, observe_mcgill
 from replay import expected as paper_expected
 from sassec import REFERENCE_SHA256, SASSEC, published_cases, require_hash
-from twof.frames import mcgill_frames
+from torch2fmodel.frames import mcgill_frames
 
 BASELINES = EXPERIMENTS / "first-slice/results"
 
@@ -183,7 +183,7 @@ def run():
     if known != 5:
         raise ValueError(f"Expected five independently measured development references, found {known}")
     revisions = {str(path): hashlib.sha256((EXPERIMENTS.parent / path).read_bytes()).hexdigest()
-                 for path in ("twof/frames.py", "experiments/paper-replay/replay.py",
+                 for path in ("torch2fmodel/frames.py", "experiments/paper-replay/replay.py",
                               "research/publications-only/PaperBounds.lean",
                               "research/publications-only/PaperFramePolicy.lean")}
     return {"profile_source_sha256": revisions, "sassec_archive_sha256": SASSEC, "reference_csv_sha256": REFERENCE_SHA256,

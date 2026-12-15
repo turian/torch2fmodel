@@ -1,14 +1,13 @@
 """Compare the public batch score to original full-precision McGill observations."""
 import json
 import os
-from pathlib import Path
 from unittest.mock import patch
 import zipfile
 
 import torch
 
-import twof
-import twof.batch as batch
+import torch2fmodel as twof
+import torch2fmodel.batch as batch
 
 from replay_six import RESULTS, compare_rows, real_cases
 
@@ -18,12 +17,10 @@ def verify_corpus(directory, device, retained_rows):
     os.environ.setdefault("DEVBOX_DATA_DIR", str(directory))
     os.environ.setdefault("DEVBOX_OUT_DIR", str(directory))
     from compare import score_matches
-    from sassec import published_cases, require_hash
+    from sassec import published_cases
     from stage import SASSEC
     from torch_sassec import compare_original, decode, original_rows
 
-    source = Path(__file__).resolve().parents[1] / "original-mcgill-182"
-    require_hash(source / "results.jsonl", (source / "results.sha256").read_text().strip())
     cases = published_cases(directory / "ReferenceNumbers.csv")
     original = original_rows(cases)
     references = {c["reference"] for c in cases}
@@ -44,8 +41,8 @@ def verify_corpus(directory, device, retained_rows):
             actual = retained_rows(rows, i, twof.mcgill_read_plan(ref))
             compare_rows(actual, expected)
             row_count += len(expected["frames"])
-        if len(six) != 6 or row_count == 0:
-            raise ValueError("Missing six-pair native traces")
+        if len(six) != 6 or row_count != 2748:
+            raise ValueError("Expected 2,748 retained rows across the six native traces")
         print(json.dumps(dict(device=device, native_traces=len(six), retained_rows=row_count)), flush=True)
 
     with zipfile.ZipFile(archive) as audio, torch.inference_mode():

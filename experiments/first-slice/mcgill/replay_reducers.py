@@ -7,7 +7,7 @@ from pathlib import Path
 
 import torch
 
-from twof.reducers import adb_b, avg_mod_diff_1b
+from torch2fmodel.reducers import adb_b, avg_mod_diff_1b
 
 
 HERE = Path(__file__).resolve().parent

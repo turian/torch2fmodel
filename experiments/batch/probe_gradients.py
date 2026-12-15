@@ -5,9 +5,9 @@ from unittest.mock import patch
 
 import torch
 
-import twof
-import twof.batch as batch
-from twof import waveform
+import torch2fmodel as twof
+import torch2fmodel.batch as batch
+from torch2fmodel import waveform
 from verify import mixed_fixture
 
 

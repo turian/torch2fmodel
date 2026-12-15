@@ -6,7 +6,7 @@ from pathlib import Path
 import torch
 
 from temporal.replay import load_trace
-from twof.modulation import mcgill_modulation
+from torch2fmodel.modulation import mcgill_modulation
 
 
 def evaluate(es, *, detach_state=False):

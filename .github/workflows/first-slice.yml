@@ -24,19 +24,14 @@ jobs:
       - name: Check frame comparison and reject disabled verification assertions
         run: python3 experiments/first-slice/test_replay_integrity.py -v
       - &install-torch
-        name: Install PyTorch 2.13.0 for CPU
-        run: |
-          /usr/bin/python3.12 -m venv "$RUNNER_TEMP/torch"
-          "$RUNNER_TEMP/torch/bin/python" -m pip install --only-binary=:all: \
-            'https://download-r2.pytorch.org/whl/cpu/torch-2.13.0%2Bcpu-cp312-cp312-manylinux_2_28_x86_64.whl#sha256=4ca4a9394b0c771238a4f73590fdbbc4debad85ed0fa63d026ae1b085da7d6e2'
-          echo "$RUNNER_TEMP/torch/bin" >> "$GITHUB_PATH"
+        uses: ./.github/actions/locked-python
       - name: Install the scorer and run the README example outside the checkout
         working-directory: ${{ runner.temp }}
         env:
           OMP_NUM_THREADS: 1
           MKL_NUM_THREADS: 1
         run: |
-          python -m pip install "$GITHUB_WORKSPACE"
+          uv pip install --python "$(command -v python)" --no-deps "$GITHUB_WORKSPACE"
           python -I - "$GITHUB_WORKSPACE/README.md" <<'PYTHON'
           import doctest
           import sys

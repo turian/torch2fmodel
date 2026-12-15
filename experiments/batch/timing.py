@@ -7,7 +7,7 @@ import time
 import torch
 
 from waveform.gradient import load_pair
-from twof import score, score_batch
+from torch2fmodel import score, score_batch
 
 
 def synchronize(device):

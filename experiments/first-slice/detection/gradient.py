@@ -1,7 +1,7 @@
 """Fixed-cell derivative and two incorrect detection implementations."""
 import torch
 
-from twof.detection import mcgill_detection
+from torch2fmodel.detection import mcgill_detection
 
 
 def check_detection_gradient():

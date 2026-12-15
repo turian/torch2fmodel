@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "Please cite the exact software version used in your evaluation."
+title: "torch2fmodel"
+type: software
+authors:
+  - name: "torch2fmodel contributors"
+version: "0.9.0"
+repository-code: "https://github.com/turian-2027/2f-model"
+license: Apache-2.0

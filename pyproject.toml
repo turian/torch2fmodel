@@ -1,31 +1,56 @@
 [build-system]
-requires = ["setuptools>=61"]
-build-backend = "setuptools.build_meta"
+requires = ["uv_build==0.13.8"]
+build-backend = "uv_build"
 
 [project]
-name = "twof-model"
-version = "0.1.0.dev0"
-description = "Historical McGill 2f audio quality scoring in native PyTorch"
+name = "torch2fmodel"
+version = "0.9.0"
+description = "Full-reference 2f audio quality scoring in native PyTorch"
+authors = [{name = "torch2fmodel contributors"}]
+maintainers = [{name = "torch2fmodel contributors"}]
+readme = "PACKAGE.md"
+license = "Apache-2.0"
+license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.10"
-dependencies = ["torch>=2"]
-classifiers = ["Private :: Do Not Upload"]
+dependencies = ["torch>=2.13"]
+keywords = ["2f-model", "pytorch", "PEAQ", "audio-quality", "source-separation"]
+classifiers = [
+    "Private :: Do Not Upload",
+    "Programming Language :: Python :: 3",
+    "Topic :: Multimedia :: Sound/Audio :: Analysis",
+]
 
-[tool.setuptools]
-packages = ["twof"]
+[project.urls]
+Homepage = "https://github.com/turian-2027/2f-model"
+Documentation = "https://github.com/turian-2027/2f-model#readme"
+Source = "https://github.com/turian-2027/2f-model"
+Issues = "https://github.com/turian-2027/2f-model/issues"
 
-[project.readme]
-content-type = "text/markdown"
-text = """
-# 2f-model
+[dependency-groups]
+dev = ["twine==7.0.0"]
+# These upstream reducer measurements use the Linux reference interpreter.
+reducers = [
+    "numpy==2.1.3; python_version == '3.12' and sys_platform == 'linux'",
+    "scipy==1.14.1; python_version == '3.12' and sys_platform == 'linux'",
+    "numba==0.61.2; python_version == '3.12' and sys_platform == 'linux'",
+    "llvmlite==0.44.0; python_version == '3.12' and sys_platform == 'linux'",
+]
 
-Score an estimate against an aligned 48 kHz mono or stereo reference with
-`twof.score(reference=reference, test=estimate)`. Use signed PCM16 for the
-reference and PCM16 or float64 PCM-count amplitudes for the estimate.
-`result.clipped` reports quality on the historical 0–100 scale, with higher
-values indicating better quality. `result.raw` gives the score before clipping.
+[tool.uv]
+required-version = "==0.13.8"
+constraint-dependencies = ["torch==2.13.0"]
+environments = [
+    "platform_python_implementation == 'CPython' and sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "platform_python_implementation == 'CPython' and sys_platform == 'darwin' and platform_machine == 'arm64'",
+]
 
-Use `twof.score_batch` for equal-length pairs on CPU or CUDA. Its inputs have
-shape `[batch, channels, samples]` and it returns one score per pair.
+[tool.uv.build-backend]
+module-root = ""
 
-Original project code is licensed under Apache-2.0. Third-party materials, including vendored code used for port verification and the McGill band table, retain their upstream terms.
-"""
+[tool.uv.sources]
+torch = [{ index = "pytorch-cpu", marker = "sys_platform == 'linux'" }]
+
+[[tool.uv.index]]
+name = "pytorch-cpu"
+url = "https://download.pytorch.org/whl/cpu"
+explicit = true
