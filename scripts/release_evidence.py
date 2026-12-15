@@ -1,4 +1,4 @@
-"""Collect the installed 0.9.0 reference CPU run into a digest-bound JSON record."""
+"""Collect the installed reference CPU run into a digest-bound JSON record."""
 import argparse
 from fractions import Fraction
 from email.parser import BytesParser
@@ -10,11 +10,12 @@ import os
 from pathlib import Path
 import platform
 import subprocess
+import tomllib
 import zipfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.9.0"
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
 BASE = f"torch2fmodel-{VERSION}"
 WHEEL = f"{BASE}-py3-none-any.whl"
 LIMITS = {"avg_mod_diff1": 1e-8, "adb": 1e-9, "raw": 4e-8, "clipped": 4e-8}
@@ -175,6 +176,8 @@ def environment(wheel):
             if name.startswith('torch2fmodel/') and name.endswith('.py'):
                 require(dist.locate_file(name).read_bytes() == archive.read(name), f'Installed module differs: {name}')
         metadata = BytesParser().parsebytes(archive.read(f'{BASE}.dist-info/METADATA'))
+        require(metadata.get_all("Name") == ["torch2fmodel"] and metadata.get_all("Version") == [VERSION],
+                "Wheel metadata differs from the reviewed project")
     return dict(python=platform.python_version(), torch=torch.__version__, platform=platform.platform(),
                 architecture=platform.machine(), threads=torch.get_num_threads(), interop_threads=torch.get_num_interop_threads(),
                 thread_environment={k: os.environ.get(k) for k in ('OMP_NUM_THREADS','MKL_NUM_THREADS')},

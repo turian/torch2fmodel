@@ -1,8 +1,11 @@
 """Exercise the release collector against archived numerical rows without running the scorer."""
 import copy
+from importlib.metadata import Distribution
 import importlib.util
 import json
 from pathlib import Path
+import runpy
+import shutil
 import tempfile
 import unittest
 
@@ -85,6 +88,35 @@ class ReleaseEvidence(unittest.TestCase):
         for name in logs:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 evidence.other_checks({**logs, name: ''})
+
+    def test_standalone_release_versions(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            cpu = root / "scripts/release_evidence.py"
+            cuda = root / "experiments/cuda/check_wheel.py"
+            for script in (cpu, cuda):
+                script.parent.mkdir(parents=True)
+                shutil.copyfile(ROOT / script.relative_to(root), script)
+            install = root / "installed"
+            module = install / "torch2fmodel/__init__.py"
+
+            def distribution(version):
+                info = install / f"torch2fmodel-{version}.dist-info"
+                info.mkdir(parents=True, exist_ok=True)
+                (info / "METADATA").write_text(f"Name: torch2fmodel\nVersion: {version}\n")
+                return Distribution.at(info)
+
+            for version, other in (("0.9.0", "0.9.1"), ("0.9.1", "0.9.0")):
+                with self.subTest(version=version):
+                    (root / "pyproject.toml").write_text(f'[project]\nname = "torch2fmodel"\nversion = "{version}"\n')
+                    base = f"torch2fmodel-{version}"
+                    collector = runpy.run_path(str(cpu))
+                    self.assertEqual(collector["BASE"], base)
+                    self.assertEqual(collector["WHEEL"], f"{base}-py3-none-any.whl")
+                    check = runpy.run_path(str(cuda))["check_installation"]
+                    with self.assertRaisesRegex(ValueError, "Wrong installed scorer"):
+                        check(distribution(other), module, install)
+                    check(distribution(version), module, install)
 
     def test_substituted_build_outputs(self):
         with tempfile.TemporaryDirectory() as temp:
