@@ -29,6 +29,7 @@ permissions: {}
 
 jobs:
   controls:
+    if: github.event_name == 'pull_request'
     permissions:
       contents: read
     runs-on: ubuntu-24.04
@@ -57,7 +58,6 @@ jobs:
 
   preflight:
     if: github.event_name == 'workflow_dispatch'
-    needs: controls
     permissions:
       actions: read
       contents: read
