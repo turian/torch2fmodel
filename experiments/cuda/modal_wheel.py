@@ -11,7 +11,8 @@ import tempfile
 IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
 WHEEL = "torch2fmodel-0.9.0-py3-none-any.whl"
 HARNESSES = ["experiments/cuda", "experiments/batch", "experiments/first-slice",
-             "experiments/six-pairs", "experiments/original-mcgill-182"]
+             "experiments/six-pairs", "experiments/original-mcgill-182",
+             "experiments/frozen-challenge", "experiments/mcgill-reference"]
 
 
 def prepare(args, directory):
@@ -36,7 +37,8 @@ def measure(args, directory):
         sandbox = modal.Sandbox.create("sleep", "300", app=app, image=image, gpu="A100-40GB",
                                        cpu=(2, 2), memory=(16384, 16384), timeout=300)
         try:
-            print(f"app={app.app_id} sandbox={sandbox.object_id} image={IMAGE} commit={args.commit}",
+            print(f"app={app.app_id} sandbox={sandbox.object_id} modal={modal.__version__} "
+                  f"image={IMAGE} commit={args.commit}",
                   flush=True)
             # The archive contains only the harnesses and data tracked at the requested revision.
             command = ('set -eu; cd /tmp; tar xzf /inputs/harness.tar.gz; '

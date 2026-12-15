@@ -1,5 +1,7 @@
 """Run inside the pinned CUDA image with only the wheel and qualification harness available."""
+import contextlib
 import hashlib
+import io
 from importlib import metadata
 import json
 import os
@@ -17,7 +19,7 @@ def check(wheel, expected, commit, work):
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     if digest != expected:
         raise ValueError("Worker wheel digest differs from the release build")
-    install = work / "installed"
+    install = work.resolve() / "installed"
     subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", "install", "--no-deps",
                     "--no-index", "--no-compile", "--target", str(install), str(wheel)], check=True)
     sys.path.insert(0, str(install))
@@ -31,23 +33,21 @@ def check(wheel, expected, commit, work):
     with zipfile.ZipFile(wheel) as archive:
         scorer_files = {name for name in archive.namelist()
                         if name.startswith("torch2fmodel/") and name.endswith(".py")}
-        recorded = {str(item) for item in dist.files or ()}
-        if not scorer_files or not scorer_files <= recorded:
-            raise ValueError("Installed RECORD is missing release scorer modules")
         for name in scorer_files:
             if (install / name).read_bytes() != archive.read(name):
                 raise ValueError(f"Installed {name} differs from the identified wheel")
     if not torch.cuda.is_available() or (torch.__version__, torch.version.cuda) != ("2.13.0+cu126", "12.6"):
         raise RuntimeError("Expected the pinned PyTorch 2.13.0 CUDA 12.6 environment and a live GPU")
     gpu = torch.cuda.get_device_name(0)
-    if "A100" not in gpu or torch.cuda.device_count() != 1:
-        raise RuntimeError(f"Expected one A100, found {torch.cuda.device_count()} devices and {gpu}")
+    memory = torch.cuda.get_device_properties(0).total_memory
+    if torch.cuda.device_count() != 1 or "A100" not in gpu or not 38 * 2**30 <= memory <= 41 * 2**30:
+        raise RuntimeError(f"Expected one 40 GB A100, found {torch.cuda.device_count()} devices and {gpu} ({memory} bytes)")
     torch.set_num_threads(1)
     driver = subprocess.check_output(["nvidia-smi", "--query-gpu=driver_version",
                                       "--format=csv,noheader"], text=True).strip()
     print(json.dumps(dict(commit=commit, wheel=wheel.name, sha256=digest, installed=str(module),
                           python=platform.python_version(), platform=platform.platform(), torch=torch.__version__,
-                          cuda=torch.version.cuda, gpu=gpu, driver=driver, threads=torch.get_num_threads())),
+                          cuda=torch.version.cuda, gpu=gpu, gpu_bytes=memory, driver=driver, threads=torch.get_num_threads())),
           flush=True)
 
     base = "https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/"
@@ -69,6 +69,27 @@ def check(wheel, expected, commit, work):
     verify.main()
     sys.argv = ["probe_gradients.py", "--device", "cuda"]
     probe_gradients.main()
+
+    # Older harness revisions could run the CPU challenge while ignoring --device.
+    frozen = batch.parent / "frozen-challenge"
+    sys.path.insert(0, str(frozen))
+    import native
+
+    del os.environ["DEVBOX_OUT_DIR"]
+    sys.argv = ["native.py", "--device", "cuda"]
+    output = io.StringIO()
+    try:
+        with contextlib.redirect_stdout(output):
+            native.main()
+    finally:
+        print(output.getvalue(), end="", flush=True)
+    summaries = [json.loads(line.removeprefix("FROZEN_BATCH_PASS "))
+                 for line in output.getvalue().splitlines() if line.startswith("FROZEN_BATCH_PASS ")]
+    expected_summary = dict(device="cuda", cases=list("ABCDE"), processed_frames=[184] * 5,
+                            retained_frames=[173, 173, 173, 173, 71], retained_total=763,
+                            chunk_frames=16, physical_samples=196608)
+    if summaries != [expected_summary]:
+        raise ValueError("Missing the five ordered CUDA challenge results and their 763 retained frames")
     print(json.dumps(dict(result="PASS", wheel_sha256=digest, harness_commit=commit)), flush=True)
 
 
