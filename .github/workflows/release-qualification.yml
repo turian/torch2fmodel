@@ -8,6 +8,10 @@ on:
         type: choice
         options: [private, public]
         default: private
+      include_odaq:
+        description: Run the complete ODAQ noncommercial research comparison for these archives
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -33,8 +37,27 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@96f6673cc6c200c890160c43fc0acd79dbc98a30
+    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@ad8246a21c2c8f405012b760e1a99446313bfd60
     with:
+      source_sha: ${{ github.sha }}
+      run_id: ${{ format('{0}', github.run_id) }}
+      run_attempt: ${{ format('{0}', github.run_attempt) }}
+      artifact_id: ${{ needs.prepare.outputs.artifact_id }}
+      artifact_digest: ${{ needs.prepare.outputs.artifact_digest }}
+      wheel_sha256: ${{ needs.prepare.outputs.wheel_sha256 }}
+      sdist_sha256: ${{ needs.prepare.outputs.sdist_sha256 }}
+      verifier_sha: ${{ needs.prepare.outputs.verifier_sha }}
+
+  odaq:
+    name: ODAQ full-reference replay
+    if: inputs.include_odaq
+    needs: prepare
+    permissions:
+      contents: read
+      actions: read
+    uses: turian/verify2fmodel/.github/workflows/odaq.yml@ad8246a21c2c8f405012b760e1a99446313bfd60
+    with:
+      noncommercial_research: true
       source_sha: ${{ github.sha }}
       run_id: ${{ format('{0}', github.run_id) }}
       run_attempt: ${{ format('{0}', github.run_attempt) }}
@@ -46,7 +69,7 @@ jobs:
 
   prepare:
     name: Prepare tested archives for independent verification
-    needs: [reference, census, wheel]
+    needs: wheel
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -91,13 +114,18 @@ jobs:
 
   qualified:
     name: Qualify distributions
-    needs: [prepare, independent]
+    needs: [reference, census, prepare, independent, odaq]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
     steps:
       - name: Record the independent verdict and immutable handoff
         env:
+          ODAQ_REQUESTED: ${{ inputs.include_odaq }}
+          ODAQ_RESULT: ${{ needs.odaq.result }}
+          ODAQ_RECEIPT: ${{ needs.odaq.outputs.receipt_sha256 }}
+          REFERENCE: ${{ needs.reference.result }}
+          CENSUS: ${{ needs.census.result }}
           PREPARED: ${{ needs.prepare.result }}
           VERIFIED: ${{ needs.independent.result }}
           RECEIPT: ${{ needs.independent.outputs.receipt_sha256 }}
@@ -106,11 +134,30 @@ jobs:
           WHEEL: ${{ needs.prepare.outputs.wheel_sha256 }}
           SDIST: ${{ needs.prepare.outputs.sdist_sha256 }}
         run: |
-          if [[ "$PREPARED" != success || "$VERIFIED" != success ]]; then
+          passed() { [[ "$*" == 'success success success success' ]]; }
+          for state in failure skipped; do
+            for i in 0 1 2 3; do
+              results=(success success success success)
+              results[i]="$state"
+              if passed "${results[@]}"; then
+                echo "::error::A $state job at position $i passed the release gate"
+                exit 1
+              fi
+            done
+          done
+          if ! passed "$REFERENCE" "$CENSUS" "$PREPARED" "$VERIFIED"; then
+            echo "reference=$REFERENCE census=$CENSUS prepare=$PREPARED independent=$VERIFIED"
             echo "::error::Qualification requires completed reference, wheel and independent checks. Select a branch for a private rehearsal or main for a public candidate."
             exit 1
           fi
           [[ "$RECEIPT" =~ ^[0-9a-f]{64}$ && "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          if [[ "$ODAQ_REQUESTED" == true ]]; then
+            [[ "$ODAQ_RESULT" == success && "$ODAQ_RECEIPT" =~ ^[0-9a-f]{64}$ ]]
+            echo "Full ODAQ noncommercial verification receipt $ODAQ_RECEIPT" >> "$GITHUB_STEP_SUMMARY"
+          else
+            [[ "$ODAQ_RESULT" == skipped ]]
+            echo "ODAQ was not requested for this qualification." >> "$GITHUB_STEP_SUMMARY"
+          fi
           {
             echo "Qualified commit $GITHUB_SHA, run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT"
             echo "Artifact $ARTIFACT with SHA-256 $DIGEST"

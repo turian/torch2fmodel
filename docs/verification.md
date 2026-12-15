@@ -57,12 +57,16 @@ identities must clip to exactly 100.
 
 ## Qualify a release
 
-Run [release qualification](../.github/workflows/release-qualification.yml)
-on the candidate revision. It also runs on tags starting with `v`. We require
-the installed-wheel tests, fresh McGill traces and the 14-reference census to pass against
-the same pinned evidence at that revision. Reference, fixture and observer
-changes trigger regeneration on pull requests and main. These workflows
-do not publish packages or measure CUDA.
+Dispatch [release qualification](../.github/workflows/release-qualification.yml)
+on the candidate branch for a private rehearsal or on the reviewed main revision
+for a public distribution. We build the wheel from its source archive and
+require the installed-wheel tests, fresh McGill traces, the 14-reference census
+and the independent verifier to pass on the same candidate. The tag identifies
+the already qualified commit. Promotion uses its recorded archive digests.
+
+For the full ODAQ noncommercial research comparison, select `include_odaq`
+on the manual dispatch. The second independent job verifies the same artifact
+and records its own receipt. The run summary identifies whether ODAQ executed.
 
 For a release, cite the workflow run, source revision, environment and both
 artifact hashes. Any rebuild needs new qualification. The research results
