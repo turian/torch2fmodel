@@ -14,6 +14,9 @@
 
 ## Development and review
 
+- **DO: Keep Python observers for paired verification in the Torch repository, outside the package.**
+  Pin the observer independently of the installed wheel. Give it inputs only.
+  Keep independent expectations, tolerances, mutations and verdicts in the verifier.
 - **DO: Match release versions within each pair.** Use the same release version for the PyTorch package and its companion verifier.
 - **DO: Write Markdown in the scientific “we”.** Organize each document around the question, findings, evidence and limitations so it reads coherently from start to finish. Explain consequential disagreements through their technical tradeoffs. Keep reviewer names, deliberations and chronological work logs out of the narrative.
 - **DO: Start with the decision.** Which product requirement or formal-methods learning goal does this serve? What would change if it failed? Choose the simplest sufficient check and a stopping point. Budget the two goals independently.
