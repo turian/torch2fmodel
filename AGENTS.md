@@ -24,6 +24,12 @@
 - **DO: Challenge the oracle.** Name shared code, constants and data. For ambiguous publications, freeze independent readings before comparing them. Select fixtures for the behavior they distinguish and reserve fresh challenge inputs. For a mutation, demonstrate changed behavior on a concrete input, then restore and recheck. Examine a surviving mutant for equivalence, domain and observability.
 - **DO: Review the theorem statement first.** Explain it in English, test whether meaningful inputs satisfy its hypotheses, and identify its callers, axioms and trusted tools. Distinguish a checked example, a universal mathematical result and a refinement of extracted Rust. Test the link to the product wherever it remains outside the theorem.
 - **DO: Evaluate tools on real work.** Record what a trial establishes beyond existing checks, and the effort to author, review and repair it. Stop when the decision is settled or the trial budget is reached. Keep educational tool trials off the product's critical path.
+- **DO: Check the statement independently.** Freeze the intended theorem and its definitions
+  separately from the proof. Use Lean Comparator to check the statement and allow only
+  `propext`, `Quot.sound` and `Classical.choice`. Require rejection of a provable weakening.
+- **DO: Replay the proof with an independent kernel.** Record the pinned tools, imported
+  dependencies and verdict of each checker. For extracted Rust, also change a source
+  branch, demonstrate the wrong result, regenerate and restore. State what remains trusted.
 
 ## Where things run
 
