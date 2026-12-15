@@ -25,6 +25,10 @@ jobs:
         run: python3 experiments/first-slice/test_replay_integrity.py -v
       - &install-torch
         uses: ./.github/actions/locked-python
+      - name: Check the software citation
+        run: |
+          uv run --no-build --script scripts/citation.py --check
+          uv run --offline --script scripts/citation.py --bibtex | grep -F "/tree/$(git rev-parse HEAD)"
       - name: Install the scorer and run the README example outside the checkout
         working-directory: ${{ runner.temp }}
         env:

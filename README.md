@@ -8,7 +8,7 @@ auditory model. Higher scores indicate better quality on a 0–100 scale.
 
 ## Score two WAV files
 
-We are qualifying version **0.9.0** for release. From the repository root, install
+We are qualifying the first release. From the repository root, install
 into a Python 3.10+ environment with a compatible PyTorch 2.13+ build.
 
 ```sh
@@ -192,8 +192,23 @@ reproductions have separate toolchain pins.
 
 ## Citation and license
 
-Cite [Joseph Turian’s torch2fmodel](CITATION.cff) and the
+We cite the [software](CITATION.cff) separately from the
 [AudioLabs model and calibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
+For an exact revision, run `uv run --script scripts/citation.py --bibtex`
+from the clean checkout used in the study.
+
+<!-- citation:start -->
+```bibtex
+@software{turian_torch2fmodel,
+  author = {Turian, Joseph},
+  title = {{torch2fmodel}},
+  version = {0.9.0},
+  note = {Development snapshot},
+  url = {https://github.com/turian/torch2fmodel}
+}
+```
+<!-- citation:end -->
+
 We license original project code under [Apache-2.0](LICENSE). The historical
 band table and vendored verification code retain their own terms.
 [Third-party notices](THIRD_PARTY_NOTICES.md) · [Changelog](CHANGELOG.md)

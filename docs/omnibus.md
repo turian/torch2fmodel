@@ -23,3 +23,12 @@ trace the first difference through the computation. The
 [waveform replay](../experiments/first-slice/waveform/README.md) compares
 those observations with the native scorer. Each experiment states its own
 scope and controls.
+
+## Software citation
+
+We read the software version from `pyproject.toml`.
+We keep the author and repository URL in `CITATION.cff`.
+Run `uv run --script scripts/citation.py --write` to refresh the citation.
+CI runs the same command with `--check` and leaves the checkout untouched.
+Until we set `date-released` in the citation file, the entry describes a
+development snapshot. Include a top-level `doi` only for that release.
