@@ -14,10 +14,14 @@ permissions:
 
 jobs:
   reference:
+    if: &qualifiable_ref >-
+      github.ref_type == 'branch' && (inputs.mode == 'private' || github.ref == 'refs/heads/main')
     uses: ./.github/workflows/mcgill-trace.yml
   census:
+    if: *qualifiable_ref
     uses: ./.github/workflows/reference-census.yml
   wheel:
+    if: *qualifiable_ref
     uses: ./.github/workflows/waveform-score.yml
     with:
       mode: ${{ inputs.mode || 'private' }}
@@ -102,7 +106,10 @@ jobs:
           WHEEL: ${{ needs.prepare.outputs.wheel_sha256 }}
           SDIST: ${{ needs.prepare.outputs.sdist_sha256 }}
         run: |
-          [[ "$PREPARED" == success && "$VERIFIED" == success ]]
+          if [[ "$PREPARED" != success || "$VERIFIED" != success ]]; then
+            echo "::error::Qualification requires completed reference, wheel and independent checks. Select a branch for a private rehearsal or main for a public candidate."
+            exit 1
+          fi
           [[ "$RECEIPT" =~ ^[0-9a-f]{64}$ && "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]
           {
             echo "Qualified commit $GITHUB_SHA, run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT"
