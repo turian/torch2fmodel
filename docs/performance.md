@@ -24,6 +24,12 @@ gradient difference of 2.16 × 10⁻⁶ or less. On an asymmetric fixture with
 matching branch decisions, the largest raw-score gradient difference was
 4.75 × 10⁻²⁰ or less. [A100 gradient measurements](https://github.com/turian-2027/2f-model/issues/127#issuecomment-7715480172)
 
+On the [sustained CPU fixture](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731318862),
+29,165 of 131,072 coordinates exceeded the original tolerance. In a controlled
+backward pass we substituted the scalar signs at two absolute values.
+All coordinates then agreed within tolerance. Restoring native signs brought
+back all 29,165 differences. The forward scores stayed unchanged.
+
 For a fresh comparison, enable the optional timing study in the
 [waveform workflow](../.github/workflows/waveform-score.yml).
 The [benchmark](../experiments/batch/timing.py) separates forward and
@@ -52,14 +58,16 @@ with `repo` pointing at the reviewed checkout and `device` set to `cpu` or
 `cuda`, we run the benchmark in that installation.
 
 ```sh
-OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 PYTHONPATH="$repo/experiments/first-slice" \
+OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 PYTHONPATH="$repo/experiments/first-slice" \
   python "$repo/experiments/batch/timing.py" --device "$device" \
-  --sizes 1 8 --chunks 16 --repeats 10
+  --sizes 1 8 --chunks 16 --repeats 10 --wheel "${wheel:?absolute wheel path}"
 ```
 
-We compare the single-pair and batched calls to the same API. We record the
-input digests, sample count, warmup, individual timings, median latency,
-clips/s, audio seconds/s and peak memory. We report forward alone and
+We retain the [timing output](https://github.com/turian/torch2fmodel/pull/240)
+with its wheel and signal digests, individual timings, median latency and
+clips/s. We derive audio seconds/s by multiplying clips/s by 65,536 / 48,000.
+Process lifetime peak RSS and per-measurement CUDA allocations measure
+different kinds of memory. We report forward alone and
 forward plus backward of the raw score sum separately. We synchronize CUDA
 and measure input transfers separately. The CPU planner stays in the timed
 operation. We verify scores and gradients before interpreting a speedup.

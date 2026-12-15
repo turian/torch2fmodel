@@ -1,80 +1,70 @@
-# Release torch2fmodel
+# Qualify one release
 
-## Scope
+We resume from the [release issue](https://github.com/turian/torch2fmodel/issues/138). Save the reviewed commit, mode and qualification run URL there. Run each block separately. Stop on a failed command.
 
-We release one wheel and one source archive for a specific Git commit. We
-record their SHA-256 digests before testing. A change to either file starts
-a new qualification. The [release tracker](https://github.com/turian/torch2fmodel/issues/138)
-records the current decision. The verifier can publish its research separately.
-
-## Prepare
-
-1. Choose a clean, reviewed `main` commit. Check the version in
-   [pyproject.toml](../pyproject.toml), [citation](../CITATION.cff) and
-   [changelog](../CHANGELOG.md). Check the [archive inventory](https://github.com/turian/torch2fmodel/issues/78#issuecomment-7730917953),
-   dependency audit, lock, supported environments and any known discrepancies.
-2. Rehearse with `Private :: Do Not Upload` in the distribution. For a public
-   candidate, review the metadata change **before** building. Keep the
-   version consistent in both archives. Confirm the release tag and PyPI
-   version are unused.
-3. Confirm the workflow at that commit exposes the inputs below. The
-   [archive handoff](https://github.com/turian/torch2fmodel/pull/235),
-   [ODAQ integration](https://github.com/turian/verify2fmodel/issues/54)
-   and [publisher](https://github.com/turian/torch2fmodel/pull/230) have
-   separate controls. Stop if the selected revision lacks a required step.
-
-## Qualify the exact artifacts
-
-Run [release qualification](../.github/workflows/release-qualification.yml)
-on the chosen revision. A private rehearsal can omit the long study. For
-0.9.0 we include the full ODAQ comparison for permitted noncommercial
-research. Choose `mode=public` only when the archives have public metadata.
-The qualification workflow itself cannot upload to PyPI.
+## Start once on reviewed main
 
 ```sh
+set -eu
 repo=turian/torch2fmodel
-gh workflow view release-qualification.yml -R "$repo" --yaml
+commit=$(git rev-parse HEAD)
+test "$commit" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
+test -z "$(git status --porcelain)"
+uv run --script scripts/citation.py --check
+gh workflow view release-qualification.yml -R "$repo" --ref "$commit" --yaml
+```
+
+Check the [archive handoff](https://github.com/turian/torch2fmodel/pull/235) and [ODAQ input](https://github.com/turian/verify2fmodel/issues/54) exist at this commit. Choose **one** dispatch matching the reviewed metadata. Public qualification requires permitted noncommercial research and the full ODAQ comparison.
+
+```sh
+gh workflow run release-qualification.yml -R "$repo" --ref main -f mode=private
+```
+
+```sh
 gh workflow run release-qualification.yml -R "$repo" --ref main -f mode=public -f include_odaq=true
 ```
 
-Match the returned run to the reviewed commit. Inspect each job, including
-skips and reruns. Require all evidence from the same successful attempt.
+## Resume by run ID
 
-| Check | Required evidence |
-| --- | --- |
-| Installation | One sdist, one wheel built from it. Validate metadata, license files, file list, source bytes, hashes and installed module origins. Run the WAV and README examples, normalized and PCM APIs, and offline tests outside the checkout. |
-| Historical reference | Regenerate the pinned McGill traces and 14 schedules. Check five mono pairs plus the stereo duplicate, the five frozen challenges and all 2,748 retained rows on six SASSEC pairs. |
-| CPU reference | On Python 3.12.12 and Torch 2.13.0+cpu, compare scalar and batch separately with all 182 pairs. Require 168 interior values within ±0.0005 inclusive, 14 identities at 100, and the [unrounded budgets](verification.md). Keep the other supported Python and Torch install checks distinct. |
-| Gradients | Check finite backward, independent examples, stable-branch differences, a failing detachment control and restoration. Preserve the sustained full-vector result and its fixture-specific bounds. Explain changed branches and any version-specific endpoint convention. |
-| Independent replay | The [pinned verifier](https://github.com/turian/verify2fmodel/issues/7) must accept the exact wheel and reject an incorrect one. Check its receipt against the run, hashes and source revision. |
-| ODAQ | Require all 210 trials, 194 distinct decoded pairs and 22 references with the [frozen controls](https://github.com/turian/verify2fmodel/issues/30#issuecomment-7727462981). Check scalar and batch, decisions and continuous errors. A four-case pilot or install-only run cannot qualify the full comparison. Release aggregate results only. |
-| CUDA | For a candidate GPU claim, check the same installed wheel on the [named hardware](performance.md). Otherwise label candidate CUDA unmeasured and cite the historical run separately. |
+```sh
+gh run view "${run:?qualification run ID}" -R turian/torch2fmodel
+uv run --no-project python scripts/release.py --ref "${commit:?reviewed SHA}" \
+  --run "$run" --mode "${mode:?private or public}"
+```
 
-## Decide
+Copy the receipt to the [release record](https://github.com/turian/torch2fmodel/issues/141). We check the attempt, verifier, archive hashes and public ODAQ job. Exit 0 passes this handoff, 1 fails, 2 is blocked, 3 is pending. Retry the reader on pending. Requalify after expiry (one day), a changed commit or changed bytes.
 
-- [ ] Link the commit, run and attempt, `qualified-dist` artifact ID and ZIP
-  digest, wheel and sdist hashes, `evidence.json`, verifier and ODAQ receipts,
-  support matrix and limitations from the [release record](https://github.com/turian/torch2fmodel/issues/141).
-  Preserve the permitted summaries before the one-day handoff expires.
-- [ ] Stop on an unexplained discrepancy, incomplete gate, changed commit,
-  expired artifact or digest mismatch. Record the first differing input,
-  computation stage, branch and error. Never mark a skipped job as passing.
-- [ ] Confirm independent review of the exact commit. Obtain explicit approval
-  for the version, tag, destination and two hashes. Check the protected
-  `pypi` environment and its [Trusted Publisher](https://docs.pypi.org/trusted-publishers/creating-a-project-through-oidc/)
-  before tagging. Qualification alone grants no publishing authority.
+For a private rehearsal only, check installation again with the same receipt.
 
-## Publish and verify
+```sh
+gh workflow run publish.yml -R turian/torch2fmodel --ref main -f mode=private \
+  -f version="${version:?from receipt}" -f qualification_run="$run" \
+  -f artifact_id="${artifact_id:?from receipt}" -f artifact_sha256="${artifact_sha256:?ZIP digest}"
+```
 
-After approval, point the unused version tag at the reviewed commit. Dispatch
-`publish.yml` from that tag. Supply `mode=public`, the package version, the
-successful qualification run ID, the artifact ID and the **ZIP** SHA-256.
-Check the two file digests displayed before approving the deployment.
-Promote only those original archives.
+## Optional hardware checkpoint
 
-Check the [served file list](https://pypi.org/pypi/torch2fmodel/0.9.0/json)
-for the selected version, hash both downloads, install the served wheel
-in a fresh environment outside the checkout and run the examples. Link the
-result to the [promotion issue](https://github.com/turian/torch2fmodel/issues/142).
-If an upload is partial, inspect what PyPI serves before taking further action.
-Never overwrite or silently replace released bytes.
+An agent reserves [one approved worker](performance.md#comparable-release-measurements) per measurement, checks the allocation, runs the benchmark or [CUDA checks](../experiments/cuda/README.md), saves the profile, hashes and result, then confirms teardown even on failure. Without an allocation we record the measurement as unavailable.
+
+```sh
+gh run download "$run" -R turian/torch2fmodel -n qualified-dist -D "${dest:?new directory}"
+uv run --no-project python experiments/cuda/modal_wheel.py --wheel "$dest"/*.whl \
+  --sha256 "${wheel_sha256:?from receipt}" --commit "$commit"  # stage only
+```
+
+## Promote only after separate approval
+
+For public promotion we require independent review, approval of both hashes, the protected environment, Trusted Publisher and the approved tag at the same commit. Use the **qualification** run ID and **ZIP** digest. [The publisher](../.github/workflows/publish.yml) verifies both PyPI downloads and tests the installed wheel. A partial upload stops here for reconciliation.
+
+```sh
+gh workflow run publish.yml -R turian/torch2fmodel --ref "v${version:?approved version}" \
+  -f mode=public -f version="$version" -f qualification_run="$run" \
+  -f artifact_id="${artifact_id:?from receipt}" -f artifact_sha256="${artifact_sha256:?ZIP digest}"
+```
+
+Resume with the returned publisher run ID. Require both successful upload and reinstall for public release.
+
+```sh
+gh run watch "${promotion_run:?publisher run ID}" -R turian/torch2fmodel --exit-status
+gh run view "$promotion_run" -R turian/torch2fmodel --json jobs --jq '.jobs[] | [.name,.conclusion]'
+```

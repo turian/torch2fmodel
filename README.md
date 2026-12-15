@@ -160,9 +160,13 @@ own [release record](docs/release.md).
 | Tested configuration | Forward scoring | Backpropagation |
 | --- | --- | --- |
 | [Linux CPU, Python 3.12.12, Torch 2.13.0+cpu](https://github.com/turian/torch2fmodel/actions/runs/49514544334/job/152437852527) | All 182 pairs individually and in batches | [Fixed-branch and cross-chunk checks passed](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731137501). Samplewise gradients differ near ties. |
-| [Linux CPU, Python 3.13.18, Torch 2.13.0 and 2.14.1](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731227426) | Same scores across builds on two synthetic fixtures | Same-path gradients agreed within tolerance. The builds differ at the [exact clipping endpoints](https://github.com/turian/torch2fmodel/pull/233). |
+| [Linux CPU, Python 3.13.18, Torch 2.13.0 and 2.14.1](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731227426) | Same scores across builds on two synthetic fixtures | Same-path gradients agreed within tolerance. Scalar and batch gradients differed near ties on both builds. |
 | [A100-SXM4 40 GB, CUDA 12.6, Torch 2.13.0+cu126](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929) | Earlier batch run passed all 182 pairs | [Asymmetric input passed. The sustained input failed the full-vector comparison.](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172) |
 | [Five mono WAV pairs and a stereo duplicate](https://github.com/turian/torch2fmodel/actions/runs/49513867640/job/152435313157) | Both CPU paths matched the original driver across 353 retained frames | Forward-only comparison |
+
+At raw scores exactly 0 and 100, [Torch 2.13.0+cpu on Python 3.12.12](https://github.com/turian/torch2fmodel/actions/runs/49514982029/job/152439379262)
+passed the raw derivative through clipping. [Torch 2.14.1+cpu on Python 3.13.18](https://github.com/turian/torch2fmodel/actions/runs/49514982029/job/152439379326)
+returned zero. The forward scores agreed.
 
 We report local derivatives. Numerical agreement alone cannot establish
 listening quality, training utility or full PEAQ conformance. The Rust and
