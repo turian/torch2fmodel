@@ -64,6 +64,10 @@ require the installed-wheel tests, fresh McGill traces, the 14-reference census
 and the independent verifier to pass on the same candidate. The tag identifies
 the already qualified commit. Promotion uses its recorded archive digests.
 
+For the full ODAQ noncommercial research comparison, select `include_odaq`
+on the manual dispatch. The second independent job verifies the same artifact
+and records its own receipt. The run summary identifies whether ODAQ executed.
+
 For a release, cite the workflow run, source revision, environment and both
 artifact hashes. Any rebuild needs new qualification. The research results
 above do not qualify a new archive. [Release record](https://github.com/turian-2027/2f-model/issues/141)
