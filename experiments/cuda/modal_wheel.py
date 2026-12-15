@@ -5,12 +5,13 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import tempfile
+import tomllib
 
 
 IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
-WHEEL = "torch2fmodel-0.9.0-py3-none-any.whl"
-HARNESSES = ["experiments/cuda", "experiments/batch", "experiments/first-slice",
+HARNESSES = ["pyproject.toml", "experiments/cuda", "experiments/batch", "experiments/first-slice",
              "experiments/six-pairs", "experiments/original-mcgill-182",
              "experiments/frozen-challenge", "experiments/mcgill-reference"]
 
@@ -18,14 +19,19 @@ HARNESSES = ["experiments/cuda", "experiments/batch", "experiments/first-slice",
 def prepare(args, directory):
     if not re.fullmatch("[0-9a-f]{40}", args.commit):
         raise ValueError("Supply the full qualification commit")
-    if args.wheel.name != WHEEL or not re.fullmatch("[0-9a-f]{64}", args.sha256):
-        raise ValueError("Supply the release wheel and its expected build SHA-256")
-    staged = directory / WHEEL
+    # Both the launcher and isolated worker use the selected revision, even for a historical replay.
+    harness = directory / "harness.tar.gz"
+    subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(harness), args.commit, *HARNESSES],
+                   cwd=Path(__file__).resolve().parents[2], check=True)
+    with tarfile.open(harness) as archive:
+        version = tomllib.load(archive.extractfile("pyproject.toml"))["project"]["version"]
+    wheel = f"torch2fmodel-{version}-py3-none-any.whl"
+    if args.wheel.name != wheel or not re.fullmatch("[0-9a-f]{64}", args.sha256):
+        raise ValueError(f"Supply {wheel} and its expected build SHA-256")
+    staged = directory / wheel
     shutil.copyfile(args.wheel, staged)
     if hashlib.sha256(staged.read_bytes()).hexdigest() != args.sha256:
         raise ValueError("Wheel SHA-256 differs from the build receipt")
-    subprocess.run(["git", "archive", "--format=tar.gz", "-o", str(directory / "harness.tar.gz"),
-                    args.commit, *HARNESSES], cwd=Path(__file__).resolve().parents[2], check=True)
 
 
 def measure(args, directory):
@@ -40,11 +46,11 @@ def measure(args, directory):
             print(f"app={app.app_id} sandbox={sandbox.object_id} modal={modal.__version__} "
                   f"image={IMAGE} commit={args.commit}",
                   flush=True)
-            # The archive contains only the harnesses and data tracked at the requested revision.
+            # Extract the reviewed project metadata, harnesses and frozen data without the scorer.
             command = ('set -eu; cd /tmp; tar xzf /inputs/harness.tar.gz; '
                        'exec python -I -u experiments/cuda/check_wheel.py "$@" 2>&1')
             process = sandbox.exec("sh", "-c", command, "cuda-replay",
-                                   f"/inputs/{WHEEL}", args.sha256, args.commit,
+                                   f"/inputs/{args.wheel.name}", args.sha256, args.commit,
                                    *(["--diagnose-frozen"] if args.diagnose_frozen else []))
             for line in process.stdout:
                 print(line, end="", flush=True)
@@ -66,6 +72,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
         prepare(args, directory)
-        print(f"Prepared {WHEEL} sha256={args.sha256} harness={args.commit}", flush=True)
+        print(f"Prepared {args.wheel.name} sha256={args.sha256} harness={args.commit}", flush=True)
         if args.run:
             measure(args, directory)

@@ -37,7 +37,10 @@ def inspect_run(sha, run_id, mode):
     artifact_id = matches[0]["id"]
     artifact = api(f"actions/artifacts/{artifact_id}")
     digest = artifact["digest"].removeprefix("sha256:")
-    version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+    metadata = subprocess.check_output(["git", "show", f"{sha}:pyproject.toml"], cwd=ROOT)
+    version = tomllib.loads(metadata.decode("utf-8"))["project"]["version"]
+    checkout_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+    require(checkout_version == version, "Checkout version differs from selected commit")
     check_run(run, artifact, jobs["jobs"], sha=sha, run_id=run_id, artifact_id=artifact_id,
               archive_hash=digest, version=version, mode=mode)
     with tempfile.TemporaryDirectory() as tmp:

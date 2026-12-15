@@ -11,11 +11,24 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import urllib.request
 import zipfile
 
 
+ROOT = Path(__file__).resolve().parents[2]
+VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+
+
+def check_installation(dist, module, install):
+    if (dist.version != VERSION or module != install / "torch2fmodel/__init__.py"
+            or dist.locate_file("torch2fmodel/__init__.py").resolve() != module):
+        raise ValueError(f"Wrong installed scorer {dist.version} at {module}")
+
+
 def check(wheel, expected, commit, work, *, diagnose_frozen=False):
+    if wheel.name != f"torch2fmodel-{VERSION}-py3-none-any.whl":
+        raise ValueError("Worker wheel name differs from the reviewed project")
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     if digest != expected:
         raise ValueError("Worker wheel digest differs from the release build")
@@ -28,8 +41,7 @@ def check(wheel, expected, commit, work, *, diagnose_frozen=False):
 
     dist = metadata.distribution("torch2fmodel")
     module = Path(torch2fmodel.__file__).resolve()
-    if dist.version != "0.9.0" or module != install / "torch2fmodel/__init__.py":
-        raise ValueError(f"Wrong installed scorer {dist.version} at {module}")
+    check_installation(dist, module, install)
     with zipfile.ZipFile(wheel) as archive:
         scorer_files = {name for name in archive.namelist()
                         if name.startswith("torch2fmodel/") and name.endswith(".py")}
@@ -45,7 +57,7 @@ def check(wheel, expected, commit, work, *, diagnose_frozen=False):
     torch.set_num_threads(1)
     driver = subprocess.check_output(["nvidia-smi", "--query-gpu=driver_version",
                                       "--format=csv,noheader"], text=True).strip()
-    print(json.dumps(dict(commit=commit, wheel=wheel.name, sha256=digest, installed=str(module),
+    print(json.dumps(dict(commit=commit, version=dist.version, wheel=wheel.name, sha256=digest, installed=str(module),
                           python=platform.python_version(), platform=platform.platform(), torch=torch.__version__,
                           cuda=torch.version.cuda, gpu=gpu, gpu_bytes=memory, driver=driver, threads=torch.get_num_threads())),
           flush=True)
