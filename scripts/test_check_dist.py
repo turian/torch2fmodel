@@ -1,7 +1,15 @@
-"""Exercise the upload metadata gate without building a deliberately broken wheel."""
+"""Exercise the archive checker after uv build. All mutated archives stay in temporary directories."""
+import io
+from pathlib import Path
+import shutil
+import subprocess
+import tarfile
+import tempfile
+import tomllib
 import unittest
+import zipfile
 
-from check_dist import check_metadata
+from check_dist import PRIVATE, ROOT, check_dist, check_metadata
 
 
 class MetadataTests(unittest.TestCase):
@@ -21,6 +29,112 @@ class MetadataTests(unittest.TestCase):
         ):
             with self.subTest(old=old, new=new), self.assertRaises((ValueError, ExceptionGroup)):
                 check_metadata(valid.replace(old, new), description)
+
+
+class ArchiveTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        config = (ROOT / "pyproject.toml").read_text()
+        classifiers = tomllib.loads(config)["project"]["classifiers"]
+        cls.mode = "private" if PRIVATE in classifiers else "public"
+        opposite = "public" if cls.mode == "private" else "private"
+        tmp = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(tmp.cleanup)
+        other = Path(tmp.name)
+        for name in ("PACKAGE.md", "LICENSE", "THIRD_PARTY_NOTICES.md"):
+            shutil.copyfile(ROOT / name, other / name)
+        shutil.copytree(ROOT / "torch2fmodel", other / "torch2fmodel",
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        if cls.mode == "private":
+            config = config.replace(f'"{PRIVATE}",', "", 1)
+        else:
+            config = config.replace("classifiers = [", f'classifiers = [\n    "{PRIVATE}",', 1)
+        (other / "pyproject.toml").write_text(config)
+        # Exercise the other release mode on genuine, separate archives. Reuse the backend
+        # cached by the normal build, leaving its candidate wheel and sdist untouched.
+        subprocess.run(["uv", "build", "--offline", "--no-sources", "--no-create-gitignore"],
+                       cwd=other, check=True)
+        cls.roots = {cls.mode: ROOT, opposite: other}
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.dist = Path(tmp.name) / "dist"
+        shutil.copytree(ROOT / "dist", self.dist)
+        self.wheel, = self.dist.glob("*.whl")
+
+    def test_each_mode_accepts_only_its_own_artifacts(self):
+        for mode, root in self.roots.items():
+            with self.subTest(mode=mode):
+                self.assertEqual(len(check_dist(root, root / "dist", mode).splitlines()), 2)
+                other = "public" if mode == "private" else "private"
+                with self.assertRaisesRegex(ValueError, "private classifiers"):
+                    check_dist(root, root / "dist", other)
+
+    def change_wheel(self, change):
+        original = self.wheel.rename(self.wheel.with_suffix(".original"))
+        with zipfile.ZipFile(original) as source, zipfile.ZipFile(self.wheel, "w") as dest:
+            for entry in source.infolist():
+                value = change(entry.filename, source.read(entry))
+                if value is not None:
+                    dest.writestr(entry, value)
+        original.unlink()
+
+    def test_changed_classifiers_and_project_metadata(self):
+        for old, new, message in (
+            (b"Classifier: Topic :: Multimedia :: Sound/Audio :: Analysis",
+             b"Classifier: Topic :: Utilities", "Classifier metadata"),
+            (b"Requires-Dist: torch>=2.13", b"Requires-Dist: torch>=2.12", "Requires-Dist metadata"),
+            (b"Summary: ", b"Provides-Extra: unexpected\nSummary: ", "Unexpected metadata fields"),
+        ):
+            with self.subTest(old=old):
+                shutil.copyfile(ROOT / "dist" / self.wheel.name, self.wheel)
+                self.change_wheel(lambda name, data: data.replace(old, new)
+                                  if name.endswith("/METADATA") else data)
+                with self.assertRaisesRegex(ValueError, message):
+                    check_dist(ROOT, self.dist, self.mode)
+
+    def test_archive_inventory(self):
+        self.change_wheel(lambda name, data: None if name == "torch2fmodel/batch.py" else data)
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
+            check_dist(ROOT, self.dist, self.mode)
+        shutil.copyfile(ROOT / "dist" / self.wheel.name, self.wheel)
+        with zipfile.ZipFile(self.wheel, "a") as wheel:
+            wheel.writestr("unlisted/", b"")
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
+            check_dist(ROOT, self.dist, self.mode)
+
+    def test_changed_sdist_version(self):
+        archive, = self.dist.glob("*.tar.gz")
+        original = archive.rename(archive.with_suffix(".original"))
+        with tarfile.open(original) as source, tarfile.open(archive, "w:gz") as dest:
+            for item in source:
+                data = source.extractfile(item) if item.isfile() else None
+                if item.name.endswith("/PKG-INFO"):
+                    metadata = data.read().replace(b"Version: 0.9.0\n", b"Version: 0.9.1\n")
+                    item.size = len(metadata)
+                    data = io.BytesIO(metadata)
+                dest.addfile(item, data)
+        original.unlink()
+        with self.assertRaisesRegex(ValueError, "Version metadata"):
+            check_dist(ROOT, self.dist, self.mode)
+
+    def test_handoff_checks_both_digests(self):
+        manifest = self.dist / "checksums.sha256"
+        manifest.write_text(check_dist(ROOT, self.dist, self.mode))
+        self.assertEqual(check_dist(ROOT, self.dist, self.mode, manifest), manifest.read_text())
+        for artifact in [self.wheel, *self.dist.glob("*.tar.gz")]:
+            with self.subTest(artifact=artifact.name):
+                # Both formats tolerate trailing zero padding. The contents still pass
+                # inspection while the bytes that were qualified have changed.
+                with artifact.open("ab") as stream:
+                    stream.write(b"\x00")
+                with self.assertRaisesRegex(ValueError, "Distribution hashes differ"):
+                    check_dist(ROOT, self.dist, self.mode, manifest)
+                shutil.copyfile(ROOT / "dist" / artifact.name, artifact)
+        (self.dist / "third-file").touch()
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
+            check_dist(ROOT, self.dist, self.mode, manifest)
 
 
 if __name__ == "__main__":
