@@ -13,23 +13,28 @@ verify:
 check: verify
 
 test:
-	@go run ./experiments/torchlean/run.go torch-only
+	@python3 experiments/first-slice/run.py --torch-only
 
 deploy:
 	@$(error The metric library has no deployable service)
 
-.PHONY: compare-six
-compare-six:
-	@go run ./experiments/six-pairs/run.go
+.PHONY: compare-six compare-existing compare-sassec torchlean-smoke require-staging
+require-staging:
+	@test -n "$$DEVBOX_DATA_DIR" && test -n "$$DEVBOX_OUT_DIR" || { \
+	    echo "Set DEVBOX_DATA_DIR and DEVBOX_OUT_DIR for this experiment." >&2; exit 2; }
 
-.PHONY: compare-existing
-compare-existing:
-	@go run ./experiments/six-pairs/run.go alternatives
+compare-six: require-staging
+	@python3 experiments/six-pairs/compare.py
 
-.PHONY: compare-sassec
-compare-sassec:
-	@go run ./experiments/six-pairs/run.go sassec
+compare-existing: require-staging
+	@python3 experiments/six-pairs/alternatives.py
 
-.PHONY: torchlean-smoke
-torchlean-smoke:
-	@go run ./experiments/torchlean/run.go
+compare-sassec: require-staging
+	@python3 experiments/six-pairs/sassec.py
+
+torchlean-smoke: require-staging
+	@if test -e "$$DEVBOX_DATA_DIR/first-slice"; then \
+	    python3 experiments/first-slice/run.py; \
+	else \
+	    python3 experiments/torchlean/run.py; \
+	fi
