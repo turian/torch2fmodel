@@ -52,7 +52,7 @@ jobs:
         id: check
         run: |
           uv lock --check
-          uv build --no-sources
+          uv build --no-sources --no-create-gitignore
           python -m twine check --strict dist/*
           python -I scripts/check_dist.py > "$RUNNER_TEMP/checksums.sha256"
           mv "$RUNNER_TEMP/checksums.sha256" dist/
