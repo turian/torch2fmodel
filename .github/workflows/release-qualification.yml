@@ -2,17 +2,133 @@ name: Qualify a release against fresh McGill evidence
 
 on:
   workflow_dispatch:
-  push:
-    tags: ['v*']
+    inputs:
+      mode:
+        description: Archive metadata profile to require on this exact commit
+        type: choice
+        options: [private, public]
+        default: private
 
 permissions:
   contents: read
 
-# All jobs use the same commit and the same hash-checked expectations.
 jobs:
   reference:
+    if: &qualifiable_ref >-
+      github.ref_type == 'branch' && (inputs.mode == 'private' || github.ref == 'refs/heads/main')
     uses: ./.github/workflows/mcgill-trace.yml
   census:
+    if: *qualifiable_ref
     uses: ./.github/workflows/reference-census.yml
   wheel:
+    if: *qualifiable_ref
     uses: ./.github/workflows/waveform-score.yml
+    with:
+      mode: ${{ inputs.mode || 'private' }}
+      qualify: true
+
+  independent:
+    name: Independent verifier
+    needs: prepare
+    permissions:
+      contents: read
+      actions: read
+    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@ad8246a21c2c8f405012b760e1a99446313bfd60
+    with:
+      source_sha: ${{ github.sha }}
+      run_id: ${{ format('{0}', github.run_id) }}
+      run_attempt: ${{ format('{0}', github.run_attempt) }}
+      artifact_id: ${{ needs.prepare.outputs.artifact_id }}
+      artifact_digest: ${{ needs.prepare.outputs.artifact_digest }}
+      wheel_sha256: ${{ needs.prepare.outputs.wheel_sha256 }}
+      sdist_sha256: ${{ needs.prepare.outputs.sdist_sha256 }}
+      verifier_sha: ${{ needs.prepare.outputs.verifier_sha }}
+
+  prepare:
+    name: Prepare tested archives for independent verification
+    needs: wheel
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.bundle.outputs.artifact-id }}
+      artifact_digest: ${{ steps.bundle.outputs.artifact-digest }}
+      wheel_sha256: ${{ steps.record.outputs.wheel_sha256 }}
+      sdist_sha256: ${{ steps.record.outputs.sdist_sha256 }}
+      verifier_sha: ${{ steps.record.outputs.verifier_sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the exact archives used by the installed matrix
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.wheel.outputs.dist_artifact_id }}
+          merge-multiple: true
+          path: ${{ runner.temp }}/handoff
+      - name: Download the verified reference CPU measurements
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: qualification-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/cpu-evidence
+      - name: Recheck the bytes and bind their scientific receipt
+        id: record
+        env:
+          MANIFEST: ${{ needs.wheel.outputs.manifest_sha256 }}
+          MODE: ${{ inputs.mode || 'private' }}
+          VERIFIER: *verifier
+        run: |
+          python3 -I scripts/qualify_candidate.py --dist "$RUNNER_TEMP/handoff" \
+            --evidence "$RUNNER_TEMP/cpu-evidence/evidence.json" --manifest-sha256 "$MANIFEST" \
+            --mode "$MODE" --verifier "$VERIFIER"
+      - name: Expose the tested pair to the independent job
+        id: bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualified-dist
+          path: ${{ runner.temp }}/handoff
+          retention-days: 1
+          if-no-files-found: error
+
+  qualified:
+    name: Qualify distributions
+    needs: [reference, census, prepare, independent]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    steps:
+      - name: Record the independent verdict and immutable handoff
+        env:
+          REFERENCE: ${{ needs.reference.result }}
+          CENSUS: ${{ needs.census.result }}
+          PREPARED: ${{ needs.prepare.result }}
+          VERIFIED: ${{ needs.independent.result }}
+          RECEIPT: ${{ needs.independent.outputs.receipt_sha256 }}
+          ARTIFACT: ${{ needs.prepare.outputs.artifact_id }}
+          DIGEST: ${{ needs.prepare.outputs.artifact_digest }}
+          WHEEL: ${{ needs.prepare.outputs.wheel_sha256 }}
+          SDIST: ${{ needs.prepare.outputs.sdist_sha256 }}
+        run: |
+          passed() { [[ "$*" == 'success success success success' ]]; }
+          for state in failure skipped; do
+            for i in 0 1 2 3; do
+              results=(success success success success)
+              results[i]="$state"
+              if passed "${results[@]}"; then
+                echo "::error::A $state job at position $i passed the release gate"
+                exit 1
+              fi
+            done
+          done
+          if ! passed "$REFERENCE" "$CENSUS" "$PREPARED" "$VERIFIED"; then
+            echo "reference=$REFERENCE census=$CENSUS prepare=$PREPARED independent=$VERIFIED"
+            echo "::error::Qualification requires completed reference, wheel and independent checks. Select a branch for a private rehearsal or main for a public candidate."
+            exit 1
+          fi
+          [[ "$RECEIPT" =~ ^[0-9a-f]{64}$ && "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]
+          {
+            echo "Qualified commit $GITHUB_SHA, run $GITHUB_RUN_ID, attempt $GITHUB_RUN_ATTEMPT"
+            echo "Artifact $ARTIFACT with SHA-256 $DIGEST"
+            echo "Wheel $WHEEL"
+            echo "Source archive $SDIST"
+            echo "Independent verification receipt $RECEIPT"
+          } | tee -a "$GITHUB_STEP_SUMMARY"

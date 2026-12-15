@@ -54,7 +54,7 @@ We also check the uv cutoff.
 
 Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
 up release tags for action commits and send package names, ecosystems and
-versions to [OSV](https://osv.dev/). The [audit script](../scripts/dependencies.py)
+versions to [OSV](https://osv.dev/). We query external reusable workflows by their pinned Git commit. The [audit script](../scripts/dependencies.py)
 checks registry entries in uv and Cargo locks, pinned experiment requirements,
 citation tools and Actions. A match makes the command fail so we can review
 the affected code. An empty result applies only to the versions we queried
