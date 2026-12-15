@@ -8,5 +8,8 @@
 - Score aligned mono and stereo 48 kHz PCM-count waveforms in native PyTorch.
   Inspect both features and the raw and clipped scores. Evaluate equal-length
   batches on CPU or CUDA and differentiate continuous test amplitudes.
-- Check private distributions against original McGill observations and
-  published SASSEC scores. See [verification](docs/verification.md) for scope.
+- Test the installed wheel against original McGill observations and published
+  SASSEC scores. See [verification](docs/verification.md) for scope.
+- Check gradients on fixed branches. At the exact clipping endpoints, the
+  tested Torch 2.13 and 2.14 CPU builds select different derivatives. At
+  modulation ties, scalar and batch gradients can differ even when scores agree.

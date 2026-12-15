@@ -4,7 +4,7 @@ on:
     inputs:
       mode:
         type: string
-        default: private
+        required: true
       qualify:
         type: boolean
         default: false
@@ -79,7 +79,7 @@ jobs:
       - name: Build the sdist and its wheel once and check both payloads
         id: check
         env:
-          MODE: ${{ inputs.mode || 'private' }}
+          MODE: ${{ inputs.mode || 'public' }}
         run: |
           set -o pipefail
           uv lock --check
