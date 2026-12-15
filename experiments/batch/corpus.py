@@ -63,6 +63,8 @@ def verify_corpus(directory, device, retained_rows):
                                 raw=scores.raw[i].item(), clipped=scores.clipped[i].item(),
                                 pcm_sha256=[refs[pair[0]][1], test_rows[i][1]])
                 compare_original(pair, observed, original[pair])
+                if os.environ.get("TORCH2FMODEL_EVIDENCE_ROWS") == "1":
+                    print(json.dumps({"batch_observation": {**case, **observed}}), flush=True)
                 if not score_matches(case, observed["clipped"])[0]:
                     raise ValueError(f"{pair}: published score mismatch at {observed['clipped']}")
                 for field in max_error:
