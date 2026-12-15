@@ -54,6 +54,8 @@ def main():
         for data in (sdist.extractfile(f"{base}/PKG-INFO").read(), whl.read(f"{info}/METADATA")):
             meta = BytesParser().parsebytes(data)
             if (meta["Name"] != name or meta["Version"] != version
+                    or meta.get_all("Author") != ["Joseph Turian"]
+                    or meta.get_all("Maintainer") != ["Joseph Turian"]
                     or meta.get_all("Requires-Dist") != ["torch>=2.13"]
                     or meta["Requires-Python"] != project["requires-python"]
                     or meta["License-Expression"] != "Apache-2.0"

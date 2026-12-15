@@ -7,7 +7,7 @@ for the same recording, which operation accounts for the difference?
 | --- | --- |
 | Inputs, units and the reported score | [Quickstart](../README.md) and [WAV example](../examples/score_wav.py) |
 | Which claims have evidence | [Verification methods and limits](verification.md) |
-| How the two features determine the score | [The 2f-model study](../2f-model-research.md) |
+| How the two features determine the score | [The 2f-model study](research.md) |
 | Why the same formula can yield different numbers | [Implementation comparison](../research/implementation-comparison.md) |
 | How we separate the publications from historical code | [Publication reading](../research/publications-only/spec.md) and [structured challenges](../research/next-port-and-fuzzing.md) |
 | What a theorem says about executable code | [Rust and Lean](../formal-methods-trials.md) and [independent statement checks](../research/publications-round-trip/README.md) |

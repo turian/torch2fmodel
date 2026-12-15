@@ -6,8 +6,8 @@ build-backend = "uv_build"
 name = "torch2fmodel"
 version = "0.9.0"
 description = "Full-reference 2f audio quality scoring in native PyTorch"
-authors = [{name = "torch2fmodel contributors"}]
-maintainers = [{name = "torch2fmodel contributors"}]
+authors = [{name = "Joseph Turian"}]
+maintainers = [{name = "Joseph Turian"}]
 readme = "PACKAGE.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
