@@ -26,6 +26,7 @@
 
 ## Where things run
 
+- **DO: Run project Python with uv (`uv run --locked`).** Keep `uv.lock` in sync with `pyproject.toml`. Use `uv lock` for local resolution. Run `uv sync`, `uv run` and Torch checks on CI or a warm devbox.
 - **DO: Run builds, tests and lint on Blacksmith CI or an existing warm devbox.** Use the [Makefile](Makefile) for available entry points. `make verify` checks publication of the research report; the computational jobs exercise the scorer.
 - **DO: Make a regression gate fail on a wrong result.** Verify expected rows, order and multiplicity when they matter. Report blocked, unsupported, skipped or unmeasured work explicitly. Link the tested commit, input hashes, configuration and result. Preserve diagnostic values when hashes cannot explain a difference, subject to source permissions.
 
