@@ -25,12 +25,30 @@ class AudioMetric(unittest.TestCase):
         result = metric(preds=preds, target=target)
         self.assertEqual(result.shape, ())
         self.assertAlmostEqual(result.item(), 57.233, places=3)
+        self.assertIsInstance(metric, torch.nn.Module)
+        self.assertEqual(list(metric.parameters()), [])
+        # A checkpoint contains neither learned weights nor previous scores.
+        checkpoint = metric.state_dict()
+        self.assertEqual(list(checkpoint), [])
+        restored = twof.TwoFModel(channel_dim=-2, chunk_frames=7)
+        restored.load_state_dict(checkpoint)
+        with self.assertRaises(RuntimeError):
+            restored.compute()
         self.assertFalse(metric.compute().requires_grad)
         result.backward()
         self.assertIsNone(target.grad)
         self.assertTrue(torch.isfinite(preds.grad).all())
         self.assertGreater(preds.grad[0, :1024].abs().max().item(), 0)
         torch.testing.assert_close(metric.compute(), result.detach())
+
+        # This fixture is strictly inside both the PCM and score clamp ranges.
+        # Compare with the public PCM path in count units, then apply the chain rule.
+        counts = (preds.detach().double() * 32768).requires_grad_()
+        reference = (target.detach() * 32768).short()
+        reported = twof.score_batch(reference[None], counts[None], chunk_frames=7).clipped
+        count_gradient, = torch.autograd.grad(reported.sum(), counts)
+        torch.testing.assert_close(preds.grad, (32768 * count_gradient).to(preds.dtype),
+                                   rtol=0, atol=0)
 
     def test_leading_dimensions_and_weighted_mean(self):
         preds, target = self.signals()
@@ -50,6 +68,23 @@ class AudioMetric(unittest.TestCase):
         self.assertEqual(mono.shape, (2,))
         torch.testing.assert_close(two_f_model(preds[0], target[0]), mono[0])
         self.assertEqual(twof.two_f_model(batch, refs).shape, (2, 2))
+
+    def test_parent_cast_preserves_running_precision(self):
+        preds, target = self.signals()
+        metric = twof.TwoFModel(channel_dim=-2)
+        parent = torch.nn.ModuleList([metric])
+        metric.update(preds, target)
+        original = metric.compute()
+        parent.half()
+        torch.testing.assert_close(metric.compute(), original, rtol=0, atol=0)
+
+        # Empty analyses clip to 100. Their sum of 70,000 overflows float16.
+        perfect = torch.zeros(700, 1, 1)
+        metric.update(perfect, perfect)
+        expected = (original + 70_000) / 701
+        torch.testing.assert_close(metric.compute(), expected, rtol=0, atol=0)
+        parent.to(dtype=torch.float32)
+        torch.testing.assert_close(metric.compute(), expected, rtol=0, atol=0)
 
     def test_quantization_endpoints_and_fractional_counts(self):
         preds, target = (x.double() for x in self.signals())
