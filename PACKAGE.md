@@ -2,7 +2,9 @@
 
 Compare an estimate with an aligned reference using the April 2020 AudioLabs
 2f-model and the historical McGill Basic auditory model. Scoring runs in native
-PyTorch float64 without MATLAB or Octave.
+PyTorch float64 without MATLAB or Octave. We combine two auditory features
+using [five fitted coefficients](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
+There are no trainable parameters or model weights to download.
 
 For normalized audio at 48 kHz, call `twof.two_f_model(preds, target)` with
 aligned float32 or float64 waveforms in [−1, 1]. The functional API returns
@@ -39,4 +41,4 @@ interpreting a perfect score. Autograd gives derivatives local to the selected
 branches. Training utility requires separate evaluation.
 
 Original project code is licensed under Apache-2.0. See the accompanying
-third-party notices for the historical band table and verification materials.
+third-party notices for the historical band table, calibration and verification materials.
