@@ -62,6 +62,8 @@ def compare_original(pair, observed, expected):
     if observed["pcm_sha256"] != expected["pcm_sha256"]:
         raise ValueError(f"{pair}: decoded PCM hashes {observed['pcm_sha256']} != {expected['pcm_sha256']}")
     for key, budget in (("avg_mod_diff1", 1e-8), ("adb", 1e-9), ("raw", 4e-8), ("clipped", 4e-8)):
+        if not (math.isfinite(observed[key]) and math.isfinite(expected[key])):
+            raise ValueError(f"{pair}: nonfinite {key}, native Torch {observed[key]}, McGill {expected[key]}")
         if not math.isclose(observed[key], expected[key], abs_tol=budget, rel_tol=0):
             raise ValueError(f"{pair}: {key} native Torch {observed[key]}, McGill {expected[key]}, budget {budget}")
     def clip_branch(raw):
