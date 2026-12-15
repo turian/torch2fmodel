@@ -28,6 +28,19 @@ model then reports 100 even if the estimate is audible. Exclude that pair
 from the mean and report how many pairs contributed. The [WAV example](#score-two-wav-files)
 checks the frame count.
 
+## Score two WAV files
+
+Download [score_wav.py](https://raw.githubusercontent.com/turian/torch2fmodel/v0.9.0/examples/score_wav.py)
+and run it with two aligned 48 kHz PCM16 files of the same length and channel count.
+
+```sh
+python score_wav.py reference.wav estimate.wav
+```
+
+The [script](examples/score_wav.py) reports the number of retained frames,
+the raw score and the clipped score. For a single CPU PCM16 reference,
+`len(twof.mcgill_read_plan(reference).retained)` gives that same count.
+
 ## Score normalized model outputs
 
 We follow the [TorchMetrics Audio call convention](https://lightning.ai/docs/torchmetrics/stable/audio/signal_distortion_ratio).
@@ -62,19 +75,6 @@ We multiply by 32,768 in float64, round the target to nearest-even PCM16 and
 cap both signals at 32,767 counts. We reject out-of-range or nonfinite input.
 Predictions keep fractional counts and local gradients up to saturation.
 The return value is clipped to 0–100. For raw scores use the PCM interface.
-
-## Score two WAV files
-
-Download [score_wav.py](https://raw.githubusercontent.com/turian/torch2fmodel/v0.9.0/examples/score_wav.py)
-and run it with two aligned 48 kHz PCM16 files of the same length and channel count.
-
-```sh
-python score_wav.py reference.wav estimate.wav
-```
-
-The [script](examples/score_wav.py) reports the number of retained frames,
-the raw score and the clipped score. For a single CPU PCM16 reference,
-`len(twof.mcgill_read_plan(reference).retained)` gives that same count.
 
 ## Score PCM tensors
 
@@ -171,11 +171,17 @@ identifies the exact wheel, reference programs, inputs and numerical limits.
 We [downloaded the published wheel](https://github.com/turian/torch2fmodel/actions/runs/49610755898/job/152780027081)
 and ran all 37 quickstart examples outside the checkout.
 
+We tested on Linux x86-64. The full SASSEC CPU run used Python 3.12.12,
+Torch 2.13.0+cpu and one Torch thread. The A100-SXM4 40 GB run used
+Python 3.12.3 and Torch 2.13.0+cu126. We report [throughput and timing
+conditions](docs/performance.md) separately.
+
 | Test on the released wheel | Result |
 | --- | --- |
 | CPU, individual and batched | All 182 published SASSEC scores matched to three decimals across 14 references. |
 | CPU, ODAQ | Across 210 trials and 194 distinct decoded pairs, raw and clipped scores differed from McGill by less than 2.85 × 10⁻¹⁴ points. |
-| A100, batched | All 182 published scores matched. We found 141 differences in intermediate detector decisions. |
+| A100, batched | All 182 published SASSEC scores matched. |
+| A100, five separate frozen cases | We found 141 differences in detector decisions compared with CPU. |
 | [Gradients](#waveform-gradients) | Fixed-branch checks passed. Full samplewise gradients differed on the sustained test signal on both CPU and A100. |
 
 At raw scores exactly 0 and 100, [Torch 2.13.0+cpu on Python 3.12.12](https://github.com/turian/torch2fmodel/actions/runs/49514982029/job/152439379262)

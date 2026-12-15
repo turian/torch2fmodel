@@ -104,11 +104,12 @@ references. The 188 supplied-feature comparisons above use two overlapping
 sources. The 182 waveform comparisons also include those six development
 pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the public `features` and `score_from_features` functions. The six detailed pairs also exercise `score` directly.
 
-**CUDA results depend on the tested build.** For the [published 0.9.0 wheel](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/cuda.json),
-the A100 reproduced all 182 scores. We counted 189 sign differences and
+**We report the two CUDA runs separately.** For the [published 0.9.0 wheel](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/cuda.json),
+the A100 reproduced all 182 SASSEC scores. In a separate five-case comparison
+we counted 189 sign differences and
 141 changed detector decisions. The sustained samplewise gradient check
 failed on CPU and A100. We report these results separately from the
-earlier private build.
+earlier private build. The measurements do not isolate the cause of the different counts.
 
 In the private build’s
 [A100 replay of five frozen pairs](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366),
