@@ -19,7 +19,7 @@ covers neither the remaining PEAQ features nor ITU conformance.
 
 The [stage-by-stage results](../README.md#implementation-status) identify the tests and remaining gaps for each computation.
 
-## Reproduce a private wheel check
+## Test an installed wheel
 
 Run the [wheel workflow](../.github/workflows/waveform-score.yml) on the
 revision being evaluated. It builds the source archive and its wheel once,
@@ -28,6 +28,9 @@ summary. Each test job verifies those hashes, installs the wheel into a clean
 locked CPU environment, and runs the examples and API checks outside the
 checkout. The optional timing study is separate from acceptance.
 
+On every scorer change, we check the [pinned McGill observations](../experiments/mcgill-reference/README.md)
+and their SHA-256 digests. The installed wheel must reproduce all five
+synthetic traces, the six real frame schedules and three reducer policies.
 The reference Python job also runs waveform and gradient probes and scores all
 182 pairs individually and in batches. It fetches SASSEC separately. Input
 archive, CSV, frozen original-driver receipt and decoded PCM hashes must match.
@@ -36,6 +39,15 @@ errors of at most 1e-8 for AvgModDiff1B, 1e-9 for ADBB and 4e-8 for raw and
 clipped scores. It compares clipping decisions separately. All 168 interior
 scores must fall within 0.0005 inclusive of the published values and all 14
 identities must clip to exactly 100.
+
+## Qualify a release
+
+Run [release qualification](../.github/workflows/release-qualification.yml)
+on the candidate revision. It also runs on tags starting with `v`. We require
+both the installed-wheel tests and fresh McGill generation to pass against
+the same pinned evidence at that revision. Reference, fixture and observer
+changes trigger regeneration on pull requests and main. These workflows
+do not publish packages or measure CUDA.
 
 For a release, cite the workflow run, source revision, environment and both
 artifact hashes. Any rebuild needs new qualification. The research results

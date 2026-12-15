@@ -1,5 +1,6 @@
-name: Qualify the installed torch2fmodel wheel
+name: Test the installed torch2fmodel wheel
 on:
+  workflow_call:
   workflow_dispatch:
     inputs:
       full_batch_study:
@@ -24,14 +25,18 @@ on:
       - 'examples/**'
       - 'torch2fmodel/**'
       - 'experiments/original-mcgill-182/results.*'
-      - 'experiments/six-pairs/*.py'
+      - '.github/workflows/mcgill-trace.yml'
+      - '.github/workflows/release-qualification.yml'
+      - 'experiments/mcgill-reference/**'
+      - 'experiments/first-slice/mcgill/**'
+      - 'experiments/frozen-challenge/**'
+      - 'experiments/six-pairs/**'
       - 'experiments/batch/**'
       - 'experiments/first-slice/waveform/**'
       - 'experiments/first-slice/temporal/fixture.py'
       - 'experiments/first-slice/temporal/mcgill-v1r0.tsv'
       - 'experiments/first-slice/results/mcgill-trace-49228900211.json'
       - 'experiments/first-slice/results/sassec-reducer-*'
-      - 'experiments/six-pairs/inputs.json'
   push:
     branches: [main]
     paths: *inputs
@@ -39,7 +44,7 @@ permissions:
   contents: read
 jobs:
   build:
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
       manifest: ${{ steps.check.outputs.manifest }}
@@ -71,15 +76,15 @@ jobs:
 
   waveform:
     needs: build
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 25
     strategy:
       fail-fast: false
       matrix:
-        # Run quick compatibility checks across every supported minor on main.
+        # Run quick compatibility checks across every supported minor outside PRs.
         # Only the reference job runs the full corpus, including on pull requests.
         python: >-
-          ${{ fromJSON(github.ref == 'refs/heads/main'
+          ${{ fromJSON(github.event_name != 'pull_request'
             && '["3.10.19","3.11.14","3.12.12","3.13.9","3.14.0","3.15.0"]'
             || '["3.10.19","3.12.12","3.15.0"]') }}
     env:
@@ -110,7 +115,18 @@ jobs:
         run: |
           python -I "$GITHUB_WORKSPACE/scripts/check_installed.py"
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
-      - name: Check waveform contracts, both gradient paths, six traces and all 182 pairs
+      - name: Check pinned McGill traces and replay the five synthetic cases and six reducer inputs
+        if: matrix.python == '3.12.12'
+        working-directory: ${{ runner.temp }}
+        env:
+          DEVBOX_OUT_DIR: ${{ github.workspace }}/experiments/mcgill-reference
+        run: |
+          root="$GITHUB_WORKSPACE/experiments"
+          python -B "$root/mcgill-reference/test_check.py" -v
+          python "$root/mcgill-reference/check.py"
+          python "$root/frozen-challenge/native.py"
+          python "$root/first-slice/mcgill/replay_reducers.py"
+      - name: Check frame schedules, waveform contracts, both gradient paths, six traces and all 182 pairs
         if: matrix.python == '3.12.12'
         working-directory: ${{ runner.temp }}
         env:
@@ -123,6 +139,7 @@ jobs:
           curl --fail --silent --show-error --location --retry 2 -o SASSEC.zip "$base/SASSEC.zip"
           curl --fail --silent --show-error --location --retry 2 -o targets.zip "$base/ReferenceNumbers.csv.zip"
           unzip -p targets.zip ReferenceNumbers.csv > ReferenceNumbers.csv
+          DEVBOX_OUT_DIR="$root/mcgill-reference" python "$root/first-slice/mcgill/replay_frames.py"
           python "$root/first-slice/waveform/contract.py"
           python "$root/first-slice/waveform/replay_six.py" "$RUNNER_TEMP/SASSEC.zip"
           python "$root/first-slice/waveform/gradient.py"
