@@ -7,11 +7,61 @@ covers neither the remaining PEAQ features nor ITU conformance.
 
 ## What passed on 0.9.0?
 
-The [release record](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0)
-ties the published files to the installed CPU and A100 measurements,
-including disagreements. The [public reinstall](https://github.com/turian/torch2fmodel/actions/runs/49610755898/job/152780027081)
-checked both file hashes, installed the served wheel and ran the examples.
-The earlier research runs below explain individual stages and controls.
+We qualified [scorer commit `db8aaf3`](https://github.com/turian/torch2fmodel/tree/db8aaf3b7fcc9f891ed99d7ac1905360dbef516f)
+in [attempt 1](https://github.com/turian/torch2fmodel/actions/runs/49541653586/attempts/1).
+The [independent replay](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/independent.json)
+used [verifier `ad8246a`](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60).
+The later [verify2fmodel v0.9.0 release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0)
+points to the [saved measurements](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).
+
+The [public reinstall](https://github.com/turian/torch2fmodel/actions/runs/49610755898/job/152780027081)
+matched both PyPI downloads to the [qualified SHA-256 values](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/checksums.sha256).
+We installed the wheel built from the source distribution (sdist) and ran
+the examples outside the checkout. We did not separately install the
+served sdist in a fresh environment.
+
+On Linux x86-64 we reproduced the 182 published SASSEC scores on CPU and
+A100. The [CPU ODAQ comparison](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/odaq.json)
+used a [separately pinned observer](https://github.com/turian/torch2fmodel/tree/491f4d35d0210c5cdd0daead2003980547bd8a46)
+for 210 trials with 194 distinct decoded pairs. The maximum errors in
+both raw and clipped scores were below 2.85 × 10⁻¹⁴ points.
+The [detector and gradient comparisons](#a100-comparisons) exposed differences
+that these final scores do not show.
+
+### A100 comparisons
+
+We compared CPU scalar and CUDA batch decisions on five frozen pairs,
+separately from SASSEC. Both runs used the A100-SXM4 40 GB, Python 3.12.3
+and Torch 2.13.0+cu126. We count changes in the sign of the dB difference
+and changes in the strict positive test that selects the detector exponent.
+
+| Tested build and receipt | Sign differences | Exponent changes | Exact decision agreement |
+| --- | ---: | ---: | --- |
+| [Published 0.9.0 wheel](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/cuda.json) | 189 | 141 | Failed |
+| [Earlier private rehearsal](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366) | 180 | 138 | Failed |
+
+- **Published wheel** — We ran the A100 check at
+  [`7d41aac`](https://github.com/turian/torch2fmodel/commit/7d41aacdf1c23d6891f7e429d2929910298824c2).
+  The public qualification produced the same wheel SHA-256
+  `391fed8fa1bcb22439f8a30185ad85dbd3b9905523fa1c79abef211e6c847da3`.
+  We did not repeat the GPU run at the release commit.
+- **Private wheel** — We tested source
+  [`78179c086d4a1267530e4525c047753bb6abe0ca`](https://github.com/turian/torch2fmodel/commit/78179c086d4a1267530e4525c047753bb6abe0ca)
+  with wheel SHA-256
+  `dea41c2e421426e915efe2585ac9cfd67f2b28456b779c7e763cff2151eef5ba`.
+  The diagnostic covered 166,334 channel-band observations. All five
+  scores met their numerical bounds.
+
+Every affected band contributed zero probability and zero disturbance
+steps on both devices. We have not isolated the cause of the different
+counts. We keep both strict failures visible.
+
+On the published wheel, fixed-branch gradient checks passed. For the sustained
+waveform, the scalar and batch raw-score gradients missed the coordinatewise
+tolerance at 29,165 of 131,072 samples on CPU and 59,804 on A100. The
+asymmetric control passed. The [earlier development study](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172)
+at `0f779b4` also found 59,804 A100 differences, with a maximum absolute
+difference of 2.15231 × 10⁻⁶. Each new wheel needs its own GPU evidence.
 
 ## Evidence from the research runs
 
@@ -29,8 +79,17 @@ The [stage-by-stage results](stages.md) identify the tests and remaining gaps fo
 
 ## Test an installed wheel
 
-Run the [wheel workflow](../.github/workflows/waveform-score.yml) on the
-revision being evaluated. It builds the source archive and its wheel once,
+For the [0.9.0 CPU reference](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373894)
+we used Ubuntu 24.04 x86-64, CPython 3.12.12, Torch 2.13.0+cpu and one
+Torch thread. The [pinned setup](https://github.com/turian/torch2fmodel/blob/v0.9.0/.github/actions/locked-python/action.yml)
+uses uv 0.13.10 and the release lock. We set `OMP_NUM_THREADS=1` and
+`MKL_NUM_THREADS=1`. The [six installed environments](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/matrix.json)
+also cover Python 3.11.14, 3.13.9, 3.14.0 and 3.15.0 with Torch 2.13.0+cpu,
+and Python 3.13.18 with Torch 2.15.0+cpu. Only the reference job runs the
+full SASSEC comparison.
+
+For development we run the [hosted wheel workflow](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
+on the revision being evaluated. It builds the source archive and its wheel once,
 checks metadata and file contents, and records SHA-256 values in the build
 summary. Each test job verifies those hashes, installs the wheel into a clean
 CPU environment, and runs the examples and API checks outside the
@@ -42,9 +101,10 @@ only Torch, require the [wheel SHA-256](../.github/workflows/waveform-score.yml)
 and check dependencies and actual versions. We keep the
 [earlier 2.14.1 result](https://github.com/turian/torch2fmodel/issues/136#issuecomment-7729094135)
 separate. We check that the [sdist and wheel metadata](../scripts/test_check_dist.py)
-retain Python ≥3.11 and Torch ≥2.13 without upper bounds. A permitted version
-still needs its own execution evidence. We have yet to test both audio
-packages installed together.
+retain Python ≥3.11 and Torch ≥2.13 without upper bounds. We use the
+general Python 3 classifier and list the exact tested versions in the
+matrix. The shared job exercises this package alone. It does not test
+co-installation with torchzimtohrli.
 
 The [public tests](../tests/test_api.py) check a known score, batch results
 and a finite, nonzero waveform gradient. In the shared job we also time
@@ -55,12 +115,11 @@ the [McGill trace](../experiments/first-slice/results/mcgill-trace-49228900211.j
 Adding 0.00001 to the expected raw score preserves the displayed 57.233.
 We require the comparison to reject that change and accept the restored
 value with the existing absolute tolerance of 4 × 10⁻⁸.
-At exactly 0 and 100 we [record Torch’s clamp gradients](../tests/test_score.py)
-and compare the score head with that runtime’s rule.
-
-We keep the other jobs on the project lock. CPython 3.12.12 with Torch
-2.13.0+cpu remains our numerical reference. We run the full corpus once
-so a compatibility check does not multiply the cost of the reference run.
+This checks the comparison. Separately, the original [independent replay](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152536616022)
+rejected a deliberately wrong installed score and accepted the restored wheel.
+At exactly 0 and 100 we [test Torch’s clamp gradients](../tests/test_score.py)
+and compare the score head with that runtime’s rule. The [2.15.0+cpu job](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373898)
+reported zero for both clamp slopes and both clipped ADBB derivatives.
 
 On every scorer change, we check the [pinned McGill observations](../experiments/mcgill-reference/README.md)
 and their SHA-256 digests. The installed wheel must reproduce all five
@@ -77,25 +136,33 @@ identities must clip to exactly 100.
 
 ## Qualify a release
 
-Dispatch [release qualification](../.github/workflows/release-qualification.yml)
-on the candidate branch for a private rehearsal or on the reviewed main revision
-for a public distribution. We build the wheel from its source archive and
-require the installed-wheel tests, fresh McGill traces, the 14-reference census
-and the independent verifier to pass on the same candidate. The tag identifies
-the already qualified commit. Promotion uses its recorded archive digests.
+We follow the [release runbook](release.md). The [qualification workflow](../.github/workflows/release-qualification.yml)
+checks the installed wheel, fresh McGill traces, 14 reference schedules and
+the independent replay for one candidate. The [metadata check](../scripts/check_dist.py)
+requires the selected mode to match the checkout.
 
-For the full ODAQ noncommercial research comparison, select `include_odaq`
-on the manual dispatch. The second independent job verifies the same artifact
-and records its own receipt. The run summary identifies whether ODAQ executed.
+- **Private rehearsal** — A branch run requires `Private :: Do Not Upload`.
+  The public checkout lacks this classifier. A branch rehearsal away from
+  `main` stops before the [release reader](../scripts/release.py), which
+  accepts only a manual qualification on `main`.
+- **Public distribution** — Qualify reviewed `main` with public metadata
+  and `include_odaq=true` for the permitted noncommercial comparison. The
+  [publisher](../scripts/publish_candidate.py) requires a successful ODAQ
+  job on the same attempt, the current main commit and its exact approved tag.
 
-For a release, cite the workflow run, source revision, environment and both
-artifact hashes. Any rebuild needs new qualification. The research results
-above do not qualify a new archive. [Release record](https://github.com/turian/torch2fmodel/issues/141)
+Before building, we check [candidate version and archive guards](https://github.com/turian/torch2fmodel/issues/276),
+the citation date and the `pypi` environment rule. For a new version we
+replace the previous allowed tag with the single exact new tag through the
+reviewed settings process. We record the source, observer and verifier
+revisions separately from the later evidence tag. We save the run, attempt,
+environment, UTC expiry and both archive hashes. The handoff expires after
+one day. An expired handoff or a rebuild needs fresh qualification. After
+publication we compare both served hashes and test the downloaded wheel.
 
 ### Read the versioned CPU record
 
 We identify a run of `0.9.0` by the source commit and the SHA-256 of **both**
-archives. In `evidence.json`, `reference_cpu.scalar` and `reference_cpu.batch`
+archives. In [`evidence.json`](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/evidence.json), `reference_cpu.scalar` and `reference_cpu.batch`
 give the maximum absolute differences from unrounded McGill features and
 scores for the two paths separately. The collector recomputes them from 182
 ordered waveform pairs, checks both decoded PCM hashes for every pair and
@@ -104,28 +171,8 @@ references. The 188 supplied-feature comparisons above use two overlapping
 sources. The 182 waveform comparisons also include those six development
 pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the public `features` and `score_from_features` functions. The six detailed pairs also exercise `score` directly.
 
-**We report the two CUDA runs separately.** For the [published 0.9.0 wheel](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/cuda.json),
-the A100 reproduced all 182 SASSEC scores. In a separate five-case comparison
-we counted 189 sign differences and
-141 changed detector decisions. The sustained samplewise gradient check
-failed on CPU and A100. We report these results separately from the
-earlier private build. The measurements do not isolate the cause of the different counts.
-
-In the private build’s
-[A100 replay of five frozen pairs](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366),
-180 of 166,334 channel and band observations differed in the sign of a dB
-difference. This changed 138 detector branch choices. Each affected band
-contributed zero probability and zero disturbance steps on both devices.
-All five scores met their numerical bounds. We keep the branch check failing
-and make no claim of identical CPU and CUDA decisions.
-
-We preserve the full-vector gradient verdict alongside the fixed-branch
-checks. At revision `0f779b4`, the historical A100 run matched the forward
-scores but missed the sustained waveform's original coordinatewise tolerance
-on 59,804 of 131,072 samples. The largest raw-score derivative difference was
-2.15231 × 10⁻⁶. The asymmetric input passed. A CPU receipt labels candidate
-CUDA **unmeasured**. A GPU claim requires a separate run on the same wheel.
-[Historical input, environment and measurements](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172)
+The CPU record marks CUDA **unmeasured**. We use the [separate GPU
+receipt](#a100-comparisons) for claims about the A100.
 
 The reference CPU job runs the [collector](../scripts/release_evidence.py)
 after all input-producing commands exit successfully. With their outputs in
@@ -137,7 +184,8 @@ python -I scripts/release_evidence.py --results "$results" --dist dist \
   --manifest-sha256 "$manifest" --commit "$commit" --output evidence.json
 ```
 
-A private rehearsal identifies its upload guard in `environment.private_rehearsal`.
+The `environment.private_rehearsal` field records whether the wheel has the
+private classifier.
 Check the workflow's success and its digest of the record before relying on it.
 A changed package, missing run or failed check requires new evidence. Agreement
 with McGill on these inputs does not establish ITU conformance, a preferred

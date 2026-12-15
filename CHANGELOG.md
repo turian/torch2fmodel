@@ -1,18 +1,36 @@
 # Changelog
 
+## Unreleased
+
+- We validate `fs` when calling `two_f_model` or constructing `TwoFModel`.
+  Pass the integer `48000`. We show [paired resampling](examples/score_batch.py)
+  for 44.1 kHz audio before scoring.
+- We explain how to [check coverage before averaging](README.md#check-coverage-before-averaging)
+  and distinguish an empty analysis from a valid score of 100.
+- We check the [observed Torch 2.15.0+cpu clamp slopes](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373898)
+  at both endpoints. The released files are unchanged.
+
 ## [0.9.0](https://pypi.org/project/torch2fmodel/0.9.0/) (2026-12-15)
 
-- Require Python 3.11 or newer so every supported interpreter can use a patched filelock.
-- Use `torch2fmodel` for the distribution and Python import. Replace the
-  development checkout’s `import twof` with `import torch2fmodel as twof`.
-- Score aligned mono and stereo 48 kHz PCM-count waveforms in native PyTorch.
-  Inspect both features and the raw and clipped scores. Evaluate equal-length
-  batches on CPU or CUDA and differentiate continuous test amplitudes.
-- Test the installed wheel against original McGill observations and published
-  SASSEC scores. See [verification](docs/verification.md) for scope.
-- Check gradients on fixed branches. At the exact clipping endpoints, the
-  tested Torch 2.13 and 2.14 CPU builds select different derivatives. At
-  modulation ties, scalar and batch gradients can differ even when scores agree.
-- On the A100 the published wheel reproduced all 182 scores. Strict branch
-  agreement and the sustained samplewise gradient comparison failed.
-  See the [0.9.0 measurements](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).
+We released the [scorer](https://github.com/turian/torch2fmodel/tree/v0.9.0)
+for Python 3.11+ and PyTorch 2.13+. We chose the Python floor so supported
+interpreters can use a patched filelock. The distribution and import name
+are both `torch2fmodel`. Replace the development import `import twof` with
+`import torch2fmodel as twof`.
+
+- We score aligned 48 kHz mono and stereo waveforms. For normalized
+  predictions, `two_f_model(preds, target)` returns individual scores and
+  `TwoFModel` computes batch and running means. For PCM counts, we pass
+  the reference first and expose both features and raw and clipped scores.
+- We support equal-length batches on CPU and CUDA and local gradients
+  with respect to continuous estimates. At exact clipping endpoints we
+  measured unit clamp slopes on Torch 2.13.0+cpu and zero on 2.15.0+cpu.
+  The [2.14.1+cpu observation](https://github.com/turian/torch2fmodel/actions/runs/49514982029/job/152439379326)
+  came from an earlier development build.
+- We reproduced all 182 published SASSEC scores on CPU and A100. The
+  [strict detector comparison failed on A100](docs/verification.md#a100-comparisons).
+  Scalar and batch gradients differed at modulation ties on the sustained
+  signal on both devices. We report the [private diagnostic](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7732519366)
+  separately from the [published wheel results](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).
+
+[Matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0) · [Verification methods](docs/verification.md)

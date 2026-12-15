@@ -1,12 +1,16 @@
 # Guide to the 2f-model
 
-Start with the [installed PyTorch scorer](../README.md#install) to compare
-an estimate with a reference. For the exact files and measured limits of
-0.9.0, see the [independent report](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).
+We compare an estimate with an aligned 48 kHz reference using the
+[installed PyTorch scorer](../README.md#install). For the [published 0.9.0 files](https://pypi.org/project/torch2fmodel/0.9.0/#files),
+we link the [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0)
+and the [original report](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).
+The report identifies the earlier verifier revision used for qualification.
 
 | To understand | Read |
 | --- | --- |
 | Inputs, units and the reported score | [Quickstart](../README.md) and [WAV example](../examples/score_wav.py) |
+| When a score of 100 is uninformative | [Coverage before averaging](../README.md#check-coverage-before-averaging) |
+| Where CPU and CUDA disagree | [Published and private A100 comparisons](verification.md#a100-comparisons) |
 | Which claims have evidence | [Verification methods and limits](verification.md) and [stage evidence](stages.md) |
 | How we qualify a version and verify the PyPI install | [Release runbook](release.md) |
 | How the two features determine the score | [The 2f-model study](research.md) |
@@ -14,7 +18,16 @@ an estimate with a reference. For the exact files and measured limits of
 | How we separate the publications from historical code | [Publication reading](../research/publications-only/spec.md) and [structured challenges](../research/next-port-and-fuzzing.md) |
 | What a theorem says about executable code | [Rust and Lean](../formal-methods-trials.md) and [independent statement checks](../research/publications-round-trip/README.md) |
 | Whether the score predicts perceived quality | [Listening evidence by task](../research/listening-evidence.md) |
-| Where batching helps | [Performance and gradient measurements](performance.md) |
+| Where batching helps in development tests | [Performance and gradient measurements](performance.md) |
+
+## Choosing a development check
+
+On CI or a warm devbox, `make test` runs the [first-slice Torch smoke test](../experiments/first-slice/run.py)
+and reducer replay. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
+exercise installed imports, examples and API tests outside the checkout.
+The [reference CPU job](verification.md#test-an-installed-wheel) also checks
+all 182 SASSEC pairs. `make verify` checks whether the research report
+matches published `main`. We use the wheel results to assess the scorer.
 
 ## Reproducing a discrepancy
 
@@ -52,6 +65,13 @@ separate `uv_build` backend stays at 0.13.8.
 We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
 We also check the uv cutoff.
+
+Before changing the numerical reference lock, we review the cutoff and
+advisory results, then compare the installed scorer on the same inputs
+under both environments. We check frame choices, feature and score errors,
+clipping and backward behavior separately. The [Torch 2.15 compatibility
+test](https://github.com/turian/torch2fmodel/issues/261#issuecomment-7734955810)
+shows why matching a displayed score alone is insufficient.
 
 Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
 up release tags for action commits and send package names, ecosystems and

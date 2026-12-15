@@ -2,11 +2,15 @@
 
 import torch
 
-from .functional import two_f_model
+from .functional import _check_fs, two_f_model
 
 
 class TwoFModel(torch.nn.Module):
     """Report mean 2f quality for normalized predictions and a fixed target.
+
+    We require audio already at 48000 Hz. Every supplied pair contributes,
+    including references with no retained frames. Filter those before calling
+    to exclude their historical score of 100 from both means.
 
     Calling the module returns the current batch mean and updates the running
     mean without retaining its computation graph. Use update for accumulation
@@ -20,6 +24,7 @@ class TwoFModel(torch.nn.Module):
     def __init__(self, fs: int = 48000, *, channel_dim: int | None = None,
                  chunk_frames: int = 16) -> None:
         super().__init__()
+        _check_fs(fs)
         self.fs = fs
         self.channel_dim = channel_dim
         self.chunk_frames = chunk_frames
