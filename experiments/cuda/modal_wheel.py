@@ -44,7 +44,8 @@ def measure(args, directory):
             command = ('set -eu; cd /tmp; tar xzf /inputs/harness.tar.gz; '
                        'exec python -I -u experiments/cuda/check_wheel.py "$@" 2>&1')
             process = sandbox.exec("sh", "-c", command, "cuda-replay",
-                                   f"/inputs/{WHEEL}", args.sha256, args.commit)
+                                   f"/inputs/{WHEEL}", args.sha256, args.commit,
+                                   *(["--diagnose-frozen"] if args.diagnose_frozen else []))
             for line in process.stdout:
                 print(line, end="", flush=True)
             if process.wait() != 0:
@@ -59,6 +60,8 @@ if __name__ == "__main__":
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--commit", required=True)
     parser.add_argument("--run", action="store_true", help="Allocate the metered sandbox after staging")
+    parser.add_argument("--diagnose-frozen", action="store_true",
+                        help="Inventory frozen detection differences without running the qualification gate")
     args = parser.parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)

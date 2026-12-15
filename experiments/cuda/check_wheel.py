@@ -15,7 +15,7 @@ import urllib.request
 import zipfile
 
 
-def check(wheel, expected, commit, work):
+def check(wheel, expected, commit, work, *, diagnose_frozen=False):
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     if digest != expected:
         raise ValueError("Worker wheel digest differs from the release build")
@@ -49,6 +49,12 @@ def check(wheel, expected, commit, work):
                           python=platform.python_version(), platform=platform.platform(), torch=torch.__version__,
                           cuda=torch.version.cuda, gpu=gpu, gpu_bytes=memory, driver=driver, threads=torch.get_num_threads())),
           flush=True)
+
+    if diagnose_frozen:
+        sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "frozen-challenge"))
+        from diagnose_detection import diagnose
+        diagnose()
+        return
 
     base = "https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/"
     for name in ("SASSEC.zip", "ReferenceNumbers.csv.zip"):
@@ -95,4 +101,6 @@ def check(wheel, expected, commit, work):
 
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
-        check(Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(temp))
+        if sys.argv[4:] not in ([], ["--diagnose-frozen"]):
+            raise ValueError(f"Unexpected mode: {sys.argv[4:]}")
+        check(Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(temp), diagnose_frozen=bool(sys.argv[4:]))

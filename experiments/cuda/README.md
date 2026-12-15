@@ -26,3 +26,24 @@ The [earlier A100 receipt](https://github.com/turian/torch2fmodel/issues/127#iss
 covers the predecessor package. We need a passing run on the identified release wheel
 to claim CUDA qualification for those bytes. The [release environment decision](https://github.com/turian/torch2fmodel/issues/136)
 records the scope and funding requirement.
+
+## Diagnosing the frozen detection branches
+
+For a funded diagnostic on the same wheel and image, use the harness commit
+from [the frame-84 investigation](https://github.com/turian/torch2fmodel/issues/256).
+The extra flag selects the five frozen pairs only.
+
+~~~sh
+python3 experiments/cuda/modal_wheel.py --wheel "$wheel" --sha256 "$wheel_sha256" \
+  --commit "$harness_commit" --diagnose-frozen --run
+~~~
+
+`DETECTION_CENSUS` lists each changed absolute frame, channel and band for CPU
+batch and CUDA batch compared with CPU scalar. It includes the three-way sign
+and the strict positive test used to select the detection exponent.
+`DETECTION_WITNESS` records binary64 operands at each CUDA sign difference.
+`replay_signed` re-evaluates the same detector inputs on the opposite device.
+`DETECTION_OUTPUTS` gives maximum per-band and pooled differences and the two
+MOVs, raw score and clipped score, in that order.
+`DETECTION_DIAGNOSIS_COMPLETE` marks a completed census even if differences
+are present. The qualification command above still fails a branch mismatch.
