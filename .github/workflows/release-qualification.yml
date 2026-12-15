@@ -8,9 +8,11 @@ on:
 permissions:
   contents: read
 
-# Both jobs use the same commit and the same hash-checked expectations.
+# All jobs use the same commit and the same hash-checked expectations.
 jobs:
   reference:
     uses: ./.github/workflows/mcgill-trace.yml
+  census:
+    uses: ./.github/workflows/reference-census.yml
   wheel:
     uses: ./.github/workflows/waveform-score.yml

@@ -34,4 +34,11 @@ The census hashes each 48 kHz stereo WAV and its decoded little-endian, interlea
 
 The first historical versus Torch difference in either sample bounds or ordered frame indices fails the run. Benchmarks from the six development pairs independently check bounds, selected frames, file length and padding for five distinct references. Two inclusive endpoints encode each ordered frame list only after the code checks that it equals the full unit-stride range. The paper reading uses a separately implemented integer gate: the first and last complete five-sample windows with a channel magnitude sum above 200. It retains available complete frames overlapping that inclusive activity interval. The receipt flags the earliest differing rule and first differing frame on the common complete-frame grid, and reports historical frames requiring EOF padding separately. An absent bound and an empty selected list have separate fields.
 
-Run `python experiments/reference-census/census.py` with the inputs staged by the [census workflow](../../.github/workflows/reference-census.yml). Each run checks all fourteen against the saved receipt. Source digests record which implementation produced each measurement. A source edit passes when running it on the pinned inputs reproduces the same observations. Use `--capture` when obtaining a new receipt.
+## Reproduction
+
+We run two independent checks against the [same receipt](results.json).
+
+- The [wheel job](../../.github/workflows/waveform-score.yml) runs [the replay](replay_wheel.py) outside the checkout. We check the receipt digest, published pair counts, archive and WAV hashes, all 14 ordered schedules and the final PCM reads including any zero padding. Dropping the final frame from an expectation must fail the comparison.
+- The [census workflow](../../.github/workflows/reference-census.yml) runs `python3 experiments/reference-census/census.py` with the original driver on changes to the reference inputs or instrumentation. It compares the new observations with the receipt. We retain source digests as provenance and compare the numerical observations independently of the checkout revision. Use `--capture` only to obtain a new measurement.
+
+[Release qualification](../../.github/workflows/release-qualification.yml) runs both checks at the same revision.
