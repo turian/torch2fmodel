@@ -134,16 +134,16 @@ def observed(reference, test, *, batched, active, backward):
 def decision(name, x):
     if name == "band floor":
         return x == 1e-12
-    if name in ("temporal max", "envelope change", "modulation difference", "signed dB"):
+    if name in ("temporal max", "envelope change", "modulation difference"):
         return x.sign()
-    if name == "level":
+    if name in ("signed dB", "level"):
         return x > 0
     if name in ("probability winners", "step winners"):
         return x == x.amax(-2, keepdim=True)
     if name == "detected":
         return x > 0.5
     if name == "clipping":
-        return (x < 0).int() - (x > 100).int()
+        return (x > 0).int() + (x >= 0).int() + (x >= 100).int() + (x > 100).int()
     if name in ("truncated dB", "retained", "eligible"):
         return x
     raise KeyError(name)

@@ -47,7 +47,7 @@ def sustained_gate(scalar, multi, branches):
     for key, cap in CAP.items():
         if metrics[key]["max_abs"] > cap:
             raise ValueError(f"Exceeded sustained {key} ceiling: {metrics[key]}")
-    unexpected = branches.keys() - {"modulation difference", "envelope change"}
+    unexpected = branches.keys() - {"modulation difference", "envelope change", "signed dB"}
     if unexpected:
         raise ValueError(f"Unexpected sustained branch changes: {sorted(unexpected)}")
     if metrics["ADBB"]["failed"]:
@@ -75,6 +75,27 @@ def rejection_controls(scalar, multi, branches):
     return passed
 
 
+def sustained_db_ties(s, b):
+    # Subtracting two close dB levels can leave one rounding unit on either side
+    # of zero. Inspect every such coordinate before accepting a strict-rule change.
+    a, z = s["signed dB"], b["signed dB"]
+    mask = a.sign() != z.sign()
+    level = torch.maximum(s["level"].abs(), b["level"].abs()).clamp_min(1)
+    ulp = torch.nextafter(level, torch.full_like(level, math.inf)) - level
+    distance = torch.maximum(a.abs(), z.abs()) / ulp
+    if (distance[mask] > 4).any():
+        raise ValueError("A differing sustained dB sign exceeded four local level ulps")
+    for fields in (s, b):
+        for field in ("probability winners", "step winners"):
+            if fields[field][mask].count_nonzero():
+                raise ValueError(f"A differing sustained dB sign had nonzero {field} operand")
+    coordinates = mask.nonzero()
+    return dict(count=len(coordinates), strict_rule_changes=((a > 0) != (z > 0)).sum().item(),
+                max_level_ulps=distance[mask].max().item() if len(coordinates) else 0,
+                first=[dict(index=c.tolist(), scalar=a[tuple(c)].item(), batch=z[tuple(c)].item())
+                       for c in coordinates[:5]])
+
+
 def prefix_slope(gradient, waveform):
     return finite("prefix derivative", finite("prefix products", gradient[0, :1024] * waveform[0, :1024]).sum()).item()
 
@@ -99,11 +120,12 @@ def compare(label, reference, test, active):
                 raise ValueError(f"Asymmetric {name} gradient is within the absolute tolerance")
         return
 
+    ties = sustained_db_ties(sb, mb)
     sustained_gate(sg, mg, changes)
     directions = [prefix_slope(grad["raw"], test[active].cpu()) for grad in (sg, mg)]
     if not all(math.isclose(d, SLOPE, rel_tol=2e-4, abs_tol=1e-8) for d in directions):
         raise ValueError(f"Sustained prefix derivative changed: {directions}")
-    emit(fixture=label, signed_prefix_derivatives=directions,
+    emit(fixture=label, signed_prefix_derivatives=directions, sustained_db_ties=ties,
          rejected_gradient_faults=rejection_controls(sg, mg, changes))
     sweep(reference, test, active, mb, directions[1])
 
