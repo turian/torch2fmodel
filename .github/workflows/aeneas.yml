@@ -38,7 +38,7 @@ concurrency:
 jobs:
   extract:
     name: Extract and elaborate the PCM16 selectors
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 40
     env:
       RUSTUP_TOOLCHAIN: nightly-2026-11-25

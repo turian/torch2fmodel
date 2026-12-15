@@ -5,5 +5,5 @@ type: software
 authors:
   - name: "torch2fmodel contributors"
 version: "0.9.0"
-repository-code: "https://github.com/turian-2027/torch2fmodel"
+repository-code: "https://github.com/turian/torch2fmodel"
 license: Apache-2.0

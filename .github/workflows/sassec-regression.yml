@@ -40,7 +40,7 @@ permissions:
 
 jobs:
   regression:
-    runs-on: blacksmith-4vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 20
     env:
       DEVBOX_DATA_DIR: ${{ github.workspace }}/.sassec-inputs
