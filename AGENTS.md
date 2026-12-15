@@ -34,7 +34,13 @@
 ## Git and review
 
 - **DO: Keep each PR focused.** Link its requirement and the evidence appropriate to the change. Keep changing implementation status in the [README](README.md#implementation-status) and link historical findings to their receipts.
-- **DO: Use a separate, named Claude Opus subagent to judge the exact commit.** Run the [Loom judge process](https://github.com/2AMLogic/loom/blob/3d42b09cd181756addc2e977a4b07f13d00c49ca/defaults/.agents/skills/loom-judge/SKILL.md) directly in the session. Read the requirement and diff, check executed CI and review threads, and recheck the head before recording the verdict.
+- **DO: Use a separate Claude Code subagent as the PR judge.** Select the latest Claude
+  Opus (`model: opus`) and set `effort: xhigh` on the subagent. Confirm the resolved model
+  and effort. If either is unavailable, leave the PR unmerged.
+- **DO: Follow the [rjwalters/loom judging process](https://github.com/2AMLogic/loom/blob/3d42b09cd181756addc2e977a4b07f13d00c49ca/defaults/.agents/skills/loom-judge/SKILL.md).**
+  We can run the review directly in Claude Code without installing or running Loom.
+  Read the requirement, inspect the exact diff, check executed tests and unresolved threads,
+  and record the verdict against the reviewed commit. Recheck the head before merging.
 
 ## Definition of done
 
