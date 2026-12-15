@@ -177,7 +177,7 @@ each check and its limits.
 
 ## Development and research
 
-We use uv 0.13.8 and a checked-in lock for project Python. On CI or a warm
+We use uv 0.13.10 and a checked-in lock for project Python. On CI or a warm
 devbox, use `uv sync --locked` and `uv run --locked python -m unittest discover -s tests -v`.
 The CPU reference job uses Python 3.12.12 and Torch 2.13.0+cpu. The internal
 lock covers Linux x86-64 CPU and Apple Silicon. Independent research
