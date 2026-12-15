@@ -133,6 +133,10 @@ jobs:
           python -I "$GITHUB_WORKSPACE/scripts/check_installed.py" \
             --python "${{ matrix.python }}" --torch "${{ matrix.torch }}"
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+      - name: Diagnose the sustained CPU waveform gradient
+        if: matrix.python == '3.12.12'
+        working-directory: ${{ runner.temp }}
+        run: python "$GITHUB_WORKSPACE/experiments/batch/diagnose_tied_gradients.py"
       - name: Check pinned McGill traces and replay the five synthetic cases and six reducer inputs
         if: matrix.python == '3.12.12'
         working-directory: ${{ runner.temp }}
