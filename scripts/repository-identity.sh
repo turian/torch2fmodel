@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Reconcile this private project's owner, name and description from merged main.
+# Reconcile this project's owner, name and description from merged main.
 set -euo pipefail
 cd "$(git rev-parse --show-toplevel)"
 id=1494958476
@@ -11,7 +11,7 @@ description='The 2f-model in native PyTorch for aligned 48 kHz audio. Mono and s
 endpoint="repositories/$id"
 
 read_identity() {
-    gh api "$endpoint" --jq 'select(.id == 1494958476 and .private and .default_branch == "main") | [.full_name,.description] | @tsv'
+    gh api "$endpoint" --jq 'select(.id == 1494958476 and (.private or .full_name == "turian/torch2fmodel") and .default_branch == "main") | [.full_name,.description] | @tsv'
 }
 
 current=$(read_identity)
@@ -57,4 +57,4 @@ esac
     echo "GitHub owner, name or description differs from the reviewed setting" >&2
     exit 1
 }
-gh api "repos/$destination" --jq 'select(.id == 1494958476 and .private) | .html_url' | grep -Fx "https://github.com/$destination"
+gh api "repos/$destination" --jq 'select(.id == 1494958476) | .html_url' | grep -Fx "https://github.com/$destination"
