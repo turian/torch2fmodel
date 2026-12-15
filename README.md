@@ -1,9 +1,38 @@
 # torch2fmodel
 
-Score an audio estimate against an aligned reference with the **2f-model in
-native PyTorch**. We support mono and stereo waveforms, CPU and CUDA batches,
-and gradients with respect to the estimate. Higher scores indicate better
-quality on a 0–100 scale. No model download, MATLAB or Octave is needed.
+**torch2fmodel implements the 2f-model perceptual quality score in native PyTorch.**
+It supports GPU-accelerated batch scoring and experimental [backpropagation](#waveform-gradients).
+[verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies a Rust implementation of the activity test.
+
+## Background
+
+The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
+([Kastner & Herre, 2019](https://doi.org/10.1109/WASPAA.2019.8937179))
+estimates perceptual audio quality relative to an aligned reference recording.
+
+Some implementations disagree on which audio to score. None of the three
+below supports GPU-accelerated batch scoring or backpropagation in PyTorch.
+
+- Across [14 listening tests](https://arxiv.org/abs/2110.11438), the 2f-model
+  had the highest aggregate correlation with listener ratings in both audio
+  coding and source separation.
+- We compared [McGill’s PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf)
+  (MATLAB), [audioeval-rs](https://github.com/valadaptive/audioeval-rs) (Rust)
+  and [Seabass](https://github.com/kwatcharasupat/2f-model) (Python).
+- McGill and audioeval-rs reproduced the same 182 published scores.
+  On a separate stereo example, they [started scoring 4,092 samples apart](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#different-starts-on-the-same-recording).
+
+## Our contribution
+
+- We reproduced [all 182 published scores](#implementation-status) to three
+  decimal places on CPU and GPU. Scores range from 0 to 100. Higher is better.
+- Scoring eight 1.37-second stereo pairs together gave [7.6× the throughput](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md)
+  of individual calls on an NVIDIA A100.
+- We found [three frequency boundaries](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
+  where McGill differs from the published standard. Separately, we
+  [proved in Lean](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
+  that the translated Rust activity test meets its specification for all
+  2⁸⁰ sequences of five signed 16-bit samples.
 
 ## Install
 
@@ -15,26 +44,28 @@ first.
 python -m pip install torch2fmodel
 ```
 
-[verify2fmodel v0.9.0](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0)
-links the [qualification results and limits](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)
-for the published files. We ran the original comparison with an
-[earlier verifier revision](https://github.com/turian/verify2fmodel/tree/ad8246a21c2c8f405012b760e1a99446313bfd60).
+Scoring requires no model download, MATLAB or Octave.
 
 ## Score normalized model outputs
 
-Pass predictions first and the fixed reference second. Here we score three
-mono clips of 8,192 samples each at **48 kHz**.
+We compare a 1 kHz square wave with itself and with silence. Each row is a mono
+clip at **48 kHz**. Predictions come first, references second.
 
 ```pycon
 >>> import torch
->>> from torch2fmodel import TwoFModel
->>> from torch2fmodel.functional import two_f_model
->>> target = torch.full((3, 8192), 0.125)
->>> preds = target.clone()
->>> two_f_model(preds, target, fs=48000).shape
-torch.Size([3])
+>>> import torch2fmodel as twof
+>>> wave = ((torch.arange(5120) // 24) % 2 * 2 - 1).float() * 0.25
+>>> preds = torch.stack([wave, wave])
+>>> target = torch.stack([wave, torch.zeros_like(wave)])
+>>> twof.two_f_model(preds, target, fs=48000).tolist()
+[100.0, 100.0]
 
 ```
+
+The first pair is identical. For the second, the silent reference leaves
+no frames to compare, so the historical score saturates at 100. Callers
+should [exclude that pair from the mean](#check-coverage-before-averaging)
+and check separately for audible output during silence.
 
 Use aligned, nonempty float32 or float64 tensors of the same shape on the
 same CPU or CUDA device. We reject nonfinite samples and values outside
@@ -53,10 +84,8 @@ For raw scores use the PCM interface.
 
 ## Check coverage before averaging
 
-**A score of 100 can mean no frames were compared.** A silent, very quiet
-or short reference can leave zero retained frames even with an audible
-estimate. An active identity can also score 100. We check the reference
-frame count before averaging and keep valid scores of 100.
+A very quiet or short reference can also leave zero retained frames.
+Filtering out every 100 would discard genuine matches.
 
 For a single CPU PCM16 reference shaped `[channels, samples]`, use
 `len(twof.mcgill_read_plan(reference).retained)` after importing
@@ -68,8 +97,9 @@ pairs. Report the eligible count and total, and check for audible output
 on silent targets separately. If no pairs qualify across the entire group,
 report the mean as unavailable and skip `compute()`.
 
-Try [the batch example](examples/score_batch.py) with an installed wheel.
-Run `python examples/score_batch.py` from this checkout. We resample six
+**Development example.** With the 0.9.0 wheel installed, run
+`python examples/score_batch.py` from this checkout. The [script](examples/score_batch.py)
+was added after 0.9.0. We resample six
 aligned pairs from 44.1 to 48 kHz and report the output peaks separately.
 Only the identity and the wrong tone have usable references (**2/6**).
 The two silent targets and the quiet target have no detected activity.
@@ -77,17 +107,21 @@ The impulse triggers the detector but ends too early to retain a frame.
 Those four pairs alone give **0/4** and no mean. A tensor with no samples
 is an input error.
 
-All three targets in the first example retain frames. We follow the
+Only the first pair in our opening example contributes. We follow the
 [TorchMetrics Audio call convention](https://lightning.ai/docs/torchmetrics/stable/audio/signal_distortion_ratio)
 and move the module to the input device. The running mean is local to each
 process and weights each example equally.
 
 ```pycon
->>> metric = TwoFModel().to(preds.device)
->>> metric(preds, target).item()  # mean of this batch
-100.0
->>> metric.update(preds[:1], target[:1])
->>> metric.compute().item()  # mean over all four examples
+>>> pcm = (target.double() * 32768).round().clamp_max(32767).short().cpu()
+>>> eligible = [bool(twof.mcgill_read_plan(row[None, :]).retained) for row in pcm]
+>>> keep = torch.tensor(eligible, device=preds.device)
+>>> keep.tolist()
+[True, False]
+>>> metric = twof.TwoFModel().to(preds.device)
+>>> if keep.any():
+...     metric.update(preds[keep], target[keep])
+...     print(metric.compute().item())  # one eligible pair out of two
 100.0
 >>> metric.reset()
 
@@ -175,7 +209,7 @@ spectral calculation. Backward can retain state across chunks.
 
 ## Waveform gradients
 
-Autograd differentiates continuous test amplitudes along the selected branches.
+Autograd computes local derivatives with the discrete decisions held fixed.
 Frame selection, truncation, maxima and absolute values introduce hard choices.
 Clipping gives zero gradient outside the reporting range. We have not validated
 these derivatives as a perceptual training objective.
@@ -207,7 +241,7 @@ True
 ## Implementation status
 
 We implement the April 2020 AudioLabs calibration with the historical
-McGill Basic auditory model. The [independent 0.9.0 report](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0)
+McGill Basic auditory model. The [independent 0.9.0 report](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)
 identifies the exact wheel, reference programs, inputs and numerical limits.
 We [downloaded the published wheel](https://github.com/turian/torch2fmodel/actions/runs/49610755898/job/152780027081)
 and ran all 37 [v0.9.0 quickstart examples](https://github.com/turian/torch2fmodel/blob/v0.9.0/README.md)
@@ -215,7 +249,7 @@ outside the checkout.
 
 We tested on Linux x86-64. The full SASSEC CPU run used Python 3.12.12,
 Torch 2.13.0+cpu and one Torch thread. The A100-SXM4 40 GB run used
-Python 3.12.3 and Torch 2.13.0+cu126. The [installed CPU matrix](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/matrix.json)
+Python 3.12.3 and Torch 2.13.0+cu126. The [installed CPU matrix](https://github.com/turian/verify2fmodel/blob/v0.9.0/results/torch2fmodel/0.9.0/matrix.json)
 lists the other tested combinations. The installation requirements alone
 do not establish compatibility with every Python and Torch version.
 
