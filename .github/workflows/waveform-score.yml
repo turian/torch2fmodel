@@ -39,6 +39,7 @@ on:
       - 'scripts/test_qualify_candidate.py'
       - 'scripts/release_evidence.py'
       - 'experiments/mono/**'
+      - 'experiments/verification/**'
       - 'tests/**'
       - 'examples/**'
       - 'torch2fmodel/**'
@@ -166,6 +167,21 @@ jobs:
             --python "$EXPECTED_PYTHON" --torch "$EXPECTED_TORCH"
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
           python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
+      - name: Exercise installed-wheel observers with synthetic inputs
+        if: matrix.python == '3.12.12'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          observers="$GITHUB_WORKSPACE/experiments/verification"
+          wheel=$(realpath "$GITHUB_WORKSPACE"/dist/*.whl)
+          python -I -c 'import random, sys; sys.stdout.buffer.write(random.Random(0).randbytes(2 * 65536 * 4))' |
+            python -I "$observers/observe.py" install.json > stereo.tsv
+          test -s stereo.tsv
+          head -c 10 /dev/zero | python -I "$observers/observe_gate.py" "$wheel" | jq -e '.rows[0]' >/dev/null
+          python -I "$observers/observe_gate.py" "$wheel" --portable \
+            <<< '[{"stage":"calibration","recipe":{"AvgModDiff1B":1,"ADBB":0}}]' | jq -se '.[1]' >/dev/null
+          printf '%s\n' '{"synthetic":true}' '{"indices":[0,1,2],"separate":false}' |
+            python -I "$observers/odaq.py" "$GITHUB_WORKSPACE" "$wheel" | jq -se '.[2].observation' >/dev/null
       - name: Replay the installed stereo waveform against the 63-frame McGill trace
         if: matrix.wheel
         working-directory: ${{ runner.temp }}
