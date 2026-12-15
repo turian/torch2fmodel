@@ -1,17 +1,19 @@
 # torch2fmodel
 
-We implement the 2f-model in PyTorch for batched audio quality scoring
-and local gradients with respect to the estimated waveform.
+We implement the 2f-model in native PyTorch for batched audio quality
+evaluation and differentiation with respect to the estimated waveform.
 
-- The 2f-model predicts perceptual quality from two auditory features
-  computed on an estimate and an aligned reference, such as separated
-  vocals and the isolated vocal track. Scores range from 0 to 100.
-  Higher is better.
+- In source separation, 2f predicts how listeners would rate a separated
+  source against the isolated recording. It combines two auditory features
+  that capture changes in modulation and the detectability of distortion.
+  Higher scores indicate better quality on a 0–100 scale.
 - On CPU and an NVIDIA A100, we matched [all 182 SASSEC scores](#implementation-status)
-  at the published precision. [Gradients](#waveform-gradients) follow the
+  at the published precision. [Autograd](#waveform-gradients) follows the
   selected branches. Scalar and batched gradients can differ.
-- [verify2fmodel](https://github.com/turian/verify2fmodel) compares
-  frame selection, features and scores with the historical implementation.
+- The reference determines which intervals enter the score.
+  [verify2fmodel](https://github.com/turian/verify2fmodel) tests these decisions
+  in PyTorch and uses Lean to check the corresponding Rust activity test
+  for every possible five-sample PCM16 input.
 
 ## Install
 
