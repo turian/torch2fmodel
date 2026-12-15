@@ -7,13 +7,14 @@ evaluation and differentiation with respect to the estimated waveform.
   source against the isolated recording. It combines two auditory features
   that capture changes in modulation and the detectability of distortion.
   Higher scores indicate better quality on a 0–100 scale.
-- On CPU and an NVIDIA A100, we matched [all 182 SASSEC scores](#implementation-status)
-  at the published precision. [Autograd](#waveform-gradients) follows the
-  selected branches. Scalar and batched gradients can differ.
+- On CPU and an NVIDIA A100, we matched [all 182 scores](#implementation-status)
+  published by AudioLabs for a source separation benchmark, to three
+  decimal places. On a separate sustained signal, scoring individually
+  and in batches gave different [waveform gradients](#waveform-gradients).
 - The reference determines which intervals enter the score.
-  [verify2fmodel](https://github.com/turian/verify2fmodel) tests these decisions
-  in PyTorch and uses Lean to check the corresponding Rust activity test
-  for every possible five-sample PCM16 input.
+  [verify2fmodel](https://github.com/turian/verify2fmodel) tests frame selection
+  in PyTorch. For a separate Rust function, a Lean proof covers every
+  five-sample input, including exact ties at the activity threshold.
 
 ## Install
 
@@ -29,7 +30,7 @@ Scoring requires no model download, MATLAB or Octave.
 
 ## Score normalized model outputs
 
-We compare a 1 kHz tone with itself and with silence. Each row is a mono
+We compare a 1 kHz square wave with itself and with silence. Each row is a mono
 clip at **48 kHz**. Predictions come first, references second.
 
 ```pycon
@@ -44,9 +45,9 @@ clip at **48 kHz**. Predictions come first, references second.
 ```
 
 The first pair is identical. For the second, the silent reference leaves
-no frames to compare, so the historical score saturates at 100. We
-[exclude that pair from the mean](#check-coverage-before-averaging)
-and measure leakage separately.
+no frames to compare, so the historical score saturates at 100. Callers
+should [exclude that pair from the mean](#check-coverage-before-averaging)
+and check separately for audible output during silence.
 
 Use aligned, nonempty float32 or float64 tensors of the same shape on the
 same CPU or CUDA device. We reject nonfinite samples and values outside
@@ -78,8 +79,9 @@ pairs. Report the eligible count and total, and check for audible output
 on silent targets separately. If no pairs qualify across the entire group,
 report the mean as unavailable and skip `compute()`.
 
-**From this checkout** run `python examples/score_batch.py` with the wheel
-installed. In [the batch example](examples/score_batch.py) we resample six
+**Development example.** With the 0.9.0 wheel installed, run
+`python examples/score_batch.py` from this checkout. The [script](examples/score_batch.py)
+was added after 0.9.0. We resample six
 aligned pairs from 44.1 to 48 kHz and report the output peaks separately.
 Only the identity and the wrong tone have usable references (**2/6**).
 The two silent targets and the quiet target have no detected activity.
@@ -189,7 +191,7 @@ spectral calculation. Backward can retain state across chunks.
 
 ## Waveform gradients
 
-Autograd differentiates continuous test amplitudes along the selected branches.
+Autograd computes local derivatives with the discrete decisions held fixed.
 Frame selection, truncation, maxima and absolute values introduce hard choices.
 Clipping gives zero gradient outside the reporting range. We have not validated
 these derivatives as a perceptual training objective.
