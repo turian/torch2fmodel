@@ -21,10 +21,10 @@ classifiers = [
 ]
 
 [project.urls]
-Homepage = "https://github.com/turian-2027/2f-model"
-Documentation = "https://github.com/turian-2027/2f-model#readme"
-Source = "https://github.com/turian-2027/2f-model"
-Issues = "https://github.com/turian-2027/2f-model/issues"
+Homepage = "https://github.com/turian-2027/torch2fmodel"
+Documentation = "https://github.com/turian-2027/torch2fmodel#readme"
+Source = "https://github.com/turian-2027/torch2fmodel"
+Issues = "https://github.com/turian-2027/torch2fmodel/issues"
 
 [dependency-groups]
 dev = ["twine==7.0.0"]
