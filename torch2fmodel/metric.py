@@ -7,7 +7,16 @@ from typing import Any
 
 import torch
 from torch import Tensor
-from torchmetrics import Metric
+
+try:
+    from torchmetrics import Metric
+except ModuleNotFoundError as exc:
+    if exc.name == "torchmetrics" or (exc.name or "").startswith("torchmetrics."):
+        raise ModuleNotFoundError(
+            "TwoFModel requires the optional 'metrics' extra: pip install 'torch2fmodel[metrics]'",
+            name="torchmetrics",
+        ) from exc
+    raise
 
 from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model

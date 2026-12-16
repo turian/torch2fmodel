@@ -8,6 +8,7 @@ measurements even when a check fails. experiments/cuda/modal_stress.py runs it.
 """
 import contextlib
 import gc
+import importlib.util
 import json
 import math
 import os
@@ -526,6 +527,10 @@ class CudaStress(unittest.TestCase):
         self.assertEqual(max(leaks), 0.0)
         self.assertGreater(min(own), 0.0)
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("torchmetrics") is not None,
+        "requires torch2fmodel[metrics]",
+    )
     def test_d7_metric_on_device(self):
         preds, target = self.small_device
         metric = twof.TwoFModel(channel_dim=-2).to(DEVICE)

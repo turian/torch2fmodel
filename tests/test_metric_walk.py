@@ -1,6 +1,7 @@
 """A seeded random walk over TwoFModel state, compared with a functional accumulator."""
 import copy
 import gc
+import importlib.util
 import pickle
 import random
 import unittest
@@ -10,10 +11,14 @@ from contextlib import nullcontext
 from unittest.mock import patch
 
 import torch
-import torchmetrics
 import torch2fmodel as twof
-from torch2fmodel import batch, functional, metric as metric_module
+from torch2fmodel import batch, functional
 from torch2fmodel.functional import two_f_model
+
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
+if HAS_TORCHMETRICS:
+    import torchmetrics
+    from torch2fmodel import metric as metric_module
 
 T = 4096
 CHANNEL_DIM = -2
@@ -193,12 +198,14 @@ class Walk:
         return self
 
 
-class NarrowingMetric(twof.TwoFModel):
-    """A plausible regression: stock Metric._apply narrows float state under .to(dtype=...)."""
+if HAS_TORCHMETRICS:
+    class NarrowingMetric(twof.TwoFModel):
+        """A plausible regression: stock Metric._apply narrows float state under .to(dtype=...)."""
 
-    _apply = torchmetrics.Metric._apply
+        _apply = torchmetrics.Metric._apply
 
 
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class MetricStateWalk(unittest.TestCase):
     def test_random_walk_matches_functional_accumulator(self):
         for seed in (0, 1):
@@ -260,6 +267,7 @@ class MetricStateWalk(unittest.TestCase):
                     self.assertTrue(torch.equal(m.compute(), total / (len(added) * scores.numel())))
 
 
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class GraphRetention(unittest.TestCase):
     @staticmethod
     def saved_markers(module, preds, target):

@@ -1,4 +1,5 @@
 """Active-lane chunking for mixed-activity batches: FFT counts, saved storage, parity and AD."""
+import importlib.util
 import unittest
 from unittest.mock import patch
 import weakref
@@ -285,14 +286,15 @@ class MixedActivityBatch(unittest.TestCase):
         ])
         torch.testing.assert_close(scores, grouped, rtol=0, atol=4e-8)
 
-        metric = twof.TwoFModel(channel_dim=1, chunk_frames=chunk)
-        leaf = preds.clone().requires_grad_()
-        mean = metric(leaf, target)
-        torch.testing.assert_close(mean.detach(), scores.mean(), rtol=0, atol=0)
-        mean.backward()
-        self.assertEqual(leaf.grad[2:].count_nonzero().item(), 0)
-        self.assertGreater(leaf.grad[0].abs().max().item(), 0)
-        self.assertGreater(leaf.grad[1].abs().max().item(), 0)
+        if importlib.util.find_spec("torchmetrics") is not None:
+            metric = twof.TwoFModel(channel_dim=1, chunk_frames=chunk)
+            leaf = preds.clone().requires_grad_()
+            mean = metric(leaf, target)
+            torch.testing.assert_close(mean.detach(), scores.mean(), rtol=0, atol=0)
+            mean.backward()
+            self.assertEqual(leaf.grad[2:].count_nonzero().item(), 0)
+            self.assertGreater(leaf.grad[0].abs().max().item(), 0)
+            self.assertGreater(leaf.grad[1].abs().max().item(), 0)
 
     def test_issue_306_near_threshold_witness_in_mixed_batch(self):
         # https://github.com/turian/torch2fmodel/issues/306 and #307:

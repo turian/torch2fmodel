@@ -1,4 +1,0 @@
-lightning-utilities==0.15.3 \
-    --hash=sha256:6c55f1bee70084a1cbeaa41ada96e4b3a0fea5909e844dd335bd80f5a73c5f91
-torchmetrics==1.9.0 \
-    --hash=sha256:bfdcbff3dd1d96b3374bb2496eb39f23c4b28b8a845b6a18c313688e0d2d9ca1

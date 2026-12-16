@@ -4,6 +4,7 @@ Catalog: https://github.com/turian/torch2fmodel/issues/323
 (BP6, BP7, BP8, BP11, BP12, BP16, BP17, BP18, BT11, BT12, BT13).
 """
 import importlib
+import importlib.util
 import unittest
 from unittest.mock import patch
 
@@ -315,6 +316,10 @@ class GradientContract(unittest.TestCase):
         self.assertGreater(hessian.abs().max().item(), 0)
         torch.testing.assert_close(hessian, hessian.T, rtol=0, atol=1e-9 * hessian.abs().max().item())
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("torchmetrics") is not None,
+        "requires torch2fmodel[metrics]",
+    )
     def test_metric_value_graph_and_transforms(self):
         # BT13: the returned mean carries the batch gradient; update builds no graph.
         metric = twof.TwoFModel(channel_dim=-2)

@@ -11,21 +11,9 @@ import tomllib
 
 
 IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
-REQUIREMENTS = Path(__file__).with_name("requirements.lock")
 HARNESSES = ["pyproject.toml", "experiments/cuda", "experiments/batch", "experiments/first-slice",
              "experiments/six-pairs", "experiments/original-mcgill-182",
              "experiments/frozen-challenge", "experiments/mcgill-reference"]
-
-
-def cuda_image():
-    import modal
-
-    requirements = REQUIREMENTS.read_text(encoding="utf-8")
-    return modal.Image.from_registry(IMAGE).run_commands(
-        "python -I -m pip --isolated install --no-deps --require-hashes -r /dev/stdin <<'EOF'\n"
-        + requirements
-        + "EOF"
-    )
 
 
 def prepare(args, directory):
@@ -49,7 +37,7 @@ def prepare(args, directory):
 def measure(args, directory):
     import modal
 
-    image = cuda_image().add_local_dir(directory, remote_path="/inputs")
+    image = modal.Image.from_registry(IMAGE).add_local_dir(directory, remote_path="/inputs")
     app = modal.App("torch2fmodel-release-cuda")
     with modal.enable_output(), app.run():
         sandbox = modal.Sandbox.create("sleep", "300", app=app, image=image, gpu="A100-40GB",

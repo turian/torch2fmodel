@@ -69,12 +69,20 @@ any audio was compared).
 
 ## Install
 
-We require Python 3.11+, PyTorch 2.13+ and TorchMetrics 1.9+. For CUDA,
+We require Python 3.11+ and PyTorch 2.13+ for the base scorer. For CUDA,
 install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
 first.
 
 ```sh
 python -m pip install torch2fmodel
+```
+
+For the stateful `TwoFModel` class (`torchmetrics.Metric`, `MetricCollection`
+and distributed synchronization), install the optional `metrics` extra
+(`torchmetrics>=1.9`):
+
+```sh
+python -m pip install "torch2fmodel[metrics]"
 ```
 
 Scoring requires no model download, MATLAB or Octave.
@@ -146,10 +154,8 @@ The impulse triggers the detector but ends too early to retain a frame.
 Those four pairs alone give **0/4** and no mean. A tensor with no samples
 is an input error.
 
-Only the first pair in our opening example contributes. We follow the
-[TorchMetrics Audio call convention](https://lightning.ai/docs/torchmetrics/stable/audio/signal_distortion_ratio)
-and move the module to the input device. Each rank accumulates a local sum and
-example count, weighting every supplied example equally.
+Only the first pair in our opening example contributes. With the base Torch-only
+package we can filter eligible references and average `two_f_model` directly:
 
 ```pycon
 >>> pcm = (target.double() * 32768).round().clamp_max(32767).short().cpu()
@@ -157,16 +163,20 @@ example count, weighting every supplied example equally.
 >>> keep = torch.tensor(eligible, device=preds.device)
 >>> keep.tolist()
 [True, False]
->>> metric = twof.TwoFModel().to(preds.device)
 >>> if keep.any():
-...     metric.update(preds[keep], target[keep])
-...     print(metric.compute().item())  # one eligible pair out of two
+...     print(twof.two_f_model(preds[keep], target[keep]).mean().item())  # one eligible pair out of two
 100.0
->>> metric.reset()
 
 ```
 
 ### Mixed precision, distributed evaluation and TorchMetrics
+
+Base torch2fmodel requires PyTorch alone: `import torch2fmodel`, `two_f_model`,
+`score`, `score_batch`, `features`, `features_batch` and `mcgill_read_plan` do
+not import `torchmetrics`. To use the stateful `TwoFModel` metric, install the
+optional extra with `python -m pip install "torch2fmodel[metrics]"`; accessing
+`TwoFModel` without `torchmetrics` raises `ModuleNotFoundError` naming
+`torch2fmodel[metrics]`.
 
 `TwoFModel` subclasses `torchmetrics.Metric` (`full_state_update = False`,
 `higher_is_better = True`, `is_differentiable = True`) and works directly

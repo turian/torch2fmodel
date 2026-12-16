@@ -1,4 +1,5 @@
 """Layout, channel and chunking relations that should leave each example's score unchanged."""
+import importlib.util
 import unittest
 from typing import NamedTuple
 from unittest.mock import patch
@@ -7,6 +8,8 @@ import torch
 import torch2fmodel as twof
 from torch2fmodel import batch, functional
 from torch2fmodel.functional import two_f_model
+
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 
 # The installed scalar and batch paths already agree within 4e-8 points
 # (test_api.py). Ordinary generated inputs agreed within 7.11e-15 across batch
@@ -123,8 +126,9 @@ class Metamorphic(unittest.TestCase):
                 with self.subTest(channel_dim=channel_dim):
                     p, t = p4.movedim(2, position), t4.movedim(2, position)
                     self.same(two_f_model(p, t, channel_dim=channel_dim), folded)
-                    metric = twof.TwoFModel(channel_dim=channel_dim)
-                    self.same(metric(p, t), folded.mean())
+                    if HAS_TORCHMETRICS:
+                        metric = twof.TwoFModel(channel_dim=channel_dim)
+                        self.same(metric(p, t), folded.mean())
         for channel_dim in (3, -1, 4, -5):
             with self.subTest(channel_dim=channel_dim), self.assertRaises(ValueError):
                 two_f_model(p4, t4, channel_dim=channel_dim)
@@ -162,8 +166,9 @@ class Metamorphic(unittest.TestCase):
             for chunk in (1, 3, 16, frames + 5, 2 ** 40):
                 with self.subTest(dtype=dtype, chunk=chunk):
                     self.same(two_f_model(preds, target, channel_dim=1, chunk_frames=chunk), scores)
-                    metric = twof.TwoFModel(channel_dim=1, chunk_frames=chunk)
-                    self.same(metric(preds, target), scores.mean())
+                    if HAS_TORCHMETRICS:
+                        metric = twof.TwoFModel(channel_dim=1, chunk_frames=chunk)
+                        self.same(metric(preds, target), scores.mean())
 
     def test_invalid_chunk_frames_rejected_before_analysis(self):
         preds, target, _ = self.cases[torch.float32]
@@ -178,8 +183,9 @@ class Metamorphic(unittest.TestCase):
                 # Non-tensor inputs raise TypeError if input checks or conversion run first.
                 with self.assertRaisesRegex(ValueError, "chunk_frames"):
                     two_f_model(None, None, chunk_frames=chunk)
-                with self.assertRaisesRegex(ValueError, "chunk_frames"):
-                    twof.TwoFModel(channel_dim=1, chunk_frames=chunk)
+                if HAS_TORCHMETRICS:
+                    with self.assertRaisesRegex(ValueError, "chunk_frames"):
+                        twof.TwoFModel(channel_dim=1, chunk_frames=chunk)
 
 
 if __name__ == "__main__":

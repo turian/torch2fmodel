@@ -2,6 +2,8 @@
 import copy
 import datetime
 import gc
+import importlib
+import importlib.util
 import os
 from pathlib import Path
 import subprocess
@@ -15,10 +17,13 @@ import weakref
 import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
-import torchmetrics
-from torchmetrics import MetricCollection
 import torch2fmodel as twof
 from torch2fmodel.functional import two_f_model
+
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
+if HAS_TORCHMETRICS:
+    import torchmetrics
+    from torchmetrics import MetricCollection
 
 SAMPLES = 4096
 
@@ -59,12 +64,69 @@ def _joint_stereo_batches() -> tuple[tuple[torch.Tensor, torch.Tensor], tuple[to
     return batch1, batch2
 
 
-class _StockMetric(twof.TwoFModel):
-    """Negative control: stock torchmetrics.Metric._apply narrows float64/int64 under set_dtype."""
+if HAS_TORCHMETRICS:
+    class _StockMetric(twof.TwoFModel):
+        """Negative control: stock torchmetrics.Metric._apply narrows float64/int64 under set_dtype."""
 
-    _apply = torchmetrics.Metric._apply
+        _apply = torchmetrics.Metric._apply
 
 
+class OptionalMetricsExtra(unittest.TestCase):
+    def test_lazy_export_and_clear_error_without_torchmetrics(self):
+        self.assertIn("TwoFModel", twof.__all__)
+        self.assertIn("TwoFModel", dir(twof))
+        with self.assertRaises(AttributeError):
+            _ = twof.NotARealAttribute
+
+        if not HAS_TORCHMETRICS:
+            self.assertNotIn("torchmetrics", sys.modules)
+            self.assertNotIn("torch2fmodel.metric", sys.modules)
+            preds, target = _stereo_wave(SAMPLES, (29, 43), (7000, 5200), (11, 14000), (17, 9000))
+            score = twof.two_f_model(preds, target, channel_dim=-2)
+            self.assertGreater(score.item(), 0.0)
+            self.assertLess(score.item(), 100.0)
+            for access in (
+                lambda: twof.TwoFModel,
+                lambda: importlib.import_module("torch2fmodel.metric"),
+            ):
+                with self.assertRaises(ModuleNotFoundError) as raised:
+                    access()
+                self.assertEqual(raised.exception.name, "torchmetrics")
+                self.assertIn("torch2fmodel[metrics]", str(raised.exception))
+
+        # Subprocess control: block torchmetrics before importing torch2fmodel so
+        # lazy import and named error are verified in both Torch-only and [metrics] envs.
+        probe = (
+            "import importlib, sys\n"
+            "class Block:\n"
+            "    def find_spec(self, name, path=None, target=None):\n"
+            "        if name == 'torchmetrics' or name.startswith('torchmetrics.'):\n"
+            "            raise ModuleNotFoundError('blocked', name='torchmetrics')\n"
+            "        return None\n"
+            "sys.meta_path.insert(0, Block())\n"
+            "import torch, torch2fmodel as twof\n"
+            "assert 'torchmetrics' not in sys.modules\n"
+            "assert 'torch2fmodel.metric' not in sys.modules\n"
+            "x = torch.zeros(1, 16)\n"
+            "assert twof.two_f_model(x, x).item() == 100.0\n"
+            "for fn in (lambda: twof.TwoFModel, lambda: importlib.import_module('torch2fmodel.metric')):\n"
+            "    try:\n"
+            "        fn()\n"
+            "    except ModuleNotFoundError as exc:\n"
+            "        assert exc.name == 'torchmetrics', exc\n"
+            "        assert 'torch2fmodel[metrics]' in str(exc), exc\n"
+            "    else:\n"
+            "        raise AssertionError('Expected ModuleNotFoundError without torchmetrics')\n"
+        )
+        cmd = [sys.executable]
+        if sys.flags.isolated:
+            cmd.append("-I")
+        cmd.extend(["-c", probe])
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60)
+        self.assertEqual(result.returncode, 0, f"stdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+
+
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class TorchMetricsAndDtypeHardening(unittest.TestCase):
     def test_torchmetrics_contract_and_metric_collection(self):
         (_, _), (preds_b, target_b) = _joint_stereo_batches()
@@ -314,6 +376,7 @@ class TorchMetricsAndDtypeHardening(unittest.TestCase):
         self.assertEqual(m_sync._is_synced, before_sync[2])
 
 
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class ResetStereoAndRoundingFixture(unittest.TestCase):
     def test_reset_followed_by_distinct_active_joint_stereo_batch(self):
         (p1, t1), (p2, t2) = _joint_stereo_batches()
@@ -533,6 +596,7 @@ def _run_dist_worker(rank: int, store_path: str) -> None:
         dist.destroy_process_group()
 
 
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class DistributedTwoFModel(unittest.TestCase):
     @unittest.skipUnless(
         dist.is_available() and dist.is_gloo_available(),

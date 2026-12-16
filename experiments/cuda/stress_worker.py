@@ -5,14 +5,12 @@ DEVICE is cuda, or cpu for a dry run of the CUDA battery. The harness tree is th
 directory two levels above this file. Prints one environment line, the test
 output with its STRESS lines, and one STRESS_RESULT line; exits nonzero on failure.
 """
-import importlib.util
 import json
 import os
 from pathlib import Path
 import platform
 import subprocess
 import sys
-import tempfile
 import unittest
 
 HARNESS = Path(__file__).resolve().parents[2]
@@ -20,21 +18,6 @@ HARNESS = Path(__file__).resolve().parents[2]
 
 def main(scorer, scorer_commit, harness_commit, device, *targets):
     os.environ["TORCH2FMODEL_STRESS_DEVICE"] = device
-    deps_dir = None
-    if importlib.util.find_spec("torchmetrics") is None:
-        deps_dir = tempfile.TemporaryDirectory()
-        subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", "install", "--no-deps",
-                        "--require-hashes", "--no-compile", "--target", deps_dir.name,
-                        "-r", str(Path(__file__).with_name("requirements.lock"))], check=True)
-        sys.path.insert(0, deps_dir.name)
-    try:
-        return _run(scorer, scorer_commit, harness_commit, device, *targets)
-    finally:
-        if deps_dir is not None:
-            deps_dir.cleanup()
-
-
-def _run(scorer, scorer_commit, harness_commit, device, *targets):
     sys.path[:0] = [str(Path(scorer).resolve()), str(HARNESS)]
     os.chdir(HARNESS)
     import torch

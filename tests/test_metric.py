@@ -1,11 +1,15 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
+import importlib.util
 import unittest
 import warnings
 
 import torch
-import torchmetrics
 import torch2fmodel as twof
 from torch2fmodel.functional import two_f_model
+
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
+if HAS_TORCHMETRICS:
+    import torchmetrics
 
 
 class AudioMetric(unittest.TestCase):
@@ -19,6 +23,7 @@ class AudioMetric(unittest.TestCase):
         test[0, :1024] = 22000 * (2 * ((time[:1024] // 7) % 2) - 1)
         return test.float() / 32768, ref.float() / 32768
 
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_joint_channels_argument_order_and_backward(self):
         preds, target = self.signals()
         preds.requires_grad_()
@@ -56,6 +61,7 @@ class AudioMetric(unittest.TestCase):
         torch.testing.assert_close(preds.grad, (32768 * count_gradient).to(preds.dtype),
                                    rtol=0, atol=0)
 
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_leading_dimensions_and_weighted_mean(self):
         preds, target = self.signals()
         metric = twof.TwoFModel(channel_dim=-2)
@@ -76,6 +82,7 @@ class AudioMetric(unittest.TestCase):
         torch.testing.assert_close(two_f_model(preds[0], target[0]), mono[0])
         self.assertEqual(twof.two_f_model(batch, refs).shape, (2, 2))
 
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_inference_mode_state_supports_subsequent_writes(self):
         x = torch.full((1, 8193), 201 / 32768, dtype=torch.float64)
         preds, target = self.signals()
@@ -106,6 +113,7 @@ class AudioMetric(unittest.TestCase):
                         self.assertAlmostEqual(batch_mean.item(), retry, places=10)
                         self.assertAlmostEqual(metric.compute().item(), (100 + retry) / 2, places=10)
 
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_parent_cast_preserves_running_precision(self):
         preds, target = self.signals()
         metric = twof.TwoFModel(channel_dim=-2)

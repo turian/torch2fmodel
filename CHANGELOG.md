@@ -2,11 +2,16 @@
 
 ## Unreleased
 
-- **Breaking:** `TwoFModel` now subclasses `torchmetrics.Metric` (adding
-  `torchmetrics>=1.9` to the runtime dependencies alongside `torch>=2.13`) and
-  works natively inside `torchmetrics.MetricCollection` and `torch.distributed`
-  reductions (`dist_reduce_fx="sum"` on `float64` `sum_score` and `int64`
-  `total`, replacing private `_total` and `_count` buffers).
+- **Breaking:** `TwoFModel` now subclasses `torchmetrics.Metric` behind the
+  optional `metrics` extra (`pip install "torch2fmodel[metrics]"`, requiring
+  `torchmetrics>=1.9`), while base `torch2fmodel` stays Torch-only
+  (`torch>=2.13`). `torch2fmodel` exports `TwoFModel` lazily so `import
+  torch2fmodel` and the functional/PCM APIs work with Torch alone; accessing
+  `TwoFModel` without `torchmetrics` raises `ModuleNotFoundError` naming
+  `torch2fmodel[metrics]`. When installed, `TwoFModel` works natively inside
+  `torchmetrics.MetricCollection` and `torch.distributed` reductions
+  (`dist_reduce_fx="sum"` on `float64` `sum_score` and `int64` `total`,
+  replacing private `_total` and `_count` buffers).
 - **Breaking:** calling `TwoFModel.compute()` before any update now returns a
   `float64` `NaN` scalar tensor instead of raising `RuntimeError`; device
   mismatches between `TwoFModel` and inputs sharing another device now raise

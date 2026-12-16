@@ -1,5 +1,6 @@
 """TDD regression tests for framing, memory/autograd detachment, validation, checkpointing, and batch reducer stability."""
 
+import importlib.util
 import math
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,8 @@ import torch.utils.checkpoint as ckpt
 
 import torch2fmodel as twof
 from torch2fmodel import batch, reducers, waveform
+
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 
 
 def _active_stereo_pair(samples: int = 16384):
@@ -259,6 +262,7 @@ class BatchReducerStability(unittest.TestCase):
                                    rtol=0, atol=0)
 
 
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class MetricCheckpointing(unittest.TestCase):
     def test_checkpoint_does_not_double_count(self):
         i = torch.arange(8192)
@@ -296,6 +300,7 @@ class MetricCheckpointing(unittest.TestCase):
 
 
 class EagerValidationAndAutocast(unittest.TestCase):
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_metric_init_eagerly_validates_chunk_frames_and_channel_dim(self):
         for bad_chunk in (0, -1, True, False, 1.5, None, "16"):
             with self.subTest(chunk_frames=bad_chunk), self.assertRaises(ValueError):
