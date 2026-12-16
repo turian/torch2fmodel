@@ -4,31 +4,41 @@ from math import prod
 
 import torch
 
-from .batch import score_batch
+from .batch import _check_chunk_frames, score_batch
+
+
+def _check_fs(fs: int) -> None:
+    if isinstance(fs, bool) or not isinstance(fs, int):
+        raise TypeError("fs must be an integer sample rate in Hz")
+    if fs != 48_000:
+        raise ValueError("fs must be 48000 Hz")
 
 
 def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
                 channel_dim: int | None = None, chunk_frames: int = 16) -> torch.Tensor:
     """Return clipped 2f quality per example for aligned normalized audio at 48 kHz.
 
-    Both inputs have shape (..., time), dtype float32 or float64, and values
-    in [-1, 1]. Each leading index denotes a separate mono example unless
-    channel_dim identifies a joint mono/stereo axis. For (B, C, T) use
-    channel_dim=-2 to produce (B,). Other leading axes preserve their order.
+    fs describes the actual samples. Resample the aligned pair together
+    before calling if needed. Both inputs have shape (..., time), dtype
+    float32 or float64, and values in [-1, 1]. Each leading index denotes
+    a separate mono example unless channel_dim identifies a joint mono/stereo
+    axis. For (B, C, T) use channel_dim=-2 to produce (B,). Other leading
+    axes preserve their order.
 
     We scale by 32768 in float64, saturate the positive endpoint at 32767,
     and round the fixed target to nearest-even PCM16. Predictions retain
     fractional counts and local gradients through the selected branches.
     """
+    _check_fs(fs)
+    _check_chunk_frames(chunk_frames)
     for name, value in (("preds", preds), ("target", target)):
-        if not isinstance(value, torch.Tensor) or value.dtype not in (torch.float32, torch.float64):
-            raise TypeError(f"{name} must be a float32 or float64 waveform")
+        if (not isinstance(value, torch.Tensor) or value.layout != torch.strided or value.is_nested
+                or value.dtype not in (torch.float32, torch.float64)):
+            raise TypeError(f"{name} must be a dense float32 or float64 waveform")
     if preds.shape != target.shape or preds.ndim == 0 or preds.numel() == 0:
         raise ValueError("Expected matching nonempty (..., time) waveforms")
     if preds.device != target.device or preds.device.type not in ("cpu", "cuda"):
         raise ValueError("Both inputs must share a CPU or CUDA device")
-    if fs != 48000:
-        raise ValueError("The 2f-model requires 48 kHz")
     if channel_dim is None:
         preds, target = preds.unsqueeze(-2), target.unsqueeze(-2)
     else:

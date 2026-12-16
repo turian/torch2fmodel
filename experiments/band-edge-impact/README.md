@@ -8,7 +8,7 @@ Record ADBB, AvgModDiff1B, raw and clipped 2f scores for all pairs. Report signe
 
 ## Measured on the six calibration pairs
 
-Replacing the three edges together changed the clipped score for 5 of six pairs. 1 of six scores still round to the historical three-decimal value. The largest absolute change was 0.080375 points on Algo9. The single-bin control put 0.621898667 power in historical band 70 and 1e-12 in the three-edge arm. The identity control stayed at 100. [Blacksmith run](https://github.com/turian-2027/2f-model/actions/runs/49276752530/job/151608789710) · [Full-precision MOVs, scores and input provenance](results.json)
+Replacing the three edges together changed the clipped score for 5 of six pairs. 1 of six scores still rounds to the historical three-decimal value. The largest absolute change was 0.080375 points on Algo9. The single-bin control put 0.621898667 power in historical band 70 and 1e-12 in the three-edge arm. The identity control stayed at 100. [Blacksmith run](https://github.com/turian-2027/2f-model/actions/runs/49276752530/job/151608789710) · [Full-precision MOVs, scores and input provenance](results.json)
 
 | Test signal | Historical clipped 2f | Three-edge clipped 2f | Δ clipped | Δ ADBB | Δ AvgModDiff1B |
 | --- | ---: | ---: | ---: | ---: | ---: |

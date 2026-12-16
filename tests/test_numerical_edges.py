@@ -1,0 +1,104 @@
+"""Short CPU probes for the normalized waveform scorer."""
+import math
+import unittest
+from unittest.mock import patch
+
+import torch
+
+import torch2fmodel as twof
+from torch2fmodel import batch
+
+
+class NumericalEdges(unittest.TestCase):
+    def test_float32_batch_boundary(self):
+        # https://github.com/turian/torch2fmodel/issues/306
+        # Two retained frames. Only the second contributes positive steps.
+        pcm = torch.zeros(8193, dtype=torch.int16)
+        pcm[:1025] = 12000 * (2 * ((torch.arange(1025) // 17) % 2) - 1)
+        pcm[2200] = 201
+        target = pcm.float() / 32768
+        tuned = (target.double() * float.fromhex("0x1.f5ac24e108cd2p-1")).float()
+        tuned[2048:3072] = 4000 * (2 * ((torch.arange(1024) // 3) % 2) - 1) / 32768
+        tuned[1025] = float.fromhex("-0x1.77883p-20")
+        tuned[1027] = float.fromhex("-0x1.e74648p-46")
+
+        # Bracket the tuned input by one float32 step at a high-amplitude sample.
+        low, high = tuned.clone(), tuned.clone()
+        low[1024] = tuned[1024].nextafter(tuned.new_tensor(-1))
+        high[1024] = tuned[1024].nextafter(tuned.new_tensor(1))
+        signals = (low, tuned, high)
+        scalar = [twof.features(pcm[None], y[None].double() * 32768).adb_b.item() for y in signals]
+        self.assertAlmostEqual(abs(scalar[0] - scalar[2]), math.log10(2), delta=1e-9)
+
+        # Observe the probabilities in each public call. Recompute the strict
+        # decision and ADBB with the scalar reducer on those same operands.
+        precursors = batch._batch_precursors
+        observed = []
+
+        def record(*args, **kwargs):
+            rows = precursors(*args, **kwargs)
+            observed.append(rows)
+            return rows
+
+        diagnostic = []
+        for chunk in (1, 16):
+            for order in ((1,), (1, 1), (1, 0, 2), (2, 0, 1)):
+                preds = torch.stack([signals[i] for i in order])
+                with patch.object(batch, "_batch_precursors", record):
+                    scores = twof.two_f_model(preds, target.expand_as(preds), chunk_frames=chunk)
+                self.assertEqual(scores.shape, (len(order),))
+                rows, = observed
+                observed.clear()
+                for j, i in enumerate(order):
+                    p, steps = rows.probability[j], rows.steps[j]
+                    self.assertEqual(rows.retained_mask[j].tolist(), [True, True])
+                    self.assertEqual(steps[0].item(), 0)
+                    self.assertGreater(steps[1].item(), 0)
+                    self.assertGreater(p[1].item(), 0.5)
+                    adb = twof.adb_b(p, steps)
+                    expected = twof.score_from_features(torch.zeros_like(adb), adb).raw
+                    self.assertTrue(0 < scores[j].item() < 100)
+                    self.assertAlmostEqual(scores[j].item(), expected.item(), delta=4e-8)
+                    if i == 1:
+                        # Different kernels can straddle 0.5. Neither a split
+                        # nor a particular side of the threshold is required.
+                        self.assertAlmostEqual(p[0].item(), 0.5, delta=1e-12)
+                        delta = abs(adb.item() - scalar[i])
+                        self.assertLessEqual(min(delta, abs(delta - math.log10(2))), 1e-9)
+                        diagnostic.append((chunk, len(order), j, p[0].item(), scores[j].item()))
+                    else:
+                        self.assertAlmostEqual(adb.item(), scalar[i], delta=1e-9)
+        print("float32 boundary (chunk, batch, row, first Pc, score)", diagnostic)
+
+    def test_quiet_prediction_gradient(self):
+        # https://github.com/turian/torch2fmodel/issues/309
+        rng = torch.Generator().manual_seed(249)
+        shape = (1, 26 * 1024 + 317)
+        pcm = torch.randint(500, 6001, shape, generator=rng)
+        pcm *= 2 * torch.randint(2, shape, generator=rng) - 1
+        target = (pcm // 8).double() / 32768
+        tiny, active = 2**-40, 2**-16
+        gains = target.new_tensor([0, tiny, active, active])
+        preds = (gains[:, None] * target).requires_grad_()
+        waveforms = torch.cat((preds[:3], preds[3:].detach()))
+        scores = twof.two_f_model(waveforms, target.expand_as(waveforms))
+        scores.sum().backward()
+        self.assertTrue(((scores > 0) & (scores < 100)).all())
+        self.assertTrue(torch.isfinite(preds.grad).all())
+        self.assertEqual(scores[0].item(), scores[1].item())
+        self.assertEqual(preds.grad[:2].count_nonzero().item(), 0)
+
+        # Compare the active gain derivative with a centered difference.
+        # The detached copy must give the same score and fail that comparison.
+        h = 2**-33
+        nearby = target.new_tensor([active - h, active + h])[:, None] * target
+        left, right = twof.two_f_model(nearby, target.expand_as(nearby))
+        slope = ((right - left) / (2 * h)).item()
+        backward = (preds.grad[2] * target).sum().item()
+        detached = (preds.grad[3] * target).sum().item()
+        tolerance = 0.002 * abs(slope)
+        self.assertEqual(scores[2].item(), scores[3].item())
+        self.assertEqual(detached, 0)
+        self.assertNotAlmostEqual(detached, slope, delta=tolerance)
+        self.assertAlmostEqual(backward, slope, delta=tolerance)
+        print("quiet scores, active backward, centered difference", scores.tolist(), backward, slope)

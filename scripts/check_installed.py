@@ -1,28 +1,63 @@
 """Run in isolated mode outside the checkout using the clean wheel environment."""
 import argparse
+import base64
+import csv
+import hashlib
 import doctest
-from importlib import metadata
+from importlib import import_module, metadata
+import io
 from pathlib import Path
 import platform
 import sys
+import zipfile
 
 import torch
 import torch2fmodel
 
 
+def check_modules(wheel, dist):
+    """Match each loaded module to the source bytes and RECORD in the exact wheel."""
+    with zipfile.ZipFile(wheel) as archive:
+        record_name = f"torch2fmodel-{dist.version}.dist-info/RECORD"
+        with archive.open(record_name) as data:
+            rows = {name: (digest, size) for name, digest, size in csv.reader(io.TextIOWrapper(data))}
+        paths = {name for name in archive.namelist() if name.startswith("torch2fmodel/") and name.endswith(".py")}
+        installed = {p.as_posix(): p for p in dist.files or () if p.as_posix() in paths}
+        if "torch2fmodel/__init__.py" not in paths or set(installed) != paths:
+            raise RuntimeError("Installed RECORD does not contain every wheel module")
+        for name in sorted(paths):
+            fullname = name.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
+            origin = Path(import_module(fullname).__file__).resolve()
+            if origin != Path(installed[name].locate()).resolve() or Path(sys.prefix) not in origin.parents:
+                raise RuntimeError(f"Wrong import origin for {fullname}: {origin}")
+            data = origin.read_bytes()
+            digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()
+            if (rows.get(name) != (f"sha256={digest}", str(len(data)))
+                    or installed[name].hash is None or installed[name].hash.mode != "sha256"
+                    or installed[name].hash.value != digest
+                    or installed[name].size != len(data) or data != archive.read(name)):
+                raise RuntimeError(f"Installed module differs from wheel RECORD: {fullname}")
+    return len(paths)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", required=True)
-    parser.add_argument("--torch", required=True, choices=("2.13.0+cpu", "2.14.1+cpu"))
+    parser.add_argument("--torch", required=True, choices=("2.13.0+cpu", "2.15.0+cpu"))
     args = parser.parse_args()
+    if (args.python == "3.13.18") != (args.torch == "2.15.0+cpu"):
+        parser.error("The shared CPU job requires Python 3.13.18 with Torch 2.15.0+cpu")
     root = Path(__file__).resolve().parents[1]
     dist = metadata.distribution("torch2fmodel")
+    wheel, = (root / "dist").glob("*.whl")
     module = Path(torch2fmodel.__file__).resolve()
     if (root in module.parents or root in Path.cwd().parents or root == Path.cwd()
             or Path(sys.prefix) not in module.parents
             or dist.locate_file("torch2fmodel/__init__.py").resolve() != module
-            or str(next(root.glob("dist/*.whl")).name) != f"torch2fmodel-{dist.version}-py3-none-any.whl"):
+            or wheel.name != f"torch2fmodel-{dist.version}-py3-none-any.whl"):
         raise RuntimeError(f"Wrong installation or checkout import: {module}")
+    count = check_modules(wheel, dist)
+    print(f"Verified {count} installed module origins and wheel RECORD digests")
     print(f"Python {sys.version}, Torch {torch.__version__}, torch2fmodel {dist.version} at {module}")
     expected = (args.python, args.torch)
     actual = (platform.python_version(), torch.__version__)

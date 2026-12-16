@@ -69,6 +69,37 @@ class AudioMetric(unittest.TestCase):
         torch.testing.assert_close(two_f_model(preds[0], target[0]), mono[0])
         self.assertEqual(twof.two_f_model(batch, refs).shape, (2, 2))
 
+    def test_rejected_inference_writes_preserve_running_mean(self):
+        x = torch.full((1, 8193), 201 / 32768, dtype=torch.float64)
+        preds, target = self.signals()
+        retry = two_f_model(preds, target, channel_dim=-2).item()
+        self.assertLess(retry, 100)
+
+        for origin in ("construct", "move"):
+            for operation in ("update", "forward", "reset"):
+                with self.subTest(origin=origin, operation=operation):
+                    with torch.inference_mode(mode=origin == "construct"):
+                        metric = twof.TwoFModel(channel_dim=-2)
+                    with torch.inference_mode():
+                        metric.update(x, x)
+                        if origin == "move":
+                            metric.to("cpu:0")  # Copy the buffers on CPU.
+                        self.assertEqual(metric.compute().item(), 100)
+
+                    with self.assertRaises(RuntimeError):
+                        if operation == "reset":
+                            metric.reset()
+                        elif operation == "update":
+                            metric.update(x, x)
+                        else:
+                            metric(x, x)
+
+                    with torch.inference_mode():
+                        self.assertEqual(metric.compute().item(), 100)
+                        # A different score exposes an incorrect example count.
+                        metric.update(preds, target)
+                        self.assertAlmostEqual(metric.compute().item(), (100 + retry) / 2, places=10)
+
     def test_parent_cast_preserves_running_precision(self):
         preds, target = self.signals()
         metric = twof.TwoFModel(channel_dim=-2)
