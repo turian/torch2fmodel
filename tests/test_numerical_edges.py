@@ -6,7 +6,7 @@ from unittest.mock import patch
 import torch
 
 import torch2fmodel as twof
-from torch2fmodel import batch
+from torch2fmodel import batch, waveform
 
 
 class NumericalEdges(unittest.TestCase):
@@ -27,7 +27,9 @@ class NumericalEdges(unittest.TestCase):
         low[1024] = tuned[1024].nextafter(tuned.new_tensor(-1))
         high[1024] = tuned[1024].nextafter(tuned.new_tensor(1))
         signals = (low, tuned, high)
+        scalar_rows = [waveform._precursors(pcm[None], y[None].double() * 32768) for y in signals]
         scalar = [twof.features(pcm[None], y[None].double() * 32768).adb_b.item() for y in signals]
+        scalar_scores = [twof.score(pcm[None], y[None].double() * 32768).clipped.item() for y in signals]
         self.assertAlmostEqual(abs(scalar[0] - scalar[2]), math.log10(2), delta=1e-9)
 
         # Observe the probabilities in each public call. Recompute the strict
@@ -55,19 +57,21 @@ class NumericalEdges(unittest.TestCase):
                     self.assertEqual(steps[0].item(), 0)
                     self.assertGreater(steps[1].item(), 0)
                     self.assertGreater(p[1].item(), 0.5)
+                    self.assertTrue(torch.equal(p, scalar_rows[i].probability))
+                    self.assertTrue(torch.equal(steps, scalar_rows[i].steps))
+                    self.assertEqual((p > 0.5).tolist(), (scalar_rows[i].probability > 0.5).tolist())
                     adb = twof.adb_b(p, steps)
                     expected = twof.score_from_features(torch.zeros_like(adb), adb).raw
                     self.assertTrue(0 < scores[j].item() < 100)
                     self.assertAlmostEqual(scores[j].item(), expected.item(), delta=4e-8)
+                    self.assertAlmostEqual(adb.item(), scalar[i], delta=1e-9)
+                    self.assertAlmostEqual(scores[j].item(), scalar_scores[i], delta=4e-8)
+                    self.assertEqual(scores[j].item(), scalar_scores[i])
                     if i == 1:
-                        # Different kernels can straddle 0.5. Neither a split
-                        # nor a particular side of the threshold is required.
+                        # Fixed-order excitation keeps the near-boundary witness
+                        # on one consistent side of the strict Pc > 0.5 threshold.
                         self.assertAlmostEqual(p[0].item(), 0.5, delta=1e-12)
-                        delta = abs(adb.item() - scalar[i])
-                        self.assertLessEqual(min(delta, abs(delta - math.log10(2))), 1e-9)
                         diagnostic.append((chunk, len(order), j, p[0].item(), scores[j].item()))
-                    else:
-                        self.assertAlmostEqual(adb.item(), scalar[i], delta=1e-9)
         print("float32 boundary (chunk, batch, row, first Pc, score)", diagnostic)
 
     def test_quiet_prediction_gradient(self):

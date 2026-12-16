@@ -129,7 +129,7 @@ class StageDerivatives(unittest.TestCase):
             transfer = torch.where(distance > 0, upper.unsqueeze(-1).pow(distance.clamp_min(0)),
                                    lower ** (-distance).clamp_min(0).to(center.dtype))
             normalized = pitch / (lower_sum + upper_sum - 1)
-            return (normalized.unsqueeze(-1) * transfer).pow(0.4).sum(dim=-2).pow(1 / 0.4)
+            return (normalized.unsqueeze(-1) * transfer).pow(0.4).cumsum(dim=-2)[..., -1, :].pow(1 / 0.4)
 
         original = excitation._spread(x, constants.center)
         torch.testing.assert_close(detached_slope(x, constants.center), original, rtol=0, atol=0)
