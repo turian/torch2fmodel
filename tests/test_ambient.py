@@ -1,4 +1,5 @@
 """Ambient process state: settings that must not change a score, and state a call must not change."""
+import signal
 import subprocess
 import sys
 import unittest
@@ -39,13 +40,10 @@ with ThreadPoolExecutor(max_workers=4) as pool:
     print(*(x.hex() for x in scores))
 """
 # Python 3.15.0 with Torch 2.13.0+cpu crashed in CI inside at::movedim on every
-# worker-thread call. The Torch-only control checks the same without torch2fmodel.
-# Strict expected failures: https://github.com/turian/torch2fmodel/issues/330
+# worker-thread call, also without torch2fmodel. There we require exactly that
+# SIGSEGV, so a fix, a timeout or a wrong score all fail loudly.
+# https://github.com/turian/torch2fmodel/issues/330
 WORKER_THREADS_CRASH = sys.version_info[:2] == (3, 15) and torch.__version__.startswith("2.13.")
-
-
-def crashes_in_worker_threads(test):
-    return unittest.expectedFailure(test) if WORKER_THREADS_CRASH else test
 
 
 def in_fresh_interpreter(code):
@@ -65,12 +63,21 @@ def score(preds, target):
 
 
 class AmbientState(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.preds, cls.target = fixture()
+        cls.expected = score(cls.preds, cls.target)
+        # The fixture must reach interior scores on every row.
+        assert ((cls.expected > 0) & (cls.expected < 100)).all(), cls.expected
+
     def setUp(self):
         self.saved = snapshot()
-        self.preds, self.target = fixture()
-        self.expected = score(self.preds, self.target)
-        # The fixture must reach interior scores on every row.
-        self.assertTrue(((self.expected > 0) & (self.expected < 100)).all())
+
+    def assertWorkerThreadOutcome(self, returncode, output, expected, stderr):
+        if WORKER_THREADS_CRASH:
+            self.assertEqual(returncode, -signal.SIGSEGV, stderr)
+        else:
+            self.assertEqual((returncode, output), (0, expected), stderr)
 
     def tearDown(self):
         rng, threads, _, dtype, filters, grad, deterministic, _ = self.saved
@@ -148,16 +155,13 @@ print(*(x.hex() for x in torch2fmodel.two_f_model(*fixture(), channel_dim=-2).to
         self.assertEqual(returncode, 0, stderr)
         self.assertEqual(scores, [x.hex() for x in self.expected.tolist()])
 
-    @crashes_in_worker_threads
     def test_thread_pool_matches_serial(self):
         # F5: concurrent functional calls on distinct and shared inputs, in a
         # fresh interpreter so that a crash is reported rather than fatal.
         returncode, scores, stderr = in_fresh_interpreter(POOL)
-        print("thread pool exit status", returncode, "permute" in stderr)
-        self.assertEqual(returncode, 0, stderr)
-        self.assertEqual(scores, [x.hex() for x in self.expected.tolist() * 4])
+        print("thread pool exit status", returncode)
+        self.assertWorkerThreadOutcome(returncode, scores, [x.hex() for x in self.expected.tolist() * 4], stderr)
 
-    @crashes_in_worker_threads
     def test_torch_alone_in_a_worker_thread(self):
         # Control for the crash above: one Torch view operation on one worker thread.
         code = """
@@ -168,5 +172,5 @@ worker.start()
 worker.join()
 """
         returncode, output, stderr = in_fresh_interpreter(code)
-        print("Torch worker-thread control exit status", returncode, "permute" in stderr)
-        self.assertEqual((returncode, output), (0, ["15.0"]), stderr)
+        print("Torch worker-thread control exit status", returncode)
+        self.assertWorkerThreadOutcome(returncode, output, ["15.0"], stderr)

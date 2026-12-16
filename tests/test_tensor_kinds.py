@@ -35,16 +35,26 @@ class TensorKinds(unittest.TestCase):
         self.assertEqual(twof.two_f_model(preds, target, **kwargs).tolist(), expected)
         self.assertTrue(torch.equal(preds.detach(), before[0]) and torch.equal(target.detach(), before[1]))
 
+    def assertView(self, view, base):
+        # Guard against a case silently becoming a dense copy.
+        self.assertFalse(view.is_contiguous())
+        self.assertEqual(view.untyped_storage().data_ptr(), base.untyped_storage().data_ptr())
+        return view
+
     def test_views_aliases_and_storage(self):
-        # B1, B2, B5.
+        # B1, B2, B5. PyTorch has no negative-stride view; torch.flip copies.
         p, t = self.preds, self.target
-        self.check(p.flip(-1).flip(-1), t.flip(-1).flip(-1), self.expected)
-        self.check(p.transpose(0, 1).contiguous().transpose(0, 1), t, self.expected)
-        self.check(p.transpose(0, 1), t.transpose(0, 1), channel_dim=0)
-        self.check(torch.stack([p, -p], -1)[..., 0], t, self.expected)
-        self.check(p[:, :, :1].expand_as(p), t[:, :, :1].expand_as(t))
-        self.check(p.flip(-1), t.flip(-1))
-        overlap = torch.as_strided(p[0, 0], (3, 2, 2560), (200, 512, 1))  # overlapping windows
+        columns = p.transpose(0, 1).contiguous()
+        self.check(self.assertView(columns.transpose(0, 1), columns), t, self.expected)
+        self.check(self.assertView(p.transpose(0, 1), p), self.assertView(t.transpose(0, 1), t),
+                   channel_dim=0)
+        interleaved = torch.stack([p, -p], -1)
+        self.check(self.assertView(interleaved[..., 0], interleaved), t, self.expected)
+        padded = torch.zeros(*p.shape[:-1], 2 * p.size(-1) + 7, dtype=p.dtype)
+        padded[..., 7::2] = p
+        self.check(self.assertView(padded[..., 7::2], padded), t, self.expected)  # offset, stride 2
+        self.check(self.assertView(p[:, :, :1].expand_as(p), p), t[:, :, :1].expand_as(t))
+        overlap = self.assertView(torch.as_strided(p[0, 0], (3, 2, 2560), (200, 512, 1)), p)
         self.check(overlap, torch.as_strided(t[0, 0], (3, 2, 2560), (200, 512, 1)))
         self.check(t, t)  # the same object on both sides
         self.check(t[0, :, 100:], t[0, :, :-100], channel_dim=0)  # partial overlap
@@ -57,17 +67,22 @@ class TensorKinds(unittest.TestCase):
             for shared in (False, True):
                 mapped = torch.from_file(path, shared=shared, size=p.numel(), dtype=torch.float64)
                 self.check(mapped.view_as(p), t, self.expected)
-        if importlib.util.find_spec("numpy") is not None:
-            import numpy
-            array = p.numpy().copy()
-            array.flags.writeable = False
-            with warnings.catch_warnings():
-                warnings.simplefilter("ignore", UserWarning)  # non-writable array
-                read_only = torch.from_numpy(array)
-            self.check(read_only, t, self.expected)
+
+    def test_read_only_numpy(self):
+        # B5. NumPy is not installed in the waveform CI jobs, so this is UNMEASURED there.
+        if importlib.util.find_spec("numpy") is None:
+            self.skipTest("NumPy is not installed")
+        array = self.preds.numpy().copy()
+        array.flags.writeable = False
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # non-writable array
+            read_only = torch.from_numpy(array)
+        self.check(read_only, self.target, self.expected)
 
     def test_wrappers_and_autograd_roles(self):
-        # B3 (Parameter, subclass, conj and neg views) and B4.
+        # B3 (Parameter, subclass and negative-bit views) and B4. A conjugate-bit
+        # view needs a complex tensor, which validation rejects; conj() of a real
+        # tensor returns the tensor itself, so we do not count it.
         p, t = self.preds, self.target
 
         class Waveform(torch.Tensor):
@@ -75,9 +90,10 @@ class TensorKinds(unittest.TestCase):
 
         self.check(torch.nn.Parameter(p.clone()), t, self.expected)
         self.check(p.as_subclass(Waveform), t.as_subclass(Waveform), self.expected)
-        self.check(p.conj(), t.conj(), self.expected)
         if hasattr(p, "_neg_view"):
-            self.check((-p)._neg_view(), t, self.expected)
+            negative = (-p)._neg_view()
+            self.assertTrue(negative.is_neg())
+            self.check(negative, t, self.expected)
         target = t.clone().requires_grad_()
         leaf = p.clone().requires_grad_()
         for preds in (leaf, leaf * 1):
@@ -119,3 +135,7 @@ class TensorKinds(unittest.TestCase):
             for pair in ((preds, t), (p, target), (preds, target)):
                 with self.subTest(kind=name), self.assertRaisesRegex(TypeError, "dense"):
                     twof.two_f_model(*pair)
+        # Scalar arguments are checked before the tensors, as fs already was, so
+        # an invalid chunk_frames wins over an invalid layout.
+        with self.assertRaisesRegex(ValueError, "chunk_frames"):
+            twof.two_f_model(*kinds["sparse_coo"], chunk_frames=0)

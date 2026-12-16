@@ -47,32 +47,40 @@ def compare(reference, estimate):
         normalized = twof.two_f_model(preds[0], target[0])
     else:
         normalized = twof.two_f_model(preds, target, channel_dim=0)
-    problems = []
+    problems, excluded = [], False
     frames = len(plan.retained)
     if scalar_frames != frames or int(rows.retained_mask.sum()) != frames:
         problems.append(("frames", frames, scalar_frames, int(rows.retained_mask.sum())))
     if abs(scalar.raw.item() - pcm.raw.item()) > RAW_BUDGET:
-        # Exclude the documented strict-threshold mechanism of issue 306.
-        near = (rows.probability - 0.5).abs().min().item() if rows.probability.numel() else 1
-        if near > 1e-9:
+        # Exclude the documented strict-threshold mechanism of issue 306, judged
+        # only on retained frames, and report each exclusion to the caller.
+        retained = rows.probability[rows.retained_mask]
+        near = (retained - 0.5).abs().min().item() if retained.numel() else 1
+        excluded = near <= 1e-9
+        if not excluded:
             problems.append(("raw", scalar.raw.item(), pcm.raw.item(), near))
     if normalized.shape != () or normalized.item() != pcm.clipped.item():
         problems.append(("normalized", normalized.tolist(), pcm.clipped.item()))
-    return problems, frames, pcm.clipped.item()
+    return problems, frames, pcm.clipped.item(), excluded
 
 
 class PathAgreement(unittest.TestCase):
     def test_scalar_batch_and_normalized_agree_on_every_short_length(self):
-        retained, interior = 0, 0
+        cases, retained, interior, excluded = 0, 0, 0, []
         for n in lengths():
             for channels in (1, 2):
                 with self.subTest(samples=n, channels=channels):
-                    problems, frames, clipped = compare(*planted(n, channels, 7919 * n + channels))
+                    problems, frames, clipped, near_threshold = compare(
+                        *planted(n, channels, 7919 * n + channels))
                     self.assertEqual(problems, [])
+                    cases += 1
                     retained += frames > 0
                     interior += 0 < clipped < 100
+                    if near_threshold:
+                        excluded.append((n, channels))
         # The sweep must actually compare retained frames and interior scores.
-        print("retained, interior", retained, interior)
+        print("cases, retained, interior, issue-306 exclusions", cases, retained, interior, excluded)
+        self.assertEqual(cases, 2 * len(lengths()))
         self.assertGreater(retained, 40)
         self.assertGreater(interior, 20)
 
@@ -89,7 +97,7 @@ class PathAgreement(unittest.TestCase):
         caught = []
         with patch.object(batch, "mcgill_read_plan", shortened):
             for n in (3072, 4096, 4200):
-                problems, frames, _ = compare(*planted(n, 2, 11 * n))
+                problems, frames, _, _ = compare(*planted(n, 2, 11 * n))
                 if frames:
                     caught.append(problems[0][0])
         self.assertIn("frames", caught)

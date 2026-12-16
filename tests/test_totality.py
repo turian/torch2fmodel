@@ -161,8 +161,10 @@ class Totality(unittest.TestCase):
                     self.assertTrue((torch.isfinite(rows.steps) & (rows.steps >= 0)).all())
                     features = twof.features(reference[0], (pred[None] * 32768).clamp_max(32767))
                     self.assertTrue(all(torch.isfinite(f) for f in features))
-        # Detection sensitivity stays positive for every level a finite Ehs can give,
-        # so detected steps are finite and nonnegative and ADBB stays finite.
+        # Detection sensitivity stays positive on a grid from -60 to 400 dB. Below
+        # 0 dB the code uses the constant 1e30, and above the minimum near 98.7 dB
+        # the closed form increases (reasoning, not tested beyond the grid). So
+        # detected steps are finite and nonnegative and ADBB stays finite.
         level = torch.linspace(-60, 400, 46001, dtype=torch.float64)
         ehs = (10 ** (level / 10))[:, None, None].expand(-1, 1, 109)
         sensitivity = detection._detection(ehs, ehs).sensitivity
