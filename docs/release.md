@@ -136,8 +136,20 @@ esac
 
 Keep main at this commit through reinstall. Public qualification requires
 permitted noncommercial research and [all 210 ODAQ trials](https://github.com/turian/torch2fmodel/issues/264)
-on this wheel. Use the full original comparison unless cleared reference
-reuse has demonstrated cold and warm equivalence. For **each** dispatch,
+on this wheel in scalar and batch modes. We recompute all 194 McGill
+originals for qualification. Neither a prior aggregate nor a
+[temporary cold and warm comparison](https://github.com/turian/verify2fmodel/pull/176)
+can replace the full receipt.
+
+For [offline reuse](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#reuse-private-mcgill-answers-offline)
+we can keep `mcgill-answers.json` in the private stage on the same approved
+machine only with permission and an expiry. An ephemeral runner loses it.
+Before adopting reuse we need measured parity, four exact fresh controls
+and a reviewed receipt binding the independently recorded answer digest
+and provenance to both new archive hashes. Missing, expired or stale
+answers require a fresh comparison. Report integrity failures separately.
+
+For **each** dispatch,
 check the input names against the workflow at the selected ref. Save the
 workflow, ref, SHA, exact inputs and UTC start and end times with the run URL.
 
