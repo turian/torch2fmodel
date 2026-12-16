@@ -38,7 +38,12 @@ def fixtures():
     yield "distorted", r, y
     yield "identity", r, r
     yield "left-flip", r, y * np.array([[-1],[1]])
-    yield "gain", r, y * 0.8
+    gain = y * 0.8
+    yield "gain", r, gain
+    flipped = gain * np.array([[-1],[1]])
+    assert np.array_equal(flipped[1],gain[1]) and np.array_equal(flipped[0],-gain[0])
+    assert (flipped[0] @ flipped[1]) == -(gain[0] @ gain[1]) != 0
+    yield "gain-flip", r, flipped
 
     # Exact float32 witness from issue 306. Keep the full 8193-sample tail.
     z = np.zeros((1,8193), dtype=np.float32)

@@ -30,6 +30,8 @@ def inputs(root):
     for key,ref,pred in fixtures():
         if key.startswith("boundary-") or key in ("rounded-1","quiet-tiny"):
             continue
+        if key=="quiet-active":
+            key,pred="quiet-active-rounded",np.rint(pred)
         paths = []
         for role,v in (("ref",ref),("pred",pred)):
             if len(v)==1:
@@ -69,7 +71,7 @@ with tempfile.TemporaryDirectory() as d:
     root = Path(d)
     rows=inputs(root)
     # Keep short or empty inputs last for adapters that abort on errors.
-    priority=["distorted","identity","left-flip","gain","mixed-0","mixed-1","repeat"]
+    priority=["distorted","identity","left-flip","gain","gain-flip","mixed-0","mixed-1","repeat"]
     rows.sort(key=lambda item:priority.index(item[0]) if item[0] in priority else len(priority))
     incomplete=[]
     for name in sys.argv[1:] or ENGINES:
