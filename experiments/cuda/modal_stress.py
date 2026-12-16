@@ -66,8 +66,8 @@ def run_modal(args, directory):
             status = process.wait()
         finally:
             sandbox.terminate()
-            print(f"LEDGER platform=modal app={app.app_id} sandbox={sandbox.object_id} gpu={args.gpu} start={start} exit={status} "
-                  f"wall_seconds={time.time() - started:.1f}", flush=True)
+            print(f"LEDGER platform=modal app={app.app_id} sandbox={sandbox.object_id} gpu={args.gpu} "
+                  f"start={start} exit={status} wall_seconds={time.time() - started:.1f}", flush=True)
     return status
 
 

@@ -47,3 +47,29 @@ and the strict positive test used to select the detection exponent.
 MOVs, raw score and clipped score, in that order.
 `DETECTION_DIAGNOSIS_COMPLETE` marks a completed census even if differences
 are present. The qualification command above still fails a branch mismatch.
+
+## Rerunning the CUDA stress tests
+
+`tests/test_cuda_stress.py` holds the CUDA stress battery of
+[the CUDA catalog](https://github.com/turian/torch2fmodel/issues/347). CPU CI skips
+it, apart from one default-device check. `modal_stress.py` runs it on one
+A100-40GB with the same image, two CPU cores, 16 GiB and 300-second limit as the
+wheel launcher. It stages `torch2fmodel/` from `--commit` and the tests from
+`--harness`, which defaults to `HEAD`. A pull request head can therefore be
+checked against these tests before it contains them. Fetch a head first with
+`git fetch origin pull/N/head`. Run from this directory with the Modal SDK:
+
+~~~sh
+python modal_stress.py --commit "$scorer_commit" --run
+python modal_stress.py --commit "$scorer_commit" --gpu none --run   # CPU-only dry run
+python modal_stress.py --commit "$scorer_commit" --platform hf --run  # one T4 on Hugging Face Jobs
+~~~
+
+Optional trailing arguments select unittest targets, such as
+`tests.test_cuda_stress.CudaStress.test_d4_ambient_state`. The Hugging Face route
+downloads both commits from GitHub, so they must be pushed. Each test prints
+`STRESS` lines with its measurements before it asserts. The worker prints the
+device, driver, CUDA runtime, Torch build and precision and determinism flags
+first and a `STRESS_RESULT` summary last. The launcher prints a `LEDGER` line
+with the application, start time, exit status and wall time. Record that line and the
+stdout with the catalog.
