@@ -9,14 +9,21 @@ _MIN_NORMAL = torch.finfo(torch.float64).tiny
 _SUBNORMAL_GUARD = _MIN_NORMAL * (2.0 ** 53)
 
 
-def _ldexp_safe(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
-    """Multiply by 2**exp without overflowing 2**exp during backward on subnormal scales."""
-    split = exp > 1020
-    if not split.any():
-        return torch.ldexp(x, exp)
-    half = torch.where(split, torch.div(exp, 2, rounding_mode="trunc"), exp)
-    rest = torch.where(split, exp - half, 0)
-    return torch.ldexp(torch.ldexp(x, half), rest)
+def _scale_pow2(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
+    """Multiply by 2**exp via detached normal float64 factors for exact, version-portable autograd."""
+    with torch.no_grad():
+        one = torch.ones(exp.shape, dtype=x.dtype, device=x.device)
+        split = exp.abs() > 1020
+        if not split.any():
+            factor = torch.ldexp(one, exp)
+            factor_b = None
+        else:
+            half = torch.where(split, torch.div(exp, 2, rounding_mode="trunc"), exp)
+            rest = torch.where(split, exp - half, 0)
+            factor = torch.ldexp(one, half)
+            factor_b = torch.ldexp(one, rest)
+    scaled = x * factor
+    return scaled if factor_b is None else scaled * factor_b
 
 
 class _WeightedChannelMean(torch.autograd.Function):
@@ -43,15 +50,15 @@ class _WeightedChannelMean(torch.autograd.Function):
             )
         )
         if underflowed.any():
-            w_s = _ldexp_safe(w, shift_w)
+            w_s = _scale_pow2(w, shift_w)
             w_total_s = w_s.cumsum(1)[:, -1]
             x_active = torch.where(w > 0, x, 0.0)
             amax_x = x_active.amax(dim=1, keepdim=True)
             positive_x = amax_x > 0
             _, ex = torch.frexp(torch.where(positive_x, amax_x, 1.0))
             shift_x = torch.where(positive_x, -ex, 0)
-            x_s = _ldexp_safe(x_active, shift_x)
-            scaled_means = _ldexp_safe((x_s * w_s).cumsum(1)[:, -1] / w_total_s, -shift_x.squeeze(1))
+            x_s = _scale_pow2(x_active, shift_x)
+            scaled_means = _scale_pow2((x_s * w_s).cumsum(1)[:, -1] / w_total_s, -shift_x.squeeze(1))
             scaled_means = torch.where(positive_x.squeeze(1), scaled_means, 0.0)
             means = torch.where(underflowed, scaled_means, means)
 
@@ -63,12 +70,12 @@ class _WeightedChannelMean(torch.autograd.Function):
         x, w, means, shift_w = ctx.saved_tensors
         if torch.is_grad_enabled():
             means = _WeightedChannelMean.apply(x, w)
-        w_s = _ldexp_safe(w, shift_w)
+        w_s = _scale_pow2(w, shift_w)
         w_total_s = w_s.cumsum(1)[:, -1:]
         grad_col = grad_out[:, None]
         grad_x = grad_col * (w_s / w_total_s) if ctx.needs_input_grad[0] else None
         grad_w = (
-            _ldexp_safe(grad_col * ((x - means[:, None]) / w_total_s), shift_w)
+            _scale_pow2(grad_col * ((x - means[:, None]) / w_total_s), shift_w)
             if ctx.needs_input_grad[1]
             else None
         )

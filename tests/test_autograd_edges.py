@@ -163,8 +163,16 @@ class ReducerAutogradEdges(unittest.TestCase):
         expected = ((m * w).cumsum(1)[:, -1] / w.cumsum(1)[:, -1]).mean()
         actual = avg_mod_diff_1b(m, w, warmup_frames=24)
         self.assertEqual(actual.item(), expected.item())
+        gx, gw = torch.autograd.grad(actual, (m, w), create_graph=True)
+        d_gx_dw, = torch.autograd.grad(gx[:, 0].sum(), w, retain_graph=True)
+        d_gw_dm, = torch.autograd.grad(gw[:, 0].sum(), m)
+        self.assertTrue(torch.isfinite(d_gx_dw).all() and d_gx_dw.abs().max().item() > 0)
+        self.assertTrue(torch.isfinite(d_gw_dm).all() and d_gw_dm.abs().max().item() > 0)
         self.assertTrue(torch.autograd.gradcheck(lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24), (m, w)))
         self.assertTrue(torch.autograd.gradgradcheck(lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24), (m, w)))
+        # Also exercise positive shift_w (amax(w) < 1) in second-order gradgradcheck.
+        w_small = (w.detach() * 0.125).requires_grad_()
+        self.assertTrue(torch.autograd.gradgradcheck(lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24), (m, w_small)))
 
     def test_adb_b_normal_small_total_has_finite_gradient(self):
         n = 100
