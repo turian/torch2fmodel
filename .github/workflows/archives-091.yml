@@ -1,0 +1,69 @@
+name: No-corpus archive rehearsal for 0.9.1
+on:
+  push:
+    branches: [trial/091-archive]
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    env:
+      OMP_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
+      TORCH2FMODEL_EXPECTED_VERSION: 0.9.1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/locked-python
+        with:
+          group: dev
+      - name: Build and check the public archive pair without uploading
+        run: |
+          uv lock --check
+          uv build --no-sources --no-create-gitignore --sdist --out-dir dist
+          uv build --no-sources --no-create-gitignore --wheel --out-dir dist dist/*.tar.gz
+          python -I scripts/check_dist.py --mode public > "$RUNNER_TEMP/checksums.sha256"
+          (cd dist && sha256sum --check --strict "$RUNNER_TEMP/checksums.sha256")
+          cat "$RUNNER_TEMP/checksums.sha256"
+          python -B scripts/test_check_dist.py
+          python -B scripts/test_qualify_candidate.py
+          python -IB experiments/verification/test_installation.py
+          CONTROL_ARCHIVES="$PWD/dist" python -B scripts/test_publish_candidate.py -v
+          python -B scripts/test_release.py -v
+      - name: Check sdist and wheel installs from outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          for archive in "$GITHUB_WORKSPACE"/dist/*.tar.gz "$GITHUB_WORKSPACE"/dist/*.whl; do
+            uv --no-config pip install --no-deps --reinstall --python "$(command -v python)" "$archive"
+            uv --no-config pip check --python "$(command -v python)"
+            python -I "$GITHUB_WORKSPACE/scripts/check_installed.py" --python 3.12.12 --torch 2.13.0+cpu
+            python -I "$GITHUB_WORKSPACE/examples/score_batch.py"
+          done
+          python -I "$GITHUB_WORKSPACE/experiments/first-slice/waveform/replay_six.py" --synthetic-only
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/verify2fmodel
+          ref: a2efe7f6944db7355dfbcae6abcd4850d427b6fb
+          path: verifier
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: turian/torch2fmodel
+          ref: b521e8218ca5c45c7656f5a2fdabf150ac8d0c9b
+          path: observers
+          sparse-checkout: experiments/verification
+          persist-credentials: false
+      - name: Exercise synthetic controls against the installed candidate without issuing a qualification receipt
+        run: |
+          (cd dist && sha256sum --check --strict "$RUNNER_TEMP/checksums.sha256")
+          sha=$(awk '/\.whl$/ {print $1}' "$RUNNER_TEMP/checksums.sha256")
+          jq -nc --arg wheel_sha256 "$sha" '{mode:"synthetic-rehearsal",wheel_sha256:$wheel_sha256}' >dist/identity.json
+          cd verifier
+          rustup toolchain install 1.100.1 --profile minimal --no-self-update
+          cargo test --locked --bin bundle --bin wheel_control
+          cargo build --locked --bin replay_odaq
+          cd "$RUNNER_TEMP"
+          ln -s "$UV_PROJECT_ENVIRONMENT" env
+          "$GITHUB_WORKSPACE/verifier/target/debug/replay_odaq" "$GITHUB_WORKSPACE" --candidate-dir "$GITHUB_WORKSPACE/dist" --check-wheel-only
