@@ -1,8 +1,8 @@
 # torch2fmodel
 
 **torch2fmodel implements the 2f-model perceptual quality score in native PyTorch.**
-It supports GPU-accelerated batch scoring and experimental [backpropagation](#waveform-gradients).
-[verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies a Rust implementation of the activity test.
+It supports GPU-accelerated batch scoring and experimental [backpropagation](#waveform-gradients),
+with the Rust activity test formally verified using [verify2fmodel](https://github.com/turian/verify2fmodel).
 
 ## Background
 
@@ -10,29 +10,34 @@ The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 ([Kastner & Herre, 2019](https://doi.org/10.1109/WASPAA.2019.8937179))
 estimates perceptual audio quality relative to an aligned reference recording.
 
-Some implementations disagree on which audio to score. None of the three
-below supports GPU-accelerated batch scoring or backpropagation in PyTorch.
+[McGill’s PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf),
+[audioeval-rs](https://github.com/valadaptive/audioeval-rs) and
+[Seabass](https://github.com/kwatcharasupat/2f-model) lack GPU-accelerated
+batch scoring and backpropagation in PyTorch.
 
+- Higher 2f-model scores (0–100) indicate better predicted audio quality.
 - Across [14 listening tests](https://arxiv.org/abs/2110.11438), the 2f-model
   had the highest aggregate correlation with listener ratings in both audio
   coding and source separation.
-- We compared [McGill’s PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf)
-  (MATLAB), [audioeval-rs](https://github.com/valadaptive/audioeval-rs) (Rust)
-  and [Seabass](https://github.com/kwatcharasupat/2f-model) (Python).
-- McGill and audioeval-rs reproduced the same 182 published scores.
-  On a separate stereo example, they [started scoring 4,092 samples apart](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#different-starts-on-the-same-recording).
+- On a [synthetic stereo signal](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#different-starts-on-the-same-recording),
+  McGill’s PQevalAudio set the scoring start at sample 0 and audioeval-rs
+  at sample 4,092.
 
 ## Our contribution
 
-- We reproduced [all 182 published scores](#implementation-status) to three
-  decimal places on CPU and GPU. Scores range from 0 to 100. Higher is better.
-- Scoring eight 1.37-second stereo pairs together gave [7.6× the throughput](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md)
-  of individual calls on an NVIDIA A100.
-- We found [three frequency boundaries](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
-  where McGill differs from the published standard. Separately, we
-  [proved in Lean](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
-  that the translated Rust activity test meets its specification for all
-  2⁸⁰ sequences of five signed 16-bit samples.
+- torch2fmodel matched all [182 published SASSEC source separation scores](#implementation-status)
+  to three decimal places on CPU and an NVIDIA A100.
+- On an NVIDIA A100, batching eight 1.37-second stereo pairs gave
+  [7.6× the scoring throughput](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md)
+  of eight individual torch2fmodel calls.
+- On a sustained signal, individual and batched [waveform gradients](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
+  differed beyond tolerance on both CPU and GPU.
+- Replacing [three frequency band edges](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
+  in McGill’s PQevalAudio with [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37)
+  values changed five of six calibration scores by up to 0.0804 points.
+- We [proved in Lean](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
+  that the translated Rust activity test accepts a window of five signed
+  16-bit samples exactly when their absolute values sum to more than 200.
 
 ## Install
 
