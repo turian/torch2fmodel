@@ -72,7 +72,7 @@ class Walk:
         if m._total.dtype != torch.float64 or m._count.dtype != torch.int64:
             self.fail(f"narrowed buffers {m._total.dtype} {m._count.dtype}")
         if torch.is_inference(m._total) != self.inference_buffers:
-            self.fail("inference-buffer state differs from the documented rule")
+            self.fail("inference-buffer state differs from the expected rule")
         if m._count.item() != self.count or not torch.equal(m._total, self.total):
             self.fail(f"state {m._total.item()!r}/{m._count.item()} != {self.total.item()!r}/{self.count}")
         if self.count:
@@ -161,7 +161,9 @@ class Walk:
                 result = casts[name](parent)
                 if result is not parent:
                     self.fail("casts return the module itself")
-                if name == "to_cpu0":  # The indexed device copies the buffers on CPU.
+                if name == "to_cpu0":
+                    # Observed PyTorch behavior on CPU (not a documented API
+                    # guarantee): passing an indexed device copies the buffers.
                     self.inference_buffers = mode == "inference"
 
     def run(self):

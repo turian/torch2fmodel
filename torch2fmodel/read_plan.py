@@ -9,6 +9,13 @@ from .frames import _frame_range
 from .reducers import MODULATION_DELAY_FRAMES
 
 
+def _check_sample_rate(sample_rate: int, *, name: str = "sample_rate") -> None:
+    if isinstance(sample_rate, bool) or not isinstance(sample_rate, int):
+        raise TypeError(f"{name} must be an integer sample rate in Hz")
+    if sample_rate != 48_000:
+        raise ValueError(f"{name} must be 48000 Hz")
+
+
 class McGillRead(NamedTuple):
     absolute_frame: int
     sample_start: int
@@ -35,10 +42,16 @@ class McGillReadPlan(NamedTuple):
         or float64 PCM-count amplitudes. Floating slices preserve autograd.
         Each emitted window has 2,048 samples, including any right-side zeros.
         """
-        if not isinstance(signal, torch.Tensor) or signal.dtype not in (torch.int16, torch.float64):
-            raise TypeError("Expected int16 or float64 samples in PCM-count units")
+        if (not isinstance(signal, torch.Tensor) or signal.layout != torch.strided or signal.is_nested
+                or signal.dtype not in (torch.int16, torch.float64)):
+            raise TypeError("Expected dense int16 or float64 samples in PCM-count units")
         if signal.device.type != "cpu" or signal.shape != self.waveform_shape:
             raise ValueError("Expected CPU waveform aligned to the reference channels and samples")
+        if signal.dtype == torch.float64 and not ((signal >= -32768) & (signal <= 32767)).all():
+            raise ValueError("Samples must be finite and in the PCM-count range [-32768, 32767]")
+        return self._iter_reads(signal)
+
+    def _iter_reads(self, signal: torch.Tensor) -> Iterator[McGillRead]:
         first_average = max(self.warmup_frames, MODULATION_DELAY_FRAMES)
         for i in range(self.retained.stop):
             start = i * 1024
@@ -56,7 +69,6 @@ def mcgill_read_plan(reference: torch.Tensor, *, sample_rate: int = 48000) -> Mc
     is nonnegative. The modulation reducer applies its own delay; ADB detection
     depends on the pooled per-frame probability.
     """
-    if sample_rate != 48000:
-        raise ValueError("The McGill Basic read plan requires 48 kHz")
+    _check_sample_rate(sample_rate)
     bounds, retained = _frame_range(reference)
     return McGillReadPlan(bounds, reference.shape, retained)

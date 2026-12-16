@@ -16,10 +16,16 @@ def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> F
     Inputs are finite CPU or CUDA float64 tensors of the same shape, including scalars
     and empty batches. ADBB may be negative.
     Both outputs preserve that shape. Only the final score is clipped to [0, 100].
+
+    Raises TypeError if either feature is not a float64 tensor. Raises
+    ValueError if either feature is not on CPU or CUDA, contains non-finite
+    values, differs in device or shape, or overflows the intermediate
+    modulation denominator or raw score in float64.
     """
     for name, feature in (("AvgModDiff1B", avg_mod_diff_1b), ("ADBB", adb_b)):
-        if not isinstance(feature, torch.Tensor) or feature.dtype != torch.float64:
-            raise TypeError(f"{name} must be a float64 tensor")
+        if (not isinstance(feature, torch.Tensor) or feature.layout != torch.strided
+                or feature.is_nested or feature.dtype != torch.float64):
+            raise TypeError(f"{name} must be a dense float64 tensor")
         if feature.device.type not in ("cpu", "cuda"):
             raise ValueError(f"{name} must be on CPU or CUDA")
         if not torch.isfinite(feature).all():
@@ -30,7 +36,8 @@ def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> F
         raise ValueError("AvgModDiff1B and ADBB must have the same shape")
 
     modulation = -0.0282 * avg_mod_diff_1b - 0.8628
-    raw = 56.1345 / (1.0 + modulation.square()) - 27.1451 * adb_b + 86.3515
-    if not torch.isfinite(raw).all():
+    denominator = 1.0 + modulation.square()
+    raw = 56.1345 / denominator - 27.1451 * adb_b + 86.3515
+    if not (torch.isfinite(denominator).all() and torch.isfinite(raw).all()):
         raise ValueError("Feature values overflow the raw 2f score")
     return FeatureScore(raw, raw.clamp(0.0, 100.0))
