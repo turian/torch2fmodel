@@ -1,0 +1,39 @@
+name: Probe installed audio scorer
+on:
+  push:
+    branches: [study/091-probes]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 14
+    env:
+      OMP_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/locked-python
+        with:
+          python: "3.12.12"
+      - name: Check the published wheel and import outside the checkout
+        working-directory: ${{ runner.temp }}
+        run: |
+          echo 'torch2fmodel==0.9.1 --hash=sha256:1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd' > expected.txt
+          uv --no-config pip install --python "$(command -v python)" --no-deps --only-binary :all: --require-hashes -r expected.txt
+          python -I -c 'import torch,torch2fmodel as m; print(m.__file__,torch.__version__); assert torch.__version__=="2.13.0+cpu" and "site-packages" in m.__file__'
+      - name: Exercise the installed APIs and isolate resource probes
+        working-directory: ${{ runner.temp }}
+        run: |
+          bad=0
+          for key in state layouts lifetime gate parity grad perf; do
+            echo "BEGIN $key"
+            rc=0
+            /usr/bin/time -f 'seconds=%e max_rss_kb=%M' timeout 130 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/$key.py" || rc=$?
+            echo "END $key rc=$rc"
+            if [ "$rc" != 0 ]; then bad=1; fi
+          done
+          exit "$bad"
