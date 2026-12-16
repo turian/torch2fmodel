@@ -480,7 +480,19 @@ class CudaStress(unittest.TestCase):
             own.append(gradient[i].abs().max().item())
             gradient[i] = 0
             leaks.append(gradient.abs().max().item())
-        report("D6 batch composition", results=results, cross_item_max=max(leaks), own_min=min(own))
+        # The CPU witness of #306, tuned to the strict Pc > 0.5 test: which side does this device take?
+        r = torch.zeros(8193, dtype=torch.int16)
+        r[:1025] = 12000 * (2 * ((torch.arange(1025) // 17) % 2) - 1)
+        r[2200] = 201
+        y = (r.double() / 32768 * float.fromhex("0x1.f5ac24e108cd2p-1")).float()
+        y[2048:3072] = 4000 * (2 * ((torch.arange(1024) // 3) % 2) - 1) / 32768
+        y[1025], y[1027] = float.fromhex("-0x1.77883p-20"), float.fromhex("-0x1.e74648p-46")
+        y, x = y.to(DEVICE), (r.float() / 32768).to(DEVICE)
+        witness = dict(single_chunk_1=twof.two_f_model(y, x, chunk_frames=1).item(),
+                       pair_chunk_1=twof.two_f_model(y.repeat(2, 1), x.repeat(2, 1), chunk_frames=1).tolist(),
+                       single_chunk_16=twof.two_f_model(y, x).item())
+        report("D6 batch composition", results=results, cross_item_max=max(leaks), own_min=min(own),
+               issue_306_witness=witness)
         self.assertTrue(all(r["max"] <= BUDGET["clipped"] for r in results.values()), results)
         self.assertEqual(max(leaks), 0.0)
         self.assertGreater(min(own), 0.0)
