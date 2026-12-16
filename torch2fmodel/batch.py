@@ -6,13 +6,13 @@ from torch.nn.functional import pad
 
 from .detection import _detection
 from .excitation import _excitation, _excitation_constants
-from .modulation import ModulationState
+from .modulation import ModulationState, _modulation_detached as _modulation
 from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
 from .reducers import MODULATION_DELAY_FRAMES
 from .score import FeatureScore, score_from_features
 from .temporal import _temporal_spread, mcgill_retention
-from .waveform import WaveformFeatures, _modulation_detached as _modulation
+from .waveform import WaveformFeatures
 
 
 class _BatchPrecursors(NamedTuple):
@@ -38,7 +38,7 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
         raise TypeError("Batch test requires int16 or float64 PCM-count amplitudes")
     if (reference.layout != torch.strided or reference.is_nested
             or test.layout != torch.strided or test.is_nested):
-        raise ValueError("Batch waveforms must be dense strided tensors")
+        raise TypeError("Batch waveforms must be dense strided tensors")
     if reference.ndim != 3 or reference.size(1) not in (1, 2) or reference.shape != test.shape:
         raise ValueError("Expected matching [batch, channels, samples] with one or two channels")
     if reference.device != test.device or reference.device.type not in ("cpu", "cuda"):
@@ -161,11 +161,15 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
             raise ValueError("Accumulated detected steps exceed the float64 range")
         positive = total > 0
         safe_count = count.clamp_min(1)
-        if (positive & ((total / safe_count) == 0)).any():
+        safe_total = torch.where(positive, total, 1.0)
+        mean = safe_total.detach() / safe_count
+        if (positive & (mean == 0)).any():
             raise ValueError("Positive mean of detected steps underflows float64")
-        # Supply a valid logarithm operand on the two exceptional ADB branches,
-        # and subtract log10(count) separately so Log10Backward does not overflow.
-        ordinary = torch.log10(torch.where(positive, total, 1.0)) - torch.log10(safe_count.to(total.dtype))
+        # Preserve bit-exact log10(total / count) forward values while taking
+        # derivatives from log10(total) so Log10Backward does not overflow when
+        # a positive total has a subnormal mean.
+        log_total = torch.log10(safe_total)
+        ordinary = torch.log10(mean) + (log_total - log_total.detach())
         adb = torch.where(positive, ordinary, torch.where(count > 0, -0.5, 0.0).to(total))
         return WaveformFeatures(modulation, adb)
 

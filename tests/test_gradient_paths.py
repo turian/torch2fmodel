@@ -87,7 +87,7 @@ class GradientPaths(unittest.TestCase):
     def test_cross_row_check_detects_a_leak(self):
         def leaky(excitation, previous, retention):
             # Couple each row's carried state to the batch mean.
-            mixed = previous + 1e-6 * previous.mean(dim=1, keepdim=True)
+            mixed = previous + 1e-6 * previous.mean(dim=0, keepdim=True)
             return temporal._temporal_spread(excitation, mixed, retention)
 
         x = self.test[:2].clone().requires_grad_()

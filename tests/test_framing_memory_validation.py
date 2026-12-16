@@ -8,7 +8,7 @@ import torch
 import torch.utils.checkpoint as ckpt
 
 import torch2fmodel as twof
-from torch2fmodel import batch, waveform
+from torch2fmodel import batch, reducers, waveform
 
 
 def _active_stereo_pair(samples: int = 16384):
@@ -98,8 +98,8 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
         with patch.object(batch, "_frame_power", spy_power):
             twof.score_batch(ref, test_i16)
         self.assertTrue(seen_nbytes)
-        # Even stacked across 2 streams, storage must reflect `needed` (5120), not 200_000.
-        self.assertLessEqual(max(seen_nbytes), 2 * needed * 8)
+        # Single-stream storage must reflect `needed` (5120), not 200_000.
+        self.assertLessEqual(max(seen_nbytes), needed * 8)
 
         # Verify trailing-silence gradient matches truncated input.
         test_f64 = ref.double()
@@ -116,6 +116,8 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
 
     def test_reference_detached_from_autograd_in_batch_and_scalar(self):
         ref, test = _active_stereo_pair(32768)
+        g = torch.Generator().manual_seed(341)
+        test = (test + 250.0 * torch.randn(test.shape, generator=g, dtype=torch.float64)).clamp(-32768, 32767)
 
         # Batch path: rows.weights must not require grad when test requires grad.
         refs = ref.expand(2, -1, -1).contiguous()
@@ -130,14 +132,14 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
         self.assertFalse(rows.weights.requires_grad)
         self.assertTrue(rows.modulation.requires_grad)
         self.assertTrue(rows.steps.requires_grad)
-        torch.testing.assert_close(rows.weights, expected_rows.weights, rtol=0, atol=1e-12)
-        torch.testing.assert_close(rows.modulation, expected_rows.modulation, rtol=0, atol=1e-12)
-        torch.testing.assert_close(rows.probability, expected_rows.probability, rtol=0, atol=1e-12)
-        torch.testing.assert_close(rows.steps, expected_rows.steps, rtol=0, atol=1e-12)
+        self.assertTrue(torch.equal(rows.weights, expected_rows.weights))
+        self.assertTrue(torch.equal(rows.modulation.detach(), expected_rows.modulation))
+        self.assertTrue(torch.equal(rows.probability.detach(), expected_rows.probability))
+        self.assertTrue(torch.equal(rows.steps.detach(), expected_rows.steps))
 
         actual_score = twof.score_batch(refs, tests_grad, chunk_frames=7)
-        torch.testing.assert_close(actual_score.raw, expected_score.raw, rtol=0, atol=1e-12)
-        torch.testing.assert_close(actual_score.clipped, expected_score.clipped, rtol=0, atol=1e-12)
+        self.assertTrue(torch.equal(actual_score.raw.detach(), expected_score.raw))
+        self.assertTrue(torch.equal(actual_score.clipped.detach(), expected_score.clipped))
         batch_grad, = torch.autograd.grad(actual_score.raw[1], tests_grad)
         self.assertTrue(torch.isfinite(batch_grad).all())
         self.assertEqual(batch_grad[0].count_nonzero().item(), 0)
@@ -163,7 +165,8 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
         scalar_grad, = torch.autograd.grad(scalar_score.raw, scalar_test)
         self.assertTrue(torch.isfinite(scalar_grad).all())
         torch.testing.assert_close(scalar_score.raw, actual_score.raw[1], rtol=0, atol=4e-8)
-        torch.testing.assert_close(batch_grad[1], scalar_grad, rtol=1e-6, atol=1e-6)
+        torch.testing.assert_close(batch_grad[1], scalar_grad, rtol=0,
+                                   atol=1e-9 * scalar_grad.abs().max().item())
 
 
 class BatchReducerStability(unittest.TestCase):
@@ -188,10 +191,19 @@ class BatchReducerStability(unittest.TestCase):
         ones = torch.ones((1, 1, n), dtype=torch.float64)
         feat = self._run_supplied(ones, ones, p, q)
         self.assertTrue(torch.isfinite(feat.adb_b).all())
+        expected_adb = reducers.adb_b(p[0], q[0].detach())
+        self.assertTrue(torch.equal(feat.adb_b[0].detach(), expected_adb))
         feat.adb_b.sum().backward()
         self.assertTrue(torch.isfinite(q.grad).all())
         expected_grad = 1.0 / (3e-308 * math.log(10.0))
         self.assertAlmostEqual(q.grad[0, 0].item() / expected_grad, 1.0, places=12)
+
+        # Ordinary detected steps must match scalar reducers.adb_b bit-for-bit.
+        p_ord = torch.ones((1, 7), dtype=torch.float64)
+        q_ord = torch.tensor([[3.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0]], dtype=torch.float64)
+        ones_ord = torch.ones((1, 1, 7), dtype=torch.float64)
+        feat_ord = self._run_supplied(ones_ord, ones_ord, p_ord, q_ord)
+        self.assertTrue(torch.equal(feat_ord.adb_b[0], reducers.adb_b(p_ord[0], q_ord[0])))
 
     def test_adb_subnormal_mean_underflow_rejected(self):
         p = torch.ones((1, 2), dtype=torch.float64)
@@ -256,8 +268,12 @@ class MetricCheckpointing(unittest.TestCase):
         y_ref = (tgt * 0.5).detach().requires_grad_()
         ref_loss = ref_m(y_ref, tgt).square()
         ref_loss.backward()
-        expected_total = ref_m._total.item()
+        expected_total = ref_m._total.clone()
+        expected_count = ref_m._count.clone()
+        expected_compute = ref_m.compute().clone()
         expected_grad = y_ref.grad.clone()
+        self.assertEqual(expected_count.item(), 1)
+        self.assertGreater(expected_grad.abs().max().item(), 0)
 
         for use_reentrant in (True, False):
             with self.subTest(use_reentrant=use_reentrant):
@@ -265,10 +281,15 @@ class MetricCheckpointing(unittest.TestCase):
                 y = (tgt * 0.5).detach().requires_grad_()
                 loss = ckpt.checkpoint(lambda a: m(a, tgt).square(), y, use_reentrant=use_reentrant)
                 loss.backward()
-                self.assertEqual(m._count.item(), 1)
-                self.assertAlmostEqual(m._total.item(), expected_total, places=12)
-                torch.testing.assert_close(m.compute(), ref_m.compute(), rtol=0, atol=1e-12)
-                torch.testing.assert_close(y.grad, expected_grad, rtol=1e-12, atol=1e-12)
+                self.assertTrue(torch.equal(m._count, expected_count))
+                self.assertTrue(torch.equal(m._total, expected_total))
+                self.assertTrue(torch.equal(m.compute(), expected_compute))
+                self.assertTrue(torch.equal(y.grad, expected_grad))
+
+        # Negative control: a second plain forward call increments _count from 1 to 2.
+        ref_m(y_ref.detach(), tgt)
+        self.assertEqual(ref_m._count.item(), 2)
+        self.assertTrue(torch.equal(ref_m._total, expected_total + expected_total))
 
 
 class EagerValidationAndAutocast(unittest.TestCase):
@@ -305,25 +326,25 @@ class EagerValidationAndAutocast(unittest.TestCase):
 
         for bad_f in (sparse_f, sparse_csr_f, nested_f, jagged_f):
             with self.subTest(api="two_f_model", layout=bad_f.layout, nested=bad_f.is_nested):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(TypeError, "dense"):
                     twof.two_f_model(bad_f, dense_f)
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(TypeError, "dense"):
                     twof.two_f_model(dense_f, bad_f)
 
         for bad_i in (sparse_i, nested_i):
             with self.subTest(api="read_plan", layout=bad_i.layout, nested=bad_i.is_nested):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(TypeError, "dense"):
                     twof.mcgill_read_plan(bad_i)
 
         plan = twof.mcgill_read_plan(dense_i)
         for bad in (sparse_i, sparse_f, sparse_csr_f, nested_i, nested_f, jagged_f):
             with self.subTest(api="reads", layout=bad.layout, nested=bad.is_nested):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(TypeError, "dense"):
                     plan.reads(bad)
 
         for bad in (sparse_f, sparse_csr_f, nested_f, jagged_f):
             with self.subTest(api="score", layout=bad.layout, nested=bad.is_nested):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(TypeError, "dense"):
                     twof.score(dense_i, bad)
 
         dense_b_i = dense_i[None]
@@ -337,7 +358,7 @@ class EagerValidationAndAutocast(unittest.TestCase):
             (dense_b_i, nested_f),
         ):
             with self.subTest(api="score_batch", ref_sparse=ref_arg.is_sparse, test_sparse=test_arg.is_sparse):
-                with self.assertRaises(ValueError):
+                with self.assertRaisesRegex(TypeError, "dense"):
                     twof.score_batch(ref_arg, test_arg)
 
     def test_autocast_disabled_inside_two_f_model(self):

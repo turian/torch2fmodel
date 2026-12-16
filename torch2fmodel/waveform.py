@@ -6,7 +6,7 @@ import torch
 from ._basic_bands import BANDS_HZ
 from .detection import mcgill_detection
 from .excitation import _internal_noise, mcgill_excitation
-from .modulation import ModulationState, mcgill_modulation
+from .modulation import ModulationState, _modulation_detached, mcgill_modulation
 from .power import mcgill_frame_power
 from .read_plan import McGillReadPlan, mcgill_read_plan
 from .reducers import adb_b, avg_mod_diff_1b
@@ -27,38 +27,12 @@ class _Precursors(NamedTuple):
     steps: torch.Tensor
 
 
-def _modulation_stream(es: torch.Tensor, previous: ModulationState,
-                       retention: torch.Tensor) -> tuple[torch.Tensor, ModulationState]:
-    frames_per_second = 48000 / 1024
-    update = 1 - retention
-    compressed = es.pow(0.3)
-    difference = (compressed - previous.compressed).abs()
-    change = retention * previous.change + (update * frames_per_second) * difference
-    average = retention * previous.average + update * compressed
-    pattern = change / (1 + average / 0.3)
-    return pattern, ModulationState(compressed, change, average)
-
-
-def _modulation_detached(ref_es: torch.Tensor, test_es: torch.Tensor,
-                         ref_state: ModulationState, test_state: ModulationState,
-                         retention: torch.Tensor, noise_weight: torch.Tensor):
-    with torch.no_grad():
-        ref_pattern, next_ref = _modulation_stream(ref_es, ref_state, retention)
-        ref_average = next_ref.average
-        relative_level = ref_average / (ref_average + noise_weight)
-        weight = relative_level.cumsum(-1)[..., -1]
-    test_pattern, next_test = _modulation_stream(test_es, test_state, retention)
-    diff = (test_pattern - ref_pattern).abs() / (1 + ref_pattern)
-    modulation = (100 / 109) * diff.cumsum(-1)[..., -1]
-    return modulation, weight, ref_pattern, test_pattern, next_ref, next_test
-
-
 def _precursors(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000) -> _Precursors:
     plan = mcgill_read_plan(reference, sample_rate=sample_rate)
     if not isinstance(test, torch.Tensor) or test.dtype not in (torch.int16, torch.float64):
         raise TypeError("Expected test samples as int16 or float64 PCM-count amplitudes")
     if test.layout != torch.strided or test.is_nested:
-        raise ValueError("Test waveform must be a dense strided tensor")
+        raise TypeError("Test waveform must be a dense strided tensor")
     if test.device.type != "cpu" or test.shape != reference.shape:
         raise ValueError("Test waveform must have the same CPU channel and sample layout as reference")
     if test.dtype == torch.float64 and not ((test >= -32768) & (test <= 32767)).all():

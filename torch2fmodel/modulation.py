@@ -58,7 +58,8 @@ def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None)
     return _modulation(es, previous, retention, 100 * _internal_noise(center).pow(0.3))
 
 
-def _modulation(es, previous, retention, noise_weight):
+def _modulation_stream(es: torch.Tensor, previous: ModulationState,
+                       retention: torch.Tensor) -> tuple[torch.Tensor, ModulationState]:
     frames_per_second = 48000 / 1024
     update = 1 - retention
     compressed = es.pow(0.3)
@@ -66,11 +67,29 @@ def _modulation(es, previous, retention, noise_weight):
     change = retention * previous.change + (update * frames_per_second) * difference
     average = retention * previous.average + update * compressed
     pattern = change / (1 + average / 0.3)
+    return pattern, ModulationState(compressed, change, average)
 
+
+def _modulation_detached(ref_es: torch.Tensor, test_es: torch.Tensor,
+                         ref_state: ModulationState, test_state: ModulationState,
+                         retention: torch.Tensor, noise_weight: torch.Tensor):
+    with torch.no_grad():
+        ref_pattern, next_ref = _modulation_stream(ref_es, ref_state, retention)
+        ref_average = next_ref.average
+        relative_level = ref_average / (ref_average + noise_weight)
+        weight = relative_level.cumsum(-1)[..., -1]
+    test_pattern, next_test = _modulation_stream(test_es, test_state, retention)
+    diff = (test_pattern - ref_pattern).abs() / (1 + ref_pattern)
+    modulation = (100 / 109) * diff.cumsum(-1)[..., -1]
+    return modulation, weight, ref_pattern, test_pattern, next_ref, next_test
+
+
+def _modulation(es, previous, retention, noise_weight):
+    pattern, state = _modulation_stream(es, previous, retention)
     ref, test = pattern.unbind(0)
     diff = (test - ref).abs() / (1 + ref)
     modulation = (100 / 109) * diff.cumsum(-1)[..., -1]
-    ref_average = average[0]
+    ref_average = state.average[0]
     relative_level = ref_average / (ref_average + noise_weight)
     weight = relative_level.cumsum(-1)[..., -1]
-    return ModulationFrame(modulation, weight, pattern, ModulationState(compressed, change, average))
+    return ModulationFrame(modulation, weight, pattern, state)
