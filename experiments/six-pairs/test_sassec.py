@@ -1,5 +1,7 @@
 """Exercise the full-corpus acceptance gate on the archived Rust waveform scores."""
+from decimal import localcontext
 import json
+import math
 from pathlib import Path
 import tempfile
 import unittest
@@ -83,10 +85,58 @@ class PublishedScoreRegression(unittest.TestCase):
                     with self.assertRaisesRegex(ValueError, message):
                         check_results(path, self.cases)
 
-    def test_half_unit_is_inclusive(self):
-        # 0.0625 is exactly representable and exactly 0.0005 below this decimal target.
-        case = dict(reference="ref", test="test", target="0.063")
-        self.assertEqual(score_matches(case, 0.0625), (True, True))
+    def test_published_interval_includes_both_exact_ties(self):
+        tie = 0.0625
+        neighbors = (math.nextafter(tie, -math.inf), tie, math.nextafter(tie, math.inf))
+        # The same exactly representable endpoint is an upper or lower limit.
+        # A consumer running under a short decimal context must get the same decisions.
+        with localcontext() as context:
+            context.prec = 9
+            for target, expected in (("0.062", [True, True, False]), ("0.063", [False, True, True])):
+                case = dict(reference="ref", test="test", target=target)
+                with self.subTest(target=target):
+                    self.assertEqual([score_matches(case, value)[0] for value in neighbors], expected)
+        # The historical six-pair formatted-decimal gate resolves this tie to even.
+        self.assertEqual(format(tie, ".3f"), "0.062")
+
+    def test_nonrepresentable_decimal_endpoints(self):
+        case = dict(reference="ref", test="test", target="60.000")
+        # Both literals print as exact decimal limits, but both binary64 values are outside.
+        for outside in (59.9995, 60.0005):
+            with self.subTest(outside=outside):
+                self.assertEqual(score_matches(case, outside), (False, True))
+                self.assertEqual(score_matches(case, math.nextafter(outside, 60.)), (True, True))
+
+    def test_exact_identity_and_its_neighbors(self):
+        case = dict(reference="ref", test="ref", target="100.000")
+        for observed in (math.nextafter(100., -math.inf), 100., math.nextafter(100., math.inf)):
+            with self.subTest(observed=observed):
+                self.assertEqual(score_matches(case, observed), (observed == 100., True))
+
+    def test_original_budgets_and_clipping_decisions(self):
+        pair = ("ref", "test")
+        expected = dict(avg_mod_diff1=0., adb=0., raw=0., clipped=0., pcm_sha256=["refhash", "testhash"])
+        for field, budget in (("avg_mod_diff1", 1e-8), ("adb", 1e-9), ("raw", 4e-8), ("clipped", 4e-8)):
+            with self.subTest(field=field):
+                compare_original(pair, dict(expected, **{field: budget}), expected)
+                outside = math.nextafter(budget, math.inf)
+                with self.assertRaisesRegex(ValueError, f"{field} native Torch"):
+                    compare_original(pair, dict(expected, **{field: outside}), expected)
+        for endpoint, away in ((0., -math.inf), (100., math.inf)):
+            exact = dict(expected, raw=endpoint, clipped=endpoint)
+            with self.subTest(endpoint=endpoint), self.assertRaisesRegex(ValueError, "clipping decisions"):
+                compare_original(pair, dict(exact, raw=math.nextafter(endpoint, away)), exact)
+        with self.assertRaisesRegex(ValueError, "decoded PCM hashes"):
+            compare_original(pair, dict(expected, pcm_sha256=expected["pcm_sha256"][::-1]), expected)
+
+    def test_nonfinite_feature_on_both_sides_is_rejected(self):
+        pair = ("ref", "test")
+        expected = dict(avg_mod_diff1=0., adb=0., raw=100., clipped=100., pcm_sha256=["r", "t"])
+        for field in ("avg_mod_diff1", "adb", "raw", "clipped"):
+            with self.subTest(field=field):
+                corrupt = dict(expected, **{field: math.inf})
+                with self.assertRaisesRegex(ValueError, f"nonfinite {field}"):
+                    compare_original(pair, corrupt, corrupt)
 
 
 if __name__ == "__main__":

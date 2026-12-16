@@ -1,22 +1,23 @@
 # torch2fmodel
 
-Compare an estimate with an aligned reference using the April 2020 AudioLabs
-2f-model and the historical McGill Basic auditory model. Scoring runs in native
-PyTorch float64 without MATLAB or Octave. We combine two auditory features
-using [five fitted coefficients](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
-There are no trainable parameters or model weights to download.
+Score aligned 48 kHz audio in PyTorch. When frames are retained, higher
+scores indicate better predicted quality on a 0–100 scale. We support mono
+and stereo, CPU and CUDA batches, and experimental local gradients with
+respect to the estimate.
 
-For normalized audio at 48 kHz, call `twof.two_f_model(preds, target)` with
-aligned float32 or float64 waveforms in [−1, 1]. The functional API returns
-one clipped score per leading index in `[..., time]`. For stereo use
-`channel_dim=-2` to score both channels together. The `twof.TwoFModel()`
-module returns a batch mean and supports `update`, `compute` and `reset` for
-a running mean. We scale by 32,768, round targets to nearest-even PCM16
-and cap positive full scale at 32,767. Predictions retain fractional counts.
+We require Python 3.11+ and PyTorch 2.13+. For CUDA, install a compatible
+[PyTorch build](https://pytorch.org/get-started/locally/) first.
 
-For the reference-first PCM interface, use 48 kHz tensors shaped `[channels, samples]` with one or two channels.
-The reference must be signed PCM16. The test may be PCM16 or float64 in the
-same PCM-count units. Both tensors must have the same shape.
+```sh
+python -m pip install torch2fmodel
+```
+
+[Examples](https://github.com/turian/torch2fmodel#readme) · [Score two WAV files](https://github.com/turian/torch2fmodel#score-two-wav-files) · [verify2fmodel](https://github.com/turian/verify2fmodel) · [0.9.1 verification](https://github.com/turian/verify2fmodel/issues/142)
+
+## Score a mono tone
+
+We pass the prediction first for normalized samples and the reference
+first for PCM counts. Both calls below use the same 48 kHz tone.
 
 ```python
 import torch
@@ -31,14 +32,51 @@ print(result.clipped.item())  # Higher is better, on a 0–100 scale.
 result.raw.backward()        # Before clipping.
 ```
 
-Use `twof.features` for AvgModDiff1B and ADBB, and `twof.score_from_features`
-for the calibration alone. For equal-length CPU or CUDA batches, pass
-`[batch, channels, samples]` to `twof.score_batch` or `twof.features_batch`.
+## Prepare the inputs
 
-The reference determines activity. A silent or short reference can retain no
-frames and yield 100 even with an audible test signal. Check your inputs before
-interpreting a perfect score. Autograd gives derivatives local to the selected
-branches. Training utility requires separate evaluation.
+Use aligned tensors of the same shape on the same device. Resample both
+signals together before scoring if necessary. In 0.9.1, `two_f_model` and
+`TwoFModel` require integer `fs=48000` and reject `48000.0`.
+For normalized audio, pass
+nonempty, finite float32 or float64 waveforms in [−1, 1]. We return one
+clipped score per leading index in `[..., time]`. For joint stereo use
+`channel_dim=-2` on `[..., 2, time]`. We scale both signals by 32,768 and
+cap both at 32,767 counts. We round targets to nearest-even PCM16.
+Predictions retain fractional counts below saturation.
+
+**Check coverage before averaging.** A silent, quiet or short reference
+can retain no frames and yield 100 even with an audible estimate. A valid
+identity can also score 100. [Check retained frames](https://github.com/turian/torch2fmodel#check-coverage-before-averaging)
+and filter both tensors before accumulation. Report the eligible count
+and total. If none qualify, report no mean. The [batch example](https://github.com/turian/torch2fmodel/blob/18d76000d7c774f3d0f8bd851d7f3df2b03528ff/examples/score_batch.py)
+shows both cases and reports output peaks separately.
+
+For normalized predictions `preds`, create the metric on the same device
+with `metric = twof.TwoFModel().to(preds.device)`. Calling the module
+returns a batch mean and accumulates every supplied example. Use
+`update` for accumulation alone, `compute` for the running mean and `reset`
+between evaluations.
+
+For `twof.score` and `twof.features`, use CPU tensors shaped
+`[channels, samples]` with one or two channels. The reference must be signed
+PCM16. The estimate may be PCM16 or float64 in PCM counts. For equal-length
+CPU or CUDA batches, pass `[batch, channels, samples]` to `twof.score_batch`
+or `twof.features_batch`. Use `twof.score_from_features` for calibration alone.
+
+## What we checked
+
+We implement the April 2020 AudioLabs 2f-model and historical McGill Basic
+auditory model in native PyTorch float64. We combine AvgModDiff1B and ADBB
+using [five fitted coefficients](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams).
+Scoring needs no model download, MATLAB or Octave.
+
+For the [published 0.9.0 files](https://pypi.org/project/torch2fmodel/0.9.0/#files),
+CPU and A100 batches reproduced all 182 published SASSEC scores. In separate
+checks, exact detector agreement failed on the A100 and samplewise gradient
+agreement failed on the sustained signal on both devices. Autograd gives
+local derivatives. Training utility requires separate evaluation.
+[verify2fmodel v0.9.0](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0)
+links the original measurements and the earlier verifier revision we used.
 
 Original project code is licensed under Apache-2.0. See the accompanying
 third-party notices for the historical band table, calibration and verification materials.

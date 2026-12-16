@@ -1,13 +1,19 @@
 """Exercise the archive checker after uv build. All mutated archives stay in temporary directories."""
+import hashlib
 import io
 from pathlib import Path
 import shutil
 import subprocess
+import sys
 import tarfile
 import tempfile
 import tomllib
 import unittest
 import zipfile
+
+from packaging.metadata import Metadata
+from packaging.requirements import Requirement
+from packaging.specifiers import SpecifierSet
 
 from check_dist import PRIVATE, ROOT, check_dist, check_metadata
 
@@ -35,8 +41,9 @@ class ArchiveTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         config = (ROOT / "pyproject.toml").read_text()
-        classifiers = tomllib.loads(config)["project"]["classifiers"]
-        cls.mode = "private" if PRIVATE in classifiers else "public"
+        project = tomllib.loads(config)["project"]
+        cls.version = project["version"]
+        cls.mode = "private" if PRIVATE in project["classifiers"] else "public"
         opposite = "public" if cls.mode == "private" else "private"
         tmp = tempfile.TemporaryDirectory()
         cls.addClassCleanup(tmp.cleanup)
@@ -71,6 +78,26 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "private classifiers"):
                     check_dist(root, root / "dist", other)
 
+    def test_compatibility_pins_do_not_cap_public_dependencies(self):
+        source, = self.dist.glob("*.tar.gz")
+        base = source.name.removesuffix(".tar.gz")
+        with tarfile.open(source) as sdist, zipfile.ZipFile(self.wheel) as wheel:
+            for name, data in (
+                ("sdist", sdist.extractfile(f"{base}/PKG-INFO").read()),
+                ("wheel", wheel.read(f"{base}.dist-info/METADATA")),
+            ):
+                with self.subTest(archive=name):
+                    metadata = Metadata.from_email(data, validate=True)
+                    self.assertEqual(metadata.requires_dist, [Requirement("torch>=2.13")])
+                    self.assertEqual(metadata.requires_python, SpecifierSet(">=3.11"))
+                    torch = metadata.requires_dist[0].specifier
+                    self.assertNotIn("2.12.99", torch)
+                    for version in ("2.13.0+cpu", "2.15.0+cpu", "3.0.0"):
+                        self.assertIn(version, torch)
+                    self.assertNotIn("3.10.99", metadata.requires_python)
+                    self.assertIn("3.11", metadata.requires_python)
+                    self.assertIn("3.16", metadata.requires_python)
+
     def change_wheel(self, change):
         original = self.wheel.rename(self.wheel.with_suffix(".original"))
         with zipfile.ZipFile(original) as source, zipfile.ZipFile(self.wheel, "w") as dest:
@@ -104,20 +131,74 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
             check_dist(ROOT, self.dist, self.mode)
 
+    def test_observer_excluded_from_both_archives(self):
+        observer = "experiments/verification/observe.py"
+        with zipfile.ZipFile(self.wheel, "a") as wheel:
+            wheel.writestr(observer, b"")
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents") as error:
+            check_dist(ROOT, self.dist, self.mode)
+        self.assertIn(observer, str(error.exception))
+        shutil.copyfile(ROOT / "dist" / self.wheel.name, self.wheel)
+
+        archive, = self.dist.glob("*.tar.gz")
+        base = archive.name.removesuffix(".tar.gz")
+        with tarfile.open(ROOT / "dist" / archive.name) as source, tarfile.open(archive, "w:gz") as dest:
+            for item in source:
+                dest.addfile(item, source.extractfile(item) if item.isfile() else None)
+            dest.addfile(tarfile.TarInfo(f"{base}/{observer}"))
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents") as error:
+            check_dist(ROOT, self.dist, self.mode)
+        self.assertIn(observer, str(error.exception))
+
     def test_changed_sdist_version(self):
+        changed_version = f"{self.version}.post1"
         archive, = self.dist.glob("*.tar.gz")
         original = archive.rename(archive.with_suffix(".original"))
         with tarfile.open(original) as source, tarfile.open(archive, "w:gz") as dest:
             for item in source:
                 data = source.extractfile(item) if item.isfile() else None
                 if item.name.endswith("/PKG-INFO"):
-                    metadata = data.read().replace(b"Version: 0.9.0\n", b"Version: 0.9.1\n")
+                    before = data.read()
+                    metadata = before.replace(f"\nVersion: {self.version}\n".encode(),
+                                              f"\nVersion: {changed_version}\n".encode(), 1)
+                    self.assertNotEqual(metadata, before)
                     item.size = len(metadata)
+                    # A PAX size overrides TarInfo.size and can truncate the description.
+                    item.pax_headers.pop("size", None)
                     data = io.BytesIO(metadata)
                 dest.addfile(item, data)
         original.unlink()
-        with self.assertRaisesRegex(ValueError, "Version metadata"):
+        with tarfile.open(archive) as changed:
+            self.assertEqual(changed.extractfile(f"{archive.name.removesuffix('.tar.gz')}/PKG-INFO").read(),
+                             metadata)
+        with self.assertRaises(ValueError) as rejected:
             check_dist(ROOT, self.dist, self.mode)
+        self.assertEqual(str(rejected.exception),
+                         f"Unexpected Version metadata: {[changed_version]} (expected {[self.version]})")
+
+    def test_cuda_staging(self):
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        original = self.wheel.read_bytes()
+        digest = hashlib.sha256(original).hexdigest()
+
+        def stage(wheel):
+            return subprocess.run([sys.executable, "-I", str(ROOT / "experiments/cuda/modal_wheel.py"),
+                                   "--commit", commit, "--wheel", str(wheel), "--sha256", digest],
+                                  cwd=self.dist, capture_output=True, text=True)
+
+        renamed = self.dist / f"torch2fmodel-{self.version}.post1-py3-none-any.whl"
+        renamed.write_bytes(original)
+        result = stage(renamed)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(f"Supply {self.wheel.name}", result.stderr)
+        self.wheel.write_bytes(bytes([original[0] ^ 1]) + original[1:])
+        result = stage(self.wheel)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Wheel SHA-256 differs from the build receipt", result.stderr)
+        self.wheel.write_bytes(original)
+        result = stage(self.wheel)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"Prepared {self.wheel.name} sha256={digest} harness={commit}")
 
     def test_handoff_checks_both_digests(self):
         manifest = self.dist / "checksums.sha256"

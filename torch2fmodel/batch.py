@@ -25,6 +25,11 @@ class _BatchPrecursors(NamedTuple):
     steps: torch.Tensor
 
 
+def _check_chunk_frames(chunk_frames) -> None:
+    if type(chunk_frames) is not int or chunk_frames < 1:
+        raise ValueError("chunk_frames must be a positive integer")
+
+
 def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
     if sample_rate != 48000:
         raise ValueError("The McGill waveform scorer requires 48 kHz")
@@ -36,8 +41,7 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
         raise ValueError("Expected matching [batch, channels, samples] with one or two channels")
     if reference.device != test.device or reference.device.type not in ("cpu", "cuda"):
         raise ValueError("Batch reference and test must share a CPU or CUDA device")
-    if type(chunk_frames) is not int or chunk_frames < 1:
-        raise ValueError("chunk_frames must be a positive integer")
+    _check_chunk_frames(chunk_frames)
     if test.dtype == torch.float64 and not ((test >= -32768) & (test <= 32767)).all():
         raise ValueError("Test samples must be finite and in the PCM-count range [-32768, 32767]")
 

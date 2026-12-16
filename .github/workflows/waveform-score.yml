@@ -1,6 +1,18 @@
 name: Test the installed torch2fmodel wheel
 on:
   workflow_call:
+    inputs:
+      mode:
+        type: string
+        required: true
+      qualify:
+        type: boolean
+        default: false
+    outputs:
+      dist_artifact_id:
+        value: ${{ jobs.build.outputs.artifact_id }}
+      manifest_sha256:
+        value: ${{ jobs.build.outputs.manifest }}
   workflow_dispatch:
     inputs:
       full_batch_study:
@@ -22,6 +34,13 @@ on:
       - 'PACKAGE.md'
       - 'scripts/check_*.py'
       - 'scripts/test_check_dist.py'
+      - 'scripts/test_check_installed.py'
+      - 'scripts/qualify_candidate.py'
+      - 'scripts/test_qualify_candidate.py'
+      - 'scripts/release_evidence.py'
+      - 'experiments/mono/**'
+      - 'experiments/odaq/**'
+      - 'experiments/verification/**'
       - 'tests/**'
       - 'examples/**'
       - 'torch2fmodel/**'
@@ -51,6 +70,7 @@ jobs:
     timeout-minutes: 10
     outputs:
       manifest: ${{ steps.check.outputs.manifest }}
+      artifact_id: ${{ steps.archives.outputs.artifact-id }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -60,19 +80,27 @@ jobs:
           group: dev
       - name: Build the sdist and its wheel once and check both payloads
         id: check
+        env:
+          MODE: ${{ inputs.mode || 'public' }}
         run: |
+          set -o pipefail
           uv lock --check
-          uv build --no-sources --no-create-gitignore
+          uv build --no-sources --no-create-gitignore --sdist --out-dir dist
+          uv build --no-sources --no-create-gitignore --wheel --out-dir dist dist/*.tar.gz
+          python -I scripts/check_dist.py --mode "$MODE" > "$RUNNER_TEMP/checksums.sha256"
+          echo "$MODE distribution build at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
+          stat --printf='    %n %s bytes\n' dist/*.tar.gz dist/*.whl >> "$GITHUB_STEP_SUMMARY"
+          sed 's/^/    /' "$RUNNER_TEMP/checksums.sha256" >> "$GITHUB_STEP_SUMMARY"
+          sha256sum "$RUNNER_TEMP/checksums.sha256" | cut -d' ' -f1 | sed 's/^/manifest=/' >> "$GITHUB_OUTPUT"
           python -B scripts/test_check_dist.py
-          python -I scripts/check_dist.py > "$RUNNER_TEMP/checksums.sha256"
+          python -B scripts/test_qualify_candidate.py
+          python -IB experiments/verification/test_installation.py
           mv "$RUNNER_TEMP/checksums.sha256" dist/
-          cat dist/checksums.sha256
-          echo "manifest=$(sha256sum dist/checksums.sha256 | cut -d' ' -f1)" >> "$GITHUB_OUTPUT"
-          echo "Private rehearsal at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
-          sed 's/^/    /' dist/checksums.sha256 >> "$GITHUB_STEP_SUMMARY"
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+          (cd dist && sha256sum --check --strict checksums.sha256)
+      - id: archives
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: private-dist
+          name: tested-dist-${{ github.run_attempt }}
           path: dist/
           if-no-files-found: error
           retention-days: 1
@@ -95,7 +123,9 @@ jobs:
         # A single combination shared with torchzimtohrli. Preserve all locked rows.
         include:
           - python: "3.13.18"
-            torch: "2.14.1+cpu"
+            torch: "2.15.0+cpu"
+            wheel: "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl"
+            sha256: "0f6f69701b2d38ddc412364dfb92e2e13e74960d33fa3573b4930ced626e81c7"
     env:
       OMP_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
@@ -106,17 +136,19 @@ jobs:
       - uses: ./.github/actions/locked-python
         with:
           python: ${{ matrix.python }}
-      - name: Select the same CPU Torch wheel as torchzimtohrli
-        if: matrix.torch == '2.14.1+cpu'
+      - name: Select the shared CPU Torch wheel
+        if: matrix.wheel
+        env:
+          WHEEL: ${{ matrix.wheel }}
+          SHA256: ${{ matrix.sha256 }}
         run: |
           # Change only Torch in this job's clean environment. Keep locked dependencies.
-          wheel='https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl'
-          digest=331fa474e26e428e2e6af1143b2fdab19cee492d7d21897b8899ce1c14755662
           uv --no-config pip install --python "$(command -v python)" --no-index --no-deps \
-            --require-hashes "torch @ $wheel#sha256=$digest"
+            --require-hashes "torch @ $WHEEL#sha256=$SHA256"
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          name: private-dist
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
           path: dist/
       - name: Verify the build handoff and install only the wheel
         working-directory: dist
@@ -125,14 +157,37 @@ jobs:
         run: |
           echo "$MANIFEST  checksums.sha256" | sha256sum --check
           sha256sum --check --strict checksums.sha256
-          uv pip install --no-index --no-deps --python "$(command -v python)" ./*.whl
-          uv pip check --python "$(command -v python)"
+          uv --no-config pip install --no-index --no-deps --python "$(command -v python)" ./*.whl
+          uv --no-config pip check --python "$(command -v python)"
       - name: Exercise installed imports, packaged example, README and WAV CLI
         working-directory: ${{ runner.temp }}
+        env:
+          EXPECTED_PYTHON: ${{ matrix.python }}
+          EXPECTED_TORCH: ${{ matrix.torch }}
         run: |
           python -I "$GITHUB_WORKSPACE/scripts/check_installed.py" \
-            --python "${{ matrix.python }}" --torch "${{ matrix.torch }}"
+            --python "$EXPECTED_PYTHON" --torch "$EXPECTED_TORCH"
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+          python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
+      - name: Exercise installed-wheel observers with synthetic inputs
+        if: matrix.python == '3.12.12'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          observers="$GITHUB_WORKSPACE/experiments/verification"
+          wheel=$(realpath "$GITHUB_WORKSPACE"/dist/*.whl)
+          python -I -c 'import random, sys; sys.stdout.buffer.write(random.Random(0).randbytes(2 * 65536 * 4))' |
+            python -I "$observers/observe.py" install.json > stereo.tsv
+          test -s stereo.tsv
+          head -c 10 /dev/zero | python -I "$observers/observe_gate.py" "$wheel" | jq -e '.rows[0]' >/dev/null
+          python -I "$observers/observe_gate.py" "$wheel" --portable \
+            <<< '[{"stage":"calibration","recipe":{"AvgModDiff1B":1,"ADBB":0}}]' | jq -se '.[1]' >/dev/null
+          printf '%s\n' '{"synthetic":true}' '{"indices":[0,1,2],"separate":false}' |
+            python -I "$observers/odaq.py" "$GITHUB_WORKSPACE" "$wheel" | jq -se '.[2].observation' >/dev/null
+      - name: Replay the installed stereo waveform against the 63-frame McGill trace
+        if: matrix.wheel
+        working-directory: ${{ runner.temp }}
+        run: time python -I "$GITHUB_WORKSPACE/experiments/first-slice/waveform/replay_six.py" --synthetic-only
       - name: Check pinned McGill traces and replay the five synthetic cases and six reducer inputs
         if: matrix.python == '3.12.12'
         working-directory: ${{ runner.temp }}
@@ -142,7 +197,9 @@ jobs:
           root="$GITHUB_WORKSPACE/experiments"
           python -B "$root/mcgill-reference/test_check.py" -v
           python "$root/mcgill-reference/check.py"
-          python "$root/frozen-challenge/native.py"
+          mkdir -p "$RUNNER_TEMP/qualification-results"
+          set -o pipefail
+          python "$root/frozen-challenge/native.py" --device cpu | tee "$RUNNER_TEMP/qualification-results/challenge.log"
           python "$root/first-slice/mcgill/replay_reducers.py"
       - name: Check frame schedules, waveform contracts, both gradient paths, six traces and all 182 pairs
         if: matrix.python == '3.12.12'
@@ -151,8 +208,11 @@ jobs:
           PYTHONPATH: ${{ github.workspace }}/experiments/first-slice
           DEVBOX_DATA_DIR: ${{ runner.temp }}
           DEVBOX_OUT_DIR: ${{ runner.temp }}/results
+          TORCH2FMODEL_EVIDENCE_ROWS: ${{ inputs.qualify && '1' || '' }}
         run: |
+          set -o pipefail
           root="$GITHUB_WORKSPACE/experiments"
+          results="$RUNNER_TEMP/qualification-results"
           base=https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS
           curl --fail --silent --show-error --location --retry 2 -o SASSEC.zip "$base/SASSEC.zip"
           curl --fail --silent --show-error --location --retry 2 -o targets.zip "$base/ReferenceNumbers.csv.zip"
@@ -160,15 +220,48 @@ jobs:
           DEVBOX_OUT_DIR="$root/mcgill-reference" python "$root/first-slice/mcgill/replay_frames.py"
           python "$root/reference-census/replay_wheel.py"
           python "$root/first-slice/waveform/contract.py"
-          python "$root/first-slice/waveform/replay_six.py" "$RUNNER_TEMP/SASSEC.zip"
-          python "$root/first-slice/waveform/gradient.py"
-          python "$root/batch/probe_gradients.py" --device cpu
+          python "$root/first-slice/waveform/replay_six.py" "$RUNNER_TEMP/SASSEC.zip" | tee "$results/six.log"
+          python "$root/first-slice/waveform/gradient.py" | tee "$results/scalar-gradient.log"
+          python "$root/batch/probe_gradients.py" --device cpu | tee "$results/gradients.log"
           source "$GITHUB_WORKSPACE/scripts/ci_pair.sh"
           # Each census uses one Torch thread and reads the same immutable corpus.
-          batch() { python "$root/batch/verify.py" --device cpu --corpus-dir "$RUNNER_TEMP"; }
+          batch() {
+            python "$root/batch/verify.py" --device cpu --corpus-dir "$RUNNER_TEMP" | tee "$results/batch.log"
+          }
           scalar() { python "$root/six-pairs/torch_sassec.py"; }
           run_ci_pair batch scalar
+          cp "$DEVBOX_OUT_DIR/results.jsonl" "$results/scalar.jsonl"
           (cd "$GITHUB_WORKSPACE/dist" && sha256sum --check --strict checksums.sha256)
+      - name: Compare six genuine mono and duplicated-stereo cases to the native driver
+        if: inputs.qualify && matrix.python == '3.12.12'
+        working-directory: ${{ runner.temp }}
+        env:
+          DEVBOX_DATA_DIR: ${{ runner.temp }}
+          DEVBOX_OUT_DIR: ${{ runner.temp }}/results
+        run: |
+          set -o pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          mkdir -p "$DEVBOX_DATA_DIR/extras"
+          curl --fail --silent --show-error --location --retry 2 -o "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" \
+            https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          python -I "$GITHUB_WORKSPACE/experiments/mono/verify.py" | tee qualification-results/mono.log
+      - name: Validate and bind the executed CPU results to the tested archives
+        if: inputs.qualify && matrix.python == '3.12.12'
+        working-directory: ${{ runner.temp }}
+        env:
+          MANIFEST: ${{ needs.build.outputs.manifest }}
+        run: |
+          python -I "$GITHUB_WORKSPACE/scripts/release_evidence.py" --results qualification-results \
+            --dist "$GITHUB_WORKSPACE/dist" --manifest-sha256 "$MANIFEST" --commit "$GITHUB_SHA" --output evidence.json
+      - name: Hand the CPU record to the qualification job
+        if: inputs.qualify && matrix.python == '3.12.12'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: qualification-evidence-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence.json
+          if-no-files-found: error
+          retention-days: 1
       - name: Time batch and independent CPU forward and backward on the same inputs
         if: ${{ !cancelled() && inputs.full_batch_study && matrix.python == '3.12.12' }}
         working-directory: ${{ runner.temp }}
