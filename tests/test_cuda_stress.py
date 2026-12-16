@@ -487,10 +487,12 @@ class CudaStress(unittest.TestCase):
         y = (r.double() / 32768 * float.fromhex("0x1.f5ac24e108cd2p-1")).float()
         y[2048:3072] = 4000 * (2 * ((torch.arange(1024) // 3) % 2) - 1) / 32768
         y[1025], y[1027] = float.fromhex("-0x1.77883p-20"), float.fromhex("-0x1.e74648p-46")
-        y, x = y.to(DEVICE), (r.float() / 32768).to(DEVICE)
-        witness = dict(single_chunk_1=twof.two_f_model(y, x, chunk_frames=1).item(),
-                       pair_chunk_1=twof.two_f_model(y.repeat(2, 1), x.repeat(2, 1), chunk_frames=1).tolist(),
-                       single_chunk_16=twof.two_f_model(y, x).item())
+        witness = {}
+        for device in ("cpu", DEVICE):
+            y, x = y.to(device), (r.float() / 32768).to(device)
+            witness[device] = dict(single_chunk_1=twof.two_f_model(y, x, chunk_frames=1).item(),
+                                   pair_chunk_1=twof.two_f_model(y.repeat(2, 1), x.repeat(2, 1), chunk_frames=1).tolist(),
+                                   single_chunk_16=twof.two_f_model(y, x).item())
         report("D6 batch composition", results=results, cross_item_max=max(leaks), own_min=min(own),
                issue_306_witness=witness)
         self.assertTrue(all(r["max"] <= BUDGET["clipped"] for r in results.values()), results)
