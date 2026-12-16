@@ -38,11 +38,30 @@ def observed_score(reference, test, chunk_frames, expected_reads, names):
     active_stops = [plan.retained.stop if plan.retained else 0 for plan in plans]
     processed = max(active_stops, default=0)
 
+    pending_stream = []
+
     def observe_power(samples, window):
         # Observe what the FFT consumes, including preroll and active tails only.
         nonlocal start, last_active
         active = [lane for lane, stop in enumerate(active_stops) if stop > start]
         count = min(chunk_frames, processed - start)
+        if samples.ndim == 4:
+            if samples.shape[:2] != (len(active), count):
+                raise ValueError(
+                    f"Unexpected FFT chunk at frame {start}: {samples.shape}, "
+                    f"expected {len(active)} active lanes x {count} frames"
+                )
+            pending_stream.append(samples)
+            if len(pending_stream) == 2:
+                paired = torch.stack(pending_stream)
+                pending_stream.clear()
+                for pos, lane in enumerate(active):
+                    block = expected_reads[lane][:, start:start + count]
+                    value = paired[:, pos, :block.size(1)].cpu()
+                    check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+                last_active = active
+                start += count
+            return power(samples, window)
         if samples.shape[:3] != (2, len(active), count):
             raise ValueError(
                 f"Unexpected FFT chunk at frame {start}: {samples.shape}, "
