@@ -201,25 +201,26 @@ class DeadZones(unittest.TestCase):
         self.assertNotEqual(curvatures[1], 0)
 
 
-def _tie_aware_modulation(es, previous, retention, noise_weight):
-    # Copy of modulation._modulation whose first abs passes no gradient at a
-    # near tie. The forward value is unchanged.
+def _tie_aware_modulation(ref_es, test_es, ref_state, test_state, retention, noise_weight):
+    # Variant of modulation._modulation_detached whose test-stream envelope abs
+    # passes no gradient at a near tie. The forward value is unchanged.
+    with torch.no_grad():
+        ref_pattern, next_ref = modulation._modulation_stream(ref_es, ref_state, retention)
+        ref_average = next_ref.average
+        weight = (ref_average / (ref_average + noise_weight)).cumsum(-1)[..., -1]
     frames_per_second = 48000 / 1024
     update = 1 - retention
-    compressed = es.pow(0.3)
-    delta = compressed - previous.compressed
+    compressed = test_es.pow(0.3)
+    delta = compressed - test_state.compressed
     tie = delta.abs() <= 1e-9 * compressed
     difference = torch.where(tie, delta.abs().detach(), delta.abs())
-    change = retention * previous.change + (update * frames_per_second) * difference
-    average = retention * previous.average + update * compressed
-    pattern = change / (1 + average / 0.3)
-    ref, test = pattern.unbind(0)
-    diff = (test - ref).abs() / (1 + ref)
+    change = retention * test_state.change + (update * frames_per_second) * difference
+    average = retention * test_state.average + update * compressed
+    test_pattern = change / (1 + average / 0.3)
+    next_test = modulation.ModulationState(compressed, change, average)
+    diff = (test_pattern - ref_pattern).abs() / (1 + ref_pattern)
     value = (100 / 109) * diff.cumsum(-1)[..., -1]
-    ref_average = average[0]
-    weight = (ref_average / (ref_average + noise_weight)).cumsum(-1)[..., -1]
-    return modulation.ModulationFrame(value, weight, pattern,
-                                      modulation.ModulationState(compressed, change, average))
+    return value, weight, ref_pattern, test_pattern, next_ref, next_test
 
 
 class HopPeriodic(unittest.TestCase):

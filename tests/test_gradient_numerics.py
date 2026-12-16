@@ -34,9 +34,9 @@ def _gradient(reference, test):
     return torch.autograd.grad(_raw(reference, x), x)[0]
 
 
-def _detached_modulation(es, previous, retention, noise):
-    state = modulation.ModulationState(*(field.detach() for field in previous))
-    return modulation._modulation(es, state, retention, noise)
+def _detached_modulation(ref_es, test_es, ref_state, test_state, retention, noise):
+    detached_test = modulation.ModulationState(*(field.detach() for field in test_state))
+    return modulation._modulation_detached(ref_es, test_es, ref_state, detached_test, retention, noise)
 
 
 def _directional(f, x, v, h):
@@ -57,6 +57,9 @@ class StageDerivatives(unittest.TestCase):
         es = stages.unsmeared
         previous = es * (0.5 + torch.rand(es.shape, generator=g, dtype=torch.float64))
         state = modulation.ModulationState(previous.pow(0.3) * 1.1, previous * 0.01, previous.pow(0.3))
+        ref_es, test_es = es.unbind(0)
+        ref_state = modulation.ModulationState(*(field[0] for field in state))
+        test_state = modulation.ModulationState(*(field[1] for field in state))
         t_retention = temporal.mcgill_retention(constants.center, 0.030)
         m_retention = temporal.mcgill_retention(constants.center, 0.050)
         noise = 100 * constants.internal_noise.pow(0.3)
@@ -83,6 +86,10 @@ class StageDerivatives(unittest.TestCase):
                      5 * torch.rand(40, generator=g, dtype=torch.float64)),
             "raw score": (lambda x: score_module.score_from_features(x, x / 20).raw,
                           40 * torch.rand(5, generator=g, dtype=torch.float64)),
+            "modulation detached": (
+                lambda x: modulation._modulation_detached(ref_es, x, ref_state, test_state, m_retention, noise)[0],
+                test_es,
+            ),
         }
         cls.saturated = detection._detection(ehs, close).probability[0, :, 30]
         cls.pc = detection._detection(ehs, close).pc
@@ -129,7 +136,7 @@ class StageDerivatives(unittest.TestCase):
             transfer = torch.where(distance > 0, upper.unsqueeze(-1).pow(distance.clamp_min(0)),
                                    lower ** (-distance).clamp_min(0).to(center.dtype))
             normalized = pitch / (lower_sum + upper_sum - 1)
-            return (normalized.unsqueeze(-1) * transfer).pow(0.4).sum(dim=-2).pow(1 / 0.4)
+            return (normalized.unsqueeze(-1) * transfer).pow(0.4).cumsum(dim=-2)[..., -1, :].pow(1 / 0.4)
 
         original = excitation._spread(x, constants.center)
         torch.testing.assert_close(detached_slope(x, constants.center), original, rtol=0, atol=0)
@@ -138,7 +145,8 @@ class StageDerivatives(unittest.TestCase):
 
     def test_second_order_stage_checks(self):
         # Double backward gives u'Hv; difference the first-order VJP along v.
-        for name in ("spreading", "modulation", "pooled Pc with a saturated band", "detection steps"):
+        for name in ("spreading", "modulation", "pooled Pc with a saturated band", "detection steps",
+                     "modulation detached"):
             f, x = self.cases[name]
             with self.subTest(name):
                 g = self.g
