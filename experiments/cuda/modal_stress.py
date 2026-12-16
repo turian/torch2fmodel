@@ -13,7 +13,7 @@ import tempfile
 import time
 from datetime import datetime, timezone
 
-from modal_wheel import IMAGE
+from modal_wheel import IMAGE, cuda_image
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = "experiments/cuda/stress_worker.py"
@@ -46,7 +46,7 @@ def utc():
 def run_modal(args, directory):
     import modal
 
-    image = modal.Image.from_registry(IMAGE).add_local_dir(directory, remote_path="/inputs")
+    image = cuda_image().add_local_dir(directory, remote_path="/inputs")
     app = modal.App("torch2fmodel-cuda-stress")
     started, start = time.time(), utc()
     with modal.enable_output(), app.run():

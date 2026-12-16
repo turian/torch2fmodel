@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased (0.9.2)
+## Unreleased
 
 - **Breaking:** `TwoFModel` now subclasses `torchmetrics.Metric` (adding
   `torchmetrics>=1.9` to the runtime dependencies alongside `torch>=2.13`) and
@@ -8,16 +8,23 @@
   reductions (`dist_reduce_fx="sum"` on `float64` `sum_score` and `int64`
   `total`, replacing private `_total` and `_count` buffers).
 - **Breaking:** calling `TwoFModel.compute()` before any update now returns a
-  `float64` `NaN` scalar tensor instead of raising `RuntimeError`, and device
-  mismatches between `TwoFModel` and inputs now raise `RuntimeError` instead of
-  `ValueError`, matching `torchzimtohrli.Zimtohrli` and TorchMetrics
-  conventions.
+  `float64` `NaN` scalar tensor instead of raising `RuntimeError`; device
+  mismatches between `TwoFModel` and inputs sharing another device now raise
+  `RuntimeError` instead of `ValueError` (mixed-device `preds`/`target` pairs
+  still raise `ValueError`); cross-device `merge_state()` raises
+  `RuntimeError` instead of moving local state; and writes outside
+  `torch.inference_mode()` to state created in inference mode are now accepted
+  via out-of-place state replacement.
 - We preserve `float64` `sum_score` and `int64` `total` across `.half()`,
   `.bfloat16()`, `.float()`, `.type(...)`, `.set_dtype(...)` and combined
   `.to(device=..., dtype=...)` casts on the metric or a parent module, detach
   `_forward_cache` so dropping the forward return frees its backward graph and
   `deepcopy`/`clone` succeed after differentiable `forward()`, and reject
   `torch.func` transforms cleanly without mutating metric state.
+- We validate `chunk_frames` when constructing `TwoFModel` and before
+  converting inputs in `two_f_model`. Values other than a positive `int`
+  (including booleans and floats) now raise `ValueError` at construction
+  instead of waiting for the first scoring call.
 
 ## 0.9.1 (2026-12-16)
 

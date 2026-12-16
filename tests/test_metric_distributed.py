@@ -261,6 +261,47 @@ class TorchMetricsAndDtypeHardening(unittest.TestCase):
         self.assertTrue(torch.equal(metric.total, before[1]))
         torch.testing.assert_close(metric.compute(), before[2], rtol=0, atol=0)
 
+        # Cross-device merge_state raises RuntimeError without moving local state or
+        # breaking subsequent CPU updates (tested with both a meta Metric and a meta dict).
+        meta_metric = twof.TwoFModel(channel_dim=-2).to("meta")
+        meta_dict = {
+            "sum_score": torch.empty((), dtype=torch.float64, device="meta"),
+            "total": torch.empty((), dtype=torch.int64, device="meta"),
+        }
+        mixed_dict = {
+            "sum_score": torch.tensor(1.0, dtype=torch.float64),
+            "total": torch.empty((), dtype=torch.int64, device="meta"),
+        }
+        for incoming in (meta_metric, meta_dict, mixed_dict):
+            with self.subTest(incoming=type(incoming).__name__):
+                with self.assertRaisesRegex(RuntimeError, "same device before merge_state"):
+                    metric.merge_state(incoming)
+                self.assertEqual(metric.sum_score.device, torch.device("cpu"))
+                self.assertEqual(metric.total.device, torch.device("cpu"))
+                self.assertTrue(torch.equal(metric.sum_score, before[0]))
+                self.assertTrue(torch.equal(metric.total, before[1]))
+                torch.testing.assert_close(metric.compute(), before[2], rtol=0, atol=0)
+
+        # Floating-point incoming total is rejected so total stays int64.
+        with self.assertRaisesRegex(TypeError, "torch.int64"):
+            metric.merge_state({
+                "sum_score": torch.tensor(1.0, dtype=torch.float64),
+                "total": torch.tensor(1.0, dtype=torch.float32),
+            })
+        self.assertEqual(metric.total.dtype, torch.int64)
+        self.assertTrue(torch.equal(metric.sum_score, before[0]))
+        self.assertTrue(torch.equal(metric.total, before[1]))
+
+        # Subsequent CPU update still succeeds cleanly after rejected cross-device merges.
+        metric.update(preds_b[:1], target_b[:1])
+        self.assertEqual(metric.sum_score.device, torch.device("cpu"))
+        self.assertEqual(metric.total.item(), 4)
+        expected_four = (
+            two_f_model(preds_b, target_b, channel_dim=-2).sum()
+            + two_f_model(preds_b[:1], target_b[:1], channel_dim=-2).sum()
+        ) / 4
+        torch.testing.assert_close(metric.compute(), expected_four, rtol=0, atol=0)
+
         # Atomic compute failure control: a failed sync leaves local state intact.
         m_sync = twof.TwoFModel(channel_dim=-2)
         m_sync.update(preds_b[:1], target_b[:1])

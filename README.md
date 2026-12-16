@@ -169,16 +169,19 @@ inside `torchmetrics.MetricCollection`. Its `sum_score` (`torch.float64`) and
 precision across `.half()`, `.bfloat16()`, `.float()`, `.type(...)`,
 `.set_dtype(...)` and combined `.to(device=..., dtype=...)` calls, including
 casts applied to a parent module, while honoring device placement. Accumulation
-past float16's 65,504 ceiling therefore remains finite and exact in float64.
-Calling `compute()` before any update returns a `float64` `NaN` scalar tensor;
-passing inputs on a different device than the metric raises `RuntimeError`.
+past float16's 65,504 ceiling therefore remains finite in float64 without
+half-precision overflow or narrowing. Calling `compute()` before any update
+returns a `float64` `NaN` scalar tensor; passing aligned inputs on a different
+device than the metric raises `RuntimeError`.
 
 In distributed runs, `metric.compute()` synchronizes `sum_score` and `total`
 across the active `torch.distributed` process group automatically (with
 TorchMetrics' default `sync_on_compute=True`), weighting every example equally
 across ranks with unequal batch sizes or zero-example ranks. Explicit
-`metric.sync()` / `metric.unsync()` and `metric.merge_state(...)` are also
-supported. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
+`metric.sync()` / `metric.unsync()` and same-device `metric.merge_state(...)`
+are also supported (merging states from a different device raises
+`RuntimeError` without modifying local state; move both metrics to the same
+device first). Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
 (or pass `broadcast_buffers=False` on DDP-wrapped modules that hold registered
 buffers); while `TwoFModel`'s TorchMetrics states are not registered module
 buffers and are not overwritten by DDP's `broadcast_buffers=True`, keeping

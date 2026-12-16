@@ -142,6 +142,34 @@ class TwoFModel(Metric):
         super()._load_from_state_dict(*args, **kwargs)
 
     def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
+        # Validate device placement and integer count dtype before delegating to
+        # TorchMetrics _reduce_states, where adding 0-D tensors moves the result
+        # to the incoming state's device or promotes total to floating point.
+        if isinstance(incoming_state, Metric):
+            incoming = {
+                attr: getattr(incoming_state, attr)
+                for attr in self._defaults
+                if hasattr(incoming_state, attr)
+            }
+        elif isinstance(incoming_state, dict):
+            incoming = incoming_state
+        else:
+            incoming = {}
+        expected_device = self.sum_score.device
+        for attr in self._defaults:
+            if attr not in incoming:
+                continue
+            tensor = incoming[attr]
+            if isinstance(tensor, Tensor):
+                if tensor.device != expected_device:
+                    raise RuntimeError(
+                        f"TwoFModel is on {expected_device}, but incoming state is on "
+                        f"{tensor.device}. Move both metrics to the same device before merge_state()"
+                    )
+                if attr == "total" and tensor.dtype != torch.int64:
+                    raise TypeError(
+                        f"Expected incoming 'total' state to have dtype torch.int64, got {tensor.dtype}"
+                    )
         # TorchMetrics adds one state at a time, so a missing state or an
         # interrupt could otherwise leave a partial merge.
         with self._restore_on_error():

@@ -116,22 +116,48 @@ def pcm(preds, target):
 
 def census(reference, estimate, chunk_frames=16):
     """Batch features and scores, with every detector cell and pooled Pc copied to the CPU."""
+    plans = [twof.mcgill_read_plan(r) for r in reference.cpu()]
+    active_lanes = [i for i, plan in enumerate(plans) if plan.retained]
+    batch_size = reference.size(0)
     cells, pooled = [], []
+    start = 0
 
     def observed(ref, tst, pool=detection._pool_detection):
+        nonlocal start
         d = detection._detection(ref, tst, pool)
-        cells.append(torch.stack((d.signed_db, d.level, d.trunc_db, d.probability, d.steps)).cpu())
-        pooled.append(d.pc.cpu())
+        stacked = torch.stack((d.signed_db, d.level, d.trunc_db, d.probability, d.steps)).cpu()
+        pc_chunk = d.pc.cpu()
+        active = [i for i in active_lanes if plans[i].retained.stop > start]
+        if pc_chunk.size(0) == batch_size:
+            cells.append(stacked)
+            pooled.append(pc_chunk)
+        elif pc_chunk.size(0) == len(active):
+            full_cells = stacked.new_zeros((stacked.size(0), batch_size, *stacked.shape[2:]))
+            full_cells[:, active] = stacked
+            full_pc = pc_chunk.new_zeros((batch_size, pc_chunk.size(1)))
+            full_pc[active] = pc_chunk
+            cells.append(full_cells)
+            pooled.append(full_pc)
+        else:
+            raise AssertionError(
+                f"Unexpected detection batch size {pc_chunk.size(0)} at frame {start} "
+                f"(expected {len(active)} active or {batch_size} total)"
+            )
+        start += pc_chunk.size(1)
         return d
 
     with patch.object(batch, "_detection", observed):
         features = twof.features_batch(reference, estimate, chunk_frames=chunk_frames)
-    plans = [twof.mcgill_read_plan(r) for r in reference.cpu()]
-    pc = torch.cat(pooled, 1)
+    if pooled:
+        pc = torch.cat(pooled, 1)
+        all_cells = torch.cat(cells, 2)
+    else:
+        pc = torch.empty((batch_size, 0), dtype=torch.float64)
+        all_cells = torch.empty((5, batch_size, 0, reference.size(1), 109), dtype=torch.float64)
     retained = torch.zeros(pc.shape, dtype=torch.bool)
     for i, plan in enumerate(plans):
         retained[i, plan.retained.start:plan.retained.stop] = True
-    return features, twof.score_from_features(*features), torch.cat(cells, 2), pc, retained
+    return features, twof.score_from_features(*features), all_cells, pc, retained
 
 
 def values_of(features, scores):
@@ -520,7 +546,7 @@ class CudaStress(unittest.TestCase):
             unchanged = torch.equal(metric.sum_score, before[0]) and torch.equal(metric.total, before[1])
         else:
             unchanged = True
-        metric.half()
+        torch.nn.ModuleList([metric]).half()
         half, total = metric.sum_score.dtype, metric.sum_score.item()
         moved = metric.to("cpu").sum_score.item() == total
         metric.reset()

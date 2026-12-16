@@ -2,7 +2,7 @@
 import contextlib
 import hashlib
 import io
-from importlib import metadata
+from importlib import metadata, util
 import json
 import os
 from pathlib import Path
@@ -32,6 +32,12 @@ def check(wheel, expected, commit, work, *, diagnose_frozen=False):
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
     if digest != expected:
         raise ValueError("Worker wheel digest differs from the release build")
+    if util.find_spec("torchmetrics") is None:
+        deps = work.resolve() / "deps"
+        subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", "install", "--no-deps",
+                        "--require-hashes", "--no-compile", "--target", str(deps),
+                        "-r", str(Path(__file__).with_name("requirements.lock"))], check=True)
+        sys.path.insert(0, str(deps))
     install = work.resolve() / "installed"
     subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", "install", "--no-deps",
                     "--no-index", "--no-compile", "--target", str(install), str(wheel)], check=True)
