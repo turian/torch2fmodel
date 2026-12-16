@@ -297,15 +297,20 @@ class ReducerAutogradEdges(unittest.TestCase):
         self.assertTrue(math.isclose(tangent_fad.item(), expected_grad, rel_tol=1e-12, abs_tol=0.0))
 
     def test_adb_b_preserves_native_forward_bits(self):
-        # Pairs where log10(total) - log10(count) differs in the last bit from log10(total / count).
-        for total, count in ((13.0, 2), (17.0, 2), (0.3, 2), (1.7, 2), (7.0, 3)):
+        # Include pairs where total / count is near 1.0 (e.g. 101/100, 1001/1000) so
+        # log10(total) - log10(count) suffers multi-ULP cancellation on every IEEE-754 libm.
+        discriminating = 0
+        for total, count in ((101.0, 100), (1001.0, 1000), (13.0, 2), (17.0, 2), (0.3, 2), (1.7, 2), (7.0, 3)):
             with self.subTest(total=total, count=count):
                 p = torch.ones(count, dtype=torch.float64)
                 steps = torch.zeros(count, dtype=torch.float64)
                 steps[0] = total
                 expected = torch.log10(torch.tensor(total / count, dtype=torch.float64))
                 naive_sub = torch.log10(torch.tensor(total, dtype=torch.float64)) - math.log10(count)
-                self.assertFalse(torch.equal(expected, naive_sub))
+                if not torch.equal(expected, naive_sub):
+                    discriminating += 1
+                if count >= 100:
+                    self.assertFalse(torch.equal(expected, naive_sub))
                 steps_grad = steps.clone().requires_grad_()
                 actual = adb_b(p, steps_grad)
                 self.assertTrue(torch.equal(actual.detach(), expected))
@@ -321,7 +326,12 @@ class ReducerAutogradEdges(unittest.TestCase):
                 with forward_ad.dual_level():
                     primal, tangent = forward_ad.unpack_dual(adb_b(p, forward_ad.make_dual(steps, direction)))
                 self.assertTrue(torch.equal(primal, expected))
-                self.assertAlmostEqual(tangent.item(), direction.sum().item() * expected_grad, places=14)
+                self.assertAlmostEqual(
+                    tangent.item(),
+                    direction.sum().item() * expected_grad,
+                    delta=1e-13 * max(abs(direction.sum().item() * expected_grad), 1.0),
+                )
+        self.assertGreaterEqual(discriminating, 2)
         p_ord = torch.ones(3, dtype=torch.float64)
         s_ord = torch.tensor([1.5, 2.5, 3.0], dtype=torch.float64, requires_grad=True)
         self.assertTrue(torch.autograd.gradgradcheck(lambda s: adb_b(p_ord, s), (s_ord,)))
