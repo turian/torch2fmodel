@@ -54,6 +54,8 @@ class TwoFModel(Metric):
     ) -> None:
         super().__init__(**kwargs)
         _check_fs(fs)
+        if channel_dim is not None and (type(channel_dim) is not int or channel_dim == -1):
+            raise ValueError("channel_dim must be None or an integer axis other than -1")
         _check_chunk_frames(chunk_frames)
         self.fs = fs
         self.channel_dim = channel_dim
@@ -107,6 +109,20 @@ class TwoFModel(Metric):
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """Return the differentiable current batch mean and accumulate each example once."""
         self._check_call_inputs(preds, target)
+        if torch._C._current_graph_task_id() != -1:
+            # During activation-checkpoint recomputation in backward, mirror the exact
+            # differentiable graph of update() + compute() without mutating metric state.
+            scores = two_f_model(
+                preds,
+                target,
+                self.fs,
+                channel_dim=self.channel_dim,
+                chunk_frames=self.chunk_frames,
+            )
+            zero = self._defaults["sum_score"].detach().clone().to(self.sum_score.device)
+            count = self._defaults["total"].detach().clone().to(self.total.device) + scores.numel()
+            batch_sum = (zero + scores.sum(dtype=self.sum_score.dtype)).to(self.sum_score)
+            return batch_sum / count
         with self._restore_on_error():
             value = super().forward(preds, target)
         # Detach the cached batch output so dropping the returned tensor frees

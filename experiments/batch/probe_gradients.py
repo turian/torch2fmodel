@@ -165,11 +165,13 @@ def cross_chunk(reference, test):
 
         def observe(es, prev, retention):
             nonlocal calls
+            if not torch.is_grad_enabled():
+                return original(es, prev, retention)
             if calls == 1 and mode == "detached":
                 prev = prev.detach()
             out = original(es, prev, retention)
             if calls == 1:
-                later.append(out.pattern[1, 0, 0, 63])
+                later.append(out.pattern[0, 0, 63] if out.pattern.ndim == 3 else out.pattern[1, 0, 0, 63])
             calls += 1
             return out
 

@@ -25,6 +25,31 @@
   converting inputs in `two_f_model`. Values other than a positive `int`
   (including booleans and floats) now raise `ValueError` at construction
   instead of waiting for the first scoring call.
+- We validate `sample_rate` as a strict Python integer `48000` across
+  `mcgill_read_plan`, `score`, `features`, `score_batch` and `features_batch`,
+  matching `fs` in `two_f_model` and `TwoFModel`. Non-integer values (including
+  `48000.0`, booleans and NumPy integers) now raise `TypeError`; other integer
+  rates raise `ValueError`.
+- We reject sparse, jagged and nested tensor layouts with `TypeError` across
+  `two_f_model`, `mcgill_read_plan`, `McGillReadPlan.reads`, `score`,
+  `features`, `score_batch` and `features_batch`.
+- We validate `McGillReadPlan.reads` eagerly before returning its iterator,
+  checking tensor type, layout, device, shape, finiteness and the
+  `[-32768, 32767]` float64 PCM-count range.
+- We validate `channel_dim` eagerly in `TwoFModel.__init__`, and guard
+  `TwoFModel.forward` against double-counting `sum_score`, `total` and
+  `update_count` during `torch.utils.checkpoint.checkpoint` recomputation under
+  both `use_reentrant=True` and `use_reentrant=False`.
+- We short-circuit empty retained frame ranges in `score`, `features`,
+  `score_batch` and `features_batch`, slice batch inputs to the required sample
+  span before `float64` promotion, and evaluate the fixed reference stream
+  under `torch.no_grad()` on a unified single-stream path across `grad` and
+  `no_grad` modes.
+- We stabilize `features_batch` gradients on extreme injected precursor scales
+  using exact power-of-two weight scaling and a detached-mean residual for
+  `AvgModDiff1B`, while preserving bit-exact `log10(total / count)` forward
+  values for `ADBB`, differentiating through `log10(total)`, and rejecting
+  positive step sums whose mean underflows `float64`.
 
 ## 0.9.1 (2026-12-16)
 

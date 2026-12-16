@@ -33,34 +33,89 @@ def observed(reference, test, *, batched, active, backward):
     def save(name, tensor):
         records.setdefault(name, []).append(finite(name, tensor.detach()))
 
+    pending = {}
+    exc_second = False
+
     def temporal(call, es, previous, retention):
         result = call(es, previous, retention)
         if not batched or lane_pos is not None:
             margin = result.filtered.detach() - es.detach()
-            save("temporal max", (margin[:, lane_pos] if batched else margin).unsqueeze(0))
+            if batched:
+                if margin.ndim == 3:
+                    buf = pending.setdefault("temporal", [])
+                    buf.append(margin[lane_pos])
+                    if len(buf) == 2:
+                        save("temporal max", torch.stack(buf).unsqueeze(0))
+                        buf.clear()
+                else:
+                    save("temporal max", margin[:, lane_pos].unsqueeze(0))
+            else:
+                if margin.ndim == 2:
+                    buf = pending.setdefault("temporal", [])
+                    buf.append(margin)
+                    if len(buf) == 2:
+                        save("temporal max", torch.stack(buf).unsqueeze(0))
+                        buf.clear()
+                else:
+                    save("temporal max", margin.unsqueeze(0))
         return result
 
     def excitation(call, power, *args):
-        nonlocal chunk_pos, lane_pos
+        nonlocal chunk_pos, lane_pos, exc_second
         if batched:
-            active_lanes = [i for i, stop in enumerate(stops) if stop > chunk_pos]
-            lane_pos = active_lanes.index(active) if active in active_lanes else None
-            chunk_pos += power.size(2)
+            if power.ndim == 4:
+                if not exc_second:
+                    active_lanes = [i for i, stop in enumerate(stops) if stop > chunk_pos]
+                    lane_pos = active_lanes.index(active) if active in active_lanes else None
+            else:
+                active_lanes = [i for i, stop in enumerate(stops) if stop > chunk_pos]
+                lane_pos = active_lanes.index(active) if active in active_lanes else None
+                chunk_pos += power.size(2)
         finite("FFT power", power.detach())
         result = call(power, *args)
         if not batched or lane_pos is not None:
             bands = result.band_power.detach()
-            bands = bands[:, lane_pos].movedim(1, 0) if batched else bands.unsqueeze(0)
-            save("band floor", bands)
+            if batched:
+                if bands.ndim == 4:
+                    buf = pending.setdefault("excitation", [])
+                    buf.append(bands[lane_pos])
+                    if len(buf) == 2:
+                        save("band floor", torch.stack(buf, dim=1))
+                        buf.clear()
+                else:
+                    save("band floor", bands[:, lane_pos].movedim(1, 0))
+            else:
+                if bands.ndim == 2:
+                    buf = pending.setdefault("excitation", [])
+                    buf.append(bands)
+                    if len(buf) == 2:
+                        save("band floor", torch.stack(buf).unsqueeze(0))
+                        buf.clear()
+                else:
+                    save("band floor", bands.unsqueeze(0))
+        if batched and power.ndim == 4:
+            if exc_second:
+                chunk_pos += power.size(1)
+            exc_second = not exc_second
         return result
 
-    def modulation(call, es, prior, *args):
-        result = call(es, prior, *args)
+    def modulation(call, *args):
+        result = call(*args)
         if not batched or lane_pos is not None:
-            compressed = result.state.compressed.detach()
-            change = compressed if prior is None else compressed - prior.compressed.detach()
-            ref_pattern, test_pattern = result.pattern.detach().unbind(0)
-            difference = test_pattern - ref_pattern
+            if len(args) == 6:
+                _, _, ref_state, test_state, _, _ = args
+                _, _, ref_pattern, test_pattern, next_ref, next_test = result
+                change = torch.stack((
+                    next_ref.compressed.detach() - ref_state.compressed.detach(),
+                    next_test.compressed.detach() - test_state.compressed.detach(),
+                ))
+                difference = test_pattern.detach() - ref_pattern.detach()
+            else:
+                _, prior = args[:2]
+                compressed = result.state.compressed.detach()
+                change = compressed if prior is None else compressed - prior.compressed.detach()
+                ref_pattern, test_pattern = result.pattern.detach().unbind(0)
+                difference = test_pattern - ref_pattern
             save("envelope change", (change[:, lane_pos] if batched else change).unsqueeze(0))
             save("modulation difference", (difference[lane_pos] if batched else difference).unsqueeze(0))
         return result
@@ -111,7 +166,7 @@ def observed(reference, test, *, batched, active, backward):
         for name, batch_name, observer in (
             ("temporal_spread", "_temporal_spread", temporal),
             ("mcgill_excitation", "_excitation", excitation),
-            ("mcgill_modulation", "_modulation", modulation),
+            ("_modulation_detached", "_modulation", modulation),
             ("mcgill_detection", "_detection", detection),
             ("_precursors", "_batch_precursors", precursors),
             ("score_from_features", "score_from_features", calibrate),
