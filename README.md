@@ -1,8 +1,8 @@
 # torch2fmodel
 
 **torch2fmodel implements the 2f-model perceptual quality score in native PyTorch.**
-It supports GPU-accelerated batch scoring and experimental [backpropagation](#waveform-gradients).
-[verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies a Rust implementation of the activity test.
+It supports GPU-accelerated batch scoring and experimental [backpropagation](#waveform-gradients),
+with the Rust activity test formally verified using [verify2fmodel](https://github.com/turian/verify2fmodel).
 
 ## Background
 
