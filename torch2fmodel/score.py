@@ -30,7 +30,8 @@ def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> F
         raise ValueError("AvgModDiff1B and ADBB must have the same shape")
 
     modulation = -0.0282 * avg_mod_diff_1b - 0.8628
-    raw = 56.1345 / (1.0 + modulation.square()) - 27.1451 * adb_b + 86.3515
-    if not torch.isfinite(raw).all():
+    denominator = 1.0 + modulation.square()
+    raw = 56.1345 / denominator - 27.1451 * adb_b + 86.3515
+    if not (torch.isfinite(denominator).all() and torch.isfinite(raw).all()):
         raise ValueError("Feature values overflow the raw 2f score")
     return FeatureScore(raw, raw.clamp(0.0, 100.0))

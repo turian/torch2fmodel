@@ -55,13 +55,28 @@ def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None)
 
     center = es.new_tensor(BANDS_HZ)[:, 1]
     retention = mcgill_retention(center, 0.050)
-    return _modulation(es, previous, retention, 100 * _internal_noise(center).pow(0.3))
+    frame = _modulation(es, previous, retention, 100 * _internal_noise(center).pow(0.3))
+    with torch.no_grad():
+        finite = (
+            torch.isfinite(frame.modulation).all()
+            and torch.isfinite(frame.weight).all()
+            and torch.isfinite(frame.pattern).all()
+            and torch.isfinite(frame.state.compressed).all()
+            and torch.isfinite(frame.state.change).all()
+            and torch.isfinite(frame.state.average).all()
+            and torch.isfinite(frame.state.average / 0.3).all()
+        )
+    if not finite:
+        raise ValueError("Modulation intermediates exceed the float64 range")
+    return frame
 
 
 def _modulation(es, previous, retention, noise_weight):
     frames_per_second = 48000 / 1024
     update = 1 - retention
-    compressed = es.pow(0.3)
+    positive = es > 0
+    safe_es = torch.where(positive, es, 1.0)
+    compressed = torch.where(positive, safe_es.pow(0.3), 0.0)
     difference = (compressed - previous.compressed).abs()
     change = retention * previous.change + (update * frames_per_second) * difference
     average = retention * previous.average + update * compressed

@@ -23,9 +23,14 @@ def mcgill_frame_power(frame: torch.Tensor) -> torch.Tensor:
         raise TypeError("Power requires float64 samples in PCM-count units")
     if frame.device.type != "cpu" or frame.ndim == 0 or frame.shape[-1] != 2048:
         raise ValueError("Expected CPU frames ending in 2048 samples")
+    if not torch.isfinite(frame).all():
+        raise ValueError("Frame samples must be finite")
     if frame.numel() == 0:
         return frame[..., :1025].square()
-    return _frame_power(frame, _calibrated_window(frame.device))
+    power = _frame_power(frame, _calibrated_window(frame.device))
+    if not torch.isfinite(power).all():
+        raise ValueError("Frame power exceeds the float64 range")
+    return power
 
 
 def _calibrated_window(device):
