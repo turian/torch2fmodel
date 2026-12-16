@@ -25,8 +25,9 @@ def temporal_spread(excitation: torch.Tensor, previous: torch.Tensor,
     Excitation and state must be finite and nonnegative and retention in [0,1).
     """
     for value in (excitation, previous, retention):
-        if not isinstance(value, torch.Tensor) or value.dtype != torch.float64:
-            raise TypeError("Temporal spreading requires float64 tensors")
+        if (not isinstance(value, torch.Tensor) or value.layout != torch.strided
+                or value.is_nested or value.dtype != torch.float64):
+            raise TypeError("Temporal spreading requires dense float64 tensors")
         if value.device.type != "cpu":
             raise ValueError("Temporal spreading requires CPU tensors")
     if (excitation.ndim == 0 or previous.shape != excitation.shape
