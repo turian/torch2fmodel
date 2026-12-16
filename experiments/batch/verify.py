@@ -29,7 +29,7 @@ def branch_fields(result):
 
 
 def observed_score(reference, test, chunk_frames, expected_reads, names):
-    per_lane = [{} for _ in names]
+    chunks = []
     start = 0
     last_active = []
     power = batch._frame_power
@@ -57,9 +57,15 @@ def observed_score(reference, test, chunk_frames, expected_reads, names):
     def observe_detection(*args, **kwargs):
         result = detect(*args, **kwargs)
         fields = branch_fields(result)
-        for pos, lane in enumerate(last_active):
+        if len(last_active) == len(names):
+            chunks.append(fields)
+        else:
+            embedded = {}
             for key, tensor in fields.items():
-                per_lane[lane].setdefault(key, []).append(tensor[pos])
+                full = tensor.new_zeros((len(names), *tensor.shape[1:]))
+                full[last_active] = tensor
+                embedded[key] = full
+            chunks.append(embedded)
         return result
 
     rows_seen = []
@@ -80,7 +86,7 @@ def observed_score(reference, test, chunk_frames, expected_reads, names):
     head.assert_called_once()
     values = waveform.WaveformFeatures(*head.call_args.args)
     rows, = rows_seen
-    discrete = [{k: torch.cat(vs, dim=0) for k, vs in lane.items()} for lane in per_lane]
+    discrete = {k: torch.cat([d[k] for d in chunks], dim=1) for k in chunks[0]} if chunks else {}
     return values, scores, rows, discrete
 
 
@@ -185,7 +191,7 @@ def verify_mixed(device):
                 actual = retained_rows(rows, i, native.plan)
                 start, stop = native.plan.retained.start, native.plan.retained.stop
                 for name, field in decisions.items():
-                    check_samples(ids[i], name, start, discrete[i][name][start:stop].cpu(), field)
+                    check_samples(ids[i], name, start, discrete[name][i, start:stop].cpu(), field)
                 check_samples(ids[i], "detected", start, actual.probability > .5, native.probability > .5)
                 for name, atol, rtol in (("modulation", 1e-9, 1e-9), ("weights", 1e-10, 1e-10),
                                          ("probability", 1e-10, 0), ("steps", 1e-9, 1e-9)):
