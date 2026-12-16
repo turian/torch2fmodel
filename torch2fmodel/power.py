@@ -18,6 +18,10 @@ def mcgill_frame_power(frame: torch.Tensor) -> torch.Tensor:
 
     The input is a CPU float64 tensor. Leading dimensions enumerate independent
     frames or channels. Sample values may vary continuously for autograd.
+
+    Raises TypeError if frame is not a float64 tensor. Raises ValueError if
+    frame is not a CPU tensor with trailing length 2048, contains non-finite
+    samples, or produces power values that overflow float64.
     """
     if not isinstance(frame, torch.Tensor) or frame.dtype != torch.float64:
         raise TypeError("Power requires float64 samples in PCM-count units")

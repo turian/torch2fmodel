@@ -11,7 +11,13 @@ class TemporalSpread(NamedTuple):
 
 
 def mcgill_retention(center_hz: torch.Tensor, tau_100: float) -> torch.Tensor:
-    """Retention per Basic band for a time constant of tau_100 seconds at 100 Hz."""
+    """Retention per Basic band for a time constant of tau_100 seconds at 100 Hz.
+
+    Raises TypeError if center_hz is not a float64 tensor or tau_100 is not a
+    non-boolean real number. Raises ValueError if center_hz is not on CPU or
+    CUDA, if center_hz, tau_100, or the derived band time constant tau is not
+    finite and positive, or if any resulting retention leaves [0, 1).
+    """
     if not isinstance(center_hz, torch.Tensor) or center_hz.dtype != torch.float64:
         raise TypeError("center_hz must be a float64 tensor")
     if center_hz.device.type not in ("cpu", "cuda"):
@@ -58,5 +64,6 @@ def temporal_spread(excitation: torch.Tensor, previous: torch.Tensor,
 
 def _temporal_spread(excitation, previous, retention):
     filtered = retention * previous + (1.0 - retention) * excitation
-    use_filtered = (filtered > excitation) | ((retention == 0) & (previous > excitation))
-    return TemporalSpread(torch.where(use_filtered, filtered, excitation), filtered)
+    zero_ret_pattern = torch.where(previous > excitation, filtered, excitation)
+    pattern = torch.where(retention == 0, zero_ret_pattern, torch.maximum(filtered, excitation))
+    return TemporalSpread(pattern, filtered)

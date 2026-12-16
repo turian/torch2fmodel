@@ -16,6 +16,11 @@ def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> F
     Inputs are finite CPU or CUDA float64 tensors of the same shape, including scalars
     and empty batches. ADBB may be negative.
     Both outputs preserve that shape. Only the final score is clipped to [0, 100].
+
+    Raises TypeError if either feature is not a float64 tensor. Raises
+    ValueError if either feature is not on CPU or CUDA, contains non-finite
+    values, differs in device or shape, or overflows the intermediate
+    modulation denominator or raw score in float64.
     """
     for name, feature in (("AvgModDiff1B", avg_mod_diff_1b), ("ADBB", adb_b)):
         if not isinstance(feature, torch.Tensor) or feature.dtype != torch.float64:

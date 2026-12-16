@@ -38,6 +38,12 @@ def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None)
     processed frame. Carry the returned state on successive calls. Stack each
     retained frame's modulation and weight along the last axis for
     avg_mod_diff_1b; that reducer applies the 24-frame averaging delay.
+
+    Raises TypeError if es or any previous ModulationState field is not a
+    float64 tensor or if previous is neither None nor a ModulationState.
+    Raises ValueError on mismatched shape or device, negative or non-finite
+    inputs, or intermediates (including state.average / 0.3) that overflow
+    float64.
     """
     if not isinstance(es, torch.Tensor):
         raise TypeError("es must be a tensor")

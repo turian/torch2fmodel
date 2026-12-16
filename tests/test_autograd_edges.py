@@ -4,10 +4,12 @@ import sys
 import unittest
 
 import torch
+from torch.autograd import forward_ad
 
 from torch2fmodel import adb_b, avg_mod_diff_1b, score_from_features, temporal_spread
 from torch2fmodel.modulation import ModulationState, mcgill_modulation
 from torch2fmodel.power import mcgill_frame_power
+from torch2fmodel.reducers import _WeightedChannelMean
 from torch2fmodel.temporal import mcgill_retention
 
 
@@ -168,11 +170,96 @@ class ReducerAutogradEdges(unittest.TestCase):
         d_gw_dm, = torch.autograd.grad(gw[:, 0].sum(), m)
         self.assertTrue(torch.isfinite(d_gx_dw).all() and d_gx_dw.abs().max().item() > 0)
         self.assertTrue(torch.isfinite(d_gw_dm).all() and d_gw_dm.abs().max().item() > 0)
-        self.assertTrue(torch.autograd.gradcheck(lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24), (m, w)))
+        self.assertTrue(
+            torch.autograd.gradcheck(
+                lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24),
+                (m, w),
+                check_forward_ad=True,
+                check_backward_ad=True,
+            )
+        )
         self.assertTrue(torch.autograd.gradgradcheck(lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24), (m, w)))
         # Also exercise positive shift_w (amax(w) < 1) in second-order gradgradcheck.
         w_small = (w.detach() * 0.125).requires_grad_()
         self.assertTrue(torch.autograd.gradgradcheck(lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24), (m, w_small)))
+
+    def test_avg_mod_diff_1b_func_and_forward_ad(self):
+        m = torch.tensor([[1.2, 3.4, 2.1, 0.7], [0.5, 4.2, 1.8, 2.9]], dtype=torch.float64)
+        w = torch.tensor([[0.8, 1.5, 2.3, 0.9], [1.1, 0.6, 1.9, 2.4]], dtype=torch.float64)
+        vm = torch.tensor([[0.3, -0.7, 0.5, 1.1], [-0.4, 0.2, -0.9, 0.6]], dtype=torch.float64)
+        vw = torch.tensor([[-0.2, 0.4, -0.1, 0.8], [0.5, -0.3, 0.7, -0.6]], dtype=torch.float64)
+        fn = lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24)
+
+        gm_rev, gw_rev = torch.func.grad(fn, argnums=(0, 1))(m, w)
+        _, vjp_fn = torch.func.vjp(fn, m, w)
+        gm_vjp, gw_vjp = vjp_fn(torch.tensor(1.0, dtype=torch.float64))
+        torch.testing.assert_close(gm_rev, gm_vjp, rtol=0, atol=0)
+        torch.testing.assert_close(gw_rev, gw_vjp, rtol=0, atol=0)
+
+        primal_jvp, tangent_jvp = torch.func.jvp(fn, (m, w), (vm, vw))
+        expected_tangent = (gm_rev * vm).sum() + (gw_rev * vw).sum()
+        torch.testing.assert_close(primal_jvp, fn(m, w), rtol=0, atol=0)
+        torch.testing.assert_close(tangent_jvp, expected_tangent, rtol=1e-13, atol=0.0)
+
+        # forward_ad with both inputs dual, x-only dual (dw is None), and w-only dual (dx is None).
+        with forward_ad.dual_level():
+            dm = forward_ad.make_dual(m, vm)
+            dw = forward_ad.make_dual(w, vw)
+            _, t_both = forward_ad.unpack_dual(fn(dm, dw))
+            _, t_m_only = forward_ad.unpack_dual(fn(dm, w))
+            _, t_w_only = forward_ad.unpack_dual(fn(m, dw))
+        torch.testing.assert_close(t_both, expected_tangent, rtol=1e-13, atol=0.0)
+        torch.testing.assert_close(t_m_only, (gm_rev * vm).sum(), rtol=1e-13, atol=0.0)
+        torch.testing.assert_close(t_w_only, (gw_rev * vw).sum(), rtol=1e-13, atol=0.0)
+
+        # jacfwd/jacrev and Hessian agreement.
+        jf = torch.func.jacfwd(fn, argnums=(0, 1))(m, w)
+        jr = torch.func.jacrev(fn, argnums=(0, 1))(m, w)
+        torch.testing.assert_close(jf[0], jr[0], rtol=1e-13, atol=0.0)
+        torch.testing.assert_close(jf[1], jr[1], rtol=1e-13, atol=0.0)
+        hess_w = torch.func.hessian(lambda y: fn(m, y))(w)
+        hess_w_ref = torch.func.hessian(lambda y: ((m * y).sum(-1) / y.sum(-1)).mean())(w)
+        torch.testing.assert_close(hess_w, hess_w_ref, rtol=1e-12, atol=1e-14)
+
+        # Direct vmap over _WeightedChannelMean.
+        mb = torch.stack([m, m * 1.5])
+        wb = torch.stack([w, w * 0.5])
+        vmapped = torch.func.vmap(lambda x, y: _WeightedChannelMean.apply(x, y).mean())(mb, wb)
+        expected_vmap = torch.stack([fn(mb[0], wb[0]), fn(mb[1], wb[1])])
+        torch.testing.assert_close(vmapped, expected_vmap, rtol=0, atol=0)
+
+        # Forward-mode AD on extreme regimes and masked zero-weighted entries.
+        m_zero = torch.tensor([[1e-100, 1e308]], dtype=torch.float64)
+        w_zero = torch.tensor([[1e-250, 0.0]], dtype=torch.float64)
+        _, t_zero = torch.func.jvp(
+            fn,
+            (m_zero, w_zero),
+            (torch.tensor([[1.0, 1.0]], dtype=torch.float64), torch.tensor([[1e-250, 0.0]], dtype=torch.float64)),
+        )
+        self.assertTrue(torch.isfinite(t_zero).item())
+        self.assertEqual(t_zero.item(), 1.0)
+
+        m_sub = torch.tensor([[1.0]], dtype=torch.float64)
+        w_sub = torch.tensor([[1e-315]], dtype=torch.float64)
+        with forward_ad.dual_level():
+            _, t_sub = forward_ad.unpack_dual(
+                fn(
+                    forward_ad.make_dual(m_sub, torch.ones_like(m_sub)),
+                    forward_ad.make_dual(w_sub, torch.ones_like(w_sub)),
+                )
+            )
+        self.assertTrue(torch.isfinite(t_sub).item())
+        self.assertEqual(t_sub.item(), 1.0)
+
+        m_uf = torch.tensor([[1e-100, 3e-100]], dtype=torch.float64)
+        w_uf = torch.tensor([[1e-250, 1e-250]], dtype=torch.float64)
+        _, t_uf = torch.func.jvp(
+            fn,
+            (m_uf, w_uf),
+            (torch.tensor([[1.0, 0.0]], dtype=torch.float64), torch.tensor([[1e-250, 0.0]], dtype=torch.float64)),
+        )
+        self.assertTrue(torch.isfinite(t_uf).item())
+        self.assertAlmostEqual(t_uf.item(), 0.5, places=15)
 
     def test_adb_b_normal_small_total_has_finite_gradient(self):
         n = 100
@@ -182,7 +269,8 @@ class ReducerAutogradEdges(unittest.TestCase):
         steps.requires_grad_()
         out = adb_b(p, steps)
         self.assertTrue(torch.isfinite(out).item())
-        self.assertAlmostEqual(out.item(), math.log10(3e-308) - math.log10(n), places=12)
+        expected_value = torch.log10(torch.tensor(3e-308 / n, dtype=torch.float64))
+        self.assertTrue(torch.equal(out.detach(), expected_value))
         out.backward()
         expected_grad = 1.0 / (3e-308 * math.log(10.0))
         self.assertTrue(torch.isfinite(steps.grad).all())
@@ -192,6 +280,51 @@ class ReducerAutogradEdges(unittest.TestCase):
             rtol=1e-12,
             atol=0.0,
         )
+        # torch.func.grad, torch.func.jvp, and forward_ad agree on the small-total edge.
+        base = steps.detach()
+        g_func = torch.func.grad(lambda s: adb_b(p, s))(base)
+        torch.testing.assert_close(g_func, torch.full_like(base, expected_grad), rtol=1e-12, atol=0.0)
+        direction = torch.zeros_like(base)
+        direction[0] = 1.0
+        primal_jvp, tangent_jvp = torch.func.jvp(lambda s: adb_b(p, s), (base,), (direction,))
+        self.assertTrue(torch.equal(primal_jvp, expected_value))
+        self.assertTrue(torch.isfinite(tangent_jvp).item())
+        self.assertTrue(math.isclose(tangent_jvp.item(), expected_grad, rel_tol=1e-12, abs_tol=0.0))
+        with forward_ad.dual_level():
+            primal_fad, tangent_fad = forward_ad.unpack_dual(adb_b(p, forward_ad.make_dual(base, direction)))
+        self.assertTrue(torch.equal(primal_fad, expected_value))
+        self.assertTrue(torch.isfinite(tangent_fad).item())
+        self.assertTrue(math.isclose(tangent_fad.item(), expected_grad, rel_tol=1e-12, abs_tol=0.0))
+
+    def test_adb_b_preserves_native_forward_bits(self):
+        # Pairs where log10(total) - log10(count) differs in the last bit from log10(total / count).
+        for total, count in ((13.0, 2), (17.0, 2), (0.3, 2), (1.7, 2), (7.0, 3)):
+            with self.subTest(total=total, count=count):
+                p = torch.ones(count, dtype=torch.float64)
+                steps = torch.zeros(count, dtype=torch.float64)
+                steps[0] = total
+                expected = torch.log10(torch.tensor(total / count, dtype=torch.float64))
+                naive_sub = torch.log10(torch.tensor(total, dtype=torch.float64)) - math.log10(count)
+                self.assertFalse(torch.equal(expected, naive_sub))
+                steps_grad = steps.clone().requires_grad_()
+                actual = adb_b(p, steps_grad)
+                self.assertTrue(torch.equal(actual.detach(), expected))
+                actual.backward()
+                expected_grad = 1.0 / (total * math.log(10.0))
+                torch.testing.assert_close(
+                    steps_grad.grad,
+                    torch.full_like(steps, expected_grad),
+                    rtol=1e-14,
+                    atol=0.0,
+                )
+                direction = torch.arange(1, count + 1, dtype=torch.float64)
+                with forward_ad.dual_level():
+                    primal, tangent = forward_ad.unpack_dual(adb_b(p, forward_ad.make_dual(steps, direction)))
+                self.assertTrue(torch.equal(primal, expected))
+                self.assertAlmostEqual(tangent.item(), direction.sum().item() * expected_grad, places=14)
+        p_ord = torch.ones(3, dtype=torch.float64)
+        s_ord = torch.tensor([1.5, 2.5, 3.0], dtype=torch.float64, requires_grad=True)
+        self.assertTrue(torch.autograd.gradgradcheck(lambda s: adb_b(p_ord, s), (s_ord,)))
 
 
 class TemporalEdges(unittest.TestCase):
@@ -213,6 +346,35 @@ class TemporalEdges(unittest.TestCase):
             right = temporal_spread(exc, prev, ret + h).pattern
             fd = (right - out.pattern) / h
         torch.testing.assert_close(ret.grad, fd, rtol=1e-6, atol=1e-9)
+
+        # Forward-mode AD also returns the exact right derivative at retention == 0.
+        with forward_ad.dual_level():
+            ret_dual = forward_ad.make_dual(ret.detach(), torch.ones_like(ret))
+            _, ret_tangent = forward_ad.unpack_dual(temporal_spread(exc.detach(), prev.detach(), ret_dual).pattern)
+        self.assertEqual(ret_tangent.tolist(), [4.0, 0.0, 0.0])
+
+    def test_temporal_spread_interior_tie_preserves_half_subgradient(self):
+        # For 0 < retention < 1 where filtered == excitation, torch.maximum splits
+        # the subgradient 0.5/0.5 between filtered and excitation, matching main bit for bit.
+        exc = torch.tensor([2.0, 4.0, 0.0], dtype=torch.float64, requires_grad=True)
+        prev = torch.tensor([2.0, 4.0, 0.0], dtype=torch.float64, requires_grad=True)
+        ret = torch.tensor([0.5, 0.25, 0.8], dtype=torch.float64, requires_grad=True)
+        out = temporal_spread(exc, prev, ret)
+        self.assertEqual(out.pattern.tolist(), [2.0, 4.0, 0.0])
+        out.pattern.sum().backward()
+        self.assertEqual(exc.grad.tolist(), [0.75, 0.875, 0.6])
+        self.assertEqual(prev.grad.tolist(), [0.25, 0.125, 0.4])
+        self.assertEqual(ret.grad.tolist(), [0.0, 0.0, 0.0])
+
+        # Verify bitwise agreement with torch.maximum(filtered, excitation).
+        exc_ref = exc.detach().clone().requires_grad_()
+        prev_ref = prev.detach().clone().requires_grad_()
+        ret_ref = ret.detach().clone().requires_grad_()
+        filt_ref = ret_ref * prev_ref + (1.0 - ret_ref) * exc_ref
+        torch.maximum(filt_ref, exc_ref).sum().backward()
+        self.assertTrue(torch.equal(exc.grad, exc_ref.grad))
+        self.assertTrue(torch.equal(prev.grad, prev_ref.grad))
+        self.assertTrue(torch.equal(ret.grad, ret_ref.grad))
 
     def test_mcgill_retention_validates_inputs_and_tau(self):
         valid_center = torch.tensor([100.0, 1000.0], dtype=torch.float64)
