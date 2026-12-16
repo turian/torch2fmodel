@@ -1,18 +1,22 @@
 """Layout, channel and chunking relations that should leave each example's score unchanged."""
 import unittest
+from typing import NamedTuple
 from unittest.mock import patch
 
 import torch
 import torch2fmodel as twof
-from torch2fmodel import batch
+from torch2fmodel import batch, functional
 from torch2fmodel.functional import two_f_model
 
 # The installed scalar and batch paths already agree within 4e-8 points
 # (test_api.py). Ordinary generated inputs agreed within 7.11e-15 across batch
-# shapes in turian/torch2fmodel#306, so this bound is loose for them. A tuned
-# input near the strict detection threshold can move by several points; the
-# fixture below asserts that its decisions are far from that threshold.
+# shapes in https://github.com/turian/torch2fmodel/issues/306, so this bound is
+# loose for them. A tuned input near a discrete detection boundary (Pc > 0.5,
+# trunc(signed_db) or signed_db > 0) can move by several points; the margin
+# guard below asserts that both stereo and mono fixtures stay far from all
+# three boundaries.
 ATOL = 4e-8
+MIN_DECISION_MARGIN = 1e-6
 T = 8192
 
 
@@ -34,10 +38,48 @@ def precursors(preds, target):
     return batch._batch_precursors(reference, (preds.double() * 32768).clamp_max(32767))
 
 
-def margin(preds, target):
-    """Smallest distance of a retained pooled detection probability from 0.5."""
-    rows = precursors(preds, target)
-    return (rows.probability - 0.5).abs()[rows.retained_mask].min().item()
+class DecisionMargins(NamedTuple):
+    probability: float
+    trunc_db: float
+    signed_db_zero: float
+
+
+def decision_margins(preds, target) -> DecisionMargins:
+    """Smallest margins on retained frames for Pc > 0.5, trunc(signed_db) and signed_db > 0."""
+    if preds.ndim == 1:
+        preds, target = preds[None, None], target[None, None]
+    elif preds.ndim == 2:
+        preds, target = preds.unsqueeze(-2), target.unsqueeze(-2)
+    signed = []
+    original = batch._detection
+
+    def capture(reference, test, *args, **kwargs):
+        result = original(reference, test, *args, **kwargs)
+        signed.append(result.signed_db)
+        return result
+
+    with patch.object(batch, "_detection", capture):
+        rows = precursors(preds, target)
+    retained = rows.retained_mask
+    assert retained.any(), "Fixture has no retained frames"
+    signed_all = torch.cat(signed, dim=1)
+    assert signed_all.shape[:2] == retained.shape, (signed_all.shape, retained.shape)
+    signed_db = signed_all[retained]
+    assert torch.isfinite(signed_db).all(), "Non-finite signed_db in fixture"
+    magnitude = signed_db.abs()
+    return DecisionMargins(
+        probability=(rows.probability - 0.5).abs()[retained].min().item(),
+        trunc_db=(magnitude - magnitude.round().clamp_min(1)).abs().min().item(),
+        signed_db_zero=magnitude.min().item(),
+    )
+
+
+def assert_decision_margins(case, preds, target, *, min_margin=MIN_DECISION_MARGIN):
+    """Assert that retained Pc > 0.5, trunc(signed_db) and signed_db > 0 stay away from boundaries."""
+    margins = decision_margins(preds, target)
+    for name, value in margins._asdict().items():
+        case.assertGreater(value, min_margin, f"{name} margin {value!r} <= {min_margin!r}")
+    return margins
 
 
 class Metamorphic(unittest.TestCase):
@@ -53,8 +95,11 @@ class Metamorphic(unittest.TestCase):
         torch.testing.assert_close(actual, expected, rtol=0, atol=ATOL)
 
     def test_fixture_is_ordinary(self):
-        for preds, target, scores in self.cases.values():
-            self.assertGreater(margin(preds, target), 1e-6)
+        for dtype, (preds, target, scores) in self.cases.items():
+            with self.subTest(dtype=dtype, layout="stereo"):
+                assert_decision_margins(self, preds, target)
+            with self.subTest(dtype=dtype, layout="mono"):
+                assert_decision_margins(self, preds[:, 0], target[:, 0])
             self.assertEqual(scores.shape, (4,))
             self.assertTrue(((scores > 20) & (scores < 100)).sum() >= 3, scores)
 
@@ -123,13 +168,17 @@ class Metamorphic(unittest.TestCase):
     def test_invalid_chunk_frames_rejected_before_analysis(self):
         preds, target, _ = self.cases[torch.float32]
         def unexpected(*args, **kwargs):
-            raise AssertionError("analysis started before chunk_frames was checked")
+            raise AssertionError("scoring started before chunk_frames was checked")
 
         for chunk in (0, -1, 1.5, 16.0, True, "16", None):
             with self.subTest(chunk=chunk):
-                with patch.object(batch, "mcgill_read_plan", unexpected), self.assertRaises(ValueError):
+                with patch.object(functional, "score_batch", unexpected), \
+                        self.assertRaisesRegex(ValueError, "chunk_frames"):
                     two_f_model(preds, target, channel_dim=1, chunk_frames=chunk)
-                with self.assertRaises(ValueError):
+                # Non-tensor inputs raise TypeError if input checks or conversion run first.
+                with self.assertRaisesRegex(ValueError, "chunk_frames"):
+                    two_f_model(None, None, chunk_frames=chunk)
+                with self.assertRaisesRegex(ValueError, "chunk_frames"):
                     twof.TwoFModel(channel_dim=1, chunk_frames=chunk)
 
 
