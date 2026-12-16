@@ -1,0 +1,238 @@
+"""Direction and liveness of waveform gradients on ordinary degradations.
+
+Expected failures name the issue that tracks each defect. Each has a passing
+control that shows the same assertion can hold.
+"""
+import math
+import unittest
+from unittest.mock import patch
+
+import torch
+
+import torch2fmodel as twof
+from torch2fmodel import batch, modulation
+
+DECIBEL = 10 ** (1 / 20)
+
+
+def _noise(samples, seed, scale=0.1):
+    rng = torch.Generator().manual_seed(seed)
+    return (torch.randn(samples, generator=rng, dtype=torch.float64) * scale).clamp(-1, 1)
+
+
+def _gain_slope(preds, target, **kwargs):
+    """Score and its derivative with respect to log gain, from autograd."""
+    x = preds.clone().requires_grad_()
+    score = twof.two_f_model(x, target, **kwargs)
+    grad, = torch.autograd.grad(score, x)
+    return score.item(), (grad * preds).sum().item(), grad
+
+
+def _score(preds, target, **kwargs):
+    with torch.no_grad():
+        return twof.two_f_model(preds, target, **kwargs).item()
+
+
+def _cosine(a, b):
+    return ((a * b).sum() / (a.norm() * b.norm())).item()
+
+
+class LevelDirection(unittest.TestCase):
+    # Fewer than 24 retained frames: no modulation frame, so ADBB alone moves the score.
+    target = _noise(8192, 0)
+
+    def test_level_step_raises_score_while_local_slope_falls(self):
+        # The forward score is a sawtooth in level: within a truncation cell it
+        # falls as the level rises, and it jumps up when a band changes cell.
+        # Autograd matches the local slope, so the expected failure below comes
+        # from a negative true derivative, not from a wrong backward. A
+        # straight-through estimator would change this last assertion.
+        for decibels in (1, 3, 6, 12):
+            preds = self.target * 10 ** (-decibels / 20)
+            base = _score(preds, self.target)
+            step = _score(preds * DECIBEL, self.target) - base
+            eps = 1e-6
+            local = (_score(preds * (1 + eps), self.target)
+                     - _score(preds * (1 - eps), self.target)) / (2 * eps)
+            print(f"-{decibels} dB: score {base:.4f}, +1 dB secant {step:.4f}, local slope {local:.5f}")
+            self.assertGreater(step, 0.5)
+            self.assertLess(local, -1)
+            _, slope, _ = _gain_slope(preds, self.target)
+            self.assertAlmostEqual(slope, local, delta=1e-6 * abs(local))
+
+    @unittest.expectedFailure  # https://github.com/turian/torch2fmodel/issues/333
+    def test_level_gradient_points_toward_reference(self):
+        for decibels in (1, 3, 6, 12):
+            _, slope, _ = _gain_slope(self.target * 10 ** (-decibels / 20), self.target)
+            self.assertGreater(slope, 0, f"-{decibels} dB")
+
+    def test_straight_through_trunc_restores_level_direction(self):
+        # Control for the expected failure: the same assertion holds once the
+        # truncation passes the level difference through to backward.
+        trunc = torch.trunc
+
+        def straight_through(x):
+            return x + (trunc(x) - x).detach()
+
+        preds = self.target * 10 ** (-6 / 20)
+        score, product, _ = _gain_slope(preds, self.target)
+        with patch.object(torch, "trunc", straight_through):
+            same, slope, _ = _gain_slope(preds, self.target)
+        self.assertEqual(same, score)
+        self.assertLess(product, 0)
+        self.assertGreater(slope, 0)
+
+    @unittest.expectedFailure  # https://github.com/turian/torch2fmodel/issues/333
+    def test_score_ascent_approaches_reference(self):
+        preds = (self.target * 10 ** (-6 / 20)).requires_grad_()
+        optimizer = torch.optim.Adam([preds], lr=3e-5)
+        scores, errors = [], []
+        for _ in range(41):
+            score = twof.two_f_model(preds, self.target)
+            scores.append(score.item())
+            errors.append((preds.detach() - self.target).norm().item())
+            optimizer.zero_grad()
+            (-score).backward()
+            optimizer.step()
+        print("ascent score", scores[0], scores[-1], "error", errors[0], errors[-1])
+        self.assertGreater(scores[-1], scores[0])
+        self.assertLess(errors[-1], errors[0])
+
+
+class DeadZones(unittest.TestCase):
+    def test_clipped_plateau_and_raw_maximum_away_from_reference(self):
+        # https://github.com/turian/torch2fmodel/issues/333
+        n = 32768
+        rng = torch.Generator().manual_seed(1)
+        t = torch.arange(n, dtype=torch.float64) / 48000
+        shaped = torch.nn.functional.avg_pool1d(
+            torch.randn(1, n + 7, generator=rng, dtype=torch.float64), 8, 1)[0]
+        target = shaped / shaped.abs().max() * 0.25 * (0.6 + 0.4 * torch.sin(8 * math.pi * t))
+        target = (target * 32768).round() / 32768
+        rms, peak = target.square().mean().sqrt(), target.abs().max()
+
+        def raw(preds):
+            pcm = (target * 32768).round().short()[None, None]
+            counts = (preds * 32768)[None, None].requires_grad_()
+            value = twof.score_batch(pcm, counts).raw[0]
+            grad, = torch.autograd.grad(value, counts)
+            return value.item(), grad
+
+        identity, identity_grad = raw(target)
+        self.assertEqual(identity_grad.count_nonzero().item(), 0)
+        degraded = {
+            "noise at 35 dB SNR": target + torch.randn(n, generator=rng, dtype=torch.float64)
+            * rms * 10 ** (-35 / 20),
+            "clipped at 70% of peak": target.clamp(-0.7 * peak, 0.7 * peak),
+        }
+        for name, preds in degraded.items():
+            score, _, grad = _gain_slope(preds, target)
+            value, raw_grad = raw(preds)
+            print(f"{name}: clipped {score}, raw {value:.3f}, identity raw {identity:.3f}")
+            self.assertEqual(score, 100)
+            self.assertEqual(grad.count_nonzero().item(), 0)
+            self.assertGreater(raw_grad.abs().max().item(), 0)
+        # Detected frames whose level differences all truncate to zero take
+        # McGill's ADBB = -0.5 branch, which scores above the reference itself.
+        pcm = (target * 32768).round().short()[None, None]
+        for preds in (target * 10 ** (-0.5 / 20), degraded["clipped at 70% of peak"]):
+            value, _ = raw(preds)
+            self.assertGreater(value, identity + 5)
+            with torch.no_grad():
+                self.assertEqual(twof.features_batch(pcm, (preds * 32768)[None, None]).adb_b.item(), -0.5)
+
+    def test_positive_endpoint_has_no_gradient(self):
+        # https://github.com/turian/torch2fmodel/issues/336
+        target = _noise(8192, 0)
+        preds = target.clone()
+        preds[4000], preds[4100] = 1.0, -1.0
+        score, _, grad = _gain_slope(preds, target)
+        self.assertEqual(grad[4000].item(), 0)
+        self.assertNotEqual(grad[4100].item(), 0)
+        for index, inward in ((4000, -1e-3), (4100, 1e-3)):
+            moved = preds.clone()
+            moved[index] += inward
+            self.assertGreater(_score(moved, target), score)
+
+
+def _tie_aware_modulation(es, previous, retention, noise_weight):
+    # Copy of modulation._modulation whose first abs passes no gradient at a
+    # near tie. The forward value is unchanged.
+    frames_per_second = 48000 / 1024
+    update = 1 - retention
+    compressed = es.pow(0.3)
+    delta = compressed - previous.compressed
+    tie = delta.abs() <= 1e-9 * compressed
+    difference = torch.where(tie, delta.abs().detach(), delta.abs())
+    change = retention * previous.change + (update * frames_per_second) * difference
+    average = retention * previous.average + update * compressed
+    pattern = change / (1 + average / 0.3)
+    ref, test = pattern.unbind(0)
+    diff = (test - ref).abs() / (1 + ref)
+    value = (100 / 109) * diff.cumsum(-1)[..., -1]
+    ref_average = average[0]
+    weight = (ref_average / (ref_average + noise_weight)).cumsum(-1)[..., -1]
+    return modulation.ModulationFrame(value, weight, pattern,
+                                      modulation.ModulationState(compressed, change, average))
+
+
+class HopPeriodic(unittest.TestCase):
+    # 750 Hz repeats every 64 samples, so every 1,024-sample hop sees the same
+    # frame. At this prediction every interior frame-to-frame change entering
+    # the first abs in modulation._modulation is exactly zero: the point sits
+    # on the kink of abs, which passes its zero subgradient. The 1e-12
+    # perturbation makes those changes hundreds of times machine epsilon relative
+    # to the compressed excitation, with signs that follow the perturbation.
+    # Autograd is correct on each side; the gradient jumps across the kink.
+    # Rounding decides nothing here, so the witness is deterministic.
+    n = 32768
+    t = torch.arange(n, dtype=torch.float64) / 48000
+
+    def _gradients(self, hz):
+        target = (0.3 * torch.sin(2 * math.pi * hz * self.t) * 32768).round() / 32768
+        preds = target * 0.5
+        rng = torch.Generator().manual_seed(3)
+        nearby = preds * (1 + 1e-12 * torch.randn(self.n, generator=rng, dtype=torch.float64))
+        return _gain_slope(preds, target)[2], _gain_slope(nearby, target)[2]
+
+    @unittest.expectedFailure  # https://github.com/turian/torch2fmodel/issues/335
+    def test_gradient_is_continuous_at_hop_periodic_prediction(self):
+        here, nearby = self._gradients(750.0)
+        print("hop-periodic gradient cosine", _cosine(here, nearby), here.norm().item(), nearby.norm().item())
+        self.assertGreater(_cosine(here, nearby), 0.99)
+
+    def test_controls_for_hop_periodic_kink(self):
+        here, nearby = self._gradients(751.0)
+        self.assertGreater(_cosine(here, nearby), 0.99)
+        target = (0.3 * torch.sin(2 * math.pi * 750 * self.t) * 32768).round() / 32768
+        product = _score(target * 0.5, target)
+        with patch.object(batch, "_modulation", _tie_aware_modulation):
+            self.assertEqual(_score(target * 0.5, target), product)
+            here, nearby = self._gradients(750.0)
+        self.assertGreater(_cosine(here, nearby), 0.99)
+
+
+class ChannelTies(unittest.TestCase):
+    def test_duplicated_stereo_splits_the_mono_gradient(self):
+        target = _noise(8192, 0)
+        preds = target * 0.5
+        mono, _, mono_grad = _gain_slope(preds, target)
+        pair, pair_target = preds.expand(2, -1), target.expand(2, -1)
+        stereo, _, grad = _gain_slope(pair, pair_target, channel_dim=0)
+        self.assertAlmostEqual(stereo, mono, delta=1e-9)
+        torch.testing.assert_close(grad[0], grad[1], rtol=1e-9, atol=1e-12)
+        torch.testing.assert_close(grad.sum(0), mono_grad, rtol=1e-9, atol=1e-12)
+        # Neither one-sided derivative along a left-only gain equals the split.
+        left = torch.zeros_like(pair)
+        left[0] = preds
+        split = (grad * left).sum().item()
+        h = 1e-6
+        up = (_score(pair + h * left, pair_target, channel_dim=0) - stereo) / h
+        down = (stereo - _score(pair - h * left, pair_target, channel_dim=0)) / h
+        print("left-only slope: autograd, up, down", split, up, down)
+        self.assertAlmostEqual(up, 2 * split, delta=1e-3 * abs(split))
+        self.assertAlmostEqual(down, 0, delta=1e-6)
+
+
+if __name__ == "__main__":
+    unittest.main()
