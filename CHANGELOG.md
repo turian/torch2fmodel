@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- We validate `chunk_frames` when constructing `TwoFModel` and before
+  converting inputs in `two_f_model`. Values other than a positive `int`
+  (including booleans and floats) now raise `ValueError` at construction
+  instead of waiting for the first scoring call.
 - We validate `sample_rate` as a strict Python integer `48000` across
   `mcgill_read_plan`, `score`, `features`, `score_batch` and `features_batch`,
   matching `fs` in `two_f_model` and `TwoFModel`. Non-integer values (including
@@ -13,9 +17,9 @@
 - We validate `McGillReadPlan.reads` eagerly before returning its iterator,
   checking tensor type, layout, device, shape, finiteness and the
   `[-32768, 32767]` float64 PCM-count range.
-- We validate `channel_dim` and `chunk_frames` eagerly in `TwoFModel.__init__`,
-  and guard `TwoFModel.forward` against double-counting `_total` and `_count`
-  during `torch.utils.checkpoint.checkpoint` recomputation under both
+- We validate `channel_dim` eagerly in `TwoFModel.__init__`, and guard
+  `TwoFModel.forward` against double-counting `_total` and `_count` during
+  `torch.utils.checkpoint.checkpoint` recomputation under both
   `use_reentrant=True` and `use_reentrant=False`.
 - We short-circuit empty retained frame ranges in `score`, `features`,
   `score_batch` and `features_batch`, slice batch inputs to the required sample

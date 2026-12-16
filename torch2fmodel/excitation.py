@@ -28,7 +28,8 @@ def _spread(pitch, center):
     transfer = torch.where(distance > 0,
                            upper.unsqueeze(-1).pow(distance.clamp_min(0)),
                            lower ** (-distance).clamp_min(0).to(center.dtype))
-    return (normalized.unsqueeze(-1) * transfer).pow(0.4).sum(dim=-2).pow(1 / 0.4)
+    # Sum source bands in ascending order so reduction does not vary with batch shape.
+    return (normalized.unsqueeze(-1) * transfer).pow(0.4).cumsum(dim=-2)[..., -1, :].pow(1 / 0.4)
 
 
 def _overlap_weights(hz, low, high):
@@ -39,12 +40,34 @@ def _overlap_weights(hz, low, high):
     return (overlap / bin_width).T
 
 
+def _grouping_table(overlap):
+    # Pack each band's contiguous nonzero bins in ascending frequency order.
+    # Zero-weight trailing slots preserve exact left-to-right summation across
+    # batch sizes, chunk sizes, row orders and BLAS implementations.
+    by_band = overlap.T
+    positive = by_band > 0
+    counts = positive.sum(dim=-1)
+    width = int(counts.max().item()) if counts.numel() else 0
+    if width == 0:
+        empty = by_band.new_empty((by_band.size(0), 0))
+        return empty.to(torch.long), empty
+    first = positive.to(torch.int64).argmax(dim=-1)
+    offsets = torch.arange(width, dtype=torch.long, device=overlap.device)
+    indices = (first[:, None] + offsets).clamp_max(overlap.size(0) - 1)
+    weights = torch.where(offsets < counts[:, None], by_band.gather(-1, indices), 0.0)
+    return indices, weights
+
+
 def _group_power(weighted, hz, low, high):
-    return _apply_grouping(weighted, _overlap_weights(hz, low, high))
+    return _apply_grouping(weighted, *_grouping_table(_overlap_weights(hz, low, high)))
 
 
-def _apply_grouping(weighted, overlap):
-    return (weighted @ overlap).clamp_min(1e-12)
+def _apply_grouping(weighted, indices, weights):
+    if weights.size(-1) == 0:
+        return weighted.new_full((*weighted.shape[:-1], weights.size(0)), 1e-12)
+    gathered = weighted.gather(-1, indices.reshape(-1).expand(*weighted.shape[:-1], -1))
+    terms = gathered.unflatten(-1, weights.shape) * weights
+    return terms.cumsum(dim=-1)[..., -1].clamp_min(1e-12)
 
 
 def _internal_noise(center):
@@ -75,7 +98,8 @@ def mcgill_excitation(power: torch.Tensor) -> Excitation:
 class _ExcitationConstants(NamedTuple):
     center: torch.Tensor
     gain: torch.Tensor
-    overlap: torch.Tensor
+    band_bins: torch.Tensor
+    band_weights: torch.Tensor
     internal_noise: torch.Tensor
     normalization: torch.Tensor
 
@@ -85,13 +109,14 @@ def _excitation_constants(device):
     khz = hz / 1000
     gain_db = -2.184 * khz.pow(-0.8) + 6.5 * torch.exp(-0.6 * (khz - 3.3).square()) - 0.001 * khz.pow(3.6)
     low, center, high = hz.new_tensor(BANDS_HZ).unbind(dim=-1)
-    return _ExcitationConstants(center, 10 ** (gain_db / 10), _overlap_weights(hz, low, high),
+    band_bins, band_weights = _grouping_table(_overlap_weights(hz, low, high))
+    return _ExcitationConstants(center, 10 ** (gain_db / 10), band_bins, band_weights,
                                 _internal_noise(center), _spread(torch.ones_like(center), center))
 
 
 def _excitation(power, constants):
     weighted = power * constants.gain
-    grouped = _apply_grouping(weighted, constants.overlap)
+    grouped = _apply_grouping(weighted, constants.band_bins, constants.band_weights)
     pitch = grouped + constants.internal_noise
     unsmeared = _spread(pitch, constants.center) / constants.normalization
     return Excitation(weighted, grouped, pitch, unsmeared)
