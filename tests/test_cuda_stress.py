@@ -256,6 +256,7 @@ class CudaStress(unittest.TestCase):
             clipping = [(r > 100, r < 0) for r in (scores.raw.cpu(), expected["raw"])]
             report("D1 decisions and values", family=name, rows=len(reference), retained_frames=int(retained.sum()),
                    retained_cells=int(cell.sum()), changed=counts, consequential_exponent=int(consequential.sum()),
+                   sign_changes_per_row=(changed["sign"] & cell).flatten(1).sum(1).tolist(),
                    max_abs_signed_db_at_exponent_change=float(cells[0][exponent].abs().max()) if exponent.any() else 0.0,
                    detected_frames_changed=int(detected.sum()), batch_vs_scalar=batch_vs_scalar,
                    single_vs_scalar=single_vs_scalar,
