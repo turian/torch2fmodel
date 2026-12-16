@@ -1,0 +1,327 @@
+"""Stage derivatives, forward and double backward, transforms and the gradient contract.
+
+Catalog: https://github.com/turian/torch2fmodel/issues/323
+(BP6, BP7, BP8, BP11, BP12, BP16, BP17, BP18, BT11, BT12, BT13).
+"""
+import importlib
+import unittest
+from unittest.mock import patch
+
+import torch
+from torch.autograd import forward_ad
+
+import torch2fmodel as twof
+from torch2fmodel import batch, detection, excitation, modulation, power, reducers, temporal
+
+score_module = importlib.import_module("torch2fmodel.score")
+SAMPLES = 26 * 1024
+
+
+def _pair(seed, channels=1):
+    g = torch.Generator().manual_seed(seed)
+    reference = (3000 * torch.randn((channels, SAMPLES), generator=g, dtype=torch.float64)).round()
+    test = reference + 1500 * torch.randn((channels, SAMPLES), generator=g, dtype=torch.float64)
+    direction = torch.randn((channels, SAMPLES), generator=g, dtype=torch.float64)
+    return reference.short(), test.clamp(-32768, 32767), direction
+
+
+def _raw(reference, test):
+    return twof.score_batch(reference[None], test[None]).raw[0]
+
+
+def _gradient(reference, test):
+    x = test.clone().requires_grad_()
+    return torch.autograd.grad(_raw(reference, x), x)[0]
+
+
+def _detached_modulation(es, previous, retention, noise):
+    state = modulation.ModulationState(*(field.detach() for field in previous))
+    return modulation._modulation(es, state, retention, noise)
+
+
+def _directional(f, x, v, h):
+    return (f(x + h * v) - f(x - h * v)) / (2 * h)
+
+
+class StageDerivatives(unittest.TestCase):
+    """Compare reverse mode, forward mode and central differences at generic points."""
+
+    @classmethod
+    def setUpClass(cls):
+        g = torch.Generator().manual_seed(12)
+        cls.g = g
+        constants = excitation._excitation_constants("cpu")
+        frames = 3000 * torch.randn((2, 1, 2048), generator=g, dtype=torch.float64)
+        spectrum = power._frame_power(frames, power._calibrated_window("cpu"))
+        stages = excitation._excitation(spectrum, constants)
+        es = stages.unsmeared
+        previous = es * (0.5 + torch.rand(es.shape, generator=g, dtype=torch.float64))
+        state = modulation.ModulationState(previous.pow(0.3) * 1.1, previous * 0.01, previous.pow(0.3))
+        t_retention = temporal.mcgill_retention(constants.center, 0.030)
+        m_retention = temporal.mcgill_retention(constants.center, 0.050)
+        noise = 100 * constants.internal_noise.pow(0.3)
+        ehs = 10 ** (8 * torch.rand((3, 2, 109), generator=g, dtype=torch.float64))
+        quieter = ehs * 10 ** (3.3 * (torch.rand((3, 2, 109), generator=g, dtype=torch.float64) - 0.5))
+        # Small level differences keep Pc below one except where one band is
+        # 60.5 dB quieter; there p is exactly 1 and (1 - p) puts a zero in cumprod.
+        close = ehs * 10 ** (0.05 * (torch.rand((3, 2, 109), generator=g, dtype=torch.float64) - 0.5))
+        ehs[0, :, 30] = 1e8
+        close[0, :, 30] = quieter[0, :, 30] = 10 ** 1.95
+        cls.cases = {
+            "frame power": (lambda x: power._frame_power(x, power._calibrated_window("cpu")), frames),
+            "excitation": (lambda x: excitation._excitation(x, constants).unsmeared, spectrum),
+            "spreading": (lambda x: excitation._spread(x, constants.center), stages.pitch_pattern),
+            "temporal input": (lambda x: temporal._temporal_spread(x, previous, t_retention).pattern, es),
+            "temporal state": (lambda x: temporal._temporal_spread(es, x, t_retention).pattern, previous),
+            "modulation": (lambda x: torch.cat(modulation._modulation(x, state, m_retention, noise)[:2]), es),
+            "detection steps": (lambda x: detection._detection(ehs, x).steps, quieter),
+            "detection probability": (lambda x: detection._detection(x, quieter).probability, ehs),
+            "pooled Pc with a saturated band": (lambda x: detection._detection(ehs, x).pc, close),
+            "AvgModDiff1B": (lambda x: reducers.avg_mod_diff_1b(x, x.flip(-1) + 1, warmup_frames=3),
+                             30 * torch.rand((2, 40), generator=g, dtype=torch.float64)),
+            "ADBB": (lambda x: reducers.adb_b(torch.linspace(0, 1, 40, dtype=torch.float64), x),
+                     5 * torch.rand(40, generator=g, dtype=torch.float64)),
+            "raw score": (lambda x: score_module.score_from_features(x, x / 20).raw,
+                          40 * torch.rand(5, generator=g, dtype=torch.float64)),
+        }
+        cls.saturated = detection._detection(ehs, close).probability[0, :, 30]
+        cls.pc = detection._detection(ehs, close).pc
+
+    def _check(self, f, x):
+        # Scale each coordinate by its magnitude so one relative step suits
+        # operands from 1e-3 to 1e8. Report forward/reverse agreement and the
+        # worse of two central differences, one step size apart.
+        g = self.g
+        v = torch.randn(x.shape, generator=g, dtype=torch.float64) * x.abs().clamp_min(1e-3)
+        u = torch.randn(f(x).shape, generator=g, dtype=torch.float64)
+        _, vjp = torch.func.vjp(f, x)
+        reverse = (vjp(u)[0] * v).sum()
+        _, tangent = torch.func.jvp(f, (x,), (v,))
+        forward = (u * tangent).sum()
+        central = [(u * _directional(f, x, v, h)).sum() for h in (1e-6, 1e-7)]
+        scale = max(abs(reverse.item()), 1e-300)
+        return (abs(forward - reverse).item() / scale,
+                min(abs(c - reverse).item() for c in central) / scale)
+
+    def test_stage_jacobians_agree_in_three_modes(self):
+        self.assertEqual(self.saturated.tolist(), [1.0, 1.0])
+        self.assertEqual(self.pc[0].item(), 1.0)
+        self.assertTrue((self.pc[1:] < 1).all())
+        for name, (f, x) in self.cases.items():
+            with self.subTest(name):
+                modes, difference = self._check(f, x)
+                self.assertLess(modes, 1e-12)
+                self.assertLess(difference, 1e-6)
+
+    def test_stage_check_detects_a_detached_term(self):
+        constants = excitation._excitation_constants("cpu")
+        _, x = self.cases["spreading"]
+
+        def detached_slope(pitch, center):
+            # Freeze the level-dependent upper slope, as a careless rewrite might.
+            upper = 10 ** ((-2.4 - 23 / center) / 4) * pitch.detach().pow(0.2 / 4)
+            n = center.numel()
+            bands = torch.arange(n)
+            distance = bands.unsqueeze(0) - bands.unsqueeze(1)
+            lower = 10 ** (-2.7 / 4)
+            lower_sum = (1 - lower ** (1 + bands.to(center.dtype))) / (1 - lower)
+            upper_sum = (1 - upper.pow(n - bands)) / (1 - upper)
+            transfer = torch.where(distance > 0, upper.unsqueeze(-1).pow(distance.clamp_min(0)),
+                                   lower ** (-distance).clamp_min(0).to(center.dtype))
+            normalized = pitch / (lower_sum + upper_sum - 1)
+            return (normalized.unsqueeze(-1) * transfer).pow(0.4).sum(dim=-2).pow(1 / 0.4)
+
+        original = excitation._spread(x, constants.center)
+        torch.testing.assert_close(detached_slope(x, constants.center), original, rtol=0, atol=0)
+        _, difference = self._check(lambda p: detached_slope(p, constants.center), x)
+        self.assertGreater(difference, 1e-3)
+
+    def test_second_order_stage_checks(self):
+        # Double backward gives u'Hv; difference the first-order VJP along v.
+        for name in ("spreading", "modulation", "pooled Pc with a saturated band", "detection steps"):
+            f, x = self.cases[name]
+            with self.subTest(name):
+                g = self.g
+                v = torch.randn(x.shape, generator=g, dtype=torch.float64) * x.abs().clamp_min(1e-3)
+                u = torch.randn(f(x).shape, generator=g, dtype=torch.float64)
+
+                def first(y, create_graph=False, f=f, u=u):
+                    y = y if create_graph else y.clone().requires_grad_()
+                    return torch.autograd.grad((u * f(y)).sum(), y, create_graph=create_graph)[0]
+
+                leaf = x.clone().requires_grad_()
+                curvature = torch.autograd.grad((first(leaf, True) * v).sum(), leaf)[0]
+                self.assertTrue(torch.isfinite(curvature).all())
+                exact = (curvature * v).sum().item()
+                central = min(abs((_directional(first, x, v, h) * v).sum().item() - exact)
+                              for h in (1e-6, 1e-7))
+                self.assertLess(central, 1e-6 * abs(exact))
+
+
+class WholeCallDerivatives(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.reference, cls.test, cls.direction = _pair(41)
+        x = cls.test.clone().requires_grad_()
+        raw = _raw(cls.reference, x)
+        cls.raw = raw.item()
+        cls.gradient, = torch.autograd.grad(raw, x, create_graph=True)
+        cls.x = x
+
+    def test_score_is_interior(self):
+        self.assertTrue(0 < self.raw < 100)
+        self.assertGreater(self.gradient.abs().max().item(), 0)
+
+    def test_forward_mode_matches_reverse_mode(self):
+        reverse = (self.gradient.detach() * self.direction).sum().item()
+        for name, call in (("batch", _raw), ("scalar", lambda r, t: twof.score(r, t).raw)):
+            with self.subTest(name), forward_ad.dual_level():
+                dual = forward_ad.make_dual(self.test.clone(), self.direction)
+                tangent = forward_ad.unpack_dual(call(self.reference, dual)).tangent.item()
+                self.assertAlmostEqual(tangent, reverse, delta=1e-10 * abs(reverse))
+        # Control: a gradient with the modulation state detached misses the tangent.
+        with patch.object(batch, "_modulation", _detached_modulation):
+            wrong = (_gradient(self.reference, self.test) * self.direction).sum().item()
+        self.assertGreater(abs(wrong - reverse), 1e-3 * abs(reverse))
+
+    def test_saturated_cumprod_is_built_but_never_differentiated(self):
+        # BT11: (1 - p) contains exact zeros, and Pc feeds only the strict
+        # Pc > 0.5 comparison, so its cumprod backward must never run.
+        calls, saturated = [], []
+
+        def observed(reference, test, pool=detection._pool_detection):
+            result = detection._detection(reference, test, pool)
+            saturated.append((result.probability == 1).any().item())
+            if result.pc.requires_grad:
+                result.pc.register_hook(lambda grad: calls.append(grad))
+            return result
+
+        x = self.test.clone().requires_grad_()
+        with patch.object(batch, "_detection", observed), torch.autograd.set_detect_anomaly(True):
+            raw = _raw(self.reference, x)
+            raw.backward()
+        self.assertTrue(any(saturated))
+        self.assertEqual(calls, [])
+        self.assertTrue(torch.equal(x.grad, self.gradient.detach()))
+        # Control: the same hook fires when Pc itself is differentiated.
+        reference = torch.full((1, 109), 1e8, dtype=torch.float64)
+        test = reference.clone().requires_grad_()
+        result = observed(reference, test * torch.linspace(1, 1e-6, 109, dtype=torch.float64))
+        result.pc.backward()
+        self.assertEqual(len(calls), 1)
+        self.assertTrue(torch.isfinite(test.grad).all())
+
+    def test_double_backward_matches_differenced_gradient(self):
+        # Steps of 1e-3 and 1e-4 counts along this direction cross no branch
+        # (we observed a stable difference from 1e-2 down to 1e-6). On other
+        # inputs a truncation crossing breaks larger steps, so we keep them small.
+        v = self.direction
+        hessian_vector, = torch.autograd.grad((self.gradient * v).sum(), self.x, retain_graph=True)
+        self.assertTrue(torch.isfinite(hessian_vector).all())
+        curvature = (hessian_vector * v).sum().item()
+        self.assertNotEqual(curvature, 0)
+        for h in (1e-3, 1e-4):
+            value = (_directional(lambda t: _gradient(self.reference, t), self.test, v, h) * v).sum().item()
+            self.assertAlmostEqual(value, curvature, delta=1e-6 * abs(curvature))
+        # Control: curvature from a graph without the carried modulation state.
+        x = self.test.clone().requires_grad_()
+        with patch.object(batch, "_modulation", _detached_modulation):
+            wrong, = torch.autograd.grad(_raw(self.reference, x), x, create_graph=True)
+        wrong = (torch.autograd.grad((wrong * v).sum(), x)[0] * v).sum().item()
+        self.assertGreater(abs(wrong - curvature), 1e-3 * abs(curvature))
+
+
+class GradientContract(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        reference, test, _ = _pair(43, channels=2)
+        cls.target = reference.double()[None] / 32768
+        cls.preds = (test[None] / 32768).clamp(-1, 1)
+        x = cls.preds.clone().requires_grad_()
+        cls.scores = twof.two_f_model(x, cls.target, channel_dim=-2)
+        cls.gradient, = torch.autograd.grad(cls.scores.sum(), x)
+
+    def _call(self, preds, target=None):
+        return twof.two_f_model(preds, self.target if target is None else target, channel_dim=-2)
+
+    def test_score_is_interior(self):
+        self.assertTrue(((self.scores > 0) & (self.scores < 100)).all())
+
+    def test_target_receives_no_gradient(self):
+        # BP11: the normalized target is fixed. Requesting its gradient raises
+        # the standard unused-input error; allow_unused returns None.
+        x = self.preds.clone().requires_grad_()
+        target = self.target.clone().requires_grad_()
+        value = self._call(x, target).sum()
+        with self.assertRaisesRegex(RuntimeError, "not have been used in the graph"):
+            torch.autograd.grad(value, target, retain_graph=True)
+        self.assertIsNone(torch.autograd.grad(value, target, allow_unused=True, retain_graph=True)[0])
+        value.backward()
+        self.assertIsNone(target.grad)
+        self.assertTrue(torch.equal(x.grad, self.gradient))
+
+    def test_leaf_accumulation_retain_graph_and_non_leaf(self):
+        leaf = self.preds.clone().requires_grad_()
+        value = self._call(leaf * 1).sum()
+        value.backward(retain_graph=True)
+        value.backward()
+        self.assertTrue(torch.equal(leaf.grad, 2 * self.gradient))
+        with self.assertRaisesRegex(RuntimeError, "backward through the graph a second time"):
+            value.backward()
+        self._call(leaf).sum().backward()
+        self.assertTrue(torch.equal(leaf.grad, 3 * self.gradient))
+
+    def test_bitwise_repeatable_across_calls_and_threads(self):
+        threads = torch.get_num_threads()
+        try:
+            for count in (1, 4):
+                torch.set_num_threads(count)
+                for _ in range(2):
+                    x = self.preds.clone().requires_grad_()
+                    scores = self._call(x)
+                    scores.sum().backward()
+                    self.assertTrue(torch.equal(scores.detach(), self.scores))
+                    self.assertTrue(torch.equal(x.grad, self.gradient), f"threads={count}")
+        finally:
+            torch.set_num_threads(threads)
+        # Control: one ulp in one read sample changes the gradient bits.
+        x = self.preds.clone()
+        x[0, 0, 5000] = x[0, 0, 5000].nextafter(torch.tensor(1.0, dtype=torch.float64))
+        x.requires_grad_()
+        self._call(x).sum().backward()
+        self.assertFalse(torch.equal(x.grad, self.gradient))
+
+    def test_functional_transforms(self):
+        # BP18: grad and jacrev agree with autograd; per-example vmap is
+        # rejected by input validation with PyTorch's control-flow error.
+        loss = torch.func.grad(lambda p: self._call(p).sum())
+        self.assertTrue(torch.equal(loss(self.preds), self.gradient))
+        jacobian = torch.func.jacrev(self._call)(self.preds)
+        self.assertTrue(torch.equal(jacobian[0], self.gradient))
+        with self.assertRaisesRegex(RuntimeError, "data-dependent control flow"):
+            torch.func.vmap(lambda p: twof.two_f_model(p, self.target[0], channel_dim=-2))(self.preds)
+        # One retained frame keeps the dense Hessian small.
+        short_target, short_preds = self.target[0, 0, :1024], self.preds[0, 0, :1024]
+        hessian = torch.func.hessian(lambda p: twof.two_f_model(p, short_target))(short_preds)
+        self.assertTrue(torch.isfinite(hessian).all())
+        self.assertGreater(hessian.abs().max().item(), 0)
+        torch.testing.assert_close(hessian, hessian.T, rtol=0, atol=1e-9 * hessian.abs().max().item())
+
+    def test_metric_value_graph_and_transforms(self):
+        # BT13: the returned mean carries the batch gradient; update builds no graph.
+        metric = twof.TwoFModel(channel_dim=-2)
+        x = self.preds.clone().requires_grad_()
+        value = metric(x, self.target)
+        self.assertIsNone(metric.update(x, self.target))
+        self.assertFalse(metric._total.requires_grad)
+        value.backward()
+        self.assertTrue(torch.equal(x.grad, self.gradient / self.scores.numel()))
+        # torch.func rejects the in-place running total and leaves it unchanged.
+        before = (metric._total.clone(), metric._count.clone())
+        with self.assertRaisesRegex(RuntimeError, "mutate a captured Tensor"):
+            torch.func.grad(lambda p: metric(p, self.target))(self.preds)
+        self.assertTrue(torch.equal(metric._total, before[0]) and torch.equal(metric._count, before[1]))
+
+
+if __name__ == "__main__":
+    unittest.main()
