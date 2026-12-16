@@ -51,6 +51,22 @@ specification, McGill’s reference code, independent implementations,
 and common-sense assumptions (such as whether a perfect score means
 any audio was compared).
 
+### Known limitations of torch2fmodel
+
+- **Identical inputs can lose to a changed prediction.** The normalized
+  interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
+  identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
+- **Batching can change gradients.** On a sustained stereo signal in 0.9.0,
+  [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
+  at 29,165 of 131,072 samples on CPU and 59,804 on an A100. We compared
+  both with [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
+- **Detector decisions can differ across devices.** In [five synthetic tests](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333),
+  CPU and A100 disagreed at 141 positions. Both assigned zero detection
+  probability at every affected position.
+- **Batching can slow CPU scoring.** In a [single-thread benchmark](docs/performance.md),
+  we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
+  per second with individual calls to 26.6 with one batch.
+
 ## Install
 
 [Version 0.9.0](https://pypi.org/project/torch2fmodel/0.9.0/) requires Python 3.11+
