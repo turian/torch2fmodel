@@ -85,7 +85,7 @@ def main():
         ("silent", (0,), 0, [118.53089]),
     ):
         ref, pred = inputs(stops)
-        batch = measure(label, ref, pred, (len(stops),), 0 if label == "silent" else 1024)
+        batch = measure(label, ref, pred, (len(stops),), grouped_windows)
         torch.testing.assert_close(batch[0], torch.tensor(raw, dtype=torch.float64), rtol=0, atol=5e-6)
         torch.testing.assert_close(batch[1], batch[0].clamp(0, 100), rtol=0, atol=0)
         if len(stops) == 4:
