@@ -42,10 +42,9 @@ class McGillReadPlan(NamedTuple):
         or float64 PCM-count amplitudes. Floating slices preserve autograd.
         Each emitted window has 2,048 samples, including any right-side zeros.
         """
-        if not isinstance(signal, torch.Tensor) or signal.dtype not in (torch.int16, torch.float64):
-            raise TypeError("Expected int16 or float64 samples in PCM-count units")
-        if signal.layout != torch.strided or signal.is_nested:
-            raise TypeError("Expected a dense strided waveform")
+        if (not isinstance(signal, torch.Tensor) or signal.layout != torch.strided or signal.is_nested
+                or signal.dtype not in (torch.int16, torch.float64)):
+            raise TypeError("Expected dense int16 or float64 samples in PCM-count units")
         if signal.device.type != "cpu" or signal.shape != self.waveform_shape:
             raise ValueError("Expected CPU waveform aligned to the reference channels and samples")
         if signal.dtype == torch.float64 and not ((signal >= -32768) & (signal <= 32767)).all():
@@ -71,7 +70,5 @@ def mcgill_read_plan(reference: torch.Tensor, *, sample_rate: int = 48000) -> Mc
     depends on the pooled per-frame probability.
     """
     _check_sample_rate(sample_rate)
-    if isinstance(reference, torch.Tensor) and (reference.layout != torch.strided or reference.is_nested):
-        raise TypeError("Expected a dense strided decoded PCM16 reference")
     bounds, retained = _frame_range(reference)
     return McGillReadPlan(bounds, reference.shape, retained)

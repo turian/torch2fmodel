@@ -31,43 +31,62 @@ def branch_fields(result):
 def observed_score(reference, test, chunk_frames, expected_reads, names):
     chunks = []
     start = 0
+    last_active = []
     power = batch._frame_power
     detect = batch._detection
-    processed = max(reads.size(1) for reads in expected_reads)
+    plans = [twof.mcgill_read_plan(clip) for clip in reference.cpu()]
+    active_stops = [plan.retained.stop if plan.retained else 0 for plan in plans]
+    processed = max(active_stops, default=0)
 
     pending_stream = []
 
     def observe_power(samples, window):
-        # Observe what the FFT consumes, including preroll and the padded tail.
-        nonlocal start
+        # Observe what the FFT consumes, including preroll and active tails only.
+        nonlocal start, last_active
+        active = [lane for lane, stop in enumerate(active_stops) if stop > start]
         count = min(chunk_frames, processed - start)
         if samples.ndim == 4:
-            if samples.shape[:2] != (len(names), count):
-                raise ValueError(f"Unexpected FFT chunk at frame {start}: {samples.shape}, expected {count} frames")
+            if samples.shape[:2] != (len(active), count):
+                raise ValueError(
+                    f"Unexpected FFT chunk at frame {start}: {samples.shape}, "
+                    f"expected {len(active)} active lanes x {count} frames"
+                )
             pending_stream.append(samples)
             if len(pending_stream) == 2:
                 paired = torch.stack(pending_stream)
                 pending_stream.clear()
-                for lane, expected in enumerate(expected_reads):
-                    block = expected[:, start:start + count]
-                    if block.size(1):
-                        value = paired[:, lane, :block.size(1)].cpu()
-                        check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+                for pos, lane in enumerate(active):
+                    block = expected_reads[lane][:, start:start + count]
+                    value = paired[:, pos, :block.size(1)].cpu()
+                    check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+                last_active = active
                 start += count
             return power(samples, window)
-        if samples.shape[:3] != (2, len(names), count):
-            raise ValueError(f"Unexpected FFT chunk at frame {start}: {samples.shape}, expected {count} frames")
-        for lane, expected in enumerate(expected_reads):
-            block = expected[:, start:start + count]
-            if block.size(1):
-                value = samples[:, lane, :block.size(1)].cpu()
-                check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+        if samples.shape[:3] != (2, len(active), count):
+            raise ValueError(
+                f"Unexpected FFT chunk at frame {start}: {samples.shape}, "
+                f"expected {len(active)} active lanes x {count} frames"
+            )
+        for pos, lane in enumerate(active):
+            block = expected_reads[lane][:, start:start + count]
+            value = samples[:, pos, :block.size(1)].cpu()
+            check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+        last_active = active
         start += count
         return power(samples, window)
 
     def observe_detection(*args, **kwargs):
         result = detect(*args, **kwargs)
-        chunks.append(branch_fields(result))
+        fields = branch_fields(result)
+        if len(last_active) == len(names):
+            chunks.append(fields)
+        else:
+            embedded = {}
+            for key, tensor in fields.items():
+                full = tensor.new_zeros((len(names), *tensor.shape[1:]))
+                full[last_active] = tensor
+                embedded[key] = full
+            chunks.append(embedded)
         return result
 
     rows_seen = []
@@ -167,7 +186,8 @@ def verify_mixed(device):
         reads = []
         for i, (native, _, _, _) in enumerate(oracle):
             plan = native.plan
-            streams = [[row.samples.double() for row in plan.reads(x)] for x in (ref[i], test[i])]
+            streams = ([[row.samples.double() for row in plan.reads(x)] for x in (ref[i], test[i])]
+                       if plan.retained else [[], []])
             reads.append(torch.stack([torch.stack(frames) for frames in streams])
                          if streams[0] else torch.empty((2, 0, ref.size(1), 2048)))
         if reads[0].size(1) != 64 or reads[0].size(1) % 7 != 1:
