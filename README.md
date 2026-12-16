@@ -10,36 +10,46 @@ The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 ([Kastner & Herre, 2019](https://doi.org/10.1109/WASPAA.2019.8937179))
 estimates perceptual audio quality relative to an aligned reference recording.
 
-- Higher 2f-model scores (0–100) indicate better predicted audio quality.
-- Across [14 listening tests](https://arxiv.org/abs/2110.11438), the 2f-model
-  had the highest aggregate correlation with listener ratings in both audio
-  coding and source separation.
-- On a [synthetic stereo signal](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#different-starts-on-the-same-recording),
-  McGill’s PQevalAudio set the scoring start at sample 0 and audioeval-rs
-  at sample 4,092.
+- When frames qualify for comparison, higher scores on the 0–100 scale
+  indicate better predicted quality.
+- The [2f-model’s two features](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#from-a-waveform-to-two-features)
+  measure modulation differences and distortion audibility.
+- In a [study of 14 listening tests](https://arxiv.org/abs/2110.11438), the
+  2f-model ranked first in aggregate correlation with listener ratings
+  in both audio coding and source separation.
 
 **However,** [McGill’s PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf),
 [audioeval-rs](https://github.com/valadaptive/audioeval-rs) and
-[Seabass](https://github.com/kwatcharasupat/2f-model) lack GPU-accelerated
-batch scoring and backpropagation in PyTorch. We found no published formal
-verification of their scoring code.
+[Seabass](https://github.com/kwatcharasupat/2f-model) offer neither GPU-accelerated
+batch scoring nor backpropagation in PyTorch. We found no published formal
+verification of their specifications or reference code.
+
+[verify2fmodel](https://github.com/turian/verify2fmodel) tests our reading of the published specification against the implementations.
+
+- A loud square wave [scored 100 against a silent reference](https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110).
+- At the PCM16 rounding boundary of 40.5 counts, increasing the reference
+  by one float64 step
+  [lowered the score from 100 to 14.93](https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110).
+- On a signal with late activity, [McGill retained five frames and Seabass four](https://github.com/turian/torch2fmodel/tree/main/experiments/upstream-paper#results-on-four-pinned-implementations).
+  Our reading of the specification predicts seven.
 
 ## Our contribution
 
-- torch2fmodel matched all [182 published SASSEC source separation scores](#implementation-status)
-  to three decimal places on CPU and an NVIDIA A100.
-- On an NVIDIA A100, batching eight 1.37-second stereo pairs gave
-  [7.6× the scoring throughput](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md)
-  of eight individual torch2fmodel calls.
-- On a sustained signal, individual and batched [waveform gradients](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
-  differed beyond tolerance on both CPU and GPU.
-- Replacing [three frequency band edges](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
-  in McGill’s PQevalAudio with [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37)
-  values changed five of six calibration scores by up to 0.0804 points.
-- In Lean, we proved that swapping stereo channels preserves the
-  [activity boundaries in our formal model](https://github.com/turian/verify2fmodel/blob/main/formal/lean/PcmBounds.lean).
-  We also verified the [translated Rust activity test](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
-  for all 2⁸⁰ windows of five signed 16-bit samples.
+torch2fmodel matched all [182 published SASSEC scores](#implementation-status)
+to three decimal places on CPU and an NVIDIA A100. On the A100, scoring
+eight 1.37-second stereo pairs in one batch delivered [7.6× the throughput
+of eight individual calls](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md).
+
+[Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
+passed with fixed branches. On a sustained signal, individual and batched
+gradients differed beyond tolerance.
+
+In [verify2fmodel](https://github.com/turian/verify2fmodel) we use
+[Lean proofs](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
+and executable tests to find discrepancies between the published
+specification, McGill’s reference code, independent implementations,
+and common-sense assumptions (such as whether a perfect score means
+any audio was compared).
 
 ## Install
 
