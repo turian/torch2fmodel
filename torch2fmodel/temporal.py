@@ -1,4 +1,5 @@
 """Temporal spreading for one McGill Basic FFT ear-model frame."""
+import math
 from typing import NamedTuple
 
 import torch
@@ -10,9 +11,30 @@ class TemporalSpread(NamedTuple):
 
 
 def mcgill_retention(center_hz: torch.Tensor, tau_100: float) -> torch.Tensor:
-    """Retention per Basic band for a time constant of tau_100 seconds at 100 Hz."""
+    """Retention per Basic band for a time constant of tau_100 seconds at 100 Hz.
+
+    Raises TypeError if center_hz is not a float64 tensor or tau_100 is not a
+    non-boolean real number. Raises ValueError if center_hz is not on CPU or
+    CUDA, if center_hz, tau_100, or the derived band time constant tau is not
+    finite and positive, or if any resulting retention leaves [0, 1).
+    """
+    if not isinstance(center_hz, torch.Tensor) or center_hz.dtype != torch.float64:
+        raise TypeError("center_hz must be a float64 tensor")
+    if center_hz.device.type not in ("cpu", "cuda"):
+        raise ValueError("center_hz must be on CPU or CUDA")
+    if not (torch.isfinite(center_hz) & (center_hz > 0)).all():
+        raise ValueError("center_hz must be finite and positive")
+    if isinstance(tau_100, bool) or not isinstance(tau_100, (int, float)):
+        raise TypeError("tau_100 must be a real number")
+    if not math.isfinite(tau_100) or tau_100 <= 0:
+        raise ValueError("tau_100 must be finite and positive")
     tau = 0.008 + (100 / center_hz) * (tau_100 - 0.008)
-    return torch.exp(-1 / ((48000 / 1024) * tau))
+    if not (torch.isfinite(tau) & (tau > 0)).all():
+        raise ValueError("Band time constant tau must be finite and positive")
+    retention = torch.exp(-1 / ((48000 / 1024) * tau))
+    if not ((retention >= 0) & (retention < 1)).all():
+        raise ValueError("Retention must be in [0, 1)")
+    return retention
 
 
 def temporal_spread(excitation: torch.Tensor, previous: torch.Tensor,
@@ -43,4 +65,6 @@ def temporal_spread(excitation: torch.Tensor, previous: torch.Tensor,
 
 def _temporal_spread(excitation, previous, retention):
     filtered = retention * previous + (1.0 - retention) * excitation
-    return TemporalSpread(torch.maximum(filtered, excitation), filtered)
+    zero_ret_pattern = torch.where(previous > excitation, filtered, excitation)
+    pattern = torch.where(retention == 0, zero_ret_pattern, torch.maximum(filtered, excitation))
+    return TemporalSpread(pattern, filtered)
