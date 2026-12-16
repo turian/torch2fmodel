@@ -360,9 +360,9 @@ class CudaStress(unittest.TestCase):
 
     def test_d2_vmap_refuses_as_on_cpu(self):
         preds, target = self.small_device
-        with self.assertRaisesRegex(RuntimeError, "data-dependent control flow"):
+        with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*score_batch"):
             torch.func.vmap(lambda p: twof.two_f_model(p, target[0], channel_dim=-2))(preds)
-        report("D2 vmap", outcome="data-dependent control flow RuntimeError, as on CPU (#344)")
+        report("D2 vmap", outcome="torch2fmodel vmap RuntimeError pointing to score_batch, as on CPU (#344)")
 
     def test_d3_repeated_calls_and_deterministic_mode(self):
         preds, target = self.small_device
