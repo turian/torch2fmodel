@@ -113,7 +113,9 @@ into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips
 
 We multiply by 32,768 in float64, round the target to nearest-even PCM16 and
 cap both signals at 32,767 counts. Predictions keep fractional counts and
-local gradients up to saturation. The return value is clipped to 0–100.
+local gradients through the selected branches; for samples in
+(32767/32768, 1], we clamp forward values to 32,767 counts while passing
+the one-sided inward derivative. The return value is clipped to 0–100.
 For raw scores use the PCM interface.
 
 ## Check coverage before averaging
