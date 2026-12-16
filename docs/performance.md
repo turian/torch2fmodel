@@ -20,31 +20,148 @@ At this clip and chunk size, batching increased A100 throughput and reduced sing
 duration and batch size without a hard extent guard. Before scoring or training
 on long batches, callers need separate memory budgets for forward-only scoring
 and forward plus backward. Internally, `two_f_model` scales normalized inputs
-in `float64` (rounding the fixed target to `int16` PCM counts) and
-`_batch_precursors` stacks `float64` copies of active reference and test
-streams padded to the final retained window. When gradients are enabled,
-PyTorch retains every chunk's spreading, temporal, modulation and detection
-intermediates across the active span for `backward()`.
+in `float64` under disabled autocast (rounding the detached fixed target to
+`int16` PCM counts and keeping predictions in `float64`). In
+`torch2fmodel/batch.py`, `_batch_precursors` computes CPU frame read plans,
+slices both streams to `needed = (stop - 1) * 1024 + 2048` samples before
+promoting active lanes to `float64` (padding on the right only when `needed`
+exceeds the input length), and evaluates the two streams separately. The fixed
+reference stream runs inside `torch.no_grad()`, so when gradients are enabled
+PyTorch retains only the test stream's per-chunk spreading, temporal,
+modulation and detection intermediates across active lanes for `backward()`.
 
-Memory therefore scales linearly with active **channel-seconds**
+Within the measured spans (up to 32 channel-seconds on current `main` and the
+historical A100 run, and up to 64 channel-seconds on the historical macOS CPU
+run), memory grows approximately linearly with active **channel-seconds**
 (`batch × channels × seconds` at 48 kHz), with a much steeper slope during
-training than during inference (roughly 26× steeper on the measured A100). All
-measurements below exclude the caller's own input tensors and measure two
-different kinds of memory: OS process peak RSS delta on CPU versus PyTorch's
-`torch.cuda.max_memory_allocated` delta on CUDA (which excludes the CUDA
-context and caching-allocator reserved headroom).
+training than during inference (roughly 19× steeper on the current `main` CPU
+allocator measurement); scaling beyond those extents is **UNMEASURED**. The
+measurements below use two different memory metrics: OS process peak RSS delta
+on CPU versus PyTorch allocator peaks (`torch.profiler` CPU memory events or
+`torch.cuda.max_memory_allocated` above the pre-call baseline, which exclude
+allocator pool headroom and CUDA context overhead). Caller input tensors are
+excluded except as noted on the `test_d5_peak_memory` backward harness, where
+`scores_and_gradient` clones `preds` and returns a gradient tensor inside the
+measured window (about 0.73 MiB per channel-second).
 
-### Observed CPU memory growth (diagnostic)
+### Current `main` memory growth (`68fbb83`)
 
+We **MEASURED** current `main` at
+[`68fbb83`](https://github.com/turian/torch2fmodel/commit/68fbb83ab82978d56abb13fd4ea259fc87974af9)
+(after [active-lane chunk slicing](https://github.com/turian/torch2fmodel/pull/346),
+[batch chunk invariance](https://github.com/turian/torch2fmodel/pull/348),
+[autocast guards](https://github.com/turian/torch2fmodel/pull/338) and
+[detached reference evaluation](https://github.com/turian/torch2fmodel/pull/341))
+on Linux x86-64 (Modal CPU sandbox `ap-48DiB4ADZxmUP4lzrIzkWs`, gVisor),
+Python 3.12.12, Torch 2.13.0+cpu, one Torch thread, in a fresh process per
+point ([measurement receipt and script](https://github.com/turian/torch2fmodel/pull/367#issuecomment-7789710563)).
+Peak memory comes from `torch.profiler` CPU allocator events above the pre-call
+baseline—the CPU analogue of `torch.cuda.max_memory_allocated`, which
+reproduced the historical A100 receipt at `2dc7b1b` within 0.2% to 4.2%—alongside
+deterministic saved-for-backward storage via `saved_tensors_hooks` (caller
+inputs excluded). Inputs are the `test_d5_peak_memory` fixture (seed 328,
+stereo batch of two, `two_f_model(..., channel_dim=-2)`, forward under
+`torch.no_grad()`): two sizes (`16` and `32` channel-seconds) at
+`chunk_frames=16`, and one size (`32` channel-seconds) at `chunk_frames=64`.
+
+| Channel-seconds | `chunk_frames` | Forward MiB (per channel-second) | Forward + backward MiB (per channel-second) | Saved-for-backward MiB |
+| ---: | ---: | ---: | ---: | ---: |
+| 16 | 16 | 38.9 (2.43) | 375.3 (23.46) | — |
+| 32 | 16 | 58.3 (1.82) | 747.4 (23.36) | 706.0 |
+| 32 | 64 | 116.0 (3.63) | 761.1 (23.78) | — |
+
+At `68fbb83` with the default `chunk_frames=16`, forward alone is about
+**20 MiB fixed plus 1.2 MiB per channel-second**, and forward plus backward is
+about **23.4 MiB per channel-second** (with **706.0 MiB** of deterministic
+saved-for-backward storage at 32 channel-seconds, or 22.1 MiB per
+channel-second). Rerunning the `float32` peak-RSS workload from
+[the memory-budget issue](https://github.com/turian/torch2fmodel/issues/328) on
+the same Linux sandbox (`MALLOC_MMAP_THRESHOLD_=131072`) at `68fbb83` gave
+forward-plus-backward RSS deltas of **228 MiB** (mono, 8 channel-seconds),
+**820 MiB** (mono, 32 channel-seconds; two-point slope **24.6 MiB** per
+channel-second), **429 MiB** (stereo batch of eight, 16 channel-seconds) and
+**775 MiB** (stereo batch of eight, 32 channel-seconds; two-point slope
+**21.7 MiB** per channel-second), and stereo batch-of-eight forward-only RSS
+deltas of **123 MiB** (16 channel-seconds) and **137 MiB** (32
+channel-seconds). Across these layouts, current `main` uses roughly **22 to
+25 MiB per channel-second** during training. A100 CUDA peak memory at `68fbb83`
+is **UNMEASURED**.
+
+#### How recent commits shifted training memory
+
+Measuring the same `test_d5_peak_memory` 32-channel-second (`chunk_frames=16`)
+point across commits in the same Linux sandbox shows why pre-`68fbb83` receipts
+no longer describe current `main`:
+
+| Commit | Forward MiB | Forward + backward MiB (per channel-second) | Saved-for-backward MiB |
+| --- | ---: | ---: | ---: |
+| [`2dc7b1b`](https://github.com/turian/torch2fmodel/commit/2dc7b1b2156cb24c7faaf99bccb86967fd780d1a) (baseline before the changes below) | 78.9 | 1,057.6 (33.1) | 1,005.0 |
+| [`ea1238f`](https://github.com/turian/torch2fmodel/commit/ea1238fecbb04fc1c32f3ae1e0f02f9581dddb1b) (after [active-lane slicing](https://github.com/turian/torch2fmodel/pull/346) and [chunk invariance](https://github.com/turian/torch2fmodel/pull/348)) | 77.0 | 1,407.9 (44.0) | 1,362.0 |
+| [`82e8019`](https://github.com/turian/torch2fmodel/commit/82e80195137d36693f6be7d3a502e54ce20863ff) (after [autocast guards](https://github.com/turian/torch2fmodel/pull/338)) | 77.0 | 1,410.6 (44.1) | 1,364.8 |
+| [`68fbb83`](https://github.com/turian/torch2fmodel/commit/68fbb83ab82978d56abb13fd4ea259fc87974af9) (`main`, after [detached reference](https://github.com/turian/torch2fmodel/pull/341)) | **58.3** | **747.4 (23.4)** | **706.0** |
+
+**INFERRED** attribution (by commit elimination rather than isolated reverts):
+the +33% training-memory increase between `2dc7b1b` and `ea1238f` comes from
+[batch chunk invariance](https://github.com/turian/torch2fmodel/pull/348),
+which replaced `sum` and grouping matmul in `excitation.py` with
+`cumsum(...)[..., -1]` and therefore retains the prefix tile for backward
+([active-lane chunk slicing](https://github.com/turian/torch2fmodel/pull/346)
+reported identical saved bytes on its fully active control); the −47% drop at
+`68fbb83` comes from
+[detached reference evaluation](https://github.com/turian/torch2fmodel/pull/341),
+which slices streams before `float64` promotion and runs the fixed reference
+stream under `torch.no_grad()`.
+
+### Historical pre-`68fbb83` baselines
+
+The two earlier measurement sets below predate
+[active-lane chunk slicing](https://github.com/turian/torch2fmodel/pull/346),
+[batch chunk invariance](https://github.com/turian/torch2fmodel/pull/348) and
+[detached reference evaluation](https://github.com/turian/torch2fmodel/pull/341).
+We retain them as historical baselines for the A100 OOM check and the wider
+64-channel-second CPU diagnostic span; they do **not** reflect current `main`'s
+lower ~22 to 25 MiB per channel-second training cost.
+
+**Historical A100 CUDA baseline (`2dc7b1b`, MEASURED).** We **MEASURED**
+`torch.cuda.max_memory_allocated` above the pre-call baseline on
+`test_d5_peak_memory` (seeded stereo noise in batches of two,
+`two_f_model(..., channel_dim=-2)`, `torch.no_grad()` for forward;
+[CUDA stress battery](https://github.com/turian/torch2fmodel/issues/347),
+[receipt](https://github.com/turian/torch2fmodel/issues/347#issuecomment-7787011392),
+[summary](https://github.com/turian/torch2fmodel/issues/328#issuecomment-7787033070))
+once on Modal (`ap-LDdpBvCmizKerMt3ZiS5RU`): NVIDIA A100-SXM4-40GB, driver
+620.70.10, CUDA 12.6, Python 3.12.3, Torch 2.13.0+cu126, torch2fmodel at
+[`2dc7b1b`](https://github.com/turian/torch2fmodel/commit/2dc7b1b2156cb24c7faaf99bccb86967fd780d1a)
+(an earlier run at `ba6a0ac` gave the same numbers). Two sizes were measured at
+`chunk_frames=16` and one size (`32` channel-seconds) at `chunk_frames=64`.
+
+| Channel-seconds | `chunk_frames` | Forward MiB (per channel-second) | Forward + backward MiB (per channel-second) |
+| ---: | ---: | ---: | ---: |
+| 16 | 16 | 61.5 (3.84) | 541.7 (33.85) |
+| 32 | 16 | 82.0 (2.56) | 1,084.1 (33.88) |
+| 32 | 64 | 193.3 (6.04) | 1,110.2 (34.69) |
+
+At `2dc7b1b` with `chunk_frames=16`, forward alone was about 41 MiB fixed plus
+1.3 MiB per channel-second and forward plus backward was about 34 MiB per
+channel-second (including the ~0.73 MiB per channel-second clone and gradient
+inside `scores_and_gradient`). In the same A100 run, after a forced
+`torch.cuda.OutOfMemoryError` (`set_per_process_memory_fraction` capped 256 MiB
+above the reserved pool on 64 channel-seconds with backward),
+`torch.cuda.memory_allocated` returned to its exact baseline (74,449,408 bytes)
+and the next call was bitwise identical to the call before the error.
+
+**Historical macOS CPU RSS baseline (`c9002cf`, OBSERVED, diagnostic only).**
 We scored seeded white-noise pairs (targets on the PCM16 grid, predictions with
-added noise, interior scores) with `two_f_model(..., channel_dim=-2)` at the
-default `chunk_frames=16`, one Torch thread, in a fresh process per point, and
-recorded process peak RSS minus RSS after creating the inputs alongside wall
-time (including `backward()` on the score sum where marked). **OBSERVED** once
-on macOS arm64 (Apple M5), Python 3.12.12, Torch 2.13.0, torch2fmodel at
-[`c9002cf`](https://github.com/turian/torch2fmodel/commit/c9002cf), on a
-shared, heavily loaded laptop ([measurement details and script](https://github.com/turian/torch2fmodel/issues/328)).
-Because the host was shared and loaded, wall times are diagnostic only and
+added noise, interior scores) with `two_f_model(..., channel_dim=-2)` at
+`chunk_frames=16`, one Torch thread, in a fresh process per point, recording
+process peak RSS minus RSS after creating the inputs alongside wall time
+(including `backward()` on the score sum where marked). **OBSERVED** once on
+macOS arm64 (Apple M5), Python 3.12.12, Torch 2.13.0, torch2fmodel at
+[`c9002cf`](https://github.com/turian/torch2fmodel/commit/c9002cf83cb15c9a35b6efda4ebb7d81d7962e5e),
+on a shared, heavily loaded laptop
+([measurement details and script](https://github.com/turian/torch2fmodel/issues/328)).
+We label this table **OBSERVED** (diagnostic only) rather than **MEASURED**
+because the host was shared and loaded; wall times reflect host contention and
 these rows do not replace the dedicated CPU profile below.
 
 | Layout | Channel-seconds | Forward MiB | Forward s | Forward + backward MiB | Forward + backward s |
@@ -57,126 +174,114 @@ these rows do not replace the dedicated CPU profile below.
 | stereo, batch 8 | 32 | 226 | 2.76 | 973 | 10.44 |
 | stereo, batch 8 | 64 | 242 | 5.69 | 1,777 | 16.15 |
 
-Least-squares fits against channel-seconds over these observed points give:
+At `c9002cf`, least-squares fits gave about 0.8 to 1.7 MiB per channel-second
+plus a fixed 20 to 200 MiB overhead forward, about 23 to 38 MiB per
+channel-second forward plus backward, and diagnostic single-thread wall times
+of about 0.07 to 0.09 s per channel-second forward and 0.16 to 0.22 s with
+backward (fitted exponents 0.8 to 1.03).
 
-- **Forward alone:** about **0.8 to 1.7 MiB per channel-second** plus a fixed
-  **20 to 200 MiB** overhead (larger for the stereo batch of eight, consistent
-  with the 109 × 109 frequency-spreading tile per frame across a 16-frame chunk
-  and all active lanes).
-- **Forward + backward:** about **23 to 38 MiB per channel-second**, dominated
-  by intermediates retained for autograd.
-- **Diagnostic wall time (one thread, loaded laptop):** close to linear (fitted
-  exponents 0.8 to 1.03), at about 0.07 to 0.09 s per channel-second forward
-  and 0.16 to 0.22 s with backward.
-
-### Observed A100 CUDA memory growth
-
-We also measured `torch.cuda.max_memory_allocated` above the pre-call baseline
-for seeded stereo noise in batches of two with `two_f_model(..., channel_dim=-2)`
-(`torch.no_grad()` for forward; `test_d5_peak_memory` in the
-[CUDA stress battery](https://github.com/turian/torch2fmodel/issues/347),
-[receipt](https://github.com/turian/torch2fmodel/issues/347#issuecomment-7787011392),
-[summary](https://github.com/turian/torch2fmodel/issues/328#issuecomment-7787033070)).
-**OBSERVED** once on Modal (`ap-LDdpBvCmizKerMt3ZiS5RU`): NVIDIA A100-SXM4-40GB,
-driver 620.70.10, CUDA 12.6, Torch 2.13.0+cu126, torch2fmodel at
-[`2dc7b1b`](https://github.com/turian/torch2fmodel/commit/2dc7b1b2156cb24c7faaf99bccb86967fd780d1a)
-(an earlier run at `ba6a0ac` gave the same numbers).
-
-| Channel-seconds | `chunk_frames` | Forward MiB (per channel-second) | Forward + backward MiB (per channel-second) |
-| ---: | ---: | ---: | ---: |
-| 16 | 16 | 61.5 (3.84) | 541.7 (33.85) |
-| 32 | 16 | 82.0 (2.56) | 1,084.1 (33.88) |
-| 32 | 64 | 193.3 (6.04) | 1,110.2 (34.69) |
-
-At the default `chunk_frames=16`, forward alone is about **41 MiB fixed plus
-1.3 MiB per channel-second**, and forward plus backward is linear at about
-**34 MiB per channel-second**, inside the 23 to 38 MiB per channel-second CPU
-range. In the same A100 run, after a forced `torch.cuda.OutOfMemoryError`
-(`set_per_process_memory_fraction` capped 256 MiB above the reserved pool on 64
-channel-seconds with backward), `torch.cuda.memory_allocated` returned to its
-exact baseline (74,449,408 bytes) and the next call was bitwise identical to
-the call before the error.
-
-### What changes the budget (`chunk_frames`, grad mode and active-lane chunking)
+### What changes the budget (`chunk_frames`, grad mode, checkpointing and active lanes)
 
 - **`chunk_frames` bounds the forward tile, not the backward graph.** Each
   chunk evaluates up to `chunk_frames` frames (default `16`) across all
   currently active lanes at once, including the 109 × 109 spreading matrix per
-  frame. Raising `chunk_frames` from `16` to `64` on the A100 at 32
-  channel-seconds raised forward peak allocation about 2.4-fold (82.0 MiB to
-  193.3 MiB) while barely changing forward plus backward (1,084.1 MiB to
-  1,110.2 MiB, about 2.4%) because the retained autograd graph across all
-  chunks dominates. Lowering `chunk_frames` below `16` can trim the fixed
-  forward tile on wide inference batches, but will not make a long training
-  batch fit in memory and adds loop and kernel-launch overhead. Whether
-  `chunk_frames` changes the CPU RSS fixed term across wider layouts is
-  **UNMEASURED**.
+  frame. Raising `chunk_frames` from `16` to `64` at 32 channel-seconds (the
+  only size measured at `chunk_frames=64`) raised peak forward allocation about
+  **2.0-fold** on current `main` (`68fbb83` CPU: 58.3 MiB to 116.0 MiB) and
+  about 2.4-fold on the historical A100 baseline (`2dc7b1b`: 82.0 MiB to
+  193.3 MiB), while changing forward plus backward by only about **1.8%** on
+  `68fbb83` (747.4 MiB to 761.1 MiB) and 2.4% on `2dc7b1b` (1,084.1 MiB to
+  1,110.2 MiB) because the retained autograd graph across all chunks dominates.
+  **UNMEASURED:** lowering `chunk_frames` below `16` may trim the fixed forward
+  tile on wide inference batches, will not meaningfully reduce the retained
+  backward graph, and adds loop and kernel-launch overhead; CPU RSS sensitivity
+  to `chunk_frames` across wider layouts is also **UNMEASURED**.
 - **Disable autograd when scoring without training.** Always wrap evaluation,
-  validation or logging calls to `two_f_model` or `score_batch` in
-  `torch.no_grad()` or `torch.inference_mode()`, or call `TwoFModel.update()`
-  (which runs under `@torch.no_grad()`). Scoring a prediction tensor that has
-  `requires_grad=True` outside a no-grad context builds the full ~23 to 38 MiB
-  per channel-second autograd graph even if `backward()` is never called. If
-  `TwoFModel` is constructed inside `torch.inference_mode()`, keep `forward`,
-  `update` and `reset` in `torch.inference_mode()` as well.
-- **Mixed-activity batches pay only for active lanes per chunk.** Since
+  validation or logging calls—including `two_f_model`, `score_batch` and
+  `TwoFModel` (`forward` or `update`)—in `torch.no_grad()` or
+  `torch.inference_mode()`. **INFERRED:** scoring a prediction tensor with
+  `requires_grad=True` outside a no-grad context still builds the full ~22 to
+  25 MiB per channel-second autograd graph on current `main` (about 23.4 MiB
+  per channel-second on the `test_d5_peak_memory` fixture) even if `backward()`
+  is never called.
+- **Activation checkpointing for `TwoFModel`.** Since
+  [detached reference evaluation](https://github.com/turian/torch2fmodel/pull/341),
+  `TwoFModel` guards its running-mean updates during autograd recomputation,
+  making it safe to wrap in `torch.utils.checkpoint` during training to trade
+  recomputation for lower peak activation memory. The resulting memory savings
+  are **UNMEASURED**.
+- **Mixed-activity batches drop finished lanes at chunk boundaries.** Since
   [active-lane chunk slicing](https://github.com/turian/torch2fmodel/pull/346)
   (addressing [mixed-activity batch occupancy](https://github.com/turian/torch2fmodel/issues/307)),
   `_batch_precursors` skips lanes whose reference has no retained frames
   (returning with zero FFTs when every lane is empty) and drops completed lanes
-  at chunk boundaries. Inactive lanes are neither transformed nor saved for
-  backward after the chunk in which they finish, so effective chunk and
-  backward-graph memory tracks active retained channel-seconds rather than
-  `batch × channels × padded_duration`. Active lanes still carry their
-  file-origin preroll (`0 .. retained.start - 1`) through the chunk covering
-  their own `retained.stop`, and the stacked `float64` copies of active streams
-  span the input length (padded to the batch's longest active window when
-  needed). Because the CPU (`c9002cf`) and A100 (`2dc7b1b`) tables above used
-  fully active noise, mixed-activity savings are not reflected in those rows.
+  at chunk boundaries. Each active lane pays from the file origin (`0`,
+  including preroll `0 .. retained.start - 1`) through the chunk covering its
+  own `retained.stop`, and is dropped at the next chunk boundary; both streams
+  are sliced to `needed = (stop - 1) * 1024 + 2048` before promoting active
+  lanes to `float64` (padded on the right only when `needed` exceeds the input
+  length). **MEASURED** in
+  [active-lane chunk slicing](https://github.com/turian/torch2fmodel/pull/346)
+  on Linux x86-64 AVX2 (Modal CPU sandbox `sb-01MA0DYZR93CFDWF3K6140CFX2`,
+  Python 3.12.12, Torch 2.13.0+cpu, one Torch thread): on the `(128, 32, 0, 0)`
+  mixed-activity fixture at `chunk_frames=16`, active-lane slicing reduced
+  saved backward bytes **3.15×** (348,792,408 to 110,610,112 bytes) and FFT
+  windows **3.20×** (1,024 to 320), while the fully active `128 × 4` control
+  kept identical saved bytes. Because the `68fbb83`, `2dc7b1b` and `c9002cf`
+  tables above used fully active noise, those rows do not reflect
+  mixed-activity savings.
 
 ### Extrapolation and recommended extent guidance
 
-> **UNMEASURED extrapolations.** Linearity has been observed only up to 64
-> channel-seconds on CPU and 32 channel-seconds on A100 CUDA (two sizes per
-> CUDA setting). The projections below extrapolate linearly beyond measured
-> sizes and exclude the caller's own input tensors, model parameters,
-> activations and optimizer state.
+> **UNMEASURED extrapolations.** Only two sizes (`16` and `32` channel-seconds)
+> were measured at `chunk_frames=16` on current `main` (`68fbb83`) and the
+> historical A100 run (`2dc7b1b`), with `chunk_frames=64` measured at one size
+> (`32` channel-seconds) only; the historical macOS CPU diagnostic (`c9002cf`)
+> reached 64 channel-seconds. Linearity beyond those extents is unconfirmed. The
+> projections below extrapolate linearly beyond measured sizes and exclude
+> caller input tensors, model parameters, activations and optimizer state.
 
-- **Example long batch (UNMEASURED):** For a ten-minute stereo batch of eight
-  (9,600 channel-seconds), the CPU linear fits predict roughly **7 to 16 GiB
-  forward** and **220 to 360 GiB forward + backward** (plus about 3.5 GiB for
-  two `float32` input tensors), and roughly 11 to 14 minutes forward / 26 to
-  35 minutes with backward on one loaded laptop CPU thread.
 - **Training (`requires_grad=True` with `backward()`):** Budget roughly
-  **34 MiB per active channel-second** on CUDA (and **23 to 38 MiB** on CPU)
-  for torch2fmodel alone. As an **UNMEASURED** linear planning estimate at
-  34 MiB per channel-second, 64 channel-seconds uses about 2.1 GiB, 256
-  channel-seconds uses about 8.5 GiB and 512 channel-seconds uses about 17 GiB
-  before counting caller inputs or the model being trained. Segment long
-  recordings into short training crops (for example, 2 to 10 s per clip) or
-  split large batches into smaller microbatches with gradient accumulation so
-  each backward call stays within device memory. Because the 2f model carries
-  temporal and modulation state across frames and averages features over a
-  clip's retained frames, scoring separate crops is not mathematically
-  identical to scoring one unsegmented recording; callers trade full-recording
-  context for bounded backward memory.
+  **22 to 25 MiB per active channel-second** on current `main` (about
+  **23.4 MiB per channel-second** on the `68fbb83` CPU allocator measurement;
+  A100 CUDA at `68fbb83` is **UNMEASURED**). As an **UNMEASURED** linear
+  planning estimate at 23.4 MiB per channel-second, **64 channel-seconds** uses
+  about **1.5 GiB**, **256 channel-seconds** uses about **5.9 GiB** and
+  **512 channel-seconds** uses about **11.7 GiB** before counting caller inputs
+  or the model being trained. Segment long recordings into short training crops
+  (for example, 2 to 10 s per clip) or split large batches into smaller
+  microbatches with gradient accumulation so each backward call stays within
+  device memory. Because the 2f model carries temporal and modulation state
+  across frames and averages features over a clip's retained frames, scoring
+  separate crops is not mathematically identical to scoring one unsegmented
+  recording; callers trade full-recording context for bounded backward memory.
+- **Example long batch (UNMEASURED):** For a ten-minute stereo batch of eight
+  (9,600 channel-seconds), linear extrapolation from current `main` (`68fbb83`)
+  predicts roughly **11 GiB forward** (at ~1.2 MiB per channel-second) and
+  **200 to 230 GiB forward + backward** (across 21.7 to 24.6 MiB per
+  channel-second), on top of about 3.4 GiB for two `float32` input tensors.
+  (The historical `c9002cf` fits predicted 7 to 16 GiB forward, 220 to 360 GiB
+  forward + backward, and diagnostic one-thread laptop times of 11 to 14
+  minutes forward and 26 to 35 minutes with backward.)
 - **Inference and evaluation (`torch.no_grad()` / `torch.inference_mode()`):**
-  Budget roughly **0.8 to 1.7 MiB per active channel-second** (~1.3 MiB on
-  A100) plus the fixed chunk-tile overhead (~20 to 200 MiB on CPU for 1 to 16
-  channels, ~41 MiB on A100 for 4 channels at `chunk_frames=16`). Much longer
+  Budget roughly **1.2 MiB per active channel-second** plus the fixed
+  chunk-tile overhead (~20 MiB at 4 parallel channels on `68fbb83` CPU, rising
+  with parallel lane count; e.g., 123 and 137 MiB total RSS at 16 and 32
+  channel-seconds for a stereo batch of eight at `68fbb83`). Much longer
   extents fit without gradients, but multi-minute wide batches still reach
   several GiB; split large evaluation sets into sequential calls and accumulate
   the exact example-weighted mean with `TwoFModel.update()`.
 
 ### Unmeasured memory follow-ups
 
-Direct saved-tensor storage counting (as in
-[the mixed-activity occupancy check](https://github.com/turian/torch2fmodel/issues/307)),
-CPU sensitivity to `chunk_frames`, and dedicated CPU and GPU measurements
+A100 CUDA peak memory at `68fbb83`, dedicated CPU and GPU measurements
 confirming linearity up to at least 600 channel-seconds before stating any hard
-limit remain **UNMEASURED** under
-[the memory-budget issue](https://github.com/turian/torch2fmodel/issues/328) and
-[the dedicated hardware profiling plan](https://github.com/turian/torch2fmodel/issues/305).
+limit, `chunk_frames` sweeps across wider layouts, activation-checkpointing
+memory savings, and a deterministic CPU CI saved-storage regression check
+remain **UNMEASURED** or open under
+[the memory-budget issue](https://github.com/turian/torch2fmodel/issues/328),
+[the dedicated hardware profiling plan](https://github.com/turian/torch2fmodel/issues/305)
+and [the saved-storage CI gate follow-up](https://github.com/turian/torch2fmodel/issues/374).
 
 ## Why gradients can differ
 
