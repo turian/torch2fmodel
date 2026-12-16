@@ -1,4 +1,4 @@
-"""Observe the installed scorer on pairs of mono 48 kHz PCM16 arrays."""
+"""Observe the installed scorer on pairs of mono 48 kHz PCM16 or normalized arrays."""
 from array import array
 from hashlib import sha256
 import json
@@ -9,7 +9,10 @@ import torch
 import torch2fmodel as product
 
 
-def pcm(samples):
+def signal(samples, normalized):
+    if normalized:
+        data = array("d", samples)
+        return sha256(data).hexdigest(), torch.frombuffer(data, dtype=torch.float64)
     if not isinstance(samples, list) or not samples or any(type(x) is not int for x in samples):
         raise ValueError("Expected nonempty mono PCM16 counts")
     data = array("h", samples)
@@ -17,10 +20,14 @@ def pcm(samples):
 
 
 def observe(pair):
-    ref_hash, reference = pcm(pair["reference"])
-    test_hash, test = pcm(pair["estimate"])
+    normalized = pair.get("normalized", False)
+    ref_hash, reference = signal(pair["reference"], normalized)
+    test_hash, test = signal(pair["estimate"], normalized)
     if reference.shape != test.shape:
         raise ValueError("Expected equal lengths")
+    if normalized:
+        quality = product.two_f_model(test, reference, fs=48000)
+        return dict(reference_sha256=ref_hash, estimate_sha256=test_hash, clipped=quality.item())
     plan = product.mcgill_read_plan(reference)
     features = product.features(reference, test)
     score = product.score(reference, test)
