@@ -54,8 +54,15 @@ shows both cases and reports output peaks separately.
 For normalized predictions `preds`, create the metric on the same device
 with `metric = twof.TwoFModel().to(preds.device)`. Calling the module
 returns a batch mean and accumulates every supplied example. Use
-`update` for accumulation alone, `compute` for the running mean and `reset`
-between evaluations.
+`update` for accumulation alone, `sync` to sum `float64` totals and `int64`
+counts across an initialized `torch.distributed` process group, `compute` for
+the example-weighted mean and `reset` between evaluations. The running buffers
+keep `float64` and `int64` precision across module dtype casts, `.type(...)`
+calls and combined device/dtype moves. Keep `TwoFModel` outside
+`DistributedDataParallel` (or set `broadcast_buffers=False`) so rank 0 does not
+overwrite other ranks' state. torch2fmodel requires PyTorch alone; callers using
+`torchmetrics.MetricCollection` can wrap `twof.two_f_model` in a thin
+`torchmetrics.Metric` subclass with `dist_reduce_fx="sum"` states.
 
 For `twof.score` and `twof.features`, use CPU tensors shaped
 `[channels, samples]` with one or two channels. The reference must be signed
