@@ -17,6 +17,8 @@ class TwoFModel(torch.nn.Module):
     alone, compute for the local example-weighted mean, and reset between runs.
     Move the module to the input device before use. The process-local sum stays
     in float64 across module dtype conversions, including casts on a parent.
+    If the buffers were created in inference mode, use inference mode for
+    forward, update and reset as well.
     """
 
     higher_is_better = True
@@ -42,10 +44,18 @@ class TwoFModel(torch.nn.Module):
 
         return super()._apply(convert, recurse=recurse)
 
+    def _check_writable(self) -> None:
+        # PyTorch can raise after an in-place write has already changed the total.
+        if not torch.is_inference_mode_enabled() and (
+            torch.is_inference(self._total) or torch.is_inference(self._count)
+        ):
+            raise RuntimeError("Use torch.inference_mode() to modify TwoFModel inference buffers")
+
     def forward(self, preds: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
         """Return the differentiable current mean and accumulate each example once."""
         if isinstance(preds, torch.Tensor) and preds.device != self._total.device:
             raise ValueError("Move TwoFModel to the prediction device with .to(preds.device)")
+        self._check_writable()
         scores = two_f_model(preds, target, self.fs, channel_dim=self.channel_dim,
                              chunk_frames=self.chunk_frames)
         self._total.add_(scores.detach().sum())
@@ -65,5 +75,6 @@ class TwoFModel(torch.nn.Module):
 
     def reset(self) -> None:
         """Clear the local running mean."""
+        self._check_writable()
         self._total.zero_()
         self._count.zero_()
