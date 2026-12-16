@@ -1,8 +1,9 @@
 # torch2fmodel
 
-Score aligned 48 kHz audio in PyTorch. Higher scores indicate better quality
-on a 0–100 scale. We support mono and stereo, CPU and CUDA batches, and
-gradients with respect to the estimate.
+Score aligned 48 kHz audio in PyTorch. When frames are retained, higher
+scores indicate better predicted quality on a 0–100 scale. We support mono
+and stereo, CPU and CUDA batches, and experimental local gradients with
+respect to the estimate.
 
 We require Python 3.11+ and PyTorch 2.13+. For CUDA, install a compatible
 [PyTorch build](https://pytorch.org/get-started/locally/) first.

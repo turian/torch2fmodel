@@ -1,14 +1,16 @@
 # Changelog
 
-## Unreleased
+## 0.9.1 (unreleased)
 
 - We validate `fs` when calling `two_f_model` or constructing `TwoFModel`.
-  Pass the integer `48000`. We show [paired resampling](examples/score_batch.py)
+  Pass the integer `48000`. The previously accepted float `48000.0` now
+  raises `TypeError`. Other integer rates raise `ValueError`.
+  We show [paired resampling](examples/score_batch.py)
   for 44.1 kHz audio before scoring.
 - We explain how to [check coverage before averaging](README.md#check-coverage-before-averaging)
   and distinguish an empty analysis from a valid score of 100.
 - We check the [observed Torch 2.15.0+cpu clamp slopes](https://github.com/turian/torch2fmodel/actions/runs/49541653586/job/152532373898)
-  at both endpoints. The released files are unchanged.
+  at both endpoints. The published 0.9.0 files are unchanged.
 
 ## [0.9.0](https://pypi.org/project/torch2fmodel/0.9.0/) (2026-12-15)
 

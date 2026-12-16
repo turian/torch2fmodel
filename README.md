@@ -2,7 +2,7 @@
 
 **torch2fmodel implements the 2f-model perceptual quality score in native PyTorch.**
 It supports GPU-accelerated batch scoring and experimental [backpropagation](#waveform-gradients),
-with key algorithmic properties formally verified by [verify2fmodel](https://github.com/turian/verify2fmodel).
+with selected discrete rules of the model formally verified by [verify2fmodel](https://github.com/turian/verify2fmodel).
 
 ## Background
 
@@ -36,9 +36,9 @@ verification of their specifications or reference code.
 ## Our contribution
 
 torch2fmodel matched all [182 published SASSEC scores](#implementation-status)
-to three decimal places on CPU and an NVIDIA A100. On the A100, scoring
-eight 1.37-second stereo pairs in one batch delivered [7.6× the throughput
-of eight individual calls](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md).
+to three decimal places on CPU and an NVIDIA A100. In a separate A100
+benchmark of eight 1.37-second stereo pairs, one batch delivered [7.6× the
+forward throughput of eight individual calls](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md).
 
 [Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
 passed with fixed branches. On a sustained signal, individual and batched
