@@ -17,6 +17,7 @@
 - **DO: Keep Python observers for paired verification in the Torch repository, outside the package.**
   Pin the observer independently of the installed wheel. Give it inputs only.
   Keep independent expectations, tolerances, mutations and verdicts in the verifier.
+- **DO: Treat torchzimtohrli and torch2fmodel as sibling repositories with shared tooling.** File each issue about tooling, CI, packaging, release, dependencies, security or test infrastructure in both repositories, linked to each other, and port the fix to both. File in one repository only when the issue concerns that model's own numerics or publication, and say so in the issue.
 - **DO: Match release versions within each pair.** Use the same release version for the PyTorch package and its companion verifier.
 - **DO: Write our repository and package names in lowercase, even at the start of a sentence.** Preserve the exact case of code identifiers, file paths and environment variables.
 - **DO: Write Markdown in the scientific “we”.** Organize each document around the question, findings, evidence and limitations so it reads coherently from start to finish. Explain consequential disagreements through their technical tradeoffs. Keep reviewer names, deliberations and chronological work logs out of the narrative.
