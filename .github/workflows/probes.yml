@@ -25,15 +25,13 @@ jobs:
           echo 'torch2fmodel==0.9.1 --hash=sha256:1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd' > expected.txt
           uv --no-config pip install --python "$(command -v python)" --no-deps --only-binary :all: --require-hashes -r expected.txt
           python -I -c 'import torch,torch2fmodel as m; print(m.__file__,torch.__version__); assert torch.__version__=="2.13.0+cpu" and "site-packages" in m.__file__'
-      - name: Exercise the installed APIs and isolate resource probes
+      - name: Compare identical PCM with McGill v1r0 and the frame observer
         working-directory: ${{ runner.temp }}
         run: |
-          bad=0
-          for key in state layouts lifetime gate parity grad perf; do
-            echo "BEGIN $key"
-            rc=0
-            /usr/bin/time -f 'seconds=%e max_rss_kb=%M' timeout 130 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/$key.py" || rc=$?
-            echo "END $key rc=$rc"
-            if [ "$rc" != 0 ]; then bad=1; fi
-          done
-          exit "$bad"
+          export DEVBOX_DATA_DIR="$RUNNER_TEMP/data" DEVBOX_OUT_DIR="$RUNNER_TEMP/out"
+          mkdir -p "$DEVBOX_DATA_DIR/extras" "$DEVBOX_OUT_DIR"
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave espeak-ng
+          curl -fsSL --retry 2 -o "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+          curl -fsSL --retry 2 -o "$DEVBOX_DATA_DIR/SASSEC.zip" https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/SASSEC.zip
+          timeout 720 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/audio.py"
