@@ -139,3 +139,106 @@ class TensorKinds(unittest.TestCase):
         # an invalid chunk_frames wins over an invalid layout.
         with self.assertRaisesRegex(ValueError, "chunk_frames"):
             twof.two_f_model(*kinds["sparse_coo"], chunk_frames=0)
+
+    def test_pcm_and_stage_sparse_and_nested_layouts(self):
+        # Every public PCM and stage entry point must reject sparse and nested
+        # layouts with our TypeError before indexing or range checks run.
+        ref2 = (self.target[0] * 32768).round().clamp(-32768, 32767).short()
+        test2_f64 = (self.preds[0] * 32768).clamp(-32768, 32767)
+        test2_i16 = test2_f64.round().short()
+        silent2 = torch.zeros_like(ref2)
+        ref3 = (self.target * 32768).round().clamp(-32768, 32767).short()
+        test3_f64 = (self.preds * 32768).clamp(-32768, 32767)
+        test3_i16 = test3_f64.round().short()
+
+        def variants_2d(x):
+            return {
+                "sparse_coo": x.to_sparse(),
+                "sparse_csr": x.to_sparse_csr(),
+                "nested": torch.nested.nested_tensor([x[0], x[1, :3000]]),
+                "jagged": torch.nested.nested_tensor([x[0], x[1, :3000]], layout=torch.jagged),
+            }
+
+        def variants_3d(x):
+            return {
+                "sparse_coo": x.to_sparse(),
+                "sparse_csr": x[:1].expand_as(x).contiguous().to_sparse_csr(),
+                "nested": torch.nested.nested_tensor([x[0], x[1, :, :3000]]),
+                "jagged": torch.nested.nested_tensor([x[0], x[1, :, :3000]], layout=torch.jagged),
+            }
+
+        plan = twof.mcgill_read_plan(ref2)
+        for name, bad_ref in variants_2d(ref2).items():
+            for fn in (twof.mcgill_frames, twof.mcgill_read_plan):
+                with self.subTest(entry=fn.__name__, kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                    fn(bad_ref)
+        for dtype_name, dense_test in (("int16", test2_i16), ("float64", test2_f64)):
+            bad_refs = variants_2d(ref2)
+            bad_tests = variants_2d(dense_test)
+            for name in bad_refs:
+                with self.subTest(entry="reads", dtype=dtype_name, kind=name), \
+                        self.assertRaisesRegex(TypeError, "dense"):
+                    next(plan.reads(bad_tests[name]))
+                for fn in (twof.features, twof.score):
+                    for pos, pair in (
+                        ("reference", (bad_refs[name], dense_test)),
+                        ("test", (ref2, bad_tests[name])),
+                        ("test_on_silent_ref", (silent2, bad_tests[name])),
+                        ("both", (bad_refs[name], bad_tests[name])),
+                    ):
+                        with self.subTest(entry=fn.__name__, dtype=dtype_name, kind=name, pos=pos), \
+                                self.assertRaisesRegex(TypeError, "dense"):
+                            fn(*pair)
+
+        for dtype_name, dense_test in (("int16", test3_i16), ("float64", test3_f64)):
+            bad_refs = variants_3d(ref3)
+            bad_tests = variants_3d(dense_test)
+            for name in bad_refs:
+                for fn in (twof.features_batch, twof.score_batch):
+                    for pos, pair in (
+                        ("reference", (bad_refs[name], dense_test)),
+                        ("test", (ref3, bad_tests[name])),
+                        ("both", (bad_refs[name], bad_tests[name])),
+                    ):
+                        with self.subTest(entry=fn.__name__, dtype=dtype_name, kind=name, pos=pos), \
+                                self.assertRaisesRegex(TypeError, "dense"):
+                            fn(*pair)
+
+        # Remaining public tensor entry points exported in __all__.
+        metric = twof.TwoFModel(channel_dim=1)
+        for name, bad in variants_3d(self.preds).items():
+            with self.subTest(entry="TwoFModel", kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                metric(bad, self.target)
+        mod = torch.ones((2, 4), dtype=torch.float64)
+        prob = torch.full((4,), 0.25, dtype=torch.float64)
+        steps = torch.ones((4,), dtype=torch.float64)
+        feat = torch.ones((2, 2), dtype=torch.float64)
+        es = torch.ones((2, 109), dtype=torch.float64)
+        ret = torch.full((109,), 0.5, dtype=torch.float64)
+        bad_2d = {
+            "sparse_coo": mod.to_sparse(),
+            "sparse_csr": mod.to_sparse_csr(),
+            "nested": torch.nested.nested_tensor([mod[0], mod[1, :2]]),
+            "jagged": torch.nested.nested_tensor([mod[0], mod[1, :2]], layout=torch.jagged),
+        }
+        bad_1d_sparse = prob.to_sparse()
+        for name, bad in bad_2d.items():
+            for pair in ((bad, mod), (mod, bad)):
+                with self.subTest(entry="avg_mod_diff_1b", kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                    twof.avg_mod_diff_1b(*pair, warmup_frames=0)
+            for pair in ((bad, feat), (feat, bad)):
+                with self.subTest(entry="score_from_features", kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                    twof.score_from_features(*pair)
+            for pair in ((bad, steps), (prob, bad)):
+                with self.subTest(entry="adb_b", kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                    twof.adb_b(*pair)
+            for args in ((bad, es, ret), (es, bad, ret), (es, es, bad)):
+                with self.subTest(entry="temporal_spread", kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                    twof.temporal_spread(*args)
+        for pair in ((bad_1d_sparse, steps), (prob, bad_1d_sparse)):
+            with self.subTest(entry="adb_b", kind="1d_sparse_coo"), self.assertRaisesRegex(TypeError, "dense"):
+                twof.adb_b(*pair)
+        for pair in ((bad_1d_sparse, prob), (prob, bad_1d_sparse)):
+            with self.subTest(entry="score_from_features", kind="1d_sparse_coo"), \
+                    self.assertRaisesRegex(TypeError, "dense"):
+                twof.score_from_features(*pair)
