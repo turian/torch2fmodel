@@ -2,6 +2,7 @@
 
 import torch
 
+from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
 
 
@@ -27,6 +28,7 @@ class TwoFModel(torch.nn.Module):
                  chunk_frames: int = 16) -> None:
         super().__init__()
         _check_fs(fs)
+        _check_chunk_frames(chunk_frames)
         self.fs = fs
         self.channel_dim = channel_dim
         self.chunk_frames = chunk_frames
