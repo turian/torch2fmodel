@@ -294,6 +294,72 @@ class MixedActivityBatch(unittest.TestCase):
         self.assertGreater(leaf.grad[0].abs().max().item(), 0)
         self.assertGreater(leaf.grad[1].abs().max().item(), 0)
 
+    def test_issue_306_near_threshold_witness_in_mixed_batch(self):
+        # https://github.com/turian/torch2fmodel/issues/306 and #307:
+        # Batching the near-threshold witness with a silent-reference lane drops
+        # the silent lane before spectral work, so the active lane reproduces its
+        # batch-of-one score and gradient without silent-lane interference.
+        pcm = torch.zeros(8193, dtype=torch.int16)
+        pcm[:1025] = 12000 * (2 * ((torch.arange(1025) // 17) % 2) - 1)
+        pcm[2200] = 201
+        target = pcm.float() / 32768
+        tuned = (target.double() * float.fromhex("0x1.f5ac24e108cd2p-1")).float()
+        tuned[2048:3072] = 4000 * (2 * ((torch.arange(1024) // 3) % 2) - 1) / 32768
+        tuned[1025] = float.fromhex("-0x1.77883p-20")
+        tuned[1027] = float.fromhex("-0x1.e74648p-46")
+        silent_target = torch.zeros_like(target)
+        silent_pred = tuned.clone()
+
+        precursors = twof.batch._batch_precursors
+        observed = []
+
+        def record(*args, **kwargs):
+            rows = precursors(*args, **kwargs)
+            observed.append(rows)
+            return rows
+
+        for chunk in (1, 16):
+            solo_leaf = tuned[None].clone().requires_grad_()
+            with patch.object(twof.batch, "_batch_precursors", record):
+                solo_score = twof.two_f_model(solo_leaf, target[None], chunk_frames=chunk)
+            solo_rows, = observed
+            observed.clear()
+            self.assertAlmostEqual(solo_rows.probability[0, 0].item(), 0.5, delta=1e-12)
+            solo_grad, = torch.autograd.grad(solo_score[0], solo_leaf)
+
+            for order in ((0, 1), (1, 0)):
+                with self.subTest(chunk=chunk, order=order):
+                    preds = torch.stack((tuned, silent_pred))[list(order)]
+                    targets = torch.stack((target, silent_target))[list(order)]
+                    active_pos = order.index(0)
+                    silent_pos = order.index(1)
+
+                    windows, scores = _count_fft_windows(
+                        lambda preds=preds, targets=targets, chunk=chunk: twof.two_f_model(
+                            preds, targets, chunk_frames=chunk
+                        )
+                    )
+                    # Only the single active witness lane runs (2 streams * 1 lane * 2 frames).
+                    self.assertEqual(windows, 4)
+                    torch.testing.assert_close(scores[active_pos], solo_score[0].detach(), rtol=0, atol=0)
+                    self.assertEqual(scores[silent_pos].item(), 100.0)
+
+                    leaf = preds.clone().requires_grad_()
+                    with patch.object(twof.batch, "_batch_precursors", record):
+                        mixed = twof.two_f_model(leaf, targets, chunk_frames=chunk)
+                    rows, = observed
+                    observed.clear()
+                    self.assertEqual(rows.retained_mask[active_pos].tolist(), [True, True])
+                    self.assertEqual(rows.retained_mask[silent_pos].tolist(), [False, False])
+                    torch.testing.assert_close(
+                        rows.probability[active_pos], solo_rows.probability[0], rtol=0, atol=0
+                    )
+                    grad_active, = torch.autograd.grad(mixed[active_pos], leaf, retain_graph=True)
+                    torch.testing.assert_close(grad_active[active_pos], solo_grad[0], rtol=0, atol=0)
+                    self.assertEqual(grad_active[silent_pos].count_nonzero().item(), 0)
+                    grad_silent, = torch.autograd.grad(mixed[silent_pos], leaf)
+                    self.assertEqual(grad_silent.count_nonzero().item(), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

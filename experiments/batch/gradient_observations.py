@@ -35,37 +35,42 @@ def observed(reference, test, *, batched, active, backward):
 
     def temporal(call, es, previous, retention):
         result = call(es, previous, retention)
-        margin = result.filtered.detach() - es.detach()
-        save("temporal max", (margin[:, lane_pos] if batched else margin).unsqueeze(0))
+        if not batched or lane_pos is not None:
+            margin = result.filtered.detach() - es.detach()
+            save("temporal max", (margin[:, lane_pos] if batched else margin).unsqueeze(0))
         return result
 
     def excitation(call, power, *args):
         nonlocal chunk_pos, lane_pos
         if batched:
-            lane_pos = [i for i, stop in enumerate(stops) if stop > chunk_pos].index(active)
+            active_lanes = [i for i, stop in enumerate(stops) if stop > chunk_pos]
+            lane_pos = active_lanes.index(active) if active in active_lanes else None
             chunk_pos += power.size(2)
         finite("FFT power", power.detach())
         result = call(power, *args)
-        bands = result.band_power.detach()
-        bands = bands[:, lane_pos].movedim(1, 0) if batched else bands.unsqueeze(0)
-        save("band floor", bands)
+        if not batched or lane_pos is not None:
+            bands = result.band_power.detach()
+            bands = bands[:, lane_pos].movedim(1, 0) if batched else bands.unsqueeze(0)
+            save("band floor", bands)
         return result
 
     def modulation(call, es, prior, *args):
         result = call(es, prior, *args)
-        compressed = result.state.compressed.detach()
-        change = compressed if prior is None else compressed - prior.compressed.detach()
-        ref_pattern, test_pattern = result.pattern.detach().unbind(0)
-        difference = test_pattern - ref_pattern
-        save("envelope change", (change[:, lane_pos] if batched else change).unsqueeze(0))
-        save("modulation difference", (difference[lane_pos] if batched else difference).unsqueeze(0))
+        if not batched or lane_pos is not None:
+            compressed = result.state.compressed.detach()
+            change = compressed if prior is None else compressed - prior.compressed.detach()
+            ref_pattern, test_pattern = result.pattern.detach().unbind(0)
+            difference = test_pattern - ref_pattern
+            save("envelope change", (change[:, lane_pos] if batched else change).unsqueeze(0))
+            save("modulation difference", (difference[lane_pos] if batched else difference).unsqueeze(0))
         return result
 
     def detection(call, ref_ehs, test_ehs):
         result = call(ref_ehs, test_ehs)
-        for name, tensor in zip(detection_names, (result.signed_db, result.level, result.trunc_db,
-                                                   result.probability, result.steps), strict=True):
-            save(name, tensor[lane_pos] if batched else tensor.unsqueeze(0))
+        if not batched or lane_pos is not None:
+            for name, tensor in zip(detection_names, (result.signed_db, result.level, result.trunc_db,
+                                                       result.probability, result.steps), strict=True):
+                save(name, tensor[lane_pos] if batched else tensor.unsqueeze(0))
         return result
 
     def precursors(call, *args, **kwargs):
