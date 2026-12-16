@@ -69,7 +69,7 @@ any audio was compared).
 
 ## Install
 
-[Version 0.9.0](https://pypi.org/project/torch2fmodel/0.9.0/) requires Python 3.11+
+[Version 0.9.1](https://pypi.org/project/torch2fmodel/) requires Python 3.11+
 and PyTorch 2.13+. For CUDA, install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
 first.
 
@@ -105,6 +105,7 @@ same CPU or CUDA device. We reject nonfinite samples and values outside
 [−1, 1]. If the original rate differs, resample both signals together,
 preserve their alignment and check the range after filtering. The integer
 `fs=48000` describes the samples we receive. It does not resample them.
+In 0.9.1 both `two_f_model` and `TwoFModel` reject the float `48000.0`.
 
 Each leading index in `[..., time]` gets its own score. For joint stereo,
 pass `channel_dim=-2` to the function or constructor. This turns `[B, 2, T]`
@@ -130,9 +131,8 @@ pairs. Report the eligible count and total, and check for audible output
 on silent targets separately. If no pairs qualify across the entire group,
 report the mean as unavailable and skip `compute()`.
 
-**Development example.** With the 0.9.0 wheel installed, run
-`python examples/score_batch.py` from this checkout. The [script](examples/score_batch.py)
-was added after 0.9.0. We resample six
+With the 0.9.1 wheel installed, run [`python examples/score_batch.py`](examples/score_batch.py)
+from this checkout. We resample six
 aligned pairs from 44.1 to 48 kHz and report the output peaks separately.
 Only the identity and the wrong tone have usable references (**2/6**).
 The two silent targets and the quiet target have no detected activity.
@@ -274,7 +274,8 @@ True
 ## Implementation status
 
 We implement the April 2020 AudioLabs calibration with the historical
-McGill Basic auditory model. The [independent 0.9.0 report](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)
+McGill Basic auditory model. We track [0.9.1 qualification](https://github.com/turian/verify2fmodel/issues/142)
+separately. The [independent 0.9.0 report](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)
 identifies the exact wheel, reference programs, inputs and numerical limits.
 We [downloaded the published wheel](https://github.com/turian/torch2fmodel/actions/runs/49610755898/job/152780027081)
 and ran all 37 [v0.9.0 quickstart examples](https://github.com/turian/torch2fmodel/blob/v0.9.0/README.md)
@@ -339,7 +340,7 @@ from the clean checkout used in the study.
 @software{turian_torch2fmodel,
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
-  version = {0.9.0},
+  version = {0.9.1},
   year = {2026},
   url = {https://github.com/turian/torch2fmodel}
 }

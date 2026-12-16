@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.9.1 (unreleased)
+## 0.9.1 (2026-12-16)
 
 - We validate `fs` when calling `two_f_model` or constructing `TwoFModel`.
   Pass the integer `48000`. The previously accepted float `48000.0` now

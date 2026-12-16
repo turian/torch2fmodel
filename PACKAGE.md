@@ -12,7 +12,7 @@ We require Python 3.11+ and PyTorch 2.13+. For CUDA, install a compatible
 python -m pip install torch2fmodel
 ```
 
-[Examples](https://github.com/turian/torch2fmodel#readme) · [Score two WAV files](https://github.com/turian/torch2fmodel#score-two-wav-files) · [verify2fmodel](https://github.com/turian/verify2fmodel) · [0.9.0 evidence](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)
+[Examples](https://github.com/turian/torch2fmodel#readme) · [Score two WAV files](https://github.com/turian/torch2fmodel#score-two-wav-files) · [verify2fmodel](https://github.com/turian/verify2fmodel) · [0.9.1 verification](https://github.com/turian/verify2fmodel/issues/142)
 
 ## Score a mono tone
 
@@ -35,7 +35,9 @@ result.raw.backward()        # Before clipping.
 ## Prepare the inputs
 
 Use aligned tensors of the same shape on the same device. Resample both
-signals together before scoring if necessary. For normalized audio, pass
+signals together before scoring if necessary. In 0.9.1, `two_f_model` and
+`TwoFModel` require integer `fs=48000` and reject `48000.0`.
+For normalized audio, pass
 nonempty, finite float32 or float64 waveforms in [−1, 1]. We return one
 clipped score per leading index in `[..., time]`. For joint stereo use
 `channel_dim=-2` on `[..., 2, time]`. We scale both signals by 32,768 and
@@ -46,7 +48,7 @@ Predictions retain fractional counts below saturation.
 can retain no frames and yield 100 even with an audible estimate. A valid
 identity can also score 100. [Check retained frames](https://github.com/turian/torch2fmodel#check-coverage-before-averaging)
 and filter both tensors before accumulation. Report the eligible count
-and total. If none qualify, report no mean. The [batch example](https://github.com/turian/torch2fmodel/blob/main/examples/score_batch.py)
+and total. If none qualify, report no mean. The [batch example](https://github.com/turian/torch2fmodel/blob/18d76000d7c774f3d0f8bd851d7f3df2b03528ff/examples/score_batch.py)
 shows both cases and reports output peaks separately.
 
 For normalized predictions `preds`, create the metric on the same device
