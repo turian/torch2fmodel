@@ -46,8 +46,8 @@ jobs:
           SOURCES
           curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/data/extras/mcgill.tar.gz" \
             https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
-      - name: Replay the controlled stereo polarity pair
+      - name: Replay the 28 hash-matched PCM16 payloads
         working-directory: ${{ runner.temp }}
         run: |
           DEVBOX_DATA_DIR="$RUNNER_TEMP/data" DEVBOX_OUT_DIR="$RUNNER_TEMP" MPLBACKEND=Agg \
-            timeout 660 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/polarity.py" "$RUNNER_TEMP/engines"
+            timeout 660 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/matched.py" "$RUNNER_TEMP/engines"

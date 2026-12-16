@@ -67,19 +67,21 @@ def run(name,folder,rows):
     print("LEGACY",name,len(scores),len(rows),"seconds",round(time.monotonic()-start,2),scores)
     return scores
 
-with tempfile.TemporaryDirectory() as d:
-    root = Path(d)
-    rows=inputs(root)
-    # Keep short or empty inputs last for adapters that abort on errors.
-    priority=["distorted","identity","left-flip","gain","gain-flip","mixed-0","mixed-1","repeat"]
-    rows.sort(key=lambda item:priority.index(item[0]) if item[0] in priority else len(priority))
-    incomplete=[]
-    for name in sys.argv[1:] or ENGINES:
-        folder=root/name
-        folder.mkdir()
-        scores=run(name,folder,rows)
-        if len(scores)!=len(rows) or not all(map(math.isfinite,scores.values())):
-            incomplete.append(name)
-    print("INCOMPLETE",incomplete)
-    if incomplete:
-        raise SystemExit(1)
+if __name__ == "__main__":
+    with tempfile.TemporaryDirectory() as d:
+
+        root = Path(d)
+        rows=inputs(root)
+        # Keep short or empty inputs last for adapters that abort on errors.
+        priority=["distorted","identity","left-flip","gain","gain-flip","mixed-0","mixed-1","repeat"]
+        rows.sort(key=lambda item:priority.index(item[0]) if item[0] in priority else len(priority))
+        incomplete=[]
+        for name in sys.argv[1:] or ENGINES:
+            folder=root/name
+            folder.mkdir()
+            scores=run(name,folder,rows)
+            if len(scores)!=len(rows) or not all(map(math.isfinite,scores.values())):
+                incomplete.append(name)
+        print("INCOMPLETE",incomplete)
+        if incomplete:
+            raise SystemExit(1)
