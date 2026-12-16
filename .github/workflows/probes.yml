@@ -28,26 +28,28 @@ jobs:
       - name: Stage reference runtimes
         run: |
           sudo apt-get -qq update
-          sudo apt-get -qy install --no-install-recommends octave
+          sudo apt-get -qy install --no-install-recommends octave gtk-doc-tools libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev gstreamer1.0-tools gstreamer1.0-plugins-good
           uv --no-config pip install --python "$(command -v python)" --only-binary=:all: --require-hashes -r experiments/six-pairs/requirements.lock
           bash .github/stage-rust.sh
-      - name: Stage pinned upstream sources
-        run: |
-          mkdir -p "$RUNNER_TEMP/engines" "$RUNNER_TEMP/data/extras"
-          cd "$RUNNER_TEMP/engines"
-          while read -r name repo sha; do
-            git init -q "$name"
-            git -C "$name" fetch --quiet --depth=1 "https://github.com/$repo.git" "$sha"
-            git -C "$name" checkout -q --detach FETCH_HEAD
-          done <<'SOURCES'
-          rust valadaptive/audioeval-rs bc70c427edd30b88ae4ff166aed37781fc072e0b
-          py peladeaucome/PyEvalAudio f6850b207a15d5722ae988b1eb169e2f8a7ba68e
-          seabass kwatcharasupat/2f-model 1e4623ed42d0756f41da81a2193624b6e2e0c225
-          SOURCES
-          curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/data/extras/mcgill.tar.gz" \
-            https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
-      - name: Compare active, empty, mixed and boundary cases
+      - name: Reuse the remaining pinned six-pair adapters
         working-directory: ${{ runner.temp }}
         run: |
-          DEVBOX_DATA_DIR="$RUNNER_TEMP/data" DEVBOX_OUT_DIR="$RUNNER_TEMP" MPLBACKEND=Agg \
-            timeout 660 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/cross.py" "$RUNNER_TEMP/engines"
+          export DEVBOX_DATA_DIR="$RUNNER_TEMP/data" DEVBOX_OUT_DIR="$RUNNER_TEMP"
+          mkdir -p data/extras
+          while read -r name repo sha; do
+            git init -q "$name"
+            if git -C "$name" fetch --quiet --depth=1 "https://github.com/$repo.git" "$sha"; then
+              git -C "$name" archive --format=tar "$sha" > "data/extras/$name.tar"
+            else
+              echo "Unavailable $name"
+            fi
+          done <<'SOURCES'
+          sori p14jeffwest/sori-metrics ef86c13e9b3f8cbe82d945a5970c05d25c066a71
+          peaqb-fast akinori-ito/peaqb-fast 2fa1c8ddf6f4ee30a0ca206944fd7b180f059400
+          gstpeaq HSU-ANT/gstpeaq 7397e49f5ede2f2429fb78f6663784e548401fec
+          eaqual spxnn/eaqual 827130680b4871f8eaeb03f3140588e8198bb506
+          mcgill-audioread jholfelt/PEAQ 362996fd5041c6bfdf9a5d31d5d137d9ce29d512
+          SOURCES
+          curl -fsSL --max-time 70 -o data/extras/afsp.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/AFsp/AFsp-v9r0.tar.gz || echo "AFsp unavailable"
+          curl -fsSL --max-time 70 -o data/extras/peaqb-beta.tar.gz https://raw.githubusercontent.com/ngtrphuong/peaq/4c54fbb9e7080ce93fb83210163674a21dda94e8/peaqb-1.0.beta.tar.gz || echo "beta unavailable"
+          timeout 600 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/legacy.py"
