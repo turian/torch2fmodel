@@ -19,23 +19,22 @@ batch scoring and backpropagation in PyTorch.
 - Across [14 listening tests](https://arxiv.org/abs/2110.11438), the 2f-model
   had the highest aggregate correlation with listener ratings in both audio
   coding and source separation.
-- On [one stereo recording](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#different-starts-on-the-same-recording),
-  McGill’s PQevalAudio detected the onset at sample 0 and audioeval-rs
+- On a [synthetic stereo signal](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#different-starts-on-the-same-recording),
+  McGill’s PQevalAudio first detected activity at sample 0 and audioeval-rs
   at sample 4,092.
 
 ## Our contribution
 
-- On CPU and an NVIDIA A100, torch2fmodel matched all [182 published SASSEC scores](#implementation-status)
-  for source separation to three decimal places.
+- torch2fmodel matched all [182 published SASSEC source separation scores](#implementation-status)
+  to three decimal places on CPU and an NVIDIA A100.
 - On an NVIDIA A100, batching eight 1.37-second stereo pairs gave
   [7.6× the scoring throughput](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md)
   of eight individual torch2fmodel calls.
-- [Waveform gradients](#waveform-gradients) passed checks with fixed branch
-  decisions. On a sustained signal, individual and batched gradients differed
-  beyond tolerance on both CPU and GPU.
+- On a sustained signal, individual and batched [waveform gradients](#waveform-gradients)
+  differed beyond tolerance on both CPU and GPU.
 - Replacing [three frequency band edges](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
   in McGill’s PQevalAudio with [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37)
-  values changed five of six calibration scores.
+  values changed five of six calibration scores by up to 0.0804 points.
 - We [proved in Lean](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
   that the translated Rust activity test accepts a window of five signed
   16-bit samples exactly when their absolute values sum to more than 200.
