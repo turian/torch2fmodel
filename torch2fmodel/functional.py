@@ -4,7 +4,7 @@ from math import prod
 
 import torch
 
-from .batch import score_batch
+from .batch import _check_chunk_frames, score_batch
 
 
 def _check_fs(fs: int) -> None:
@@ -30,9 +30,11 @@ def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
     fractional counts and local gradients through the selected branches.
     """
     _check_fs(fs)
+    _check_chunk_frames(chunk_frames)
     for name, value in (("preds", preds), ("target", target)):
-        if not isinstance(value, torch.Tensor) or value.dtype not in (torch.float32, torch.float64):
-            raise TypeError(f"{name} must be a float32 or float64 waveform")
+        if (not isinstance(value, torch.Tensor) or value.layout != torch.strided or value.is_nested
+                or value.dtype not in (torch.float32, torch.float64)):
+            raise TypeError(f"{name} must be a dense float32 or float64 waveform")
     if preds.shape != target.shape or preds.ndim == 0 or preds.numel() == 0:
         raise ValueError("Expected matching nonempty (..., time) waveforms")
     if preds.device != target.device or preds.device.type not in ("cpu", "cuda"):
