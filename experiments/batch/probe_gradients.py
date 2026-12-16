@@ -1,130 +1,211 @@
-"""Localize waveform derivative differences across the scalar and fixed-length batch scorers."""
+"""Qualify waveform derivatives on two decoded PCM-count fixtures."""
 import argparse
 import json
+import math
 from unittest.mock import patch
 
 import torch
 
 import torch2fmodel as twof
-import torch2fmodel.batch as batch
-from torch2fmodel import waveform
+from torch2fmodel import batch
+from gradient_observations import branch_changes, finite, observed
 from verify import mixed_fixture
 
 
-def observed(reference, test, *, batched, device, active):
-    records = {}
-    provider = batch if batched else waveform
-    temporal_name = "_temporal_spread" if batched else "temporal_spread"
-    modulation_name = "_modulation" if batched else "mcgill_modulation"
-    temporal = getattr(provider, temporal_name)
-    modulation = getattr(provider, modulation_name)
+# Frozen before confirmation in issue 144. The full-vector criterion applies independently.
+CAP = {"AvgModDiff1B": 4.80e-6, "raw": 4.31e-6}
+SLOPE = -2.804049439
+STEPS = (1e-4, 1e-5, 1e-6)
 
-    def save(name, value, both_streams):
-        if batched:
-            value = value[:, active] if both_streams else value[active]
-        records.setdefault(name, []).append(value.detach())
 
-    def observe_temporal(es, *args):
-        result = temporal(es, *args)
-        save("temporal max", result.filtered - es, True)
-        return result
-
-    def observe_modulation(es, prior, *args):
-        result = modulation(es, prior, *args)
-        c = result.state.compressed
-        save("envelope change", c if prior is None else c - prior.compressed, True)
-        ref, tst = result.pattern.unbind(0)
-        save("modulation difference", tst - ref, False)
-        return result
-
-    if batched:
-        reference = reference.to(device)
-        test = test.to(device)
-    else:
-        reference, test = reference[active], test[active]
-    test = test.detach().requires_grad_()
-    with patch.object(provider, temporal_name, observe_temporal), patch.object(provider, modulation_name, observe_modulation), \
-            patch.object(provider, "score_from_features", wraps=provider.score_from_features) as calibrate:
-        head = (twof.score_batch if batched else twof.score)(reference, test)
-    calibrate.assert_called_once()
-    modulation_value, adb_value = calibrate.call_args.args
-    position = active if batched else 0
-    gradients = {}
-    for name, value in (("AvgModDiff1B", modulation_value), ("ADBB", adb_value), ("raw", head.raw)):
-        grad, = torch.autograd.grad(value.flatten()[position], test, retain_graph=name != "raw")
-        if batched:
-            if grad[1-active].count_nonzero().item():
-                raise ValueError(f"{name} gradient leaked into neighboring example")
-            grad = grad[active]
-        gradients[name] = grad.detach().cpu()
-    return ({k: torch.stack(v).cpu() for k, v in records.items()}, gradients, head.raw.flatten()[position].item())
+def emit(**report):
+    print(json.dumps(report, allow_nan=False), flush=True)
 
 
 def asymmetric():
-    # Floating test PCM counts with different per-channel gains and independent
-    # broadband disturbances break the sustained fixture's exact symmetries.
     rng = torch.Generator().manual_seed(127)
-    reference = torch.randint(-12000, 12001, (2, 2, 32768), generator=rng, dtype=torch.int16)
-    disturbance = torch.randint(-700, 701, reference.shape, generator=rng, dtype=torch.int16)
+    ref = torch.randint(-12000, 12001, (2, 2, 32768), generator=rng, dtype=torch.int16)
+    disturbance = torch.randint(-700, 701, ref.shape, generator=rng, dtype=torch.int16)
     gains = torch.tensor([0.76, 0.89], dtype=torch.float64).view(1, 2, 1)
-    return reference, reference.double() * gains + disturbance
+    return ref, ref.double() * gains + disturbance
 
 
-def compare(label, reference, test, device, active=0):
-    single, scalar_grads, scalar_score = observed(reference, test, batched=False, device=device, active=active)
-    multi, batched_grads, batch_score = observed(reference, test, batched=True, device=device, active=active)
-    report = dict(fixture=label, device=device, active=active, scalar_raw=scalar_score, batch_raw=batch_score,
-                  branch_changes={}, gradients={})
-    for name, cpu in single.items():
-        actual = multi[name][:len(cpu)]
-        changed = (cpu.sign() != actual.sign()).nonzero()
-        if len(changed):
-            coord = tuple(changed[0].tolist())
-            report["branch_changes"][name] = dict(count=len(changed), first=coord,
-                                                  scalar=cpu[coord].item(), batch=actual[coord].item())
-    for name, baseline in scalar_grads.items():
-        actual = batched_grads[name]
-        diff = (baseline - actual).abs()
-        index = torch.unravel_index(diff.argmax(), diff.shape)
-        mismatched = ~torch.isclose(baseline, actual, atol=1e-10, rtol=1e-6)
-        report["gradients"][name] = dict(failed=mismatched.sum().item(), max_abs=diff[index].item(),
-                                         index=[a.item() for a in index], scalar=baseline[index].item(),
-                                         batch=actual[index].item())
-    if label == "sustained":
-        direction = test[active, 0, :1024]
-        report["preroll_derivative"] = [(g["raw"][0, :1024] * direction).sum().item()
-                                        for g in (scalar_grads, batched_grads)]
-    # Keep the historical full-vector trial visible even where absolute-value
-    # ties cause different backend subgradients. Preserve its original budget.
-    report["full_gradient_trial"] = "FAIL" if report["gradients"]["raw"]["failed"] else "PASS"
-    print(json.dumps(report, allow_nan=False), flush=True)
-    if label == "sustained":
-        if report["gradients"]["ADBB"]["failed"]:
-            raise ValueError("Sustained ADB gradient changed")
-        if report["full_gradient_trial"] == "FAIL" and not (
-            report["gradients"]["AvgModDiff1B"]["failed"] and
-            report["branch_changes"].keys() & {"modulation difference", "envelope change"}
-        ):
-            raise ValueError("Sustained gradient diverged without the observed modulation sign difference")
-    else:
-        if (report["branch_changes"] or any(g["failed"] for g in report["gradients"].values())
-                or not (0 < scalar_score < 100 and 0 < batch_score < 100)):
-            raise ValueError("Asymmetric fixture failed its fixed-branch full-gradient trial")
-        for name, gradient in scalar_grads.items():
-            if gradient.abs().max().item() <= 1e-10:
-                raise ValueError(f"Asymmetric {name} reference gradient is inside the absolute tolerance")
+def compare_component(name, expected, actual):
+    if actual.shape != expected.shape:
+        raise ValueError(f"{name} gradient shapes differ")
+    finite(name, expected)
+    finite(name, actual)
+    error = finite(f"{name} difference", expected - actual).abs()
+    coord = tuple(torch.unravel_index(error.argmax(), error.shape))
+    failed = ~torch.isclose(actual, expected, atol=1e-10, rtol=1e-6)
+    return dict(failed=failed.sum().item(), max_abs=error[coord].item(), index=[i.item() for i in coord],
+                scalar=expected[coord].item(), batch=actual[coord].item())
+
+
+def sustained_gate(scalar, multi, branches):
+    metrics = {key: compare_component(key, scalar[key], multi[key]) for key in scalar}
+    for key, cap in CAP.items():
+        if metrics[key]["max_abs"] > cap:
+            raise ValueError(f"Exceeded sustained {key} ceiling: {metrics[key]}")
+    unexpected = branches.keys() - {"modulation difference", "envelope change", "signed dB"}
+    if unexpected:
+        raise ValueError(f"Unexpected sustained branch changes: {sorted(unexpected)}")
+    if metrics["ADBB"]["failed"]:
+        raise ValueError("Sustained ADBB gradient changed")
+    if metrics["raw"]["failed"] and not (metrics["AvgModDiff1B"]["failed"] and
+                                         branches.keys() & {"modulation difference", "envelope change"}):
+        raise ValueError("Unexplained sustained raw-gradient difference")
+    return metrics
+
+
+def rejection_controls(scalar, multi, branches):
+    passed = []
+    for value, expected in ((float("nan"), "Nonfinite"), (float("inf"), "Nonfinite"),
+                            (scalar["raw"][0, 0].item() + 4 * CAP["raw"], "Exceeded sustained raw ceiling")):
+        corrupted = {**multi, "raw": multi["raw"].clone()}
+        corrupted["raw"][0, 0] = value
+        try:
+            sustained_gate(scalar, corrupted, branches)
+        except ValueError as exc:
+            if not str(exc).startswith(expected):
+                raise
+            passed.append(str(exc))
+        else:
+            raise ValueError(f"Sustained gate accepted injected {expected} fault")
+    return passed
+
+
+def sustained_db_ties(s, b):
+    # Subtracting two close dB levels can leave one rounding unit on either side
+    # of zero. Inspect every such coordinate before accepting a strict-rule change.
+    a, z = s["signed dB"], b["signed dB"]
+    mask = a.sign() != z.sign()
+    level = torch.maximum(s["level"].abs(), b["level"].abs()).clamp_min(1)
+    ulp = torch.nextafter(level, torch.full_like(level, math.inf)) - level
+    distance = torch.maximum(a.abs(), z.abs()) / ulp
+    if (distance[mask] > 4).any():
+        raise ValueError("A differing sustained dB sign exceeded four local level ulps")
+    for fields in (s, b):
+        for field in ("probability winners", "step winners"):
+            if fields[field][mask].count_nonzero():
+                raise ValueError(f"A differing sustained dB sign had nonzero {field} operand")
+    coordinates = mask.nonzero()
+    return dict(count=len(coordinates), strict_rule_changes=((a > 0) != (z > 0)).sum().item(),
+                max_level_ulps=distance[mask].max().item() if len(coordinates) else 0,
+                first=[dict(index=c.tolist(), scalar=a[tuple(c)].item(), batch=z[tuple(c)].item())
+                       for c in coordinates[:5]])
+
+
+def prefix_slope(gradient, waveform):
+    return finite("prefix derivative", finite("prefix products", gradient[0, :1024] * waveform[0, :1024]).sum()).item()
+
+
+def compare(label, reference, test, active):
+    single, sb, sg = observed(reference, test, batched=False, active=active, backward=True)
+    multi, mb, mg = observed(reference, test, batched=True, active=active, backward=True)
+    changes = branch_changes(sb, mb)
+    for k, budget in (("AvgModDiff1B", 1e-8), ("ADBB", 1e-9), ("raw", 4e-8)):
+        if not math.isclose(single[k], multi[k], abs_tol=budget, rel_tol=0):
+            raise ValueError(f"Forward {k} changed: {single[k]}, {multi[k]}")
+    if not (0 < single["raw"] < 100 and 0 < multi["raw"] < 100):
+        raise ValueError("Expected both observations to have an interior score")
+    metrics = {k: compare_component(k, sg[k], mg[k]) for k in sg}
+    emit(fixture=label, active=active, device=str(test.device), scalar=single, batch=multi,
+         branch_changes=changes, gradients=metrics, full_gradient_trial="FAIL" if metrics["raw"]["failed"] else "PASS")
+    if label == "asymmetric":
+        if changes or any(m["failed"] for m in metrics.values()):
+            raise ValueError("Asymmetric fixture failed its fixed-branch vector comparison")
+        for name, grad in sg.items():
+            if grad.abs().max().item() <= 1e-10 or mg[name].abs().max().item() <= 1e-10:
+                raise ValueError(f"Asymmetric {name} gradient is within the absolute tolerance")
+        return
+
+    ties = sustained_db_ties(sb, mb)
+    sustained_gate(sg, mg, changes)
+    directions = [prefix_slope(grad["raw"], test[active].cpu()) for grad in (sg, mg)]
+    if not all(math.isclose(d, SLOPE, rel_tol=2e-4, abs_tol=1e-8) for d in directions):
+        raise ValueError(f"Sustained prefix derivative changed: {directions}")
+    emit(fixture=label, signed_prefix_derivatives=directions, sustained_db_ties=ties,
+         rejected_gradient_faults=rejection_controls(sg, mg, changes))
+    sweep(reference, test, active, mb, directions[1])
+
+
+@torch.no_grad()
+def sweep(reference, test, active, baseline, ad):
+    direction = torch.zeros_like(test)
+    direction[active, 0, :1024] = test[active, 0, :1024]
+    rows = []
+    for h in STEPS:
+        sides, changes = [], {}
+        for label, sign in (("minus", -1), ("plus", 1)):
+            scores, branches, _ = observed(reference, test + (sign * h) * direction, batched=True,
+                                          active=active, backward=False)
+            sides.append(scores["raw"])
+            changes[label] = branch_changes(baseline, branches)
+        centered = (sides[1] - sides[0]) / (2 * h)
+        if not math.isfinite(centered):
+            raise ValueError(f"Nonfinite centered derivative at {h}")
+        rows.append(dict(h=h, centered=centered, changes=changes, fixed=not any(changes.values())))
+    fixed = [r for r in rows if r["fixed"]]
+    emit(fixture="sustained", device=str(test.device), autograd=ad, bilateral_steps=rows)
+    if len(fixed) < 2 or not all(math.isclose(r["centered"], ad, rel_tol=2e-4, abs_tol=1e-8) for r in fixed):
+        raise ValueError("Expected two or more branch-stable steps agreeing with actual batch backward")
+
+
+def cross_chunk(reference, test):
+    original = batch._temporal_spread
+    expected = 46338071.166
+    rows = []
+    if 1 not in twof.mcgill_read_plan(reference[0].cpu()).retained:
+        raise ValueError("Expected physical frame one to be retained")
+    for mode in ("connected", "detached", "restored"):
+        leaf = test.detach().requires_grad_()
+        calls = 0
+        later = []
+
+        def observe(es, prev, retention):
+            nonlocal calls
+            if calls == 1 and mode == "detached":
+                prev = prev.detach()
+            out = original(es, prev, retention)
+            if calls == 1:
+                later.append(out.pattern[1, 0, 0, 63])
+            calls += 1
+            return out
+
+        with patch.object(batch, "_temporal_spread", observe):
+            score = twof.score_batch(reference, leaf, chunk_frames=1)
+        band, = later
+        grad, = torch.autograd.grad(band, leaf)
+        finite("cross-chunk gradient", grad)
+        if grad[1:].count_nonzero():
+            raise ValueError(f"{mode} cross-chunk gradient leaked into a neighbor")
+        rows.append(dict(mode=mode, band=finite("second frame band 63", band).item(),
+                         scores=[finite("raw", score.raw).tolist(), finite("clipped", score.clipped).tolist()],
+                         slope=prefix_slope(grad[0], test[0]), neighbor_nonzero=0))
+        del score, band, later, grad
+    connected, cut, restored = rows
+    emit(fixture="sustained", device=str(test.device), chunk_frames=1, absolute_frame=1, test_left_band=63,
+         cross_chunk=rows)
+    if not all(r["scores"] == connected["scores"] and r["band"] == connected["band"] for r in rows):
+        raise ValueError("Detaching the carried state changed the forward band or score")
+    if not math.isclose(connected["slope"], expected, rel_tol=1e-6) or restored["slope"] != connected["slope"]:
+        raise ValueError("Connected cross-chunk derivative changed")
+    if cut["slope"] != 0:
+        raise ValueError("Prefix derivative survived the targeted chunk-state detachment")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--device", required=True, choices=("cpu", "cuda"))
-    args = parser.parse_args()
+    device = parser.parse_args().device
     torch.set_num_threads(1)
-    ref, test = mixed_fixture()
-    compare("sustained", ref[:2], test[:2], args.device)
-    ref, test = asymmetric()
-    compare("asymmetric", ref, test, args.device)
-    compare("asymmetric", ref.flip(0), test.flip(0), args.device, active=1)
+    ref, test = (x[:2].to(device) for x in mixed_fixture())
+    compare("sustained", ref, test, 0)
+    cross_chunk(ref, test)
+    ref, test = (x.to(device) for x in asymmetric())
+    compare("asymmetric", ref, test, 0)
+    compare("asymmetric", ref.flip(0), test.flip(0), 1)
 
 
 if __name__ == "__main__":

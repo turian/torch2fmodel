@@ -58,6 +58,7 @@ update-citation:
 	@uv run --no-build --script scripts/citation.py --write
 
 check-deps:
+	@python3 -B scripts/test_dependency_refs.py
 	@uv run --no-build --script scripts/dependencies.py
 
 audit:

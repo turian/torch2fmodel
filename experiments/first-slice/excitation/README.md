@@ -25,7 +25,7 @@ A separate closed Lean proposition checks four rows of [pre-floor numerators](ba
 
 ## How the check runs
 
-The original-McGill Blacksmith job regenerates six checkpoints in its working directory on each run, using a passive hook placed immediately after the original spreading calls. It then runs the Torch comparison in the same job. The independently frozen temporal fixture binds the end of this stage to two consecutive driver calls. Both signal streams belong to the left channel of one synthetic stereo pair. CI's PyTorch feature job runs the silence and derivative controls through `make test`.
+The original-McGill CI job regenerates six checkpoints in its working directory on each run, using a passive hook placed immediately after the original spreading calls. It then runs the Torch comparison in the same job. The independently frozen temporal fixture binds the end of this stage to two consecutive driver calls. Both signal streams belong to the left channel of one synthetic stereo pair. CI's PyTorch feature job runs the silence and derivative controls through `make test`.
 
 The 109 lower edges, centres and upper edges in `torch2fmodel/_basic_bands.py` are the tabulated frequencies from McGill v1r0's `PQCB('Basic')`. Three neighbouring boundaries in this table differ from ITU-R BS.1387-1 Table 6 (November 2001, PDF pages 37–38). Band indices start at zero. Kabal's v2 technical report §2.6 describes fractional bin overlaps. [McGill release](https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/) · [ITU-R BS.1387-1, Table 6](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=38) · [Kabal §2.6](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf#page=11)
 

@@ -17,6 +17,11 @@ on:
       - 'experiments/upstream-paper/**'
       - 'experiments/six-pairs/**'
   workflow_dispatch:
+    inputs:
+      wheel_probes:
+        description: Also replay 14 generated stereo pairs across 12 scoring paths
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -24,7 +29,7 @@ permissions:
 jobs:
   compare:
     runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
-    timeout-minutes: 15
+    timeout-minutes: ${{ inputs.wheel_probes && 35 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -57,3 +62,10 @@ jobs:
         run: |
           DEVBOX_DATA_DIR="$RUNNER_TEMP/data" DEVBOX_OUT_DIR="$RUNNER_TEMP" \
             python experiments/upstream-paper/matrix.py "$RUNNER_TEMP/engines" "$RUNNER_TEMP/results.json"
+      - uses: ./.github/actions/locked-python
+        if: inputs.wheel_probes
+        with:
+          python: "3.13.5"
+      - name: Replay the installed wheel and eleven pinned comparison paths
+        if: inputs.wheel_probes
+        run: bash experiments/wheel-probes/replay.sh
