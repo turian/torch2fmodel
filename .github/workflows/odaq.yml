@@ -6,6 +6,7 @@ on:
       - 'experiments/odaq/**'
       - 'scripts/check_dist.py'
       - 'pyproject.toml'
+      - 'torch2fmodel/**'
   push:
     branches: [main]
     paths: *inputs
@@ -13,6 +14,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: odaq-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
 
 jobs:
   synthetic:
