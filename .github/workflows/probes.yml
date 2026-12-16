@@ -18,12 +18,36 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/locked-python
         with:
-          python: "3.12.12"
+          python: "3.13.5"
       - name: Check the published wheel and import outside the checkout
         working-directory: ${{ runner.temp }}
         run: |
           echo 'torch2fmodel==0.9.1 --hash=sha256:1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd' > expected.txt
           uv --no-config pip install --python "$(command -v python)" --no-deps --only-binary :all: --require-hashes -r expected.txt
           python -I -c 'import torch,torch2fmodel as m; print(m.__file__,torch.__version__); assert torch.__version__=="2.13.0+cpu" and "site-packages" in m.__file__'
-      - name: Replay the literal recipe and observe the first divergence
-        run: cd "$RUNNER_TEMP" && timeout 60 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/localize.py"
+      - name: Stage reference runtimes
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave
+          uv --no-config pip install --python "$(command -v python)" --only-binary=:all: --require-hashes -r experiments/six-pairs/requirements.lock
+          bash .github/stage-rust.sh
+      - name: Stage pinned upstream sources
+        run: |
+          mkdir -p "$RUNNER_TEMP/engines" "$RUNNER_TEMP/data/extras"
+          cd "$RUNNER_TEMP/engines"
+          while read -r name repo sha; do
+            git init -q "$name"
+            git -C "$name" fetch --quiet --depth=1 "https://github.com/$repo.git" "$sha"
+            git -C "$name" checkout -q --detach FETCH_HEAD
+          done <<'SOURCES'
+          rust valadaptive/audioeval-rs bc70c427edd30b88ae4ff166aed37781fc072e0b
+          py peladeaucome/PyEvalAudio f6850b207a15d5722ae988b1eb169e2f8a7ba68e
+          seabass kwatcharasupat/2f-model 1e4623ed42d0756f41da81a2193624b6e2e0c225
+          SOURCES
+          curl --fail --silent --show-error --location --retry 2 -o "$RUNNER_TEMP/data/extras/mcgill.tar.gz" \
+            https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
+      - name: Compare active, empty, mixed and boundary cases
+        working-directory: ${{ runner.temp }}
+        run: |
+          DEVBOX_DATA_DIR="$RUNNER_TEMP/data" DEVBOX_OUT_DIR="$RUNNER_TEMP" MPLBACKEND=Agg \
+            timeout 660 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/cross.py" "$RUNNER_TEMP/engines"
