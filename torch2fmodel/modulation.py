@@ -83,13 +83,14 @@ def _modulation(es, previous, retention, noise_weight):
     update = 1 - retention
     positive = es > 0
     safe_es = torch.where(positive, es, 1.0)
-    # Keep each 109-band row non-contiguous across stream/batch/channel axes
-    # (stride 112, 16-double aligned) so vectorized pow(0.3) and its scalar
-    # tail match bit-for-bit across streams, batch rows, channels, and threads.
+    # Pad the trailing band axis to a 16-double multiple inside a wider
+    # non-contiguous stride so every [stream, batch, channel] row executes
+    # pure SIMD pow(0.3) with no scalar tail and cannot coalesce across
+    # stream, batch, channel, or thread boundaries.
     bands = safe_es.size(-1)
-    pad_bands = 16 - (bands % 16)
-    row_aligned_es = F.pad(safe_es, (0, pad_bands), value=1.0)[..., :bands]
-    compressed = torch.where(positive, row_aligned_es.pow(0.3), 0.0)
+    aligned = ((bands + 15) // 16) * 16
+    row_aligned_es = F.pad(safe_es, (0, aligned - bands + 16), value=1.0)[..., :aligned]
+    compressed = torch.where(positive, row_aligned_es.pow(0.3)[..., :bands], 0.0)
     difference = (compressed - previous.compressed).abs()
     change = retention * previous.change + (update * frames_per_second) * difference
     average = retention * previous.average + update * compressed
