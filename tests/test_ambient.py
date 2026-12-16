@@ -153,6 +153,7 @@ print(*(x.hex() for x in torch2fmodel.two_f_model(*fixture(), channel_dim=-2).to
         # F5: concurrent functional calls on distinct and shared inputs, in a
         # fresh interpreter so that a crash is reported rather than fatal.
         returncode, scores, stderr = in_fresh_interpreter(POOL)
+        print("thread pool exit status", returncode, "permute" in stderr)
         self.assertEqual(returncode, 0, stderr)
         self.assertEqual(scores, [x.hex() for x in self.expected.tolist() * 4])
 
@@ -166,4 +167,6 @@ worker = threading.Thread(target=lambda: print(x.movedim(0, 1).sum().item()))
 worker.start()
 worker.join()
 """
-        self.assertEqual(in_fresh_interpreter(code)[:2], (0, ["15.0"]))
+        returncode, output, stderr = in_fresh_interpreter(code)
+        print("Torch worker-thread control exit status", returncode, "permute" in stderr)
+        self.assertEqual((returncode, output), (0, ["15.0"]), stderr)
