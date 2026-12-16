@@ -1,5 +1,4 @@
 """Ambient process state: settings that must not change a score, and state a call must not change."""
-from concurrent.futures import ThreadPoolExecutor
 import subprocess
 import sys
 import unittest
@@ -27,6 +26,28 @@ def fixture():
 namespace = {}
 exec(FIXTURE, namespace)
 fixture = namespace["fixture"]
+
+
+POOL = FIXTURE + """
+import sys
+from concurrent.futures import ThreadPoolExecutor
+import torch2fmodel
+mode = sys.argv[1]
+preds, target = fixture()
+jobs = [(preds[i % 3], target[i % 3]) for i in range(12)]
+score = lambda job: torch2fmodel.two_f_model(*job, channel_dim=-2).item()
+if mode == "after-8-threads":
+    threads = torch.get_num_threads()
+    torch.set_num_threads(8)
+    score(jobs[0])
+    torch.set_num_threads(threads)
+if mode == "main-thread":
+    scores = [score(job) for job in jobs]
+else:
+    with ThreadPoolExecutor(max_workers=1 if mode == "one-worker" else 4) as pool:
+        scores = list(pool.map(score, jobs))
+print(*(x.hex() for x in scores))
+"""
 
 
 def snapshot():
@@ -125,10 +146,16 @@ print(*(x.hex() for x in torch2fmodel.two_f_model(*fixture(), channel_dim=-2).to
         self.assertEqual(run.stdout.split(), [x.hex() for x in self.expected.tolist()])
 
     def test_thread_pool_matches_serial(self):
-        # F5: concurrent functional calls on distinct and shared inputs.
-        jobs = [(self.preds[i % 3], self.target[i % 3]) for i in range(12)]
-        serial = [score(p, t).item() for p, t in jobs]
-        with ThreadPoolExecutor(max_workers=4) as pool:
-            parallel = list(pool.map(lambda job: score(*job).item(), jobs))
-        self.assertEqual(parallel, serial)
-        self.assertEqual(serial[:3], self.expected.tolist())
+        # F5: concurrent functional calls on distinct and shared inputs. Each
+        # mode runs in a fresh interpreter so that a crash is reported, not fatal.
+        serial = [x.hex() for x in self.expected.tolist() * 4]
+        outcomes = {}
+        for mode in ("four-workers", "one-worker", "after-8-threads", "main-thread"):
+            run = subprocess.run(
+                [sys.executable, "-I", "-X", "faulthandler", "-W", "ignore", "-c", POOL, mode],
+                capture_output=True, text=True, timeout=120)
+            outcomes[mode] = (run.returncode, run.stdout.split() == serial, run.stderr[-2500:])
+        print("thread pool", sys.version, torch.__version__,
+              {mode: outcome[:2] for mode, outcome in outcomes.items()})
+        self.assertEqual({mode: outcome[:2] for mode, outcome in outcomes.items()},
+                         dict.fromkeys(outcomes, (0, True)), outcomes)
