@@ -25,5 +25,5 @@ jobs:
           echo 'torch2fmodel==0.9.1 --hash=sha256:1d6c42bcde8a061b7a1b1e256d34a9f75c0db0b31b5e5367ce8e32d588b4e6bd' > expected.txt
           uv --no-config pip install --python "$(command -v python)" --no-deps --only-binary :all: --require-hashes -r expected.txt
           python -I -c 'import torch,torch2fmodel as m; print(m.__file__,torch.__version__); assert torch.__version__=="2.13.0+cpu" and "site-packages" in m.__file__'
-      - name: Run ordinary and boundary float32 controls
-        run: cd "$RUNNER_TEMP" && timeout 120 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/precision.py"
+      - name: Replay the literal recipe and observe the first divergence
+        run: cd "$RUNNER_TEMP" && timeout 60 python -Iu "$GITHUB_WORKSPACE/experiments/wheel-probes/localize.py"
