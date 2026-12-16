@@ -123,8 +123,8 @@ class _WeightedChannelMean(torch.autograd.Function):
 
 
 def _check(x: torch.Tensor, name: str, rank: int) -> None:
-    if not isinstance(x, torch.Tensor) or x.dtype != torch.float64:
-        raise TypeError(f"{name} must be a float64 tensor")
+    if not isinstance(x, torch.Tensor) or x.layout != torch.strided or x.is_nested or x.dtype != torch.float64:
+        raise TypeError(f"{name} must be a dense float64 tensor")
     if x.device.type != "cpu" or x.ndim != rank:
         raise ValueError(f"{name} must be a rank-{rank} CPU tensor")
     if not torch.isfinite(x).all() or (x < 0).any():

@@ -23,8 +23,9 @@ def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> F
     modulation denominator or raw score in float64.
     """
     for name, feature in (("AvgModDiff1B", avg_mod_diff_1b), ("ADBB", adb_b)):
-        if not isinstance(feature, torch.Tensor) or feature.dtype != torch.float64:
-            raise TypeError(f"{name} must be a float64 tensor")
+        if (not isinstance(feature, torch.Tensor) or feature.layout != torch.strided
+                or feature.is_nested or feature.dtype != torch.float64):
+            raise TypeError(f"{name} must be a dense float64 tensor")
         if feature.device.type not in ("cpu", "cuda"):
             raise ValueError(f"{name} must be on CPU or CUDA")
         if not torch.isfinite(feature).all():
