@@ -2,7 +2,6 @@
 from typing import NamedTuple
 
 import torch
-import torch.nn.functional as F
 
 from ._basic_bands import BANDS_HZ
 from .excitation import _internal_noise
@@ -78,19 +77,42 @@ def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None)
     return frame
 
 
+class _SafePow03(torch.autograd.Function):
+    """Evaluate es.pow(0.3) with its original layout while returning zero gradient at es == 0."""
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(es: torch.Tensor) -> torch.Tensor:
+        return es.pow(0.3)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        (es,) = inputs
+        ctx.save_for_backward(es, output)
+        ctx.save_for_forward(es, output)
+
+    @staticmethod
+    def jvp(ctx, des):
+        es, out = ctx.saved_for_forward
+        if des is None:
+            return torch.zeros_like(out)
+        positive = es > 0
+        safe_es = torch.where(positive, es, 1.0)
+        return torch.where(positive, (0.3 * out / safe_es) * des, 0.0)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        es, out = ctx.saved_tensors
+        positive = es > 0
+        safe_es = torch.where(positive, es, 1.0)
+        return torch.where(positive, grad_out * (0.3 * out / safe_es), 0.0)
+
+
 def _modulation(es, previous, retention, noise_weight):
     frames_per_second = 48000 / 1024
     update = 1 - retention
-    positive = es > 0
-    safe_es = torch.where(positive, es, 1.0)
-    # Pad the trailing band axis to a 16-double multiple inside a wider
-    # non-contiguous stride so every [stream, batch, channel] row executes
-    # pure SIMD pow(0.3) with no scalar tail and cannot coalesce across
-    # stream, batch, channel, or thread boundaries.
-    bands = safe_es.size(-1)
-    aligned = ((bands + 15) // 16) * 16
-    row_aligned_es = F.pad(safe_es, (0, aligned - bands + 16), value=1.0)[..., :aligned]
-    compressed = torch.where(positive, row_aligned_es.pow(0.3)[..., :bands], 0.0)
+    compressed = _SafePow03.apply(es)
     difference = (compressed - previous.compressed).abs()
     change = retention * previous.change + (update * frames_per_second) * difference
     average = retention * previous.average + update * compressed

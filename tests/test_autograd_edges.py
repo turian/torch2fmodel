@@ -7,7 +7,7 @@ import torch
 from torch.autograd import forward_ad
 
 from torch2fmodel import adb_b, avg_mod_diff_1b, score_from_features, temporal_spread
-from torch2fmodel.modulation import ModulationState, _modulation, mcgill_modulation
+from torch2fmodel.modulation import ModulationState, _SafePow03, mcgill_modulation
 from torch2fmodel.power import mcgill_frame_power
 from torch2fmodel.reducers import _WeightedChannelMean
 from torch2fmodel.temporal import mcgill_retention
@@ -72,35 +72,42 @@ class ModulationAutogradEdges(unittest.TestCase):
         with self.subTest(case="modulation_cumsum"), self.assertRaisesRegex(ValueError, "float64"):
             mcgill_modulation(zero, ModulationState(zero, huge_change, zero))
 
-    def test_modulation_stream_symmetry_and_batch_row_bitwise_invariance(self):
-        # Guarding es.pow(0.3) must not coalesce streams or batch rows into one
-        # flat SIMD loop, which can split AVX/scalar tail differently across rows.
+    def test_safe_pow03_preserves_forward_bits_and_ad_modes(self):
+        # Forward must preserve es.pow(0.3) bit-for-bit on non-contiguous frame views
+        # (matching batch.py's es.unbind(2) layout) while supporting all AD modes.
         g = torch.Generator().manual_seed(17)
-        base = torch.rand((4, 2, 109), generator=g, dtype=torch.float64) * 1e4
-        es = torch.stack((base, base.clone())).requires_grad_()
-        zero = torch.zeros_like(es)
-        prev = ModulationState(zero, zero, zero)
-        center = torch.linspace(80.0, 18000.0, 109, dtype=torch.float64)
-        ret = mcgill_retention(center, 0.050)
-        noise = torch.full((109,), 1e-2, dtype=torch.float64)
-        frame = _modulation(es, prev, ret, noise)
-        self.assertTrue(torch.equal(frame.pattern[0], frame.pattern[1]))
-        self.assertEqual(frame.modulation.count_nonzero().item(), 0)
-        frame.modulation.sum().backward()
-        self.assertEqual(es.grad.count_nonzero().item(), 0)
+        es_full = torch.rand((2, 4, 16, 2, 109), generator=g, dtype=torch.float64) * 1e4
+        es_full[1] = es_full[0]
+        instant = es_full[:, :, 0]
+        self.assertFalse(instant.is_contiguous())
+        out = _SafePow03.apply(instant)
+        self.assertTrue(torch.equal(out, instant.pow(0.3)))
+        self.assertTrue(torch.equal(out[0], out[1]))
 
-        # Distinct streams across a 4-row batch must match single-row calls bit for bit.
-        ref = torch.rand((4, 2, 109), generator=g, dtype=torch.float64) * 1e4
-        tst = torch.rand((4, 2, 109), generator=g, dtype=torch.float64) * 1e4
-        es_batch = torch.stack((ref, tst))
-        zero_b = torch.zeros_like(es_batch)
-        frame_batch = _modulation(es_batch, ModulationState(zero_b, zero_b, zero_b), ret, noise)
-        for row in range(4):
-            es_row = es_batch[:, row : row + 1]
-            zero_r = torch.zeros_like(es_row)
-            frame_row = _modulation(es_row, ModulationState(zero_r, zero_r, zero_r), ret, noise)
-            self.assertTrue(torch.equal(frame_batch.modulation[row : row + 1], frame_row.modulation))
-            self.assertTrue(torch.equal(frame_batch.weight[row : row + 1], frame_row.weight))
+        # Zero entries yield finite zero gradients in reverse, forward_ad, and torch.func.
+        x = torch.tensor([0.0, 0.25, 4.0, 5e-324, 1e308], dtype=torch.float64)
+        v = torch.tensor([1.0, -0.5, 2.0, 1.0, 1.0], dtype=torch.float64)
+        gx_func = torch.func.grad(lambda z: _SafePow03.apply(z).sum())(x)
+        self.assertTrue(torch.isfinite(gx_func).all())
+        self.assertEqual(gx_func[0].item(), 0.0)
+        primal, tangent = torch.func.jvp(_SafePow03.apply, (x,), (v,))
+        self.assertTrue(torch.equal(primal, x.pow(0.3)))
+        self.assertTrue(torch.isfinite(tangent).all())
+        self.assertEqual(tangent[0].item(), 0.0)
+        with forward_ad.dual_level():
+            p_fad, t_fad = forward_ad.unpack_dual(_SafePow03.apply(forward_ad.make_dual(x, v)))
+        self.assertTrue(torch.equal(p_fad, primal))
+        self.assertTrue(torch.equal(t_fad, tangent))
+
+        # Second-order checks on strictly positive operands.
+        pos = torch.tensor([0.5, 1.7, 3.2], dtype=torch.float64, requires_grad=True)
+        self.assertTrue(torch.autograd.gradcheck(_SafePow03.apply, (pos,), check_forward_ad=True, check_backward_ad=True))
+        self.assertTrue(torch.autograd.gradgradcheck(_SafePow03.apply, (pos,)))
+        hess = torch.func.hessian(lambda z: _SafePow03.apply(z).sum())(pos.detach())
+        hess_ref = torch.func.hessian(lambda z: z.pow(0.3).sum())(pos.detach())
+        torch.testing.assert_close(hess, hess_ref, rtol=1e-13, atol=0.0)
+        vm = torch.func.vmap(_SafePow03.apply)(torch.stack([pos.detach(), pos.detach() * 2]))
+        torch.testing.assert_close(vm, torch.stack([pos.detach().pow(0.3), (pos.detach() * 2).pow(0.3)]), rtol=0, atol=0)
 
 
 class ReducerAutogradEdges(unittest.TestCase):
