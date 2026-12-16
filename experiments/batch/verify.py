@@ -35,10 +35,26 @@ def observed_score(reference, test, chunk_frames, expected_reads, names):
     detect = batch._detection
     processed = max(reads.size(1) for reads in expected_reads)
 
+    pending_stream = []
+
     def observe_power(samples, window):
         # Observe what the FFT consumes, including preroll and the padded tail.
         nonlocal start
         count = min(chunk_frames, processed - start)
+        if samples.ndim == 4:
+            if samples.shape[:2] != (len(names), count):
+                raise ValueError(f"Unexpected FFT chunk at frame {start}: {samples.shape}, expected {count} frames")
+            pending_stream.append(samples)
+            if len(pending_stream) == 2:
+                paired = torch.stack(pending_stream)
+                pending_stream.clear()
+                for lane, expected in enumerate(expected_reads):
+                    block = expected[:, start:start + count]
+                    if block.size(1):
+                        value = paired[:, lane, :block.size(1)].cpu()
+                        check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+                start += count
+            return power(samples, window)
         if samples.shape[:3] != (2, len(names), count):
             raise ValueError(f"Unexpected FFT chunk at frame {start}: {samples.shape}, expected {count} frames")
         for lane, expected in enumerate(expected_reads):

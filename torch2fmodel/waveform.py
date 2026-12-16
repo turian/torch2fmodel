@@ -71,50 +71,32 @@ def _precursors(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int
 
         center = torch.tensor(BANDS_HZ, dtype=torch.float64, device=reference.device)[:, 1]
         retention = mcgill_retention(center, 0.030)
+        with torch.no_grad():
+            mod_retention = mcgill_retention(center, 0.050)
+            noise_weight = 100 * _internal_noise(center).pow(0.3)
+            ref_filtered = center.new_zeros((reference.size(0), center.numel()))
+            ref_mod_state = ModulationState(ref_filtered, ref_filtered, ref_filtered)
+        test_filtered = center.new_zeros((reference.size(0), center.numel()))
+        test_mod_state = ModulationState(test_filtered, test_filtered, test_filtered)
         modulation, weights, probability, steps = [], [], [], []
 
-        if torch.is_grad_enabled() and test.requires_grad:
+        for ref_frame, test_frame in zip(plan.reads(reference), plan.reads(test), strict=True):
             with torch.no_grad():
-                mod_retention = mcgill_retention(center, 0.050)
-                noise_weight = 100 * _internal_noise(center).pow(0.3)
-                ref_filtered = center.new_zeros((reference.size(0), center.numel()))
-                ref_mod_state = ModulationState(ref_filtered, ref_filtered, ref_filtered)
-            test_filtered = center.new_zeros((reference.size(0), center.numel()))
-            test_mod_state = ModulationState(test_filtered, test_filtered, test_filtered)
-            for ref_frame, test_frame in zip(plan.reads(reference), plan.reads(test), strict=True):
-                with torch.no_grad():
-                    ref_es = mcgill_excitation(mcgill_frame_power(ref_frame.samples.to(torch.float64))).unsmeared
-                    ref_temporal = temporal_spread(ref_es, ref_filtered, retention)
-                    ref_filtered = ref_temporal.filtered
-                test_es = mcgill_excitation(mcgill_frame_power(test_frame.samples.to(torch.float64))).unsmeared
-                test_temporal = temporal_spread(test_es, test_filtered, retention)
-                test_filtered = test_temporal.filtered
-                mod_val, wt_val, _, _, ref_mod_state, test_mod_state = _modulation_detached(
-                    ref_es, test_es, ref_mod_state, test_mod_state, mod_retention, noise_weight,
-                )
-                if ref_frame.retained_relative >= 0:
-                    detection = mcgill_detection(ref_temporal.pattern, test_temporal.pattern)
-                    modulation.append(mod_val)
-                    weights.append(wt_val)
-                    probability.append(detection.pc)
-                    steps.append(detection.qc)
-        else:
-            filtered = center.new_zeros((2, reference.size(0), center.numel()))
-            modulation_state = None
-            for ref_frame, test_frame in zip(plan.reads(reference), plan.reads(test), strict=True):
-                samples = torch.stack((ref_frame.samples, test_frame.samples)).to(torch.float64)
-                power = mcgill_frame_power(samples)
-                excitation = mcgill_excitation(power).unsmeared
-                temporal = temporal_spread(excitation, filtered, retention)
-                filtered = temporal.filtered
-                mod = mcgill_modulation(excitation, modulation_state)
-                modulation_state = mod.state
-                if ref_frame.retained_relative >= 0:
-                    detection = mcgill_detection(temporal.pattern[0], temporal.pattern[1])
-                    modulation.append(mod.modulation)
-                    weights.append(mod.weight)
-                    probability.append(detection.pc)
-                    steps.append(detection.qc)
+                ref_es = mcgill_excitation(mcgill_frame_power(ref_frame.samples.to(torch.float64))).unsmeared
+                ref_temporal = temporal_spread(ref_es, ref_filtered, retention)
+                ref_filtered = ref_temporal.filtered
+            test_es = mcgill_excitation(mcgill_frame_power(test_frame.samples.to(torch.float64))).unsmeared
+            test_temporal = temporal_spread(test_es, test_filtered, retention)
+            test_filtered = test_temporal.filtered
+            mod_val, wt_val, _, _, ref_mod_state, test_mod_state = _modulation_detached(
+                ref_es, test_es, ref_mod_state, test_mod_state, mod_retention, noise_weight,
+            )
+            if ref_frame.retained_relative >= 0:
+                detection = mcgill_detection(ref_temporal.pattern, test_temporal.pattern)
+                modulation.append(mod_val)
+                weights.append(wt_val)
+                probability.append(detection.pc)
+                steps.append(detection.qc)
 
         if not modulation:
             empty = test[:, :0].to(torch.float64)

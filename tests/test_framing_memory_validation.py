@@ -30,7 +30,12 @@ class EmptyRetainedFraming(unittest.TestCase):
         plan = twof.mcgill_read_plan(ref)
         self.assertEqual(len(plan.retained), 0)
         self.assertGreater(plan.retained.stop, 0)
-        self.assertEqual(list(plan.reads(ref)), [])
+        # McGillReadPlan.reads preserves historical preroll reads up to retained.stop,
+        # while waveform/batch scorers short-circuit empty retained ranges with zero FFTs.
+        short_empty = torch.zeros((1, 2500), dtype=torch.int16)
+        short_empty[0, 2300] = 400
+        short_rows = list(twof.mcgill_read_plan(short_empty).reads(short_empty))
+        self.assertEqual([r.retained_relative for r in short_rows], [-2, -1])
 
         with patch.object(waveform, "mcgill_frame_power", wraps=waveform.mcgill_frame_power) as spy:
             scalar_score = twof.score(ref, ref)

@@ -6,13 +6,13 @@ from torch.nn.functional import pad
 
 from .detection import _detection
 from .excitation import _excitation, _excitation_constants
-from .modulation import ModulationState, _modulation
+from .modulation import ModulationState
 from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
 from .reducers import MODULATION_DELAY_FRAMES
 from .score import FeatureScore, score_from_features
 from .temporal import _temporal_spread, mcgill_retention
-from .waveform import WaveformFeatures, _modulation_detached
+from .waveform import WaveformFeatures, _modulation_detached as _modulation
 
 
 class _BatchPrecursors(NamedTuple):
@@ -76,65 +76,41 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
         noise_weight = 100 * constants.internal_noise.pow(0.3)
         modulation, weights, probability, steps = [], [], [], []
 
-        if torch.is_grad_enabled() and test.requires_grad:
+        with torch.no_grad():
+            ref_f64 = ref_slice.to(torch.float64)
+            if pad_right:
+                ref_f64 = pad(ref_f64, (0, pad_right))
+            ref_windows = ref_f64.unfold(-1, 2048, 1024).transpose(1, 2)
+            ref_filtered = ref_f64.new_zeros((batch, channels, 109))
+            ref_state = ModulationState(ref_filtered, ref_filtered, ref_filtered)
+        tst_f64 = tst_slice.to(torch.float64)
+        if pad_right:
+            tst_f64 = pad(tst_f64, (0, pad_right))
+        tst_windows = tst_f64.unfold(-1, 2048, 1024).transpose(1, 2)
+        tst_filtered = tst_f64.new_zeros((batch, channels, 109))
+        tst_state = ModulationState(tst_filtered, tst_filtered, tst_filtered)
+        for start in range(0, stop, chunk_frames):
+            end = min(start + chunk_frames, stop)
             with torch.no_grad():
-                ref_f64 = ref_slice.to(torch.float64)
-                if pad_right:
-                    ref_f64 = pad(ref_f64, (0, pad_right))
-                ref_windows = ref_f64.unfold(-1, 2048, 1024).transpose(1, 2)
-                ref_filtered = ref_f64.new_zeros((batch, channels, 109))
-                ref_state = ModulationState(ref_filtered, ref_filtered, ref_filtered)
-            tst_f64 = tst_slice.to(torch.float64)
-            if pad_right:
-                tst_f64 = pad(tst_f64, (0, pad_right))
-            tst_windows = tst_f64.unfold(-1, 2048, 1024).transpose(1, 2)
-            tst_filtered = tst_f64.new_zeros((batch, channels, 109))
-            tst_state = ModulationState(tst_filtered, tst_filtered, tst_filtered)
-            for start in range(0, stop, chunk_frames):
-                end = min(start + chunk_frames, stop)
+                ref_es = _excitation(_frame_power(ref_windows[:, start:end], window), constants).unsmeared
+            tst_es = _excitation(_frame_power(tst_windows[:, start:end], window), constants).unsmeared
+            ref_patterns, tst_patterns = [], []
+            for ref_instant, tst_instant in zip(ref_es.unbind(1), tst_es.unbind(1), strict=True):
                 with torch.no_grad():
-                    ref_es = _excitation(_frame_power(ref_windows[:, start:end], window), constants).unsmeared
-                tst_es = _excitation(_frame_power(tst_windows[:, start:end], window), constants).unsmeared
-                ref_patterns, tst_patterns = [], []
-                for ref_instant, tst_instant in zip(ref_es.unbind(1), tst_es.unbind(1), strict=True):
-                    with torch.no_grad():
-                        ref_temporal = _temporal_spread(ref_instant, ref_filtered, temporal_retention)
-                        ref_filtered = ref_temporal.filtered
-                        ref_patterns.append(ref_temporal.pattern)
-                    tst_temporal = _temporal_spread(tst_instant, tst_filtered, temporal_retention)
-                    tst_filtered = tst_temporal.filtered
-                    tst_patterns.append(tst_temporal.pattern)
-                    mod_val, wt_val, _, _, ref_state, tst_state = _modulation_detached(
-                        ref_instant, tst_instant, ref_state, tst_state, modulation_retention, noise_weight,
-                    )
-                    modulation.append(mod_val)
-                    weights.append(wt_val)
-                det = _detection(torch.stack(ref_patterns, dim=1), torch.stack(tst_patterns, dim=1))
-                probability.append(det.pc)
-                steps.append(det.qc)
-        else:
-            signals = torch.stack((ref_slice, tst_slice)).to(torch.float64)
-            if pad_right:
-                signals = pad(signals, (0, pad_right))
-            windows = signals.unfold(-1, 2048, 1024).transpose(2, 3)  # [stream, batch, frame, channel, sample]
-            filtered = signals.new_zeros((2, batch, channels, 109))
-            state = ModulationState(filtered, filtered, filtered)
-            for start in range(0, stop, chunk_frames):
-                samples = windows[:, :, start:min(start + chunk_frames, stop)]
-                es = _excitation(_frame_power(samples, window), constants).unsmeared
-                patterns = []
-                for instant in es.unbind(2):
-                    temporal = _temporal_spread(instant, filtered, temporal_retention)
-                    filtered = temporal.filtered
-                    patterns.append(temporal.pattern)
-                    mod = _modulation(instant, state, modulation_retention, noise_weight)
-                    state = mod.state
-                    modulation.append(mod.modulation)
-                    weights.append(mod.weight)
-                ref, tst = torch.stack(patterns, dim=2).unbind(0)
-                det = _detection(ref, tst)
-                probability.append(det.pc)
-                steps.append(det.qc)
+                    ref_temporal = _temporal_spread(ref_instant, ref_filtered, temporal_retention)
+                    ref_filtered = ref_temporal.filtered
+                    ref_patterns.append(ref_temporal.pattern)
+                tst_temporal = _temporal_spread(tst_instant, tst_filtered, temporal_retention)
+                tst_filtered = tst_temporal.filtered
+                tst_patterns.append(tst_temporal.pattern)
+                mod_val, wt_val, _, _, ref_state, tst_state = _modulation(
+                    ref_instant, tst_instant, ref_state, tst_state, modulation_retention, noise_weight,
+                )
+                modulation.append(mod_val)
+                weights.append(wt_val)
+            det = _detection(torch.stack(ref_patterns, dim=1), torch.stack(tst_patterns, dim=1))
+            probability.append(det.pc)
+            steps.append(det.qc)
 
         return _BatchPrecursors(plans, retained, eligible, torch.stack(modulation, -1),
                                 torch.stack(weights, -1), torch.cat(probability, -1), torch.cat(steps, -1))

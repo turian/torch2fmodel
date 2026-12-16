@@ -26,6 +26,7 @@ def observe(ref, test):
     features = twof.features(ref, test)
     clean_score = twof.score(ref, test)
     power_values, energy_values = [], {}
+    pending_power, pending_energy = [], {}
     captured_rows = []
     original_power = waveform.mcgill_frame_power
     original_rows = waveform._precursors
@@ -34,19 +35,40 @@ def observe(ref, test):
 
     def power(*args, **kwargs):
         value = original_power(*args, **kwargs)
-        power_values.append(value)
+        if value.ndim == 2:
+            pending_power.append(value)
+            if len(pending_power) == 2:
+                power_values.append(torch.stack(pending_power))
+                pending_power.clear()
+        else:
+            power_values.append(value)
         return value
 
     def excitation(*args, **kwargs):
         result = original_excitation(*args, **kwargs)
         for field, value in result._asdict().items():
-            energy_values.setdefault(field, []).append(value)
+            if value.ndim == 2:
+                buf = pending_energy.setdefault(field, [])
+                buf.append(value)
+                if len(buf) == 2:
+                    energy_values.setdefault(field, []).append(torch.stack(buf))
+                    buf.clear()
+            else:
+                energy_values.setdefault(field, []).append(value)
         return result
 
     def temporal(*args, **kwargs):
         result = original_temporal(*args, **kwargs)
         for field, value in result._asdict().items():
-            energy_values.setdefault("temporal_" + field, []).append(value)
+            key = "temporal_" + field
+            if value.ndim == 2:
+                buf = pending_energy.setdefault(key, [])
+                buf.append(value)
+                if len(buf) == 2:
+                    energy_values.setdefault(key, []).append(torch.stack(buf))
+                    buf.clear()
+            else:
+                energy_values.setdefault(key, []).append(value)
         return result
 
     def precursors(*args, **kwargs):

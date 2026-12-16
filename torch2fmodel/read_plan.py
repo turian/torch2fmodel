@@ -53,8 +53,6 @@ class McGillReadPlan(NamedTuple):
         return self._iter_reads(signal)
 
     def _iter_reads(self, signal: torch.Tensor) -> Iterator[McGillRead]:
-        if not self.retained:
-            return
         first_average = max(self.warmup_frames, MODULATION_DELAY_FRAMES)
         for i in range(self.retained.stop):
             start = i * 1024
