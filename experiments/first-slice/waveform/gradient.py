@@ -34,15 +34,31 @@ def observe(reference, test, *, require_positive_adb=True):
         records.setdefault(name, []).append(value.detach())
 
     excitation = waveform.mcgill_excitation
+    pending_band = []
     def observe_excitation(power):
         result = excitation(power)
-        save("band floor", result.band_power == 1e-12)
+        floor = result.band_power == 1e-12
+        if floor.ndim == 2:
+            pending_band.append(floor)
+            if len(pending_band) == 2:
+                save("band floor", torch.stack(pending_band))
+                pending_band.clear()
+        else:
+            save("band floor", floor)
         return result
 
     temporal = waveform.temporal_spread
+    pending_temporal = []
     def observe_temporal(es, prev, a):
         result = temporal(es, prev, a)
-        save("temporal max", (result.filtered.detach() - es.detach()).sign().to(torch.int8))
+        sign = (result.filtered.detach() - es.detach()).sign().to(torch.int8)
+        if sign.ndim == 2:
+            pending_temporal.append(sign)
+            if len(pending_temporal) == 2:
+                save("temporal max", torch.stack(pending_temporal))
+                pending_temporal.clear()
+        else:
+            save("temporal max", sign)
         return result
 
     modulation = waveform.mcgill_modulation
@@ -54,6 +70,18 @@ def observe(reference, test, *, require_positive_adb=True):
         save("envelope change", change.sign().to(torch.int8))
         ref, tst = result.pattern.detach().unbind(0)
         save("modulation difference", (tst - ref).sign().to(torch.int8))
+        return result
+
+    modulation_detached = waveform._modulation_detached
+    def observe_modulation_detached(ref_es, test_es, ref_state, test_state, retention, noise_weight):
+        result = modulation_detached(ref_es, test_es, ref_state, test_state, retention, noise_weight)
+        _, _, ref_pat, test_pat, next_ref, next_test = result
+        change = torch.stack((
+            next_ref.compressed.detach() - ref_state.compressed.detach(),
+            next_test.compressed.detach() - test_state.compressed.detach(),
+        ))
+        save("envelope change", change.sign().to(torch.int8))
+        save("modulation difference", (test_pat.detach() - ref_pat.detach()).sign().to(torch.int8))
         return result
 
     detection = waveform.mcgill_detection
@@ -79,8 +107,8 @@ def observe(reference, test, *, require_positive_adb=True):
         return rows
 
     with patch.multiple(waveform, mcgill_excitation=observe_excitation, temporal_spread=observe_temporal,
-                        mcgill_modulation=observe_modulation, mcgill_detection=observe_detection,
-                        _precursors=observe_rows):
+                        mcgill_modulation=observe_modulation, _modulation_detached=observe_modulation_detached,
+                        mcgill_detection=observe_detection, _precursors=observe_rows):
         result = waveform.score(reference, test)
     save("interior score", (result.raw > 0) & (result.raw < 100))
     return result, {name: torch.stack(rows) for name, rows in records.items()}
