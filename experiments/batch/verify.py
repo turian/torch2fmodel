@@ -29,29 +29,37 @@ def branch_fields(result):
 
 
 def observed_score(reference, test, chunk_frames, expected_reads, names):
-    chunks = []
+    per_lane = [{} for _ in names]
     start = 0
+    last_active = []
     power = batch._frame_power
     detect = batch._detection
     processed = max(reads.size(1) for reads in expected_reads)
 
     def observe_power(samples, window):
-        # Observe what the FFT consumes, including preroll and the padded tail.
-        nonlocal start
+        # Observe what the FFT consumes, including preroll and active tails only.
+        nonlocal start, last_active
+        active = [lane for lane, expected in enumerate(expected_reads) if expected.size(1) > start]
         count = min(chunk_frames, processed - start)
-        if samples.shape[:3] != (2, len(names), count):
-            raise ValueError(f"Unexpected FFT chunk at frame {start}: {samples.shape}, expected {count} frames")
-        for lane, expected in enumerate(expected_reads):
-            block = expected[:, start:start + count]
-            if block.size(1):
-                value = samples[:, lane, :block.size(1)].cpu()
-                check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+        if samples.shape[:3] != (2, len(active), count):
+            raise ValueError(
+                f"Unexpected FFT chunk at frame {start}: {samples.shape}, "
+                f"expected {len(active)} active lanes x {count} frames"
+            )
+        for pos, lane in enumerate(active):
+            block = expected_reads[lane][:, start:start + count]
+            value = samples[:, pos, :block.size(1)].cpu()
+            check_samples(names[lane], "FFT read", start, value.transpose(0, 1), block.transpose(0, 1))
+        last_active = active
         start += count
         return power(samples, window)
 
     def observe_detection(*args, **kwargs):
         result = detect(*args, **kwargs)
-        chunks.append(branch_fields(result))
+        fields = branch_fields(result)
+        for pos, lane in enumerate(last_active):
+            for key, tensor in fields.items():
+                per_lane[lane].setdefault(key, []).append(tensor[pos])
         return result
 
     rows_seen = []
@@ -72,7 +80,7 @@ def observed_score(reference, test, chunk_frames, expected_reads, names):
     head.assert_called_once()
     values = waveform.WaveformFeatures(*head.call_args.args)
     rows, = rows_seen
-    discrete = {k: torch.cat([d[k] for d in chunks], dim=1) for k in chunks[0]} if chunks else {}
+    discrete = [{k: torch.cat(vs, dim=0) for k, vs in lane.items()} for lane in per_lane]
     return values, scores, rows, discrete
 
 
@@ -177,7 +185,7 @@ def verify_mixed(device):
                 actual = retained_rows(rows, i, native.plan)
                 start, stop = native.plan.retained.start, native.plan.retained.stop
                 for name, field in decisions.items():
-                    check_samples(ids[i], name, start, discrete[name][i, start:stop].cpu(), field)
+                    check_samples(ids[i], name, start, discrete[i][name][start:stop].cpu(), field)
                 check_samples(ids[i], "detected", start, actual.probability > .5, native.probability > .5)
                 for name, atol, rtol in (("modulation", 1e-9, 1e-9), ("weights", 1e-10, 1e-10),
                                          ("probability", 1e-10, 0), ("steps", 1e-9, 1e-9)):

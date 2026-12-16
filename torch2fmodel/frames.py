@@ -32,8 +32,8 @@ def _endpoint(reference: torch.Tensor, *, from_end: bool) -> int | None:
 
 
 def _frame_range(reference: torch.Tensor) -> tuple[tuple[int, int], range]:
-    if not isinstance(reference, torch.Tensor):
-        raise TypeError("Expected a channel-first decoded PCM16 reference tensor")
+    if not isinstance(reference, torch.Tensor) or reference.layout != torch.strided or reference.is_nested:
+        raise TypeError("Expected a dense channel-first decoded PCM16 reference tensor")
     if reference.dtype != torch.int16 or reference.device.type != "cpu":
         raise ValueError("expected decoded CPU int16 PCM")
     if reference.ndim != 2 or reference.shape[0] not in (1, 2):
