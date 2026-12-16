@@ -68,8 +68,10 @@ class NumericalEdges(unittest.TestCase):
                     self.assertAlmostEqual(scores[j].item(), scalar_scores[i], delta=4e-8)
                     self.assertEqual(scores[j].item(), scalar_scores[i])
                     if i == 1:
-                        # Fixed-order excitation keeps the near-boundary witness
-                        # on one consistent side of the strict Pc > 0.5 threshold.
+                        # Fixed-order grouping and spreading reductions keep this
+                        # witness on one consistent side of the strict Pc > 0.5
+                        # threshold on tested CPUs; remaining CPU elementwise pow
+                        # tail sensitivity in _spread is tracked in #306.
                         self.assertAlmostEqual(p[0].item(), 0.5, delta=1e-12)
                         diagnostic.append((chunk, len(order), j, p[0].item(), scores[j].item()))
         print("float32 boundary (chunk, batch, row, first Pc, score)", diagnostic)

@@ -1,6 +1,21 @@
-"""Batch-size, chunk-size, and row-order invariance for excitation and 2f scoring.
+"""Fixed-order reduction checks for critical-band excitation and 2f scoring.
 
-Regression and localization checks for https://github.com/turian/torch2fmodel/issues/306.
+Part of https://github.com/turian/torch2fmodel/issues/306.
+
+Scope and remaining limitations:
+- `_apply_grouping` replaces dense BLAS `weighted @ overlap` with a compact
+  gather plus ascending `cumsum`, matching McGill `PQgroupCB` ascending bin
+  summation order and eliminating shape-, row-order-, and thread-dependent
+  grouping drift on CPU.
+- `_spread` replaces `.sum(dim=-2)` with ascending `.cumsum(dim=-2)[..., -1, :]`,
+  locking source-band summation order (McGill `PQspreadCB` uses a recursion
+  rather than an ascending sum).
+- Remaining mechanism: PyTorch CPU elementwise `pow(0.4)` and `pow(2.5)` inside
+  `_spread` use a vectorized body plus a scalar tail that can differ by 1 ULP
+  depending on tensor length and thread partitioning (observed on Linux x86-64
+  AVX512 in 2-4 excitation cells at bands 103, 104, and 108 on seed-2 rows 4
+  and 5 in batches of >= 5 spectra). A witness tuned to `Pc = 0.5` through upper
+  bands can therefore still split across batch size, `chunk_frames`, or threads.
 """
 import math
 import unittest
@@ -68,6 +83,13 @@ def _bracket_first_frame_pc(pcm, base_test):
 
 class ExcitationInvariance(unittest.TestCase):
     def test_grouping_matches_ascending_bin_sum_and_is_shape_invariant(self):
+        """Check that `_apply_grouping` matches McGill ascending bin order and is shape-invariant.
+
+        On CPU, grouped `band_power` is bitwise invariant across batch shapes,
+        ranks, and row positions. On this fixture (seed 306), `unsmeared` also
+        matches bitwise; see the module docstring regarding remaining CPU `pow`
+        tail sensitivity in `_spread` on other seeds and shapes.
+        """
         g = torch.Generator().manual_seed(306)
         power = torch.rand((6, 1025), generator=g, dtype=torch.float64) * 1e6
         hz = torch.arange(1025, dtype=torch.float64) * (48000 / 2048)
@@ -123,6 +145,15 @@ class ExcitationInvariance(unittest.TestCase):
         self.assertTrue(torch.equal(floored, torch.full((3,), 1e-12, dtype=torch.float64)))
 
     def test_spread_matches_ascending_source_band_sum_and_is_shape_invariant(self):
+        """Check that `_spread` uses ascending source-band reduction order.
+
+        The expected tensor reuses `_spread`'s power-law formula, so this test
+        verifies only the ascending source-band reduction order (McGill
+        `PQspreadCB` uses a recursion rather than an ascending sum). Shape
+        invariance here is observed on seed 307; PyTorch CPU elementwise
+        `pow(0.4)`/`pow(2.5)` vectorized-body vs. scalar-tail 1-ULP differences
+        remain possible on other seeds, batch sizes (e.g., >= 5), or thread counts.
+        """
         g = torch.Generator().manual_seed(307)
         pitch = torch.rand((5, 109), generator=g, dtype=torch.float64) * 1e6 + 1.0
         constants = excitation._excitation_constants(torch.device("cpu"))
@@ -162,6 +193,14 @@ class ExcitationInvariance(unittest.TestCase):
 
 class BatchChunkInvariance(unittest.TestCase):
     def test_issue_306_witness_is_invariant_across_scalar_batch_order_and_chunk(self):
+        """Check that the pinned #306 witness agrees across scalar/batch/order/chunk on CPU.
+
+        Fixed-order grouping and spreading reductions place all tested CPU
+        arrangements on the same side of `Pc > 0.5` for this witness. The exact
+        `Pc[0]` value still varies across CPU platforms (e.g., 0.5000000000000036
+        or 0.5000000000000083 on Linux x86-64 CI vs. 0.5000000000000125 on macOS
+        arm64) and is not an established McGill v1r0 reference value.
+        """
         pcm, target, tuned = _issue_306_witness()
         neighbor = (target.double() * 0.7).float()
         neighbor[2048:3072] = -tuned[2048:3072]
@@ -210,6 +249,7 @@ class BatchChunkInvariance(unittest.TestCase):
                     self.assertEqual(norm[pos].item(), scalar_score.clipped.item())
 
     def test_tight_bracket_preserves_strict_threshold_and_batch_invariance(self):
+        """Bracket `Pc = 0.5` on the current CPU and verify consistent decisions across arrangements."""
         pcm, target, tuned = _issue_306_witness()
         base_test = tuned[None].double() * 32768
         below, lo_pc, above, hi_pc = _bracket_first_frame_pc(pcm[None], base_test)
