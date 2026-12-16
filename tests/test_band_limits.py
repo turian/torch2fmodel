@@ -1,7 +1,9 @@
 """Characterize errors that the scorer cannot see: out-of-band tones, polarity and hop phase.
 
-These pin measured behavior of the historical model, which analyzes 109 bands
-from 80 Hz to 18 kHz on a 1,024-sample hop. They make no claim about audibility.
+These pin values measured on torch2fmodel and not replayed on McGill for the
+historical model, which analyzes 109 bands from 80 Hz to 18 kHz on a
+1,024-sample hop. They make no claim about audibility or intended quality
+behavior; see https://github.com/turian/torch2fmodel/issues/325.
 """
 import math
 import unittest
@@ -9,6 +11,11 @@ import unittest
 import torch
 import torch2fmodel as twof
 from torch2fmodel.functional import two_f_model
+
+try:
+    from test_metamorphic import assert_decision_margins
+except ModuleNotFoundError:
+    from tests.test_metamorphic import assert_decision_margins
 
 T = 48000  # One second engages the 24-frame modulation delay.
 IDENTITY_RAW = 118.53089282462454  # Raw score with both features exactly zero.
@@ -80,6 +87,7 @@ class BandLimits(unittest.TestCase):
         pad = torch.nn.functional.pad
         preds = torch.stack([pad(y, (k, 1023 - k)) for k in offsets])
         target = torch.stack([pad(x, (k, 1023 - k)) for k in offsets])
+        assert_decision_margins(self, preds, target)
         scores = two_f_model(preds, target)
         torch.testing.assert_close(scores[0], two_f_model(y, x), rtol=0, atol=4e-8)
         self.assertGreater((scores.max() - scores.min()).item(), 0.25)

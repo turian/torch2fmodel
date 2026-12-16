@@ -1,5 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- We validate `chunk_frames` when constructing `TwoFModel` and before
+  converting inputs in `two_f_model`. Values other than a positive `int`
+  (including booleans and floats) now raise `ValueError` at construction
+  instead of waiting for the first scoring call.
+
 ## 0.9.1 (2026-12-16)
 
 - We validate `fs` when calling `two_f_model` or constructing `TwoFModel`.

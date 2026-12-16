@@ -33,10 +33,12 @@ def _check_chunk_frames(chunk_frames) -> None:
 def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
     if sample_rate != 48000:
         raise ValueError("The McGill waveform scorer requires 48 kHz")
-    if not isinstance(reference, torch.Tensor) or reference.dtype != torch.int16:
-        raise TypeError("Batch reference requires decoded int16 PCM")
-    if not isinstance(test, torch.Tensor) or test.dtype not in (torch.int16, torch.float64):
-        raise TypeError("Batch test requires int16 or float64 PCM-count amplitudes")
+    if (not isinstance(reference, torch.Tensor) or reference.layout != torch.strided
+            or reference.is_nested or reference.dtype != torch.int16):
+        raise TypeError("Batch reference requires dense decoded int16 PCM")
+    if (not isinstance(test, torch.Tensor) or test.layout != torch.strided or test.is_nested
+            or test.dtype not in (torch.int16, torch.float64)):
+        raise TypeError("Batch test requires dense int16 or float64 PCM-count amplitudes")
     if reference.ndim != 3 or reference.size(1) not in (1, 2) or reference.shape != test.shape:
         raise ValueError("Expected matching [batch, channels, samples] with one or two channels")
     if reference.device != test.device or reference.device.type not in ("cpu", "cuda"):
@@ -48,7 +50,8 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
     # One whole-batch transfer preserves the checked integer selector and avoids
     # synchronization at every search block on CUDA.
     plans = tuple(mcgill_read_plan(clip) for clip in reference.cpu())
-    stop = max((p.retained.stop for p in plans), default=0)
+    active = [i for i, p in enumerate(plans) if p.retained]
+    stop = max((plans[i].retained.stop for i in active), default=0)
     device = test.device
     frame = torch.arange(stop, device=device)
     starts = torch.tensor([p.retained.start for p in plans], dtype=torch.long, device=device)
@@ -59,41 +62,73 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
         empty = test[..., :0].to(torch.float64)
         return _BatchPrecursors(plans, retained, eligible, empty, empty, empty[:, 0], empty[:, 0])
 
-    # Use the original file origin for all streams. Inactive lanes past their
-    # own last frame are excluded from both reducers by the per-pair masks.
-    signals = torch.stack((reference, test)).to(torch.float64)
+    # Use the original file origin for active streams and drop completed lanes at
+    # chunk boundaries so inactive work is neither transformed nor saved.
+    batch, channels, _ = reference.shape
+    full = len(active) == batch
+    active_index = None if full else torch.tensor(active, dtype=torch.long, device=device)
+    if full:
+        signals = torch.stack((reference, test)).to(torch.float64)
+    else:
+        signals = torch.stack((reference.index_select(0, active_index),
+                               test.index_select(0, active_index))).to(torch.float64)
     needed = (stop - 1) * 1024 + 2048
     if needed > signals.size(-1):
         signals = pad(signals, (0, needed - signals.size(-1)))
-    windows = signals.unfold(-1, 2048, 1024).transpose(2, 3)  # [stream, batch, frame, channel, sample]
-    batch, channels, _ = reference.shape
+    windows = signals.unfold(-1, 2048, 1024).transpose(2, 3)  # [stream, active, frame, channel, sample]
     constants = _excitation_constants(device)
     window = _calibrated_window(device)
     temporal_retention = mcgill_retention(constants.center, 0.030)
     modulation_retention = mcgill_retention(constants.center, 0.050)
     noise_weight = 100 * constants.internal_noise.pow(0.3)
-    filtered = signals.new_zeros((2, batch, channels, 109))
+    filtered = signals.new_zeros((2, len(active), channels, 109))
     state = ModulationState(filtered, filtered, filtered)
+    local = list(range(len(active)))
+    local_index = None
     modulation, weights, probability, steps = [], [], [], []
     for start in range(0, stop, chunk_frames):
-        samples = windows[:, :, start:min(start + chunk_frames, stop)]
+        keep = [k for k, i in enumerate(active) if plans[i].retained.stop > start]
+        if len(keep) < len(active):
+            keep_index = torch.tensor(keep, dtype=torch.long, device=device)
+            active = [active[k] for k in keep]
+            local = [local[k] for k in keep]
+            full = False
+            filtered = filtered.index_select(1, keep_index)
+            state = ModulationState(*(field.index_select(1, keep_index) for field in state))
+            active_index = torch.tensor(active, dtype=torch.long, device=device)
+            local_index = torch.tensor(local, dtype=torch.long, device=device)
+        end = min(start + chunk_frames, max(plans[i].retained.stop for i in active))
+        samples = windows[:, :, start:end]
+        if local_index is not None:
+            samples = samples.index_select(1, local_index)
         es = _excitation(_frame_power(samples, window), constants).unsmeared
-        patterns = []
+        patterns, chunk_mod, chunk_weight = [], [], []
         for instant in es.unbind(2):
             temporal = _temporal_spread(instant, filtered, temporal_retention)
             filtered = temporal.filtered
             patterns.append(temporal.pattern)
             mod = _modulation(instant, state, modulation_retention, noise_weight)
             state = mod.state
-            modulation.append(mod.modulation)
-            weights.append(mod.weight)
+            chunk_mod.append(mod.modulation)
+            chunk_weight.append(mod.weight)
         ref, tst = torch.stack(patterns, dim=2).unbind(0)
         det = _detection(ref, tst)
-        probability.append(det.pc)
-        steps.append(det.qc)
+        mod_tile = torch.stack(chunk_mod, -1)
+        weight_tile = torch.stack(chunk_weight, -1)
+        pc_tile, qc_tile = det.pc, det.qc
+        if not full:
+            width = end - start
+            mod_tile = mod_tile.new_zeros((batch, channels, width)).index_copy(0, active_index, mod_tile)
+            weight_tile = weight_tile.new_zeros((batch, channels, width)).index_copy(0, active_index, weight_tile)
+            pc_tile = pc_tile.new_zeros((batch, width)).index_copy(0, active_index, pc_tile)
+            qc_tile = qc_tile.new_zeros((batch, width)).index_copy(0, active_index, qc_tile)
+        modulation.append(mod_tile)
+        weights.append(weight_tile)
+        probability.append(pc_tile)
+        steps.append(qc_tile)
 
-    return _BatchPrecursors(plans, retained, eligible, torch.stack(modulation, -1),
-                            torch.stack(weights, -1), torch.cat(probability, -1), torch.cat(steps, -1))
+    return _BatchPrecursors(plans, retained, eligible, torch.cat(modulation, -1),
+                            torch.cat(weights, -1), torch.cat(probability, -1), torch.cat(steps, -1))
 
 
 def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000,
