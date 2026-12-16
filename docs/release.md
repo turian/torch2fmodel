@@ -142,15 +142,20 @@ originals for qualification. Neither a prior aggregate nor a
 can replace the full receipt.
 
 For [offline reuse](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#reuse-private-mcgill-answers-offline)
-we can keep the verified stage and `mcgill-answers.json` together on the
-launching machine. Check the approved location, expiry and permission for
-temporary worker copies. Pin the answer digest independently. For each
-wheel, rerun both CPU paths on all 210 trials and require four exact fresh
-McGill controls before reusing 190 answers. Adopting this approach
-for qualification requires measured parity and a reviewed receipt binding
-the answer digest and provenance to both new archive hashes. Missing,
-expired or stale answers require a fresh comparison. Report integrity
-failures separately.
+we need explicit permission for the retained copy and an expiry.
+[The current private research approval](https://github.com/turian/verify2fmodel/issues/94#issuecomment-7776394089)
+covers one owner-only application data directory on the launching laptop.
+Keep the stage, notices and `mcgill-answers.json` there. Approved research
+workers may hold temporary copies only. Keep these files out of Git, CI
+storage and public uploads. Check permissions and expiry before use.
+Delete the retained copy by March 16, 2027 at 11:29 a.m. Eastern.
+
+Pin the answer digest independently. For every wheel rerun both CPU paths
+on all 210 trials. Require four exact fresh McGill controls before reusing
+190 answers. Qualification requires measured parity and a reviewed receipt
+binding the answer digest and provenance to both new archive hashes.
+Missing, expired or stale answers require a fresh comparison. Report
+integrity failures separately.
 
 For **each** dispatch,
 check the input names against the workflow at the selected ref. Save the
