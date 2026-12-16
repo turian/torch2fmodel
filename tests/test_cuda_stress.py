@@ -93,6 +93,19 @@ def families():
     chord = on_grid(tones([200, 700, 1500, 3100, 6000], n))
     gains = 10 ** (-torch.linspace(0, 6, 128, dtype=torch.float64) / 20)
     out["level sweep"] = ((gains[:, None] * chord)[:, None], chord.expand(128, 1, n).clone())
+
+    # Near ties (#256): predictions within a few ulps of the target, so that
+    # rounding alone sets the sign of each detector difference. Rows 0-1 end in
+    # silence, where both temporal states decay from nearly equal values.
+    g = torch.Generator().manual_seed(256)
+    n = 72 * 1024
+    target = on_grid((0.05 * torch.randn((8, 2, n), generator=g, dtype=torch.float64)).clamp(-1, 1))
+    target[:2, :, n // 2:] = 0
+    scale = 1 + torch.tensor([1, 4, 1, 2, 4, 16, 0, 0], dtype=torch.float64)[:, None, None] * 2.0 ** -52
+    preds = target * scale
+    preds[6:] += torch.tensor([1e-14, 1e-12], dtype=torch.float64)[:, None, None] * torch.randn(
+        (2, 2, n), generator=g, dtype=torch.float64)
+    out["near ties"] = (preds.clamp(-1, 1), target)
     return out
 
 
