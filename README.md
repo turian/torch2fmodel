@@ -2,18 +2,13 @@
 
 **torch2fmodel implements the 2f-model perceptual quality score in native PyTorch.**
 It supports GPU-accelerated batch scoring and experimental [backpropagation](#waveform-gradients),
-with the Rust activity test formally verified using [verify2fmodel](https://github.com/turian/verify2fmodel).
+with key algorithmic properties formally verified by [verify2fmodel](https://github.com/turian/verify2fmodel).
 
 ## Background
 
 The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 ([Kastner & Herre, 2019](https://doi.org/10.1109/WASPAA.2019.8937179))
 estimates perceptual audio quality relative to an aligned reference recording.
-
-[McGill’s PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf),
-[audioeval-rs](https://github.com/valadaptive/audioeval-rs) and
-[Seabass](https://github.com/kwatcharasupat/2f-model) lack GPU-accelerated
-batch scoring and backpropagation in PyTorch.
 
 - Higher 2f-model scores (0–100) indicate better predicted audio quality.
 - Across [14 listening tests](https://arxiv.org/abs/2110.11438), the 2f-model
@@ -22,6 +17,12 @@ batch scoring and backpropagation in PyTorch.
 - On a [synthetic stereo signal](https://github.com/turian/torch2fmodel/blob/main/docs/research.md#different-starts-on-the-same-recording),
   McGill’s PQevalAudio set the scoring start at sample 0 and audioeval-rs
   at sample 4,092.
+
+**However,** [McGill’s PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf),
+[audioeval-rs](https://github.com/valadaptive/audioeval-rs) and
+[Seabass](https://github.com/kwatcharasupat/2f-model) lack GPU-accelerated
+batch scoring and backpropagation in PyTorch. We found no published formal
+verification of their scoring code.
 
 ## Our contribution
 
@@ -35,9 +36,10 @@ batch scoring and backpropagation in PyTorch.
 - Replacing [three frequency band edges](https://github.com/turian/torch2fmodel/tree/main/experiments/band-edge-impact)
   in McGill’s PQevalAudio with [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=37)
   values changed five of six calibration scores by up to 0.0804 points.
-- We [proved in Lean](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
-  that the translated Rust activity test accepts a window of five signed
-  16-bit samples exactly when their absolute values sum to more than 200.
+- In Lean, we proved that swapping stereo channels preserves the
+  [activity boundaries in our formal model](https://github.com/turian/verify2fmodel/blob/main/formal/lean/PcmBounds.lean).
+  We also verified the [translated Rust activity test](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
+  for all 2⁸⁰ windows of five signed 16-bit samples.
 
 ## Install
 
