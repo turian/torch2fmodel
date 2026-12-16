@@ -44,6 +44,9 @@ class LevelDirection(unittest.TestCase):
     def test_level_step_raises_score_while_local_slope_falls(self):
         # The forward score is a sawtooth in level: within a truncation cell it
         # falls as the level rises, and it jumps up when a band changes cell.
+        # Autograd matches the local slope, so the expected failure below comes
+        # from a negative true derivative, not from a wrong backward. A
+        # straight-through estimator would change this last assertion.
         for decibels in (1, 3, 6, 12):
             preds = self.target * 10 ** (-decibels / 20)
             base = _score(preds, self.target)
@@ -54,6 +57,8 @@ class LevelDirection(unittest.TestCase):
             print(f"-{decibels} dB: score {base:.4f}, +1 dB secant {step:.4f}, local slope {local:.5f}")
             self.assertGreater(step, 0.5)
             self.assertLess(local, -1)
+            _, slope, _ = _gain_slope(preds, self.target)
+            self.assertAlmostEqual(slope, local, delta=1e-6 * abs(local))
 
     @unittest.expectedFailure  # https://github.com/turian/torch2fmodel/issues/333
     def test_level_gradient_points_toward_reference(self):
@@ -129,9 +134,12 @@ class DeadZones(unittest.TestCase):
             self.assertGreater(raw_grad.abs().max().item(), 0)
         # Detected frames whose level differences all truncate to zero take
         # McGill's ADBB = -0.5 branch, which scores above the reference itself.
+        pcm = (target * 32768).round().short()[None, None]
         for preds in (target * 10 ** (-0.5 / 20), degraded["clipped at 70% of peak"]):
             value, _ = raw(preds)
             self.assertGreater(value, identity + 5)
+            with torch.no_grad():
+                self.assertEqual(twof.features_batch(pcm, (preds * 32768)[None, None]).adb_b.item(), -0.5)
 
     def test_positive_endpoint_has_no_gradient(self):
         # https://github.com/turian/torch2fmodel/issues/336
@@ -169,7 +177,14 @@ def _tie_aware_modulation(es, previous, retention, noise_weight):
 
 
 class HopPeriodic(unittest.TestCase):
-    # 750 Hz repeats every 64 samples, so every 1,024-sample hop sees the same frame.
+    # 750 Hz repeats every 64 samples, so every 1,024-sample hop sees the same
+    # frame. At this prediction every interior frame-to-frame change entering
+    # the first abs in modulation._modulation is exactly zero: the point sits
+    # on the kink of abs, which passes its zero subgradient. The 1e-12
+    # perturbation makes those changes hundreds of times machine epsilon relative
+    # to the compressed excitation, with signs that follow the perturbation.
+    # Autograd is correct on each side; the gradient jumps across the kink.
+    # Rounding decides nothing here, so the witness is deterministic.
     n = 32768
     t = torch.arange(n, dtype=torch.float64) / 48000
 
@@ -181,15 +196,18 @@ class HopPeriodic(unittest.TestCase):
         return _gain_slope(preds, target)[2], _gain_slope(nearby, target)[2]
 
     @unittest.expectedFailure  # https://github.com/turian/torch2fmodel/issues/335
-    def test_gradient_is_stable_under_rounding_perturbation(self):
+    def test_gradient_is_continuous_at_hop_periodic_prediction(self):
         here, nearby = self._gradients(750.0)
         print("hop-periodic gradient cosine", _cosine(here, nearby), here.norm().item(), nearby.norm().item())
         self.assertGreater(_cosine(here, nearby), 0.99)
 
-    def test_controls_for_rounding_perturbation(self):
+    def test_controls_for_hop_periodic_kink(self):
         here, nearby = self._gradients(751.0)
         self.assertGreater(_cosine(here, nearby), 0.99)
+        target = (0.3 * torch.sin(2 * math.pi * 750 * self.t) * 32768).round() / 32768
+        product = _score(target * 0.5, target)
         with patch.object(batch, "_modulation", _tie_aware_modulation):
+            self.assertEqual(_score(target * 0.5, target), product)
             here, nearby = self._gradients(750.0)
         self.assertGreater(_cosine(here, nearby), 0.99)
 
