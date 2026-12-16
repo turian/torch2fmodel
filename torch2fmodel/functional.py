@@ -28,6 +28,9 @@ def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
     We scale by 32768 in float64, saturate the positive endpoint at 32767,
     and round the fixed target to nearest-even PCM16. Predictions retain
     fractional counts and local gradients through the selected branches.
+    We support torch.func.grad, vjp, jacrev and hessian, and reject
+    torch.func.vmap; pass batched waveforms directly to two_f_model or
+    score_batch instead.
     """
     _check_fs(fs)
     _check_chunk_frames(chunk_frames)
@@ -39,6 +42,16 @@ def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
         raise ValueError("Expected matching nonempty (..., time) waveforms")
     if preds.device != target.device or preds.device.type not in ("cpu", "cuda"):
         raise ValueError("Both inputs must share a CPU or CUDA device")
+    for tensor in (preds, target):
+        current = tensor
+        while torch._C._functorch.is_functorch_wrapped_tensor(current):
+            if torch._C._functorch.is_batchedtensor(current):
+                raise RuntimeError(
+                    "torch2fmodel does not support torch.func.vmap because scoring uses "
+                    "data-dependent frame selection and detection thresholds; pass batched "
+                    "waveforms directly to two_f_model or score_batch instead"
+                )
+            current = torch._C._functorch.get_unwrapped(current)
     if channel_dim is None:
         preds, target = preds.unsqueeze(-2), target.unsqueeze(-2)
     else:

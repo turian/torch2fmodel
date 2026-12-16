@@ -39,11 +39,15 @@ with ThreadPoolExecutor(max_workers=4) as pool:
     scores = pool.map(lambda job: torch2fmodel.two_f_model(*job, channel_dim=-2).item(), jobs)
     print(*(x.hex() for x in scores))
 """
-# Python 3.15.0 with Torch 2.13.0+cpu crashed in CI inside at::movedim on every
-# worker-thread call, also without torch2fmodel. There we require exactly that
-# SIGSEGV, so a fix, a timeout or a wrong score all fail loudly.
+# Python 3.15.0 with Torch 2.13.0 crashed in CI inside at::movedim on every
+# worker-thread call, also without torch2fmodel. On that observed combination
+# we require exactly that SIGSEGV and then skip with the issue link, so a fix,
+# a timeout or a wrong score fails loudly while the summary marks it skipped.
 # https://github.com/turian/torch2fmodel/issues/330
-WORKER_THREADS_CRASH = sys.version_info[:2] == (3, 15) and torch.__version__.startswith("2.13.")
+WORKER_THREADS_CRASH = (
+    sys.version_info[:3] == (3, 15, 0)
+    and torch.__version__.split("+", 1)[0] == "2.13.0"
+)
 
 
 def in_fresh_interpreter(code):
@@ -68,7 +72,8 @@ class AmbientState(unittest.TestCase):
         cls.preds, cls.target = fixture()
         cls.expected = score(cls.preds, cls.target)
         # The fixture must reach interior scores on every row.
-        assert ((cls.expected > 0) & (cls.expected < 100)).all(), cls.expected
+        if not ((cls.expected > 0) & (cls.expected < 100)).all():
+            raise AssertionError(f"Expected interior scores, got {cls.expected}")
 
     def setUp(self):
         self.saved = snapshot()
@@ -76,6 +81,10 @@ class AmbientState(unittest.TestCase):
     def assertWorkerThreadOutcome(self, returncode, output, expected, stderr):
         if WORKER_THREADS_CRASH:
             self.assertEqual(returncode, -signal.SIGSEGV, stderr)
+            self.skipTest(
+                "known Python 3.15.0 + Torch 2.13.0 worker-thread SIGSEGV "
+                "(https://github.com/turian/torch2fmodel/issues/330)"
+            )
         else:
             self.assertEqual((returncode, output), (0, expected), stderr)
 
@@ -101,6 +110,11 @@ class AmbientState(unittest.TestCase):
         self.assertTrue(torch.set_flush_denormal(True))
         self.assertBitwise(score(self.preds, self.target))
         torch.set_flush_denormal(False)
+        # OBSERVED bitwise equality across intra-op thread counts: the
+        # reducers use cumsum, and this relies on the float64 GEMM in
+        # _apply_grouping and the FFT not splitting their reduction axes by
+        # thread count; a kernel change could break bitwise equality without
+        # indicating a scorer defect.
         for threads in (1, 2, 3, 8):
             torch.set_num_threads(threads)
             self.assertBitwise(score(self.preds, self.target))
@@ -146,7 +160,8 @@ import warnings
 before = (torch.get_rng_state(), torch.get_num_threads(), torch.get_default_dtype(), list(warnings.filters))
 import torch2fmodel
 after = (torch.get_rng_state(), torch.get_num_threads(), torch.get_default_dtype(), list(warnings.filters))
-assert torch.equal(before[0], after[0]) and before[1:] == after[1:], "import changed global state"
+if not (torch.equal(before[0], after[0]) and before[1:] == after[1:]):
+    raise AssertionError("import changed global state")
 torch.set_num_interop_threads(1)
 torch.set_num_threads(1)
 print(*(x.hex() for x in torch2fmodel.two_f_model(*fixture(), channel_dim=-2).tolist()))

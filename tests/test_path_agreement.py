@@ -38,7 +38,7 @@ def compare(reference, estimate):
     """Return a list of disagreements between the three public paths."""
     plan = twof.mcgill_read_plan(reference)
     scalar = twof.score(reference, estimate)
-    scalar_frames = waveform._precursors(reference, estimate).steps.numel()
+    scalar_rows = waveform._precursors(reference, estimate)
     rows = batch._batch_precursors(reference[None], estimate[None])
     pcm = twof.score_batch(reference[None], estimate[None])
     # Powers of two scale exactly, so the normalized call sees the same operands.
@@ -48,9 +48,16 @@ def compare(reference, estimate):
     else:
         normalized = twof.two_f_model(preds, target, channel_dim=0)
     problems, excluded = [], False
-    frames = len(plan.retained)
-    if scalar_frames != frames or int(rows.retained_mask.sum()) != frames:
-        problems.append(("frames", frames, scalar_frames, int(rows.retained_mask.sum())))
+    expected_indices = list(plan.retained)
+    frames = len(expected_indices)
+    scalar_indices = [r.absolute_frame for r in scalar_rows.plan.reads(reference) if r.retained_relative >= 0]
+    batch_indices = torch.nonzero(rows.retained_mask[0], as_tuple=False).flatten().tolist()
+    if (scalar_indices != expected_indices
+            or scalar_rows.steps.numel() != frames
+            or list(rows.plans[0].retained) != expected_indices
+            or batch_indices != expected_indices):
+        problems.append(("frames", expected_indices, scalar_indices,
+                         scalar_rows.steps.numel(), batch_indices))
     if abs(scalar.raw.item() - pcm.raw.item()) > RAW_BUDGET:
         # Exclude the documented strict-threshold mechanism of issue 306, judged
         # only on retained frames, and report each exclusion to the caller.
@@ -96,6 +103,25 @@ class PathAgreement(unittest.TestCase):
 
         caught = []
         with patch.object(batch, "mcgill_read_plan", shortened):
+            for n in (3072, 4096, 4200):
+                problems, frames, _, _ = compare(*planted(n, 2, 11 * n))
+                if frames:
+                    caught.append(problems[0][0])
+        self.assertIn("frames", caught)
+
+    def test_comparison_detects_shifted_frame_indices(self):
+        # Negative control: shifting retained frames by +1 keeps the exact same
+        # retained frame count while changing indices; comparison must catch it.
+        original = batch.mcgill_read_plan
+
+        def shifted(clip):
+            plan = original(clip)
+            if not plan.retained:
+                return plan
+            return plan._replace(retained=range(plan.retained.start + 1, plan.retained.stop + 1))
+
+        caught = []
+        with patch.object(batch, "mcgill_read_plan", shifted):
             for n in (3072, 4096, 4200):
                 problems, frames, _, _ = compare(*planted(n, 2, 11 * n))
                 if frames:

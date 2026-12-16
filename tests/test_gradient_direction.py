@@ -37,9 +37,31 @@ def _cosine(a, b):
     return ((a * b).sum() / (a.norm() * b.norm())).item()
 
 
+def _straight_through_trunc():
+    trunc = torch.trunc
+
+    def straight_through(x):
+        return x + (trunc(x) - x).detach()
+
+    return patch.object(torch, "trunc", straight_through)
+
+
 class LevelDirection(unittest.TestCase):
     # Fewer than 24 retained frames: no modulation frame, so ADBB alone moves the score.
     target = _noise(8192, 0)
+
+    def _run_ascent(self):
+        preds = (self.target * 10 ** (-6 / 20)).requires_grad_()
+        optimizer = torch.optim.Adam([preds], lr=3e-5)
+        scores, errors = [], []
+        for _ in range(41):
+            score = twof.two_f_model(preds, self.target)
+            scores.append(score.item())
+            errors.append((preds.detach() - self.target).norm().item())
+            optimizer.zero_grad()
+            (-score).backward()
+            optimizer.step()
+        return scores, errors
 
     def test_level_step_raises_score_while_local_slope_falls(self):
         # The forward score is a sawtooth in level: within a truncation cell it
@@ -69,14 +91,9 @@ class LevelDirection(unittest.TestCase):
     def test_straight_through_trunc_restores_level_direction(self):
         # Control for the expected failure: the same assertion holds once the
         # truncation passes the level difference through to backward.
-        trunc = torch.trunc
-
-        def straight_through(x):
-            return x + (trunc(x) - x).detach()
-
         preds = self.target * 10 ** (-6 / 20)
         score, product, _ = _gain_slope(preds, self.target)
-        with patch.object(torch, "trunc", straight_through):
+        with _straight_through_trunc():
             same, slope, _ = _gain_slope(preds, self.target)
         self.assertEqual(same, score)
         self.assertLess(product, 0)
@@ -84,17 +101,20 @@ class LevelDirection(unittest.TestCase):
 
     @unittest.expectedFailure  # https://github.com/turian/torch2fmodel/issues/333
     def test_score_ascent_approaches_reference(self):
-        preds = (self.target * 10 ** (-6 / 20)).requires_grad_()
-        optimizer = torch.optim.Adam([preds], lr=3e-5)
-        scores, errors = [], []
-        for _ in range(41):
-            score = twof.two_f_model(preds, self.target)
-            scores.append(score.item())
-            errors.append((preds.detach() - self.target).norm().item())
-            optimizer.zero_grad()
-            (-score).backward()
-            optimizer.step()
+        scores, errors = self._run_ascent()
         print("ascent score", scores[0], scores[-1], "error", errors[0], errors[-1])
+        self.assertGreater(scores[-1], scores[0])
+        self.assertLess(errors[-1], errors[0])
+
+    def test_straight_through_trunc_restores_score_ascent(self):
+        # Control for the ascent expected failure: running the same ascent
+        # under straight-through trunc keeps step-0 score unchanged while
+        # raising the score and lowering the error to the reference.
+        start = _score(self.target * 10 ** (-6 / 20), self.target)
+        with _straight_through_trunc():
+            scores, errors = self._run_ascent()
+        print("straight-through ascent score", scores[0], scores[-1], "error", errors[0], errors[-1])
+        self.assertEqual(scores[0], start)
         self.assertGreater(scores[-1], scores[0])
         self.assertLess(errors[-1], errors[0])
 
