@@ -83,68 +83,49 @@ class Walk:
     def blocked(self, mode):
         return self.inference_buffers and mode != "inference"
 
+    def expect(self, errors, call, *args):
+        try:
+            call(*args)
+        except errors:
+            return
+        self.fail(f"{getattr(call, '__name__', call)} did not raise {errors}")
+
     def write(self, op, mode):
         m = self.metric
         before = m._total.clone(), m._count.clone()
         preds, target, scores = self.rng.choice(self.pairs)
+        args = () if op == "reset" else (preds, target)
+        call = {"reset": m.reset, "update": m.update, "call": m}.get(op)
         if op == "reject":
-            pair = self.rng.choice(rejected(preds, target))
-            call = self.rng.choice((m.update, m.forward))
-            self.log[-1] += f" {call.__name__} {getattr(pair[0], 'shape', '?')} {getattr(pair[0], 'dtype', '?')}"
+            args = self.rng.choice(rejected(preds, target))
+            call = self.rng.choice((m.update, m))
+            self.log[-1] += f" {getattr(args[0], 'shape', '?')} {getattr(args[0], 'dtype', '?')}"
+        if op == "reject" or self.blocked(mode):
             with mode_context(mode):
-                try:
-                    call(*pair)
-                except (TypeError, ValueError, RuntimeError):
-                    pass
-                else:
-                    self.fail("rejected input accepted")
+                self.expect((TypeError, ValueError, RuntimeError) if op == "reject" else RuntimeError,
+                            call, *args)
             if not (torch.equal(m._total, before[0]) and torch.equal(m._count, before[1])):
-                self.fail("rejected input changed the totals")
-            return
-        if self.blocked(mode):
-            with mode_context(mode), self.assertRaises(RuntimeError):
-                {"reset": lambda: m.reset(), "update": lambda: m.update(preds, target),
-                 "call": lambda: m(preds, target)}[op]()
-            if not (torch.equal(m._total, before[0]) and torch.equal(m._count, before[1])):
-                self.fail("a blocked write changed the totals")
+                self.fail("a rejected call changed the totals")
             return
         with mode_context(mode):
             if op == "reset":
                 m.reset()
                 self.total, self.count = torch.zeros((), dtype=torch.float64), 0
                 return
+            self.log[-1] += f" {tuple(preds.shape)}"
             if op == "update":
-                self.log[-1] += f" {tuple(preds.shape)}"
-                self.assertIsNone(m.update(preds, target))
+                if m.update(preds, target) is not None:
+                    self.fail("update returned a value")
             else:
                 grad = mode == "grad" and self.rng.random() < 0.5
-                x = preds.detach().clone().requires_grad_(grad)
-                value = m(x, target)
-                self.log[-1] += f" {tuple(preds.shape)} grad={grad}"
+                value = m(preds.detach().clone().requires_grad_(grad), target)
+                self.log[-1] += f" grad={grad}"
                 if not torch.equal(value.detach(), scores.mean()) or value.requires_grad != grad:
                     self.fail(f"call returned {value!r}, expected {scores.mean()!r}")
                 if m._total.requires_grad:
                     self.fail("the running total joined the graph")
         self.total = self.total + scores.sum()
         self.count += scores.numel()
-
-    def assertRaises(self, error):
-        walk = self
-
-        class Expect:
-            def __enter__(self):
-                return self
-
-            def __exit__(self, kind, value, tb):
-                if kind is None:
-                    walk.fail(f"expected {error.__name__}")
-                return issubclass(kind, error)
-
-        return Expect()
-
-    def assertIsNone(self, value):
-        if value is not None:
-            self.fail(f"update returned {value!r}")
 
     def transform(self, op, mode):
         m = self.metric
@@ -191,10 +172,9 @@ class Walk:
             op, mode = self.rng.choice(names), self.rng.choice(MODES)
             self.log.append(f"{op}[{mode}]")
             if op == "compute":
-                with mode_context(mode):
-                    if not self.count:
-                        with self.assertRaises(RuntimeError):
-                            self.metric.compute()
+                if not self.count:
+                    with mode_context(mode):
+                        self.expect(RuntimeError, self.metric.compute)
             elif op in ("call", "update", "reset", "reject"):
                 self.write(op, mode)
             else:
