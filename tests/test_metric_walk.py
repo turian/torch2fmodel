@@ -4,11 +4,13 @@ import gc
 import pickle
 import random
 import unittest
+import warnings
 import weakref
 from contextlib import nullcontext
 from unittest.mock import patch
 
 import torch
+import torchmetrics
 import torch2fmodel as twof
 from torch2fmodel import batch, functional, metric as metric_module
 from torch2fmodel.functional import two_f_model
@@ -61,7 +63,7 @@ class Walk:
         self.metric = cls(channel_dim=CHANNEL_DIM)
         self.total = torch.zeros((), dtype=torch.float64)
         self.count = 0
-        self.inference_buffers = False
+        self.updates = 0
         self.log = []
 
     def fail(self, message):
@@ -69,19 +71,24 @@ class Walk:
 
     def check(self):
         m = self.metric
-        if m._total.dtype != torch.float64 or m._count.dtype != torch.int64:
-            self.fail(f"narrowed buffers {m._total.dtype} {m._count.dtype}")
-        if torch.is_inference(m._total) != self.inference_buffers:
-            self.fail("inference-buffer state differs from the documented rule")
-        if m._count.item() != self.count or not torch.equal(m._total, self.total):
-            self.fail(f"state {m._total.item()!r}/{m._count.item()} != {self.total.item()!r}/{self.count}")
+        if m.sum_score.dtype != torch.float64 or m.total.dtype != torch.int64:
+            self.fail(f"narrowed buffers {m.sum_score.dtype} {m.total.dtype}")
+        if m.dtype != torch.float64:
+            self.fail(f"narrowed metric dtype {m.dtype}")
+        if m.update_count != self.updates:
+            self.fail(f"update_count {m.update_count} != {self.updates}")
+        if m.total.item() != self.count or not torch.equal(m.sum_score, self.total):
+            self.fail(f"state {m.sum_score.item()!r}/{m.total.item()} != {self.total.item()!r}/{self.count}")
         if self.count:
             expected = self.total / self.count
             if not torch.equal(m.compute(), expected):
                 self.fail(f"compute {m.compute().item()!r} != {expected.item()!r}")
-
-    def blocked(self, mode):
-        return self.inference_buffers and mode != "inference"
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                empty = m.compute()
+            if empty.dtype != torch.float64 or not torch.isnan(empty).item():
+                self.fail(f"empty compute {empty!r} is not float64 NaN")
 
     def expect(self, errors, call, *args):
         try:
@@ -92,7 +99,7 @@ class Walk:
 
     def write(self, op, mode):
         m = self.metric
-        before = m._total.clone(), m._count.clone()
+        before = m.sum_score.clone(), m.total.clone(), m.update_count
         preds, target, scores = self.rng.choice(self.pairs)
         args = () if op == "reset" else (preds, target)
         call = {"reset": m.reset, "update": m.update, "call": m}.get(op)
@@ -100,17 +107,16 @@ class Walk:
             args = self.rng.choice(rejected(preds, target))
             call = self.rng.choice((m.update, m))
             self.log[-1] += f" {getattr(args[0], 'shape', '?')} {getattr(args[0], 'dtype', '?')}"
-        if op == "reject" or self.blocked(mode):
             with mode_context(mode):
-                self.expect((TypeError, ValueError, RuntimeError) if op == "reject" else RuntimeError,
-                            call, *args)
-            if not (torch.equal(m._total, before[0]) and torch.equal(m._count, before[1])):
+                self.expect((TypeError, ValueError, RuntimeError), call, *args)
+            if not (torch.equal(m.sum_score, before[0]) and torch.equal(m.total, before[1])
+                    and m.update_count == before[2]):
                 self.fail("a rejected call changed the totals")
             return
         with mode_context(mode):
             if op == "reset":
                 m.reset()
-                self.total, self.count = torch.zeros((), dtype=torch.float64), 0
+                self.total, self.count, self.updates = torch.zeros((), dtype=torch.float64), 0, 0
                 return
             self.log[-1] += f" {tuple(preds.shape)}"
             if op == "update":
@@ -122,20 +128,23 @@ class Walk:
                 self.log[-1] += f" grad={grad}"
                 if not torch.equal(value.detach(), scores.mean()) or value.requires_grad != grad:
                     self.fail(f"call returned {value!r}, expected {scores.mean()!r}")
-                if m._total.requires_grad:
-                    self.fail("the running total joined the graph")
+                if m.sum_score.requires_grad or m._forward_cache.requires_grad:
+                    self.fail("the running state joined the graph")
         self.total = self.total + scores.sum()
         self.count += scores.numel()
+        self.updates += 1
 
     def transform(self, op, mode):
         m = self.metric
         with mode_context(mode):
-            if op in ("deepcopy", "pickle"):
-                new = copy.deepcopy(m) if op == "deepcopy" else pickle.loads(pickle.dumps(m))
-                # A copy allocates new buffers, so its kind follows the current mode.
-                self.inference_buffers = mode == "inference"
-                with torch.inference_mode():
-                    m.reset()  # The copy must not share storage with the original.
+            if op in ("deepcopy", "pickle", "clone"):
+                if op == "deepcopy":
+                    new = copy.deepcopy(m)
+                elif op == "clone":
+                    new = m.clone()
+                else:
+                    new = pickle.loads(pickle.dumps(m))
+                m.reset()  # The copy must not share storage with the original.
                 self.metric = new
             elif op == "state_dict":
                 state = m.state_dict()
@@ -144,13 +153,14 @@ class Walk:
                 m.load_state_dict(state)  # Nonpersistent totals survive a self-load.
                 fresh = self.cls(channel_dim=CHANNEL_DIM)
                 fresh.load_state_dict(state)
-                if fresh._count.item() != 0:
+                if fresh.total.item() != 0:
                     self.fail("a fresh metric loaded running totals")
             else:
                 casts = {"half": lambda x: x.half(), "float": lambda x: x.float(),
                          "double": lambda x: x.double(), "bfloat16": lambda x: x.bfloat16(),
                          "to_float32": lambda x: x.to(torch.float32),
                          "to_dtype_half": lambda x: x.to(dtype=torch.float16),
+                         "to_cpu0_half": lambda x: x.to(device="cpu:0", dtype=torch.float16),
                          "type_half": lambda x: x.type(torch.float16),
                          "cpu": lambda x: x.cpu(), "to_cpu0": lambda x: x.to("cpu:0")}
                 name = self.rng.choice(sorted(casts))
@@ -161,20 +171,20 @@ class Walk:
                 result = casts[name](parent)
                 if result is not parent:
                     self.fail("casts return the module itself")
-                if name == "to_cpu0":  # The indexed device copies the buffers on CPU.
-                    self.inference_buffers = mode == "inference"
 
     def run(self):
         ops = (("call", 3), ("update", 3), ("compute", 3), ("reset", 1), ("reject", 3),
-               ("deepcopy", 1), ("pickle", 1), ("state_dict", 1), ("cast", 4))
+               ("deepcopy", 1), ("clone", 1), ("pickle", 1), ("state_dict", 1), ("cast", 4))
         names = [name for name, weight in ops for _ in range(weight)]
         for _ in range(self.steps):
             op, mode = self.rng.choice(names), self.rng.choice(MODES)
             self.log.append(f"{op}[{mode}]")
             if op == "compute":
-                if not self.count:
-                    with mode_context(mode):
-                        self.expect(RuntimeError, self.metric.compute)
+                with mode_context(mode), warnings.catch_warnings():
+                    warnings.simplefilter("ignore", UserWarning)
+                    value = self.metric.compute()
+                if not self.count and not torch.isnan(value).item():
+                    self.fail(f"expected NaN on empty compute, got {value!r}")
             elif op in ("call", "update", "reset", "reject"):
                 self.write(op, mode)
             else:
@@ -184,9 +194,9 @@ class Walk:
 
 
 class NarrowingMetric(twof.TwoFModel):
-    """A plausible regression: the stock module cast that narrows every float buffer."""
+    """A plausible regression: stock Metric._apply narrows float state under .to(dtype=...)."""
 
-    _apply = torch.nn.Module._apply
+    _apply = torchmetrics.Metric._apply
 
 
 class MetricStateWalk(unittest.TestCase):
@@ -217,7 +227,7 @@ class MetricStateWalk(unittest.TestCase):
                 with self.subTest(stage=name, call=fail_on):
                     m = twof.TwoFModel(channel_dim=CHANNEL_DIM)
                     m.update(preds, target)
-                    before = m._total.clone(), m._count.clone()
+                    before = m.sum_score.clone(), m.total.clone(), m.update_count
                     original, calls = getattr(module, name), []
 
                     def injected(*args, **kwargs):
@@ -233,14 +243,15 @@ class MetricStateWalk(unittest.TestCase):
                             try:
                                 call(preds, target)
                             except Injected:
-                                self.assertTrue(torch.equal(m._total, before[0]))
-                                self.assertTrue(torch.equal(m._count, before[1]))
+                                self.assertTrue(torch.equal(m.sum_score, before[0]))
+                                self.assertTrue(torch.equal(m.total, before[1]))
+                                self.assertEqual(m.update_count, before[2])
                             else:
                                 # The stage ran too few times to reach the injected call.
                                 self.assertGreater(fail_on, 1)
                                 self.assertLess(len(calls), fail_on)
                                 added.append(scores.sum())
-                                before = m._total.clone(), m._count.clone()
+                                before = m.sum_score.clone(), m.total.clone(), m.update_count
                     m.update(preds, target)
                     added.append(scores.sum())
                     total = torch.zeros((), dtype=torch.float64)
@@ -289,7 +300,7 @@ class GraphRetention(unittest.TestCase):
                 value, markers = self.saved_markers(m, preds, target)
                 self.assertTrue(value.requires_grad)
                 self.assertGreater(len(markers), 10)
-                self.assertFalse(m._total.requires_grad or m._count.requires_grad)
+                self.assertFalse(m.sum_score.requires_grad or m.total.requires_grad)
                 del value
                 gc.collect()
                 alive = sum(ref() is not None for ref in markers)

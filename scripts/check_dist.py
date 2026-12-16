@@ -37,7 +37,7 @@ def check_project_metadata(data, project, mode):
         "Keywords": [",".join(project["keywords"])],
         "Author": ["Joseph Turian"],
         "Maintainer": ["Joseph Turian"],
-        "Requires-Dist": ["torch>=2.13"],
+        "Requires-Dist": project["dependencies"],
         "Requires-Python": [project["requires-python"]],
         "License-Expression": ["Apache-2.0"],
         "License-File": ["LICENSE", "THIRD_PARTY_NOTICES.md"],

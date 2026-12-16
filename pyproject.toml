@@ -12,7 +12,7 @@ readme = "PACKAGE.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
-dependencies = ["torch>=2.13"]
+dependencies = ["torch>=2.13", "torchmetrics>=1.9"]
 keywords = ["2f-model", "pytorch", "PEAQ", "audio-quality", "source-separation"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -37,7 +37,11 @@ reducers = [
 
 [tool.uv]
 exclude-newer = "14 days"
-constraint-dependencies = ["torch==2.13.0"]
+constraint-dependencies = [
+    "torch==2.13.0",
+    "torchmetrics==1.9.0",
+    "numpy==2.5.5; python_version >= '3.14'",
+]
 environments = [
     "platform_python_implementation == 'CPython' and sys_platform == 'linux' and platform_machine == 'x86_64'",
     "platform_python_implementation == 'CPython' and sys_platform == 'darwin' and platform_machine == 'arm64'",

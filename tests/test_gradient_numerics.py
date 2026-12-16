@@ -313,14 +313,18 @@ class GradientContract(unittest.TestCase):
         x = self.preds.clone().requires_grad_()
         value = metric(x, self.target)
         self.assertIsNone(metric.update(x, self.target))
-        self.assertFalse(metric._total.requires_grad)
+        self.assertFalse(metric.sum_score.requires_grad)
         value.backward()
         self.assertTrue(torch.equal(x.grad, self.gradient / self.scores.numel()))
-        # torch.func rejects the in-place running total and leaves it unchanged.
-        before = (metric._total.clone(), metric._count.clone())
-        with self.assertRaisesRegex(RuntimeError, "mutate a captured Tensor"):
+        # torch.func rejects stateful metric accumulation and leaves totals unchanged.
+        before = (metric.sum_score.clone(), metric.total.clone(), metric.update_count)
+        with self.assertRaisesRegex(RuntimeError, "torch.func"):
             torch.func.grad(lambda p: metric(p, self.target))(self.preds)
-        self.assertTrue(torch.equal(metric._total, before[0]) and torch.equal(metric._count, before[1]))
+        self.assertTrue(
+            torch.equal(metric.sum_score, before[0])
+            and torch.equal(metric.total, before[1])
+            and metric.update_count == before[2]
+        )
 
 
 if __name__ == "__main__":

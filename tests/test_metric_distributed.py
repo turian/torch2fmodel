@@ -1,5 +1,7 @@
-"""Mixed-precision casts, reset/rounding fixtures and two-rank distributed checks for TwoFModel."""
+"""TorchMetrics integration, mixed-precision casts, reset/rounding fixtures and 2-rank DDP checks."""
+import copy
 import datetime
+import gc
 import os
 from pathlib import Path
 import subprocess
@@ -7,19 +9,27 @@ import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import warnings
+import weakref
 
 import torch
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
+import torchmetrics
+from torchmetrics import MetricCollection
 import torch2fmodel as twof
 from torch2fmodel.functional import two_f_model
 
 SAMPLES = 4096
 
 
-def _stereo_wave(length: int, periods: tuple[int, int], amplitudes: tuple[int, int],
-                 disturb_left: tuple[int, int], disturb_right: tuple[int, int],
-                 ) -> tuple[torch.Tensor, torch.Tensor]:
+def _stereo_wave(
+    length: int,
+    periods: tuple[int, int],
+    amplitudes: tuple[int, int],
+    disturb_left: tuple[int, int],
+    disturb_right: tuple[int, int],
+) -> tuple[torch.Tensor, torch.Tensor]:
     """Build an active nonidentity stereo pair [2, length] with unequal channels."""
     i = torch.arange(length, dtype=torch.float64)
     ref_l = amplitudes[0] * (2 * ((i // periods[0]) % 2) - 1)
@@ -50,28 +60,61 @@ def _joint_stereo_batches() -> tuple[tuple[torch.Tensor, torch.Tensor], tuple[to
 
 
 class _StockMetric(twof.TwoFModel):
-    """Negative control: stock nn.Module._apply narrows _total and casts _count."""
+    """Negative control: stock torchmetrics.Metric._apply narrows float64/int64 under set_dtype."""
 
-    _apply = torch.nn.Module._apply
+    _apply = torchmetrics.Metric._apply
 
 
-class DtypeAndDeviceHardening(unittest.TestCase):
-    def test_large_sum_after_dtype_type_and_combined_moves(self):
+class TorchMetricsAndDtypeHardening(unittest.TestCase):
+    def test_torchmetrics_contract_and_metric_collection(self):
+        (_, _), (preds_b, target_b) = _joint_stereo_batches()
+        metric = twof.TwoFModel(channel_dim=-2)
+        self.assertIsInstance(metric, torchmetrics.Metric)
+        self.assertIs(metric.full_state_update, False)
+        self.assertIs(metric.higher_is_better, True)
+        self.assertIs(metric.is_differentiable, True)
+        self.assertEqual(list(metric.buffers()), [])
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            empty = metric.compute()
+        self.assertEqual(empty.dtype, torch.float64)
+        self.assertTrue(torch.isnan(empty).item())
+
+        collection = MetricCollection(
+            {"two_f": twof.TwoFModel(), "stereo": twof.TwoFModel(channel_dim=-2)}
+        )
+        collection.update(preds_b, target_b)
+        result = collection.compute()
+        expected_mono = two_f_model(preds_b, target_b).mean()
+        expected_stereo = two_f_model(preds_b, target_b, channel_dim=-2).mean()
+        torch.testing.assert_close(result["two_f"], expected_mono, rtol=0, atol=0)
+        torch.testing.assert_close(result["stereo"], expected_stereo, rtol=0, atol=0)
+        self.assertEqual(collection["two_f"].total.item(), 6)
+        self.assertEqual(collection["stereo"].total.item(), 3)
+
+        collection.reset()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            empty_col = collection.compute()
+        self.assertTrue(torch.isnan(empty_col["two_f"]).item())
+        self.assertTrue(torch.isnan(empty_col["stereo"]).item())
+
+    def test_large_sum_after_dtype_type_set_dtype_and_combined_moves(self):
         (_, _), (preds_b, target_b) = _joint_stereo_batches()
         preds, target = preds_b[0], target_b[0]
         base = two_f_model(preds, target, channel_dim=-2)
         self.assertGreater(base.item(), 0)
         self.assertLess(base.item(), 100)
 
-        # Negative control: stock nn.Module._apply overflows _total in float16
-        # and casts the integer _count buffer to float16 under .type(torch.float16).
+        # Negative control: stock Metric._apply overflows sum_score in float16
+        # and casts integer total to float16 under set_dtype(torch.float16).
         control = _StockMetric(channel_dim=-2)
         control.update(preds, target)
         control.update(torch.zeros(700, 1, 1), torch.zeros(700, 1, 1))
-        control.type(torch.float16)
-        self.assertEqual(control._total.dtype, torch.float16)
-        self.assertEqual(control._count.dtype, torch.float16)
-        self.assertTrue(torch.isinf(control._total).item())
+        control.set_dtype(torch.float16)
+        self.assertEqual(control.sum_score.dtype, torch.float16)
+        self.assertEqual(control.total.dtype, torch.float16)
+        self.assertTrue(torch.isinf(control.sum_score).item())
 
         perfect = torch.zeros(700, 1, 1)  # 700 * 100 = 70,000 > 65,504 (float16 max).
         transforms = (
@@ -93,16 +136,22 @@ class DtypeAndDeviceHardening(unittest.TestCase):
             metric.update(perfect, perfect)
             expected_total = base.double() + 70_000.0
             expected_count = 701
-            for name, op in transforms:
+            ops = transforms if wrap else (
+                *transforms,
+                ("set_dtype_float16", lambda m: m.set_dtype(torch.float16)),
+                ("set_dtype_bfloat16", lambda m: m.set_dtype(torch.bfloat16)),
+            )
+            for name, op in ops:
                 with self.subTest(parent=wrap, transform=name):
                     op(holder)
-                    self.assertEqual(metric._total.dtype, torch.float64)
-                    self.assertEqual(metric._count.dtype, torch.int64)
-                    self.assertEqual(metric._total.device, torch.device("cpu"))
-                    self.assertEqual(metric._count.device, torch.device("cpu"))
-                    self.assertEqual(torch.is_inference(metric._total),
-                                     torch.is_inference(metric._count))
-                    self.assertEqual(metric._count.item(), expected_count)
+                    self.assertEqual(metric.sum_score.dtype, torch.float64)
+                    self.assertEqual(metric.total.dtype, torch.int64)
+                    self.assertEqual(metric.dtype, torch.float64)
+                    self.assertEqual(metric.sum_score.device, torch.device("cpu"))
+                    self.assertEqual(metric.total.device, torch.device("cpu"))
+                    self.assertEqual(torch.is_inference(metric.sum_score),
+                                     torch.is_inference(metric.total))
+                    self.assertEqual(metric.total.item(), expected_count)
                     torch.testing.assert_close(metric.compute(),
                                                expected_total / expected_count,
                                                rtol=0, atol=0)
@@ -110,88 +159,118 @@ class DtypeAndDeviceHardening(unittest.TestCase):
                     metric.update(preds, target)
                     expected_total = expected_total + base.double()
                     expected_count += 1
-                    self.assertEqual(metric._total.dtype, torch.float64)
-                    self.assertEqual(metric._count.dtype, torch.int64)
-                    self.assertEqual(metric._count.item(), expected_count)
+                    self.assertEqual(metric.sum_score.dtype, torch.float64)
+                    self.assertEqual(metric.total.dtype, torch.int64)
+                    self.assertEqual(metric.total.item(), expected_count)
                     torch.testing.assert_close(metric.compute(),
                                                expected_total / expected_count,
                                                rtol=0, atol=0)
+            # Reset after casts still restores float64 sum_score and int64 total.
+            metric.reset()
+            self.assertEqual(metric.sum_score.dtype, torch.float64)
+            self.assertEqual(metric.total.dtype, torch.int64)
 
-    def test_combined_device_and_dtype_move_to_meta_and_inference_copy(self):
+    def test_combined_device_and_dtype_move_to_meta_device_error_and_inference_copy(self):
+        (_, _), (preds_b, target_b) = _joint_stereo_batches()
         for wrap in (False, True):
             metric = twof.TwoFModel(channel_dim=-2)
             holder = torch.nn.ModuleList([metric]) if wrap else metric
             holder.to(device="meta", dtype=torch.float16)
-            self.assertEqual(metric._total.device, torch.device("meta"))
-            self.assertEqual(metric._count.device, torch.device("meta"))
-            self.assertEqual(metric._total.dtype, torch.float64)
-            self.assertEqual(metric._count.dtype, torch.int64)
+            self.assertEqual(metric.sum_score.device, torch.device("meta"))
+            self.assertEqual(metric.total.device, torch.device("meta"))
+            self.assertEqual(metric.sum_score.dtype, torch.float64)
+            self.assertEqual(metric.total.dtype, torch.int64)
             holder.type(torch.float32)
-            self.assertEqual(metric._total.device, torch.device("meta"))
-            self.assertEqual(metric._count.device, torch.device("meta"))
-            self.assertEqual(metric._total.dtype, torch.float64)
-            self.assertEqual(metric._count.dtype, torch.int64)
+            self.assertEqual(metric.sum_score.device, torch.device("meta"))
+            self.assertEqual(metric.total.device, torch.device("meta"))
+            self.assertEqual(metric.sum_score.dtype, torch.float64)
+            self.assertEqual(metric.total.dtype, torch.int64)
+            # Device mismatch raises RuntimeError (matching torchzimtohrli and TorchMetrics).
+            with self.assertRaises(RuntimeError):
+                metric(preds_b[:1], target_b[:1])
+            with self.assertRaises(RuntimeError):
+                metric.update(preds_b[:1], target_b[:1])
 
-        # Inference buffers moved with a combined same-device copy + float cast
-        # must keep _total and _count aligned in inference status.
+        # Inference state moved with a combined same-device copy + float cast
+        # stays aligned in inference status and remains writable.
         x = torch.zeros(1, 1, 16)
         with torch.inference_mode():
             m1 = twof.TwoFModel(channel_dim=-2)
             m1.update(x, x)
         m1.to(device="cpu:0", dtype=torch.float16)
-        self.assertFalse(torch.is_inference(m1._total))
-        self.assertFalse(torch.is_inference(m1._count))
-        self.assertEqual(m1._total.dtype, torch.float64)
-        self.assertEqual(m1._count.dtype, torch.int64)
+        self.assertFalse(torch.is_inference(m1.sum_score))
+        self.assertFalse(torch.is_inference(m1.total))
+        self.assertEqual(m1.sum_score.dtype, torch.float64)
+        self.assertEqual(m1.total.dtype, torch.int64)
         m1.update(x, x)
-        self.assertEqual(m1._count.item(), 2)
+        self.assertEqual(m1.total.item(), 2)
         self.assertEqual(m1.compute().item(), 100.0)
 
         m2 = twof.TwoFModel(channel_dim=-2)
         m2.update(x, x)
         with torch.inference_mode():
             m2.to(device="cpu:0", dtype=torch.float16)
-            self.assertTrue(torch.is_inference(m2._total))
-            self.assertTrue(torch.is_inference(m2._count))
-            self.assertEqual(m2._total.dtype, torch.float64)
-            self.assertEqual(m2._count.dtype, torch.int64)
+            self.assertTrue(torch.is_inference(m2.sum_score))
+            self.assertTrue(torch.is_inference(m2.total))
+            self.assertEqual(m2.sum_score.dtype, torch.float64)
+            self.assertEqual(m2.total.dtype, torch.int64)
             m2.update(x, x)
-            self.assertEqual(m2._count.item(), 2)
-        with self.assertRaises(RuntimeError):
-            m2.update(x, x)
+            self.assertEqual(m2.total.item(), 2)
+        # Out-of-place state updates also allow writing outside inference_mode afterward.
+        m2.update(x, x)
+        self.assertEqual(m2.total.item(), 3)
 
-    def test_sync_outside_distributed_and_atomic_on_collective_error(self):
-        self.assertFalse(dist.is_available() and dist.is_initialized())
+    def test_copy_clone_after_differentiable_forward_and_merge_state(self):
         (_, _), (preds_b, target_b) = _joint_stereo_batches()
+        preds0 = preds_b[:1].clone().requires_grad_()
         metric = twof.TwoFModel(channel_dim=-2)
-        metric.update(preds_b[:1], target_b[:1])
-        before = metric._total.clone(), metric._count.clone()
-        metric.sync()
-        self.assertTrue(torch.equal(metric._total, before[0]))
-        self.assertTrue(torch.equal(metric._count, before[1]))
-        with self.assertRaises(RuntimeError):
-            metric.sync(group=object())
+        value = metric(preds0, target_b[:1])
+        self.assertTrue(value.requires_grad)
+        self.assertFalse(metric.sum_score.requires_grad)
+        self.assertFalse(metric._forward_cache.requires_grad)
 
-        # Atomic failure control: if the second all_reduce fails, local buffers stay untouched.
-        calls = 0
+        # Both deepcopy and TorchMetrics clone() work immediately after differentiable forward.
+        for copier in (copy.deepcopy, twof.TwoFModel.clone):
+            with self.subTest(copier=copier.__name__):
+                copied = copier(metric)
+                torch.testing.assert_close(copied.compute(), metric.compute(), rtol=0, atol=0)
+                self.assertEqual(copied.total.item(), 1)
 
-        def fail_second(tensor, *args, **kwargs):
-            nonlocal calls
-            calls += 1
-            if calls == 1:
-                tensor.mul_(2)
-            else:
-                raise RuntimeError("injected collective failure")
+        # Dropping the returned tensor frees the autograd graph (not retained by _forward_cache).
+        val_ref = weakref.ref(value)
+        preds_ref = weakref.ref(preds0)
+        del value, preds0
+        gc.collect()
+        self.assertIsNone(val_ref())
+        self.assertIsNone(preds_ref())
 
-        with (
-            patch.object(dist, "is_available", return_value=True),
-            patch.object(dist, "is_initialized", return_value=True),
-            patch.object(dist, "all_reduce", side_effect=fail_second),
-        ):
-            with self.assertRaisesRegex(RuntimeError, "injected collective failure"):
-                metric.sync()
-        self.assertTrue(torch.equal(metric._total, before[0]))
-        self.assertTrue(torch.equal(metric._count, before[1]))
+        # merge_state combines unequal counts, invalidates _computed, and restores on failure.
+        first_mean = metric.compute()
+        other = twof.TwoFModel(channel_dim=-2)
+        other.update(preds_b[1:], target_b[1:])
+        metric.merge_state(other)
+        expected = two_f_model(preds_b, target_b, channel_dim=-2).mean()
+        self.assertEqual(metric.total.item(), 3)
+        torch.testing.assert_close(metric.compute(), expected, rtol=0, atol=0)
+        self.assertNotAlmostEqual(first_mean.item(), expected.item(), places=1)
+
+        before = (metric.sum_score.clone(), metric.total.clone(), metric.compute())
+        with self.assertRaises(ValueError):
+            metric.merge_state({"sum_score": torch.tensor(1.0, dtype=torch.float64)})
+        self.assertTrue(torch.equal(metric.sum_score, before[0]))
+        self.assertTrue(torch.equal(metric.total, before[1]))
+        torch.testing.assert_close(metric.compute(), before[2], rtol=0, atol=0)
+
+        # Atomic compute failure control: a failed sync leaves local state intact.
+        m_sync = twof.TwoFModel(channel_dim=-2)
+        m_sync.update(preds_b[:1], target_b[:1])
+        before_sync = (m_sync.sum_score.clone(), m_sync.total.clone(), m_sync._is_synced)
+        with patch.object(m_sync, "sync", side_effect=RuntimeError("injected sync failure")):
+            with self.assertRaisesRegex(RuntimeError, "injected sync failure"):
+                m_sync.compute()
+        self.assertTrue(torch.equal(m_sync.sum_score, before_sync[0]))
+        self.assertTrue(torch.equal(m_sync.total, before_sync[1]))
+        self.assertEqual(m_sync._is_synced, before_sync[2])
 
 
 class ResetStereoAndRoundingFixture(unittest.TestCase):
@@ -218,13 +297,14 @@ class ResetStereoAndRoundingFixture(unittest.TestCase):
         torch.testing.assert_close(metric.compute(), s1.mean(), rtol=0, atol=0)
 
         metric.reset()
-        self.assertEqual(metric._total.item(), 0.0)
-        self.assertEqual(metric._count.item(), 0)
-        with self.assertRaises(RuntimeError):
-            metric.compute()
+        self.assertEqual(metric.sum_score.item(), 0.0)
+        self.assertEqual(metric.total.item(), 0)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            self.assertTrue(torch.isnan(metric.compute()).item())
 
         metric.update(p2, t2)
-        self.assertEqual(metric._count.item(), 3)
+        self.assertEqual(metric.total.item(), 3)
         torch.testing.assert_close(metric.compute(), s2.mean(), rtol=0, atol=0)
         self.assertNotAlmostEqual(metric.compute().item(), s1.mean().item(), places=1)
 
@@ -289,10 +369,11 @@ class ResetStereoAndRoundingFixture(unittest.TestCase):
         self.assertNotEqual(score_frac.item(), score_rounded_pred.item())
 
 
-class _ModelWithMetric(torch.nn.Module):
+class _ModelWithMetricAndBuffer(torch.nn.Module):
     def __init__(self) -> None:
         super().__init__()
         self.scale = torch.nn.Parameter(torch.ones(()))
+        self.register_buffer("probe_buffer", torch.zeros((), dtype=torch.int64), persistent=False)
         self.metric = twof.TwoFModel(channel_dim=-2)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
@@ -317,37 +398,41 @@ def _run_dist_worker(rank: int, store_path: str) -> None:
         metric = twof.TwoFModel(channel_dim=-2)
         if rank == 0:
             metric.update(p2[:1], t2[:1])
-            assert metric._count.item() == 1
+            assert metric.total.item() == 1
         else:
             metric.update(p2[1:], t2[1:])
-            assert metric._count.item() == 2
-        local_before = metric.compute().item()
+            assert metric.total.item() == 2
+        local_before = (metric.sum_score / metric.total).item()
         assert abs(local_before - ref_b2_mean.item()) > 0.5, (rank, local_before, ref_b2_mean.item())
 
+        # TorchMetrics native compute() synchronizes sum_score and total across ranks.
+        synced_mean = metric.compute()
+        assert metric.sum_score.dtype == torch.float64
+        assert metric.total.dtype == torch.int64
+        torch.testing.assert_close(synced_mean, ref_b2_mean, rtol=0, atol=1e-12)
+
+        # Explicit sync() / unsync() restores local per-rank state after global reduction.
         metric.sync()
-        assert metric._total.dtype == torch.float64
-        assert metric._count.dtype == torch.int64
-        assert metric._count.item() == 3
-        torch.testing.assert_close(metric.compute(), ref_b2_mean, rtol=0, atol=1e-12)
+        assert metric.total.item() == 3
+        torch.testing.assert_close(metric.sum_score / metric.total, ref_b2_mean, rtol=0, atol=1e-12)
+        metric.unsync()
+        assert metric.total.item() == (1 if rank == 0 else 2)
 
         # 2. Zero-example rank + active rank: rank 0 has 0 pairs, rank 1 has 2 pairs.
         metric.reset()
         if rank == 1:
             metric.update(p2[1:], t2[1:])
-        metric.sync()
-        assert metric._count.item() == 2
-        torch.testing.assert_close(metric.compute(), ref_b2[1:].mean(), rtol=0, atol=1e-12)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            zero_rank_mean = metric.compute()
+        torch.testing.assert_close(zero_rank_mean, ref_b2[1:].mean(), rtol=0, atol=1e-12)
 
-        # 3. All-zero ranks still raise RuntimeError on compute().
+        # 3. All-zero ranks return float64 NaN on compute().
         metric.reset()
-        metric.sync()
-        assert metric._count.item() == 0
-        try:
-            metric.compute()
-        except RuntimeError:
-            pass
-        else:
-            raise AssertionError("Expected RuntimeError on empty synced metric")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            empty_mean = metric.compute()
+        assert empty_mean.dtype == torch.float64 and torch.isnan(empty_mean).item()
 
         # 4. Reset followed by a different active nonidentity batch with reversed unequal sizes.
         # Rank 0 scores 2 pairs from batch 1; rank 1 scores 1 pair from batch 2.
@@ -356,59 +441,43 @@ def _run_dist_worker(rank: int, store_path: str) -> None:
             metric.update(p1, t1)
         else:
             metric.update(p2[:1], t2[:1])
-        metric.sync()
-        assert metric._count.item() == 3
-        torch.testing.assert_close(metric.compute(), mixed_ref, rtol=0, atol=1e-12)
-        assert abs(metric.compute().item() - ref_b2_mean.item()) > 0.5
+        mixed_mean = metric.compute()
+        torch.testing.assert_close(mixed_mean, mixed_ref, rtol=0, atol=1e-12)
+        assert abs(mixed_mean.item() - ref_b2_mean.item()) > 0.5
 
-        # 5. Inference-mode buffers: sync() rejects writes outside inference_mode, succeeds inside.
-        with torch.inference_mode():
-            inf_metric = twof.TwoFModel(channel_dim=-2)
-            if rank == 0:
-                inf_metric.update(p2[:1], t2[:1])
-            else:
-                inf_metric.update(p2[1:], t2[1:])
-            before_inf = inf_metric._total.clone(), inf_metric._count.clone()
-        try:
-            inf_metric.sync()
-        except RuntimeError:
-            pass
+        # 5. Native MetricCollection across two unequal ranks.
+        collection = MetricCollection(
+            {"two_f": twof.TwoFModel(), "stereo": twof.TwoFModel(channel_dim=-2)}
+        )
+        if rank == 0:
+            collection.update(p2[:1], t2[:1])
         else:
-            raise AssertionError("Expected RuntimeError syncing inference buffers outside inference_mode")
-        assert torch.equal(inf_metric._total, before_inf[0])
-        assert torch.equal(inf_metric._count, before_inf[1])
-        with torch.inference_mode():
-            inf_metric.sync()
-            assert torch.is_inference(inf_metric._total) and torch.is_inference(inf_metric._count)
-            assert inf_metric._count.item() == 3
-            torch.testing.assert_close(inf_metric.compute(), ref_b2_mean, rtol=0, atol=1e-12)
+            collection.update(p2[1:], t2[1:])
+        col_out = collection.compute()
+        torch.testing.assert_close(col_out["two_f"], two_f_model(p2, t2).mean(), rtol=0, atol=1e-12)
+        torch.testing.assert_close(col_out["stereo"], ref_b2_mean, rtol=0, atol=1e-12)
 
-        # 6a. DDP negative control: broadcast_buffers=True overwrites rank 1's metric buffers.
+        # 6. DistributedDataParallel buffer-broadcast control:
+        # DDP with broadcast_buffers=True overwrites registered nn.Module buffers on rank 1
+        # (verified by probe_buffer), whereas TorchMetrics states are not registered buffers
+        # and stay independent per rank across DDP forward. Keeping TwoFModel outside DDP
+        # (or using broadcast_buffers=False) remains the cleanest isolation pattern.
         dummy_in = torch.ones(2)
-        ddp_broadcast = DistributedDataParallel(_ModelWithMetric(), broadcast_buffers=True)
-        m_bad = ddp_broadcast.module.metric
+        ddp_broadcast = DistributedDataParallel(_ModelWithMetricAndBuffer(), broadcast_buffers=True)
+        ddp_broadcast.module.probe_buffer.fill_(10 + rank)
+        m_inside = ddp_broadcast.module.metric
         if rank == 0:
-            m_bad.update(p2[:1], t2[:1])
+            m_inside.update(p2[:1], t2[:1])
         else:
-            m_bad.update(p2[1:], t2[1:])
+            m_inside.update(p2[1:], t2[1:])
         _ = ddp_broadcast(dummy_in)
-        assert m_bad._count.item() == 1, f"Expected rank 0 broadcast to overwrite count, got {m_bad._count.item()}"
-        torch.testing.assert_close(m_bad.compute(), ref_b2[0], rtol=0, atol=1e-12)
+        assert ddp_broadcast.module.probe_buffer.item() == 10, (
+            "Expected DDP broadcast_buffers=True to broadcast registered buffer from rank 0"
+        )
+        assert m_inside.total.item() == (1 if rank == 0 else 2)
+        torch.testing.assert_close(m_inside.compute(), ref_b2_mean, rtol=0, atol=1e-12)
 
-        # 6b. DDP positive control: broadcast_buffers=False preserves independent per-rank state.
-        ddp_nobroadcast = DistributedDataParallel(_ModelWithMetric(), broadcast_buffers=False)
-        m_ok = ddp_nobroadcast.module.metric
-        if rank == 0:
-            m_ok.update(p2[:1], t2[:1])
-        else:
-            m_ok.update(p2[1:], t2[1:])
-        _ = ddp_nobroadcast(dummy_in)
-        assert m_ok._count.item() == (1 if rank == 0 else 2)
-        m_ok.sync()
-        assert m_ok._count.item() == 3
-        torch.testing.assert_close(m_ok.compute(), ref_b2_mean, rtol=0, atol=1e-12)
-
-        # 6c. Recommended pattern: keep TwoFModel outside DistributedDataParallel.
+        # Recommended pattern: keep TwoFModel outside DistributedDataParallel.
         ddp_plain = DistributedDataParallel(torch.nn.Linear(2, 2), broadcast_buffers=True)
         outside = twof.TwoFModel(channel_dim=-2)
         _ = ddp_plain(dummy_in)
@@ -416,8 +485,6 @@ def _run_dist_worker(rank: int, store_path: str) -> None:
             outside.update(p2[:1], t2[:1])
         else:
             outside.update(p2[1:], t2[1:])
-        outside.sync()
-        assert outside._count.item() == 3
         torch.testing.assert_close(outside.compute(), ref_b2_mean, rtol=0, atol=1e-12)
 
         dist.barrier()
@@ -430,7 +497,7 @@ class DistributedTwoFModel(unittest.TestCase):
         dist.is_available() and dist.is_gloo_available(),
         "torch.distributed with the gloo backend is unavailable",
     )
-    def test_two_rank_unequal_batches_and_ddp_buffer_broadcast(self):
+    def test_two_rank_unequal_batches_and_ddp_isolation(self):
         script = str(Path(__file__).resolve())
         base_cmd = [sys.executable]
         if sys.flags.isolated:

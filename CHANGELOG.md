@@ -1,5 +1,24 @@
 # Changelog
 
+## Unreleased (0.9.2)
+
+- **Breaking:** `TwoFModel` now subclasses `torchmetrics.Metric` (adding
+  `torchmetrics>=1.9` to the runtime dependencies alongside `torch>=2.13`) and
+  works natively inside `torchmetrics.MetricCollection` and `torch.distributed`
+  reductions (`dist_reduce_fx="sum"` on `float64` `sum_score` and `int64`
+  `total`, replacing private `_total` and `_count` buffers).
+- **Breaking:** calling `TwoFModel.compute()` before any update now returns a
+  `float64` `NaN` scalar tensor instead of raising `RuntimeError`, and device
+  mismatches between `TwoFModel` and inputs now raise `RuntimeError` instead of
+  `ValueError`, matching `torchzimtohrli.Zimtohrli` and TorchMetrics
+  conventions.
+- We preserve `float64` `sum_score` and `int64` `total` across `.half()`,
+  `.bfloat16()`, `.float()`, `.type(...)`, `.set_dtype(...)` and combined
+  `.to(device=..., dtype=...)` casts on the metric or a parent module, detach
+  `_forward_cache` so dropping the forward return frees its backward graph and
+  `deepcopy`/`clone` succeed after differentiable `forward()`, and reject
+  `torch.func` transforms cleanly without mutating metric state.
+
 ## 0.9.1 (2026-12-16)
 
 - We validate `fs` when calling `two_f_model` or constructing `TwoFModel`.

@@ -69,8 +69,8 @@ any audio was compared).
 
 ## Install
 
-[Version 0.9.1](https://pypi.org/project/torch2fmodel/) requires Python 3.11+
-and PyTorch 2.13+. For CUDA, install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
+We require Python 3.11+, PyTorch 2.13+ and TorchMetrics 1.9+. For CUDA,
+install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
 first.
 
 ```sh
@@ -162,42 +162,46 @@ example count, weighting every supplied example equally.
 
 ### Mixed precision, distributed evaluation and TorchMetrics
 
-`TwoFModel` keeps its running sum in `torch.float64` and its example count in
-`torch.int64` across `.half()`, `.bfloat16()`, `.type(...)` and combined
-`.to(device=..., dtype=...)` calls, including casts applied to a parent module,
-while honoring device placement. Accumulation past float16's 65,504 ceiling
-therefore remains finite and exact in float64.
+`TwoFModel` subclasses `torchmetrics.Metric` (`full_state_update = False`,
+`higher_is_better = True`, `is_differentiable = True`) and works directly
+inside `torchmetrics.MetricCollection`. Its `sum_score` (`torch.float64`) and
+`total` (`torch.int64`) states use `dist_reduce_fx="sum"` and stay in full
+precision across `.half()`, `.bfloat16()`, `.float()`, `.type(...)`,
+`.set_dtype(...)` and combined `.to(device=..., dtype=...)` calls, including
+casts applied to a parent module, while honoring device placement. Accumulation
+past float16's 65,504 ceiling therefore remains finite and exact in float64.
+Calling `compute()` before any update returns a `float64` `NaN` scalar tensor;
+passing inputs on a different device than the metric raises `RuntimeError`.
 
-In distributed runs, **keep `TwoFModel` outside
-`torch.nn.parallel.DistributedDataParallel`** (or pass
-`broadcast_buffers=False` if the metric must be nested inside a wrapped
-module). With DDP's default `broadcast_buffers=True`, every `forward()` call
-broadcasts rank 0's module buffers — including nonpersistent buffers — to all
-other ranks, overwriting their local `_total` and `_count` state. To compute an
-example-weighted mean across ranks with unequal batch sizes (including ranks
-with zero eligible pairs), call `metric.sync()` on every rank in the process
-group once after local `update()` calls and before `compute()`, then call
-`metric.reset()` before the next run:
+In distributed runs, `metric.compute()` synchronizes `sum_score` and `total`
+across the active `torch.distributed` process group automatically (with
+TorchMetrics' default `sync_on_compute=True`), weighting every example equally
+across ranks with unequal batch sizes or zero-example ranks. Explicit
+`metric.sync()` / `metric.unsync()` and `metric.merge_state(...)` are also
+supported. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
+(or pass `broadcast_buffers=False` on DDP-wrapped modules that hold registered
+buffers); while `TwoFModel`'s TorchMetrics states are not registered module
+buffers and are not overwritten by DDP's `broadcast_buffers=True`, keeping
+evaluation metrics outside DDP avoids coupling metric lifecycle to model
+synchronization:
 
 ```python
-metric = twof.TwoFModel(channel_dim=-2).to(device)  # keep outside DistributedDataParallel
+from torchmetrics import MetricCollection
+
+metrics = MetricCollection({
+    "two_f_mono": twof.TwoFModel(),
+    "two_f_stereo": twof.TwoFModel(channel_dim=-2),
+}).to(device)  # keep outside DistributedDataParallel
 for preds, target in local_loader:
-    metric.update(preds.float(), target.float())
-metric.sync()  # sums float64 totals and int64 counts across ranks; no-op outside torch.distributed
-global_mean = metric.compute()
-metric.reset()
+    metrics.update(preds.float(), target.float())
+global_means = metrics.compute()  # synchronizes float64 sum_score and int64 total across ranks
+metrics.reset()
 ```
 
-We verified two-rank unequal-size synchronization and DDP buffer-broadcast
-isolation on CPU with the `gloo` backend. Separate CUDA wrapper verification of
-`TwoFModel` remains tracked in [issue 189](https://github.com/turian/torch2fmodel/issues/189).
-
-torch2fmodel requires PyTorch alone and does not depend on `torchmetrics`.
-Because `torchmetrics.MetricCollection` requires `torchmetrics.Metric`
-subclasses, callers who need `MetricCollection` can wrap `twof.two_f_model` in
-a small `torchmetrics.Metric` subclass with `float64` `total` and `int64`
-`count` states (`dist_reduce_fx="sum"`), preserving the same prediction-first
-shape rules and fixed PCM16 target quantization.
+We verified `MetricCollection`, mixed-precision preservation, `merge_state()`,
+two-rank unequal-size synchronization and DDP buffer-broadcast isolation on CPU
+with the `gloo` backend. Separate CUDA wrapper verification of `TwoFModel`
+remains tracked in [issue 189](https://github.com/turian/torch2fmodel/issues/189).
 
 ## Choose an interface
 

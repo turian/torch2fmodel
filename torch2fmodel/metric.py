@@ -1,121 +1,192 @@
-"""A running mean using the TorchMetrics Audio calling convention."""
+"""Stateful 2f quality metric built on TorchMetrics."""
+
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from functools import wraps
+from typing import Any
 
 import torch
-import torch.distributed as dist
+from torch import Tensor
+from torchmetrics import Metric
 
 from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
 
 
-class TwoFModel(torch.nn.Module):
+def _is_functorch_wrapped(value: Any) -> bool:
+    if not isinstance(value, Tensor):
+        return False
+    check = getattr(torch._C._functorch, "is_functorch_wrapped_tensor", None)
+    return bool(check(value)) if check is not None else False
+
+
+class TwoFModel(Metric):
     """Report mean 2f quality for normalized predictions and a fixed target.
 
     We require audio already at 48000 Hz. Every supplied pair contributes,
     including references with no retained frames. Filter those before calling
     to exclude their historical score of 100 from both means.
 
-    Calling the module returns the current batch mean and updates the running
-    mean without retaining its computation graph. Use update for accumulation
-    alone, sync to sum local totals and counts across a torch.distributed
-    process group, compute for the example-weighted mean, and reset between
-    runs. Move the module to the input device before use. The running sum stays
-    in float64 and the example count stays in int64 across module dtype
-    conversions, including casts, .type(...) calls and combined device/dtype
-    moves on a parent. Keep TwoFModel outside DistributedDataParallel (or use
-    broadcast_buffers=False) so rank 0 does not overwrite other ranks' totals.
-    If the buffers were created in inference mode, use inference mode for
-    forward, update, sync and reset as well.
+    Calling the module returns the differentiable current batch mean and
+    accumulates each example once without retaining the computation graph on
+    the metric. Use update for accumulation alone, compute for the
+    example-weighted mean (NaN when no examples have been observed), and reset
+    between runs. Move the metric to the input device before use. Running
+    totals stay in float64 (sum_score) and int64 (total) across module dtype
+    conversions, including casts, .type(...), set_dtype(...) and combined
+    device/dtype moves on a parent. Distributed synchronization uses
+    TorchMetrics' native sum reductions on sum_score and total.
     """
 
+    full_state_update = False
     higher_is_better = True
+    is_differentiable = True
+    sum_score: Tensor
+    total: Tensor
 
-    def __init__(self, fs: int = 48000, *, channel_dim: int | None = None,
-                 chunk_frames: int = 16) -> None:
-        super().__init__()
+    def __init__(
+        self,
+        fs: int = 48_000,
+        *,
+        channel_dim: int | None = None,
+        chunk_frames: int = 16,
+        **kwargs: Any,
+    ) -> None:
+        super().__init__(**kwargs)
         _check_fs(fs)
         _check_chunk_frames(chunk_frames)
         self.fs = fs
         self.channel_dim = channel_dim
         self.chunk_frames = chunk_frames
-        self.register_buffer("_total", torch.zeros((), dtype=torch.float64), persistent=False)
-        self.register_buffer("_count", torch.zeros((), dtype=torch.long), persistent=False)
+        # Keep full-precision accumulation even under reduced default or model dtypes.
+        self.add_state("sum_score", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
+        self.add_state("total", default=torch.tensor(0, dtype=torch.long), dist_reduce_fx="sum")
+        self._dtype = torch.float64
 
-    def _apply(self, fn, recurse=True):
-        # Parent modules also use _apply for casts, .type(...) and device moves.
-        # Preserve float64 sum and int64 count while honoring device placement.
-        total, count = self._total, self._count
-
-        def convert(tensor):
+    def _apply(self, fn: Callable, *args: Any, **kwargs: Any) -> Any:
+        # Preserve float64 sum_score and int64 total across direct, parent,
+        # .to(dtype=...), .type(...) and set_dtype(...) casts while honoring
+        # device moves and keeping inference-tensor status aligned.
+        def convert(tensor: Tensor) -> Tensor:
             converted = fn(tensor)
-            if tensor is total or tensor is count:
-                expected_dtype = torch.float64 if tensor is total else torch.int64
-                if converted.dtype != expected_dtype:
-                    return tensor.to(device=converted.device, dtype=expected_dtype)
+            if converted.dtype != tensor.dtype:
+                return tensor if converted.device == tensor.device else tensor.to(device=converted.device)
             return converted
 
-        result = super()._apply(convert, recurse=recurse)
-        # A combined same-device copy and float cast (e.g. .to("cpu:0", dtype=torch.float16))
-        # copies _count via fn while _total.to(device=cpu) can alias the original tensor.
-        if torch.is_inference(self._total) != torch.is_inference(self._count):
+        out = super()._apply(convert, *args, **kwargs)
+        out._dtype = out.sum_score.dtype
+        if torch.is_inference(out.sum_score) != torch.is_inference(out.total):
             mode = torch.is_inference_mode_enabled()
-            if torch.is_inference(self._total) != mode:
-                self._total = self._total.to(device=self._total.device, copy=True)
-            if torch.is_inference(self._count) != mode:
-                self._count = self._count.to(device=self._count.device, copy=True)
-        return result
+            if torch.is_inference(out.sum_score) != mode:
+                out.sum_score = out.sum_score.to(device=out.sum_score.device, copy=True)
+                out._defaults["sum_score"] = out._defaults["sum_score"].to(
+                    device=out.sum_score.device, copy=True
+                )
+            if torch.is_inference(out.total) != mode:
+                out.total = out.total.to(device=out.total.device, copy=True)
+                out._defaults["total"] = out._defaults["total"].to(
+                    device=out.total.device, copy=True
+                )
+        return out
 
-    def _check_writable(self) -> None:
-        # PyTorch can raise after an in-place write has already changed the total.
-        if not torch.is_inference_mode_enabled() and (
-            torch.is_inference(self._total) or torch.is_inference(self._count)
+    def _check_call_inputs(self, preds: Tensor, target: Tensor) -> None:
+        if _is_functorch_wrapped(preds) or _is_functorch_wrapped(target):
+            raise RuntimeError("Use functional two_f_model() inside torch.func transforms")
+        # Leave non-tensors and mismatched pairs to the functional validator.
+        if (
+            isinstance(preds, Tensor)
+            and isinstance(target, Tensor)
+            and preds.device == target.device
+            and preds.device != self.sum_score.device
         ):
-            raise RuntimeError("Use torch.inference_mode() to modify TwoFModel inference buffers")
+            raise RuntimeError(
+                f"TwoFModel is on {self.sum_score.device}, but preds and target "
+                f"are on {preds.device}. Move TwoFModel with .to(preds.device)"
+            )
 
-    def forward(self, preds: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
-        """Return the differentiable current mean and accumulate each example once."""
-        if isinstance(preds, torch.Tensor) and preds.device != self._total.device:
-            raise ValueError("Move TwoFModel to the prediction device with .to(preds.device)")
-        self._check_writable()
-        scores = two_f_model(preds, target, self.fs, channel_dim=self.channel_dim,
-                             chunk_frames=self.chunk_frames)
-        self._total.add_(scores.detach().sum())
-        self._count.add_(scores.numel())
-        return scores.mean()
+    def forward(self, preds: Tensor, target: Tensor) -> Tensor:
+        """Return the differentiable current batch mean and accumulate each example once."""
+        self._check_call_inputs(preds, target)
+        with self._restore_on_error():
+            value = super().forward(preds, target)
+        # Detach the cached batch output so dropping the returned tensor frees
+        # its backward graph and deepcopy/clone succeed after differentiable forward.
+        if isinstance(self._forward_cache, Tensor):
+            self._forward_cache = self._forward_cache.detach()
+        return value
 
-    @torch.no_grad()
-    def update(self, preds: torch.Tensor, target: torch.Tensor) -> None:
-        """Accumulate examples without constructing a backward graph."""
-        self.forward(preds, target)
+    @contextmanager
+    def _restore_on_error(self) -> Iterator[None]:
+        # TorchMetrics 1.9 temporarily resets state and changes these flags
+        # during forward. Step synchronization can also update the global
+        # totals in place before scoring the batch a second time.
+        previous = self._copy_state_dict()
+        for name in (
+            "_update_count", "_computed", "_forward_cache", "_enable_grad",
+            "_to_sync", "_should_unsync", "_is_synced", "_cache", "compute_on_cpu",
+        ):
+            previous[name] = getattr(self, name)
+        try:
+            yield
+        except GeneratorExit:
+            raise
+        except BaseException:
+            for name, value in previous.items():
+                setattr(self, name, value)
+            raise
 
-    def sync(self, group=None) -> None:
-        """Sum local totals and example counts across a torch.distributed process group.
+    # TorchMetrics 1.9 changes the totals on load and merge without
+    # invalidating compute(). Nested modules also load through this hook.
+    def _load_from_state_dict(self, *args: Any, **kwargs: Any) -> None:
+        self._computed = None
+        super()._load_from_state_dict(*args, **kwargs)
 
-        When torch.distributed is unavailable or uninitialized, this is a no-op
-        for group=None and raises RuntimeError if a process group is supplied.
-        Call on every rank in group once after accumulation and before compute(),
-        then call reset() before accumulating another run.
-        """
-        if not (dist.is_available() and dist.is_initialized()):
-            if group is not None:
-                raise RuntimeError("torch.distributed is not initialized")
-            return
-        self._check_writable()
-        with torch.inference_mode(False), torch.no_grad():
-            total = self._total.clone()
-            count = self._count.clone()
-            dist.all_reduce(total, op=dist.ReduceOp.SUM, group=group)
-            dist.all_reduce(count, op=dist.ReduceOp.SUM, group=group)
-        self._total.copy_(total)
-        self._count.copy_(count)
+    def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
+        # TorchMetrics adds one state at a time, so a missing state or an
+        # interrupt could otherwise leave a partial merge.
+        with self._restore_on_error():
+            self._computed = None
+            super().merge_state(incoming_state)
 
-    def compute(self) -> torch.Tensor:
-        """Return the mean over examples accumulated since the last reset."""
-        if not self._count.item():
-            raise RuntimeError("Call TwoFModel or update it before compute()")
-        return self._total / self._count
+    def _wrap_compute(self, compute: Callable) -> Callable:
+        synced = super()._wrap_compute(compute)
 
-    def reset(self) -> None:
-        """Clear the running mean."""
-        self._check_writable()
-        self._total.zero_()
-        self._count.zero_()
+        @wraps(compute)
+        def checked(*args: Any, **kwargs: Any) -> Tensor:
+            if self._computed is not None or not self._to_sync:
+                return synced(*args, **kwargs)
+            with self._restore_on_error():
+                return synced(*args, **kwargs)
+
+        return checked
+
+    def _wrap_update(self, update: Callable) -> Callable:
+        # TorchMetrics 1.9 counts calls before executing update, including
+        # rejected inputs. Restore all state on any error.
+        counted = super()._wrap_update(update)
+
+        @wraps(update)
+        def checked(*args: Any, **kwargs: Any) -> None:
+            with self._restore_on_error():
+                counted(*args, **kwargs)
+
+        return checked
+
+    def update(self, preds: Tensor, target: Tensor) -> None:
+        """Accumulate examples without retaining the individual scores."""
+        self._check_call_inputs(preds, target)
+        scores = two_f_model(
+            preds,
+            target,
+            self.fs,
+            channel_dim=self.channel_dim,
+            chunk_frames=self.chunk_frames,
+        )
+        # A prior inference-mode call can leave inference tensors in state.
+        # Compute both replacements before changing either running total.
+        new_sum = (self.sum_score + scores.sum(dtype=self.sum_score.dtype)).to(self.sum_score)
+        self.sum_score, self.total = new_sum, self.total + scores.numel()
+
+    def compute(self) -> Tensor:
+        """Return the example-weighted mean, or NaN when no examples have been observed."""
+        return self.sum_score / self.total

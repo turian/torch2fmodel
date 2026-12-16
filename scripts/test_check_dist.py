@@ -88,12 +88,19 @@ class ArchiveTests(unittest.TestCase):
             ):
                 with self.subTest(archive=name):
                     metadata = Metadata.from_email(data, validate=True)
-                    self.assertEqual(metadata.requires_dist, [Requirement("torch>=2.13")])
+                    self.assertEqual(
+                        metadata.requires_dist,
+                        [Requirement("torch>=2.13"), Requirement("torchmetrics>=1.9")],
+                    )
                     self.assertEqual(metadata.requires_python, SpecifierSet(">=3.11"))
-                    torch = metadata.requires_dist[0].specifier
-                    self.assertNotIn("2.12.99", torch)
+                    torch_spec = metadata.requires_dist[0].specifier
+                    self.assertNotIn("2.12.99", torch_spec)
                     for version in ("2.13.0+cpu", "2.15.0+cpu", "3.0.0"):
-                        self.assertIn(version, torch)
+                        self.assertIn(version, torch_spec)
+                    tm_spec = metadata.requires_dist[1].specifier
+                    self.assertNotIn("1.8.99", tm_spec)
+                    for version in ("1.9.0", "2.0.0"):
+                        self.assertIn(version, tm_spec)
                     self.assertNotIn("3.10.99", metadata.requires_python)
                     self.assertIn("3.11", metadata.requires_python)
                     self.assertIn("3.16", metadata.requires_python)
