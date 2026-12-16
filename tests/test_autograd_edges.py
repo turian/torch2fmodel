@@ -7,7 +7,7 @@ import torch
 from torch.autograd import forward_ad
 
 from torch2fmodel import adb_b, avg_mod_diff_1b, score_from_features, temporal_spread
-from torch2fmodel.modulation import ModulationState, mcgill_modulation
+from torch2fmodel.modulation import ModulationState, _modulation, mcgill_modulation
 from torch2fmodel.power import mcgill_frame_power
 from torch2fmodel.reducers import _WeightedChannelMean
 from torch2fmodel.temporal import mcgill_retention
@@ -71,6 +71,36 @@ class ModulationAutogradEdges(unittest.TestCase):
         huge_change[1] = 1e307
         with self.subTest(case="modulation_cumsum"), self.assertRaisesRegex(ValueError, "float64"):
             mcgill_modulation(zero, ModulationState(zero, huge_change, zero))
+
+    def test_modulation_stream_symmetry_and_batch_row_bitwise_invariance(self):
+        # Guarding es.pow(0.3) must not coalesce streams or batch rows into one
+        # flat SIMD loop, which can split AVX/scalar tail differently across rows.
+        g = torch.Generator().manual_seed(17)
+        base = torch.rand((4, 2, 109), generator=g, dtype=torch.float64) * 1e4
+        es = torch.stack((base, base.clone())).requires_grad_()
+        zero = torch.zeros_like(es)
+        prev = ModulationState(zero, zero, zero)
+        center = torch.linspace(80.0, 18000.0, 109, dtype=torch.float64)
+        ret = mcgill_retention(center, 0.050)
+        noise = torch.full((109,), 1e-2, dtype=torch.float64)
+        frame = _modulation(es, prev, ret, noise)
+        self.assertTrue(torch.equal(frame.pattern[0], frame.pattern[1]))
+        self.assertEqual(frame.modulation.count_nonzero().item(), 0)
+        frame.modulation.sum().backward()
+        self.assertEqual(es.grad.count_nonzero().item(), 0)
+
+        # Distinct streams across a 4-row batch must match single-row calls bit for bit.
+        ref = torch.rand((4, 2, 109), generator=g, dtype=torch.float64) * 1e4
+        tst = torch.rand((4, 2, 109), generator=g, dtype=torch.float64) * 1e4
+        es_batch = torch.stack((ref, tst))
+        zero_b = torch.zeros_like(es_batch)
+        frame_batch = _modulation(es_batch, ModulationState(zero_b, zero_b, zero_b), ret, noise)
+        for row in range(4):
+            es_row = es_batch[:, row : row + 1]
+            zero_r = torch.zeros_like(es_row)
+            frame_row = _modulation(es_row, ModulationState(zero_r, zero_r, zero_r), ret, noise)
+            self.assertTrue(torch.equal(frame_batch.modulation[row : row + 1], frame_row.modulation))
+            self.assertTrue(torch.equal(frame_batch.weight[row : row + 1], frame_row.weight))
 
 
 class ReducerAutogradEdges(unittest.TestCase):

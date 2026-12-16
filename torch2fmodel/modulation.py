@@ -2,6 +2,7 @@
 from typing import NamedTuple
 
 import torch
+import torch.nn.functional as F
 
 from ._basic_bands import BANDS_HZ
 from .excitation import _internal_noise
@@ -82,7 +83,13 @@ def _modulation(es, previous, retention, noise_weight):
     update = 1 - retention
     positive = es > 0
     safe_es = torch.where(positive, es, 1.0)
-    compressed = torch.where(positive, safe_es.pow(0.3), 0.0)
+    # Keep each 109-band row non-contiguous across stream/batch/channel axes
+    # (stride 112, 16-double aligned) so vectorized pow(0.3) and its scalar
+    # tail match bit-for-bit across streams, batch rows, channels, and threads.
+    bands = safe_es.size(-1)
+    pad_bands = 16 - (bands % 16)
+    row_aligned_es = F.pad(safe_es, (0, pad_bands), value=1.0)[..., :bands]
+    compressed = torch.where(positive, row_aligned_es.pow(0.3), 0.0)
     difference = (compressed - previous.compressed).abs()
     change = retention * previous.change + (update * frames_per_second) * difference
     average = retention * previous.average + update * compressed
