@@ -270,14 +270,12 @@ if HAS_TORCHMETRICS:
         _apply = torchmetrics.Metric._apply
 
 
-    class _RawModuleApplyMetric(twof.TwoFModel):
-        """Planted control: plain nn.Module._apply narrows float buffers under .half()/.bfloat16()."""
+    class _RawModuleApplyMetric(torch.nn.Module):
+        """Planted control: plain nn.Module narrows float64 buffers under .half()/.bfloat16()."""
 
         def __init__(self) -> None:
             super().__init__()
-            self.register_buffer("probe_accum", torch.tensor(65504.0, dtype=torch.float64))
-
-        _apply = torch.nn.Module._apply
+            self.register_buffer("sum_score", torch.tensor(70_000.0, dtype=torch.float64))
 
 
     class _LightningLikeParent(torch.nn.Module):
@@ -311,7 +309,6 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
     """Fast (<50 ms) CPU PR CI tests for TwoFModel dtype/device hardening + planted controls."""
 
     def test_dtype_casts_preserve_float64_and_int64_before_and_after_update(self):
-        silent_batch = torch.zeros(700, 16, dtype=torch.float32)  # 700 * 100 = 70,000 > fp16 max
         one_silent = torch.zeros(1, 16, dtype=torch.float32)
         ops = (
             *_cast_operations("cpu"),
@@ -334,12 +331,12 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
                 # Accumulate past float16 max (65,504) with non-dyadic fractional precision.
                 metric.persistent(True)
                 metric.load_state_dict({
-                    "sum_score": torch.tensor(57.233123456789, dtype=torch.float64),
-                    "total": torch.tensor(1, dtype=torch.int64),
+                    "sum_score": torch.tensor(65500.123456789, dtype=torch.float64),
+                    "total": torch.tensor(655, dtype=torch.int64),
                 })
-                metric.update(silent_batch, silent_batch)
-                expected_sum = 57.233123456789 + 70_000.0
-                expected_mean = expected_sum / 701
+                metric.update(one_silent, one_silent)
+                expected_sum = 65500.123456789 + 100.0
+                expected_mean = expected_sum / 656
 
                 # Cast AFTER update and AFTER compute().
                 before_compute = metric.compute()
@@ -355,7 +352,7 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
                 # Subsequent update and reset stay in float64/int64.
                 metric.update(one_silent, one_silent)
                 self.assertEqual(metric.sum_score.item(), expected_sum + 100.0)
-                self.assertEqual(metric.total.item(), 702)
+                self.assertEqual(metric.total.item(), 657)
                 metric.reset()
                 self.assertEqual(metric.sum_score.dtype, torch.float64)
                 self.assertEqual(metric.total.dtype, torch.int64)
@@ -363,7 +360,7 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
                 self.assertEqual(metric.total.item(), 0)
 
     def test_lightning_bf16_true_and_fp16_true_parent_module_casts(self):
-        silent_batch = torch.zeros(700, 16, dtype=torch.float32)
+        one_silent = torch.zeros(1, 16, dtype=torch.float32)
         for target_dtype in (torch.bfloat16, torch.float16):
             with self.subTest(default_dtype=target_dtype), _default_dtype(target_dtype):
                 parent = _LightningLikeParent()
@@ -378,7 +375,12 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
                 self.assertEqual(m.total.dtype, torch.int64)
                 self.assertEqual(m.dtype, torch.float64)
 
-                m.update(silent_batch, silent_batch)
+                m.persistent(True)
+                m.load_state_dict({
+                    "sum_score": torch.tensor(69_900.0, dtype=torch.float64),
+                    "total": torch.tensor(699, dtype=torch.int64),
+                })
+                m.update(one_silent, one_silent)
                 parent.to(dtype=target_dtype)
                 self.assertEqual(m.sum_score.dtype, torch.float64)
                 self.assertEqual(m.sum_score.item(), 70_000.0)
@@ -399,18 +401,24 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
         self.assertEqual(metric.dtype, torch.float64)
 
     def test_planted_negative_controls_unguarded_metric_downgrades_dtypes(self):
-        silent_batch = torch.zeros(700, 16, dtype=torch.float32)
-
         # 1. Unguarded Metric.to(dtype=float16) downgrades sum_score and overflows 70,000 to +Inf.
         u_fp16 = _UnguardedMetric()
-        u_fp16.update(silent_batch, silent_batch)
+        u_fp16.persistent(True)
+        u_fp16.load_state_dict({
+            "sum_score": torch.tensor(70_000.0, dtype=torch.float64),
+            "total": torch.tensor(700, dtype=torch.int64),
+        })
         u_fp16.to(dtype=torch.float16)
         self.assertEqual(u_fp16.sum_score.dtype, torch.float16)
         self.assertTrue(torch.isinf(u_fp16.sum_score).item())
 
         # 2. Unguarded Metric.to(dtype=bfloat16) downgrades sum_score and truncates 70,000 to 70,144.
         u_bf16 = _UnguardedMetric()
-        u_bf16.update(silent_batch, silent_batch)
+        u_bf16.persistent(True)
+        u_bf16.load_state_dict({
+            "sum_score": torch.tensor(70_000.0, dtype=torch.float64),
+            "total": torch.tensor(700, dtype=torch.int64),
+        })
         u_bf16.to(dtype=torch.bfloat16)
         self.assertEqual(u_bf16.sum_score.dtype, torch.bfloat16)
         self.assertNotEqual(float(u_bf16.sum_score.item()), 70_000.0)
@@ -426,13 +434,15 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
         u_move = _UnguardedMetric().to(device="cpu")
         self.assertNotEqual(u_move.dtype, torch.float64)
 
-        # 5. Raw nn.Module._apply downgrades floating buffers directly under .half() and .bfloat16().
+        # 5. Plain nn.Module downgrades float64 buffers directly under .half() and .bfloat16().
         raw_h = _RawModuleApplyMetric()
         raw_h.half()
-        self.assertEqual(raw_h.probe_accum.dtype, torch.float16)
+        self.assertEqual(raw_h.sum_score.dtype, torch.float16)
+        self.assertTrue(torch.isinf(raw_h.sum_score).item())
         raw_b = _RawModuleApplyMetric()
         raw_b.bfloat16()
-        self.assertEqual(raw_b.probe_accum.dtype, torch.bfloat16)
+        self.assertEqual(raw_b.sum_score.dtype, torch.bfloat16)
+        self.assertNotEqual(float(raw_b.sum_score.item()), 70_000.0)
 
 
 def _active_stereo_batches(seed: int = 189) -> tuple[tuple[Tensor, Tensor], tuple[Tensor, Tensor]]:
