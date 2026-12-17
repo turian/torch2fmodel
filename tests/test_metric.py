@@ -593,3 +593,268 @@ class MetricCheckpointRecomputation(unittest.TestCase):
         self.assertEqual(fn_metric.update_count, 0)
         self.assertEqual(fn_metric.sum_score.item(), 0.0)
         self.assertIsNone(fn_metric._forward_cache)
+
+
+if HAS_TORCHMETRICS:
+    class _UncheckedStateDictMetric(twof.TwoFModel):
+        """Planted-mistake control: pre-fix _load_from_state_dict delegates directly to Metric."""
+
+        def _load_from_state_dict(self, *args, **kwargs) -> None:
+            self._computed = None
+            torchmetrics.Metric._load_from_state_dict(self, *args, **kwargs)
+
+
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+class MetricStateDictDtypeHardening(unittest.TestCase):
+    def test_load_state_dict_promotes_float16_and_int32_witness_and_merges(self):
+        # Exact witness: float16(65500.0) overflows to +Inf when adding 100.0 in float16,
+        # and int32(655) crashes TwoFModel().merge_state(m) with TypeError if not promoted.
+        silent = torch.zeros(4096, dtype=torch.float64)
+        for assign in (False, True):
+            for wrap in (False, True):
+                with self.subTest(assign=assign, parent=wrap):
+                    metric = twof.TwoFModel()
+                    metric.persistent(True)
+                    metric.update(silent, silent)
+                    self.assertEqual(metric.compute().item(), 100.0)
+
+                    src_sum = torch.tensor(65500.0, dtype=torch.float16)
+                    expected_loaded = src_sum.double().item()  # 65504.0 in IEEE-754 float16
+                    src_total = torch.tensor(655, dtype=torch.int32)
+                    if wrap:
+                        holder = torch.nn.ModuleDict({"metric": metric})
+                        state = {"metric.sum_score": src_sum, "metric.total": src_total}
+                    else:
+                        holder = metric
+                        state = {"sum_score": src_sum, "total": src_total}
+
+                    result = holder.load_state_dict(state, strict=True, assign=assign)
+                    self.assertEqual(result.missing_keys, [])
+                    self.assertEqual(result.unexpected_keys, [])
+                    self.assertEqual(metric.sum_score.dtype, torch.float64)
+                    self.assertEqual(metric.total.dtype, torch.int64)
+                    self.assertEqual(metric.dtype, torch.float64)
+                    self.assertEqual(metric.sum_score.item(), expected_loaded)
+                    self.assertEqual(metric.total.item(), 655)
+                    self.assertEqual(metric.compute().item(), expected_loaded / 655)
+
+                    # Mutating source tensors after load must not alias metric state.
+                    src_sum.fill_(0.0)
+                    src_total.fill_(0)
+                    self.assertEqual(metric.sum_score.item(), expected_loaded)
+                    self.assertEqual(metric.total.item(), 655)
+
+                    # Adding one silent waveform (+100.0) stays finite (65604.0, not +Inf).
+                    metric.update(silent, silent)
+                    self.assertEqual(metric.sum_score.dtype, torch.float64)
+                    self.assertEqual(metric.total.dtype, torch.int64)
+                    self.assertEqual(metric.sum_score.item(), expected_loaded + 100.0)
+                    self.assertEqual(metric.total.item(), 656)
+                    self.assertEqual(metric.compute().item(), (expected_loaded + 100.0) / 656)
+
+                    # Merging into a fresh TwoFModel succeeds cleanly.
+                    receiver = twof.TwoFModel()
+                    receiver.merge_state(metric)
+                    self.assertEqual(receiver.sum_score.dtype, torch.float64)
+                    self.assertEqual(receiver.total.dtype, torch.int64)
+                    self.assertEqual(receiver.sum_score.item(), expected_loaded + 100.0)
+                    self.assertEqual(receiver.total.item(), 656)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        self.assertEqual(receiver.compute().item(), (expected_loaded + 100.0) / 656)
+
+    def test_planted_mistake_negative_control_downgrades_overflows_and_crashes_merge(self):
+        # Negative control: pre-fix _load_from_state_dict silently downgrades dtypes,
+        # overflows sum_score to +Inf on one valid update, and crashes merge_state.
+        silent = torch.zeros(4096, dtype=torch.float64)
+        broken = _UncheckedStateDictMetric()
+        broken.persistent(True)
+        broken.load_state_dict({
+            "sum_score": torch.tensor(65500.0, dtype=torch.float16),
+            "total": torch.tensor(655, dtype=torch.int32),
+        })
+        self.assertEqual(broken.sum_score.dtype, torch.float16)
+        self.assertEqual(broken.total.dtype, torch.int32)
+        broken.update(silent, silent)
+        self.assertTrue(torch.isinf(broken.sum_score).item())
+        self.assertTrue(torch.isinf(broken.compute()).item())
+        with self.assertRaisesRegex(TypeError, "torch.int64"):
+            twof.TwoFModel().merge_state(broken)
+
+    def test_lossless_promotion_strict_inference_and_meta_device_handling(self):
+        silent = torch.zeros(4096, dtype=torch.float64)
+
+        # Promote all supported narrower floating and integer dtypes cleanly.
+        for float_dtype in (torch.float16, torch.bfloat16, torch.float32, torch.float64):
+            for int_dtype in (torch.uint8, torch.int8, torch.int16, torch.int32, torch.int64):
+                with self.subTest(float_dtype=float_dtype, int_dtype=int_dtype):
+                    m = twof.TwoFModel()
+                    m.persistent(True)
+                    m.load_state_dict({
+                        "sum_score": torch.tensor(120.0, dtype=float_dtype),
+                        "total": torch.tensor(2, dtype=int_dtype),
+                    })
+                    self.assertEqual(m.sum_score.dtype, torch.float64)
+                    self.assertEqual(m.total.dtype, torch.int64)
+                    with warnings.catch_warnings():
+                        warnings.simplefilter("ignore", UserWarning)
+                        self.assertEqual(m.compute().item(), 60.0)
+
+        # strict=True still rejects unexpected keys; strict=False reports them.
+        m_strict = twof.TwoFModel()
+        m_strict.persistent(True)
+        with self.assertRaises(RuntimeError):
+            m_strict.load_state_dict({
+                "sum_score": torch.tensor(50.0, dtype=torch.float16),
+                "total": torch.tensor(1, dtype=torch.int32),
+                "extra_key": torch.tensor(0),
+            }, strict=True)
+        res = m_strict.load_state_dict({
+            "sum_score": torch.tensor(50.0, dtype=torch.float16),
+            "total": torch.tensor(1, dtype=torch.int32),
+            "extra_key": torch.tensor(0),
+        }, strict=False)
+        self.assertEqual(res.unexpected_keys, ["extra_key"])
+        self.assertEqual(m_strict.sum_score.dtype, torch.float64)
+        self.assertEqual(m_strict.total.dtype, torch.int64)
+
+        # Loading inference tensors inside inference_mode still produces writable normal state.
+        m_inf = twof.TwoFModel()
+        m_inf.persistent(True)
+        with torch.inference_mode():
+            inf_state = {
+                "sum_score": torch.tensor(100.0, dtype=torch.float16),
+                "total": torch.tensor(1, dtype=torch.int32),
+            }
+            m_inf.load_state_dict(inf_state)
+        self.assertFalse(torch.is_inference(m_inf.sum_score))
+        self.assertFalse(torch.is_inference(m_inf.total))
+        self.assertFalse(m_inf.sum_score.requires_grad)
+        m_inf.update(silent, silent)
+        self.assertEqual(m_inf.total.item(), 2)
+        self.assertEqual(m_inf.compute().item(), 100.0)
+
+        # Meta-device preservation: assign=False rejects cross-meta loads; assign=True materializes.
+        cpu_m = twof.TwoFModel()
+        cpu_m.update(silent, silent)
+        before_cpu = (cpu_m.sum_score.clone(), cpu_m.total.clone(), cpu_m.compute())
+        with self.assertRaisesRegex(RuntimeError, "meta"):
+            cpu_m.load_state_dict({
+                "sum_score": torch.empty((), dtype=torch.float16, device="meta"),
+                "total": torch.empty((), dtype=torch.int32, device="meta"),
+            }, assign=False)
+        self.assertTrue(torch.equal(cpu_m.sum_score, before_cpu[0]))
+        self.assertTrue(torch.equal(cpu_m.total, before_cpu[1]))
+        self.assertIs(cpu_m._computed, before_cpu[2])
+
+        meta_m = twof.TwoFModel().to("meta")
+        with self.assertRaisesRegex(RuntimeError, "meta"):
+            meta_m.load_state_dict({
+                "sum_score": torch.tensor(100.0, dtype=torch.float16),
+                "total": torch.tensor(1, dtype=torch.int32),
+            }, assign=False)
+        self.assertEqual(meta_m.sum_score.device, torch.device("meta"))
+        self.assertEqual(meta_m.total.device, torch.device("meta"))
+
+        # Partial assign=True across devices is rejected atomically (no split devices).
+        with self.assertRaisesRegex(RuntimeError, "meta.*cpu|cpu.*meta"):
+            meta_m.load_state_dict({"sum_score": torch.tensor(100.0, dtype=torch.float16)}, assign=True)
+        self.assertEqual(meta_m.sum_score.device, torch.device("meta"))
+        self.assertEqual(meta_m.total.device, torch.device("meta"))
+
+        # Full assign=True materializes meta -> cpu cleanly and updates defaults for reset().
+        src_half = torch.tensor(65500.0, dtype=torch.float16)
+        meta_m.load_state_dict({
+            "sum_score": src_half,
+            "total": torch.tensor(655, dtype=torch.int32),
+        }, assign=True)
+        self.assertEqual(meta_m.device, torch.device("cpu"))
+        self.assertEqual(meta_m.sum_score.device, torch.device("cpu"))
+        self.assertEqual(meta_m.total.device, torch.device("cpu"))
+        self.assertEqual(meta_m.sum_score.dtype, torch.float64)
+        self.assertEqual(meta_m.total.dtype, torch.int64)
+        meta_m.update(silent, silent)
+        self.assertEqual(meta_m.sum_score.item(), src_half.double().item() + 100.0)
+        meta_m.reset()
+        self.assertEqual(meta_m.sum_score.device, torch.device("cpu"))
+        self.assertEqual(meta_m.total.device, torch.device("cpu"))
+        self.assertEqual(meta_m.total.item(), 0)
+
+    def test_invalid_state_dict_entries_rejected_atomically(self):
+        silent = torch.zeros(4096, dtype=torch.float64)
+        metric = twof.TwoFModel()
+        metric.persistent(True)
+        metric.update(silent, silent)
+        before_sum = metric.sum_score.clone()
+        before_total = metric.total.clone()
+        before_computed = metric.compute()
+
+        bad_cases = (
+            ("float32_into_total", TypeError, {
+                "sum_score": torch.tensor(100.0, dtype=torch.float64),
+                "total": torch.tensor(1.0, dtype=torch.float32),
+            }),
+            ("bool_into_total", TypeError, {
+                "sum_score": torch.tensor(100.0, dtype=torch.float64),
+                "total": torch.tensor(True, dtype=torch.bool),
+            }),
+            ("bool_into_sum_score", TypeError, {
+                "sum_score": torch.tensor(True, dtype=torch.bool),
+                "total": torch.tensor(1, dtype=torch.int64),
+            }),
+            ("complex64_into_sum_score", TypeError, {
+                "sum_score": torch.tensor(100.0 + 0.0j, dtype=torch.complex64),
+                "total": torch.tensor(1, dtype=torch.int64),
+            }),
+            ("complex64_into_total", TypeError, {
+                "sum_score": torch.tensor(100.0, dtype=torch.float64),
+                "total": torch.tensor(1 + 0j, dtype=torch.complex64),
+            }),
+            ("int64_into_sum_score", TypeError, {
+                "sum_score": torch.tensor(100, dtype=torch.int64),
+                "total": torch.tensor(1, dtype=torch.int64),
+            }),
+            ("uint64_into_total", TypeError, {
+                "sum_score": torch.tensor(100.0, dtype=torch.float64),
+                "total": torch.tensor(1, dtype=torch.uint64),
+            }),
+            ("non_tensor_sum_score", TypeError, {
+                "sum_score": 100.0,
+                "total": torch.tensor(1, dtype=torch.int64),
+            }),
+            ("non_scalar_sum_score", ValueError, {
+                "sum_score": torch.tensor([100.0], dtype=torch.float64),
+                "total": torch.tensor(1, dtype=torch.int64),
+            }),
+            ("non_scalar_total", ValueError, {
+                "sum_score": torch.tensor(100.0, dtype=torch.float64),
+                "total": torch.tensor([1], dtype=torch.int64),
+            }),
+            ("nan_sum_score", ValueError, {
+                "sum_score": torch.tensor(float("nan"), dtype=torch.float32),
+                "total": torch.tensor(1, dtype=torch.int64),
+            }),
+            ("pos_inf_sum_score", ValueError, {
+                "sum_score": torch.tensor(float("inf"), dtype=torch.float16),
+                "total": torch.tensor(1, dtype=torch.int64),
+            }),
+            ("neg_inf_sum_score", ValueError, {
+                "sum_score": torch.tensor(float("-inf"), dtype=torch.float64),
+                "total": torch.tensor(1, dtype=torch.int64),
+            }),
+            ("negative_total", ValueError, {
+                "sum_score": torch.tensor(100.0, dtype=torch.float64),
+                "total": torch.tensor(-1, dtype=torch.int32),
+            }),
+        )
+
+        for label, exc_type, bad_state in bad_cases:
+            for assign in (False, True):
+                with self.subTest(case=label, assign=assign):
+                    with self.assertRaises(exc_type):
+                        metric.load_state_dict(bad_state, assign=assign)
+                    self.assertEqual(metric.sum_score.dtype, torch.float64)
+                    self.assertEqual(metric.total.dtype, torch.int64)
+                    self.assertTrue(torch.equal(metric.sum_score, before_sum))
+                    self.assertTrue(torch.equal(metric.total, before_total))
+                    self.assertIs(metric._computed, before_computed)
