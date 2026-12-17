@@ -18,6 +18,9 @@ import time
 from typing import Callable, Mapping, Sequence
 
 
+# Exact pinned GNU Octave version required from the persistent worker handshake.
+EXPECTED_OCTAVE_VERSION: str = "8.4.0"
+
 # Warning IDs empirically proven to fire as warnings on GNU Octave 8.4.0 and
 # abort when promoted via warning('error', id).
 PROVEN_WARNING_IDS: tuple[str, ...] = ("Octave:neg-dim-as-zero",)
@@ -131,12 +134,21 @@ def format_request(command: str, req_id: str, *fields: str) -> str:
     return "\t".join([cmd, rid, *validated]) + "\n"
 
 
-def parse_ready_line(line: str) -> str:
+def parse_ready_line(
+    line: str,
+    *,
+    expected_version: str = EXPECTED_OCTAVE_VERSION,
+) -> str:
     stripped = line.rstrip("\r\n")
     parts = stripped.split("\t")
     if len(parts) != 2 or parts[0] != "READY" or not parts[1]:
         raise ProtocolError(f"Expected READY\\t<version>, got {stripped!r}")
-    return parts[1]
+    version = parts[1]
+    if not expected_version or version != expected_version:
+        raise ProtocolError(
+            f"Unexpected GNU Octave version: expected {expected_version!r}, got {version!r}"
+        )
+    return version
 
 
 def parse_response_line(line: str, expected_req_id: str) -> WorkerResponse:
@@ -213,6 +225,7 @@ class PersistentOctaveWorker:
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         ready_timeout: float = DEFAULT_READY_TIMEOUT_SECONDS,
         max_stderr_bytes: int = DEFAULT_MAX_STDERR_BYTES,
+        expected_octave_version: str = EXPECTED_OCTAVE_VERSION,
         env: Mapping[str, str] | None = None,
     ):
         self.cmd = list(cmd)
@@ -220,6 +233,7 @@ class PersistentOctaveWorker:
         self.timeout = float(timeout)
         self.ready_timeout = float(ready_timeout)
         self.max_stderr_bytes = int(max_stderr_bytes)
+        self.expected_octave_version = expected_octave_version
         self.env = dict(env) if env is not None else None
 
         self._proc: subprocess.Popen[bytes] | None = None
@@ -284,7 +298,10 @@ class PersistentOctaveWorker:
         )
         try:
             ready = self._read_line(self.ready_timeout)
-            self.octave_version = parse_ready_line(ready)
+            self.octave_version = parse_ready_line(
+                ready,
+                expected_version=self.expected_octave_version,
+            )
         except Exception:
             tail = read_bounded_tail(self._stderr_path)
             self.last_stderr_tail = tail

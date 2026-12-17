@@ -1,6 +1,6 @@
 # Persistent GNU Octave differential fuzzing on Modal CPU
 
-We operationalize a persistent `octave-cli` reference worker and `Hypothesis` differential fuzzing harness for comparing `torch2fmodel` against the pinned McGill `PQevalAudio` Basic `v1r0` archive (`SHA-256 3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a`). The harness lives outside the installed `torch2fmodel` package and runs off PR CI on Modal CPU (`ubuntu:24.04`, 8 vCPU, 16 GiB RAM, GNU Octave `8.4.0`, `ffmpeg 6.1.1`). Only lightweight offline protocol and lifecycle unit tests (`tests/test_octave_fuzz_protocol.py`) run in PR CI.
+We operationalize a persistent `octave-cli` reference worker and `Hypothesis` differential fuzzing harness for comparing `torch2fmodel` against the pinned McGill `PQevalAudio` Basic `v1r0` archive (`SHA-256 3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a`). The harness lives outside the installed `torch2fmodel` package and runs off PR CI on a digest-pinned Modal CPU image (`ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18`, 8 vCPU, 16 GiB RAM, `octave=8.4.0-1build5`, `ffmpeg=7:6.1.1-3ubuntu5`, `torch==2.13.0+cpu`, `hypothesis==6.177.1`, `numpy==2.5.5`). Only lightweight offline protocol and lifecycle unit tests (`tests/test_octave_fuzz_protocol.py`) run in PR CI.
 
 ## Architecture and IPC guardrails
 
@@ -9,6 +9,7 @@ We operationalize a persistent `octave-cli` reference worker and `Hypothesis` di
   - Appends McGill subdirectories with `addpath(genpath(pwd), '-end')` so `--path` compatibility shims take precedence.
 - [`protocol.py`](protocol.py): Standard-library IPC client (`PersistentOctaveWorker`), strict IEEE-754 hex codec, line-protocol parser, and forward/reverse order-permutation gate.
   - Redirects worker `stderr` to a temporary file capped by `max_stderr_bytes` (never `stderr=subprocess.PIPE`), preventing OS 64 KiB pipe-buffer deadlocks (a 200-example sweep emits ~79 KiB of Octave stderr).
+  - Fails closed at startup (`ProtocolError`) unless the worker `READY` handshake reports pinned GNU Octave `8.4.0`.
   - Verifies exact echoed request IDs on every reply and automatically restarts the worker on any `ERR` reply, protocol desync, timeout, unexpected EOF, or stderr-cap rotation.
 - [`mcgill.py`](mcgill.py): Downloads and SHA-256-verifies `PQevalAudio-v1r0.tar.gz`, stages Linux/Octave `8.4.0` shims (`wavread.m`, `PQModPatt.m`, `PQSpreadCB.m`), and constructs an isolated contaminated copy of `MOV/PQavgMOVB.m` for the state-leakage negative control.
 - [`fuzz_driver.py`](fuzz_driver.py): Runs the four verification stages inside the Linux container: planted Octave warning triggers, state-leakage gate + planted contamination control, planted `Hypothesis` divergence controls (`ADBB` bias and detection exponent), and the adversarial + 200-example `Hypothesis` differential bug-hunt.

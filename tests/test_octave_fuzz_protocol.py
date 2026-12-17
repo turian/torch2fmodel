@@ -37,7 +37,8 @@ import os, struct, sys, time
 
 mode = sys.argv[1]
 stderr_spam = int(sys.argv[2]) if len(sys.argv) > 2 else 0
-sys.stdout.write("READY\t8.4.0-mock\n")
+ready_version = sys.argv[3] if len(sys.argv) > 3 else "8.4.0"
+sys.stdout.write(f"READY\t{ready_version}\n")
 sys.stdout.flush()
 
 acc = 0.0
@@ -112,9 +113,23 @@ class ProtocolCodecTests(unittest.TestCase):
                 protocol.hex_to_float64(bad)
 
     def test_format_and_parse_protocol_lines_and_reject_desync(self):
+        self.assertEqual(protocol.EXPECTED_OCTAVE_VERSION, "8.4.0")
         self.assertEqual(protocol.parse_ready_line("READY\t8.4.0\n"), "8.4.0")
         with self.assertRaises(protocol.ProtocolError):
             protocol.parse_ready_line("NOT_READY\t8.4.0\n")
+        for wrong_version in ("9.4.0", "8.3.0", "8.4.1", "8.4.0-mock"):
+            with self.subTest(wrong_version=wrong_version):
+                with self.assertRaisesRegex(
+                    protocol.ProtocolError,
+                    r"Unexpected GNU Octave version: expected '8\.4\.0'",
+                ):
+                    protocol.parse_ready_line(f"READY\t{wrong_version}\n")
+        self.assertEqual(
+            protocol.parse_ready_line("READY\t9.4.0\n", expected_version="9.4.0"),
+            "9.4.0",
+        )
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.parse_ready_line("READY\t8.4.0\n", expected_version="")
 
         req = protocol.format_request("EVAL", "req-000001", "/tmp/a.wav", "/tmp/b.wav")
         self.assertEqual(req, "EVAL\treq-000001\t/tmp/a.wav\t/tmp/b.wav\n")
@@ -141,14 +156,47 @@ class ProtocolCodecTests(unittest.TestCase):
 
 
 class PersistentWorkerLifecycleTests(unittest.TestCase):
-    def _mock_cmd(self, mode: str = "clean", stderr_spam: int = 0) -> list[str]:
-        return [sys.executable, "-I", "-u", "-c", MOCK_WORKER_CODE, mode, str(stderr_spam)]
+    def _mock_cmd(
+        self,
+        mode: str = "clean",
+        stderr_spam: int = 0,
+        ready_version: str = "8.4.0",
+    ) -> list[str]:
+        return [
+            sys.executable,
+            "-I",
+            "-u",
+            "-c",
+            MOCK_WORKER_CODE,
+            mode,
+            str(stderr_spam),
+            ready_version,
+        ]
+
+    def test_worker_startup_fails_closed_on_wrong_octave_version(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            for wrong_version in ("9.4.0", "8.3.0"):
+                with self.subTest(wrong_version=wrong_version):
+                    worker = protocol.PersistentOctaveWorker(
+                        self._mock_cmd("clean", ready_version=wrong_version),
+                        cwd=cwd,
+                    )
+                    try:
+                        with self.assertRaisesRegex(
+                            protocol.ProtocolError,
+                            r"Unexpected GNU Octave version: expected '8\.4\.0'",
+                        ):
+                            worker.start()
+                        self.assertFalse(worker.is_running)
+                    finally:
+                        worker.close()
 
     def test_eval_ping_and_automatic_restart_on_error_desync_timeout_eof(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
             with protocol.PersistentOctaveWorker(self._mock_cmd("clean"), cwd=cwd, timeout=0.4) as worker:
-                self.assertEqual(worker.octave_version, "8.4.0-mock")
+                self.assertEqual(worker.octave_version, "8.4.0")
                 self.assertIsNotNone(worker.stderr_path)
                 worker.ping()
 
@@ -260,6 +308,13 @@ class WorkerScriptGuardrailTests(unittest.TestCase):
                 "--seed", "42",
             ],
         )
+
+    def test_modal_launcher_pins_observer_image_and_packages(self):
+        self.assertRegex(modal_fuzz.BASE_IMAGE, r"^ubuntu:24\.04@sha256:[0-9a-f]{64}$")
+        self.assertIn("octave=8.4.0-1build5", modal_fuzz.APT_PACKAGES)
+        self.assertIn("ffmpeg=7:6.1.1-3ubuntu5", modal_fuzz.APT_PACKAGES)
+        for pkg in ("torch==2.13.0+cpu", "hypothesis==6.177.1", "numpy==2.5.5"):
+            self.assertIn(pkg, modal_fuzz.PIP_COMMAND)
 
 
 if __name__ == "__main__":

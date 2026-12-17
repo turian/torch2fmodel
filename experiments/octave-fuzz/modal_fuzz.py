@@ -19,12 +19,22 @@ import time
 
 ROOT = Path(__file__).resolve().parents[2]
 HARNESS_DIR = "experiments/octave-fuzz"
-BASE_IMAGE = "ubuntu:24.04"
-APT_PACKAGES = ("octave", "ffmpeg", "python3", "python3-pip", "curl", "ca-certificates")
+BASE_IMAGE = (
+    "ubuntu:24.04@sha256:"
+    "b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18"
+)
+APT_PACKAGES = (
+    "octave=8.4.0-1build5",
+    "ffmpeg=7:6.1.1-3ubuntu5",
+    "python3",
+    "python3-pip",
+    "curl",
+    "ca-certificates",
+)
 PIP_COMMAND = (
     "pip3 install --break-system-packages --no-cache-dir "
     "--extra-index-url https://download.pytorch.org/whl/cpu "
-    "torch==2.13.0+cpu hypothesis numpy"
+    "torch==2.13.0+cpu hypothesis==6.177.1 numpy==2.5.5"
 )
 DEFAULT_CPU = 8
 DEFAULT_MEMORY_MIB = 16384
