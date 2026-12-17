@@ -1,5 +1,6 @@
 """TDD regression tests for framing, memory/autograd detachment, validation, checkpointing, and batch reducer stability."""
 
+import importlib.util
 import math
 import unittest
 from unittest.mock import patch
@@ -9,6 +10,8 @@ import torch.utils.checkpoint as ckpt
 
 import torch2fmodel as twof
 from torch2fmodel import batch, reducers, waveform
+
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 
 
 def _active_stereo_pair(samples: int = 16384):
@@ -259,6 +262,7 @@ class BatchReducerStability(unittest.TestCase):
                                    rtol=0, atol=0)
 
 
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class MetricCheckpointing(unittest.TestCase):
     def test_checkpoint_does_not_double_count(self):
         i = torch.arange(8192)
@@ -268,11 +272,12 @@ class MetricCheckpointing(unittest.TestCase):
         y_ref = (tgt * 0.5).detach().requires_grad_()
         ref_loss = ref_m(y_ref, tgt).square()
         ref_loss.backward()
-        expected_total = ref_m._total.clone()
-        expected_count = ref_m._count.clone()
+        expected_total = ref_m.sum_score.clone()
+        expected_count = ref_m.total.clone()
         expected_compute = ref_m.compute().clone()
         expected_grad = y_ref.grad.clone()
         self.assertEqual(expected_count.item(), 1)
+        self.assertEqual(ref_m.update_count, 1)
         self.assertGreater(expected_grad.abs().max().item(), 0)
 
         for use_reentrant in (True, False):
@@ -281,18 +286,21 @@ class MetricCheckpointing(unittest.TestCase):
                 y = (tgt * 0.5).detach().requires_grad_()
                 loss = ckpt.checkpoint(lambda a: m(a, tgt).square(), y, use_reentrant=use_reentrant)
                 loss.backward()
-                self.assertTrue(torch.equal(m._count, expected_count))
-                self.assertTrue(torch.equal(m._total, expected_total))
+                self.assertEqual(m.update_count, 1)
+                self.assertTrue(torch.equal(m.total, expected_count))
+                self.assertTrue(torch.equal(m.sum_score, expected_total))
                 self.assertTrue(torch.equal(m.compute(), expected_compute))
                 self.assertTrue(torch.equal(y.grad, expected_grad))
 
-        # Negative control: a second plain forward call increments _count from 1 to 2.
+        # Negative control: a second plain forward call increments total from 1 to 2.
         ref_m(y_ref.detach(), tgt)
-        self.assertEqual(ref_m._count.item(), 2)
-        self.assertTrue(torch.equal(ref_m._total, expected_total + expected_total))
+        self.assertEqual(ref_m.update_count, 2)
+        self.assertEqual(ref_m.total.item(), 2)
+        self.assertTrue(torch.equal(ref_m.sum_score, expected_total + expected_total))
 
 
 class EagerValidationAndAutocast(unittest.TestCase):
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_metric_init_eagerly_validates_chunk_frames_and_channel_dim(self):
         for bad_chunk in (0, -1, True, False, 1.5, None, "16"):
             with self.subTest(chunk_frames=bad_chunk), self.assertRaises(ValueError):

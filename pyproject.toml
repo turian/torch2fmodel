@@ -19,6 +19,9 @@ classifiers = [
     "Topic :: Multimedia :: Sound/Audio :: Analysis",
 ]
 
+[project.optional-dependencies]
+metrics = ["torchmetrics>=1.9"]
+
 [project.urls]
 Homepage = "https://github.com/turian/torch2fmodel"
 Documentation = "https://github.com/turian/torch2fmodel#readme"
@@ -37,7 +40,11 @@ reducers = [
 
 [tool.uv]
 exclude-newer = "14 days"
-constraint-dependencies = ["torch==2.13.0"]
+constraint-dependencies = [
+    "torch==2.13.0",
+    "torchmetrics==1.9.0",
+    "numpy==2.5.5; python_version >= '3.14'",
+]
 environments = [
     "platform_python_implementation == 'CPython' and sys_platform == 'linux' and platform_machine == 'x86_64'",
     "platform_python_implementation == 'CPython' and sys_platform == 'darwin' and platform_machine == 'arm64'",

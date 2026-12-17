@@ -205,10 +205,11 @@ class TensorKinds(unittest.TestCase):
                             fn(*pair)
 
         # Remaining public tensor entry points exported in __all__.
-        metric = twof.TwoFModel(channel_dim=1)
-        for name, bad in variants_3d(self.preds).items():
-            with self.subTest(entry="TwoFModel", kind=name), self.assertRaisesRegex(TypeError, "dense"):
-                metric(bad, self.target)
+        if importlib.util.find_spec("torchmetrics") is not None:
+            metric = twof.TwoFModel(channel_dim=1)
+            for name, bad in variants_3d(self.preds).items():
+                with self.subTest(entry="TwoFModel", kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                    metric(bad, self.target)
         mod = torch.ones((2, 4), dtype=torch.float64)
         prob = torch.full((4,), 0.25, dtype=torch.float64)
         steps = torch.ones((4,), dtype=torch.float64)

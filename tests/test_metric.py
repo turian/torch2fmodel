@@ -1,9 +1,15 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
+import importlib.util
 import unittest
+import warnings
 
 import torch
 import torch2fmodel as twof
 from torch2fmodel.functional import two_f_model
+
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
+if HAS_TORCHMETRICS:
+    import torchmetrics
 
 
 class AudioMetric(unittest.TestCase):
@@ -17,6 +23,7 @@ class AudioMetric(unittest.TestCase):
         test[0, :1024] = 22000 * (2 * ((time[:1024] // 7) % 2) - 1)
         return test.float() / 32768, ref.float() / 32768
 
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_joint_channels_argument_order_and_backward(self):
         preds, target = self.signals()
         preds.requires_grad_()
@@ -26,14 +33,18 @@ class AudioMetric(unittest.TestCase):
         self.assertEqual(result.shape, ())
         self.assertAlmostEqual(result.item(), 57.233, places=3)
         self.assertIsInstance(metric, torch.nn.Module)
+        self.assertIsInstance(metric, torchmetrics.Metric)
         self.assertEqual(list(metric.parameters()), [])
         # A checkpoint contains neither learned weights nor previous scores.
         checkpoint = metric.state_dict()
         self.assertEqual(list(checkpoint), [])
         restored = twof.TwoFModel(channel_dim=-2, chunk_frames=7)
         restored.load_state_dict(checkpoint)
-        with self.assertRaises(RuntimeError):
-            restored.compute()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            empty = restored.compute()
+        self.assertEqual(empty.dtype, torch.float64)
+        self.assertTrue(torch.isnan(empty).item())
         self.assertFalse(metric.compute().requires_grad)
         result.backward()
         self.assertIsNone(target.grad)
@@ -50,6 +61,7 @@ class AudioMetric(unittest.TestCase):
         torch.testing.assert_close(preds.grad, (32768 * count_gradient).to(preds.dtype),
                                    rtol=0, atol=0)
 
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_leading_dimensions_and_weighted_mean(self):
         preds, target = self.signals()
         metric = twof.TwoFModel(channel_dim=-2)
@@ -62,14 +74,16 @@ class AudioMetric(unittest.TestCase):
         metric.update(target, target)
         torch.testing.assert_close(metric.compute(), (expected.sum() + 100) / 3)
         metric.reset()
-        with self.assertRaises(RuntimeError):
-            metric.compute()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)
+            self.assertTrue(torch.isnan(metric.compute()).item())
         mono = two_f_model(preds, target)
         self.assertEqual(mono.shape, (2,))
         torch.testing.assert_close(two_f_model(preds[0], target[0]), mono[0])
         self.assertEqual(twof.two_f_model(batch, refs).shape, (2, 2))
 
-    def test_rejected_inference_writes_preserve_running_mean(self):
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_inference_mode_state_supports_subsequent_writes(self):
         x = torch.full((1, 8193), 201 / 32768, dtype=torch.float64)
         preds, target = self.signals()
         retry = two_f_model(preds, target, channel_dim=-2).item()
@@ -83,23 +97,23 @@ class AudioMetric(unittest.TestCase):
                     with torch.inference_mode():
                         metric.update(x, x)
                         if origin == "move":
-                            metric.to("cpu:0")  # Copy the buffers on CPU.
+                            metric.to("cpu:0")  # Copy state tensors on CPU inside inference mode.
                         self.assertEqual(metric.compute().item(), 100)
 
-                    with self.assertRaises(RuntimeError):
-                        if operation == "reset":
-                            metric.reset()
-                        elif operation == "update":
-                            metric.update(x, x)
-                        else:
-                            metric(x, x)
-
-                    with torch.inference_mode():
-                        self.assertEqual(metric.compute().item(), 100)
-                        # A different score exposes an incorrect example count.
+                    # Out-of-place state updates allow writing outside inference mode.
+                    if operation == "reset":
+                        metric.reset()
+                        metric.update(preds, target)
+                        self.assertAlmostEqual(metric.compute().item(), retry, places=10)
+                    elif operation == "update":
                         metric.update(preds, target)
                         self.assertAlmostEqual(metric.compute().item(), (100 + retry) / 2, places=10)
+                    else:
+                        batch_mean = metric(preds, target)
+                        self.assertAlmostEqual(batch_mean.item(), retry, places=10)
+                        self.assertAlmostEqual(metric.compute().item(), (100 + retry) / 2, places=10)
 
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_parent_cast_preserves_running_precision(self):
         preds, target = self.signals()
         metric = twof.TwoFModel(channel_dim=-2)

@@ -5,11 +5,14 @@ scores indicate better predicted quality on a 0–100 scale. We support mono
 and stereo, CPU and CUDA batches, and experimental local gradients with
 respect to the estimate.
 
-We require Python 3.11+ and PyTorch 2.13+. For CUDA, install a compatible
-[PyTorch build](https://pytorch.org/get-started/locally/) first.
+We require Python 3.11+ and PyTorch 2.13+ for the base scorer. For CUDA,
+install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
+first.
 
 ```sh
 python -m pip install torch2fmodel
+# Optional stateful TwoFModel (torchmetrics.Metric, MetricCollection, DDP):
+python -m pip install "torch2fmodel[metrics]"
 ```
 
 [Examples](https://github.com/turian/torch2fmodel#readme) · [Score two WAV files](https://github.com/turian/torch2fmodel#score-two-wav-files) · [verify2fmodel](https://github.com/turian/verify2fmodel) · [0.9.1 verification](https://github.com/turian/verify2fmodel/issues/142)
@@ -53,11 +56,23 @@ and filter both tensors before accumulation. Report the eligible count
 and total. If none qualify, report no mean. The [batch example](https://github.com/turian/torch2fmodel/blob/18d76000d7c774f3d0f8bd851d7f3df2b03528ff/examples/score_batch.py)
 shows both cases and reports output peaks separately.
 
-For normalized predictions `preds`, create the metric on the same device
-with `metric = twof.TwoFModel().to(preds.device)`. Calling the module
-returns a batch mean and accumulates every supplied example. Use
-`update` for accumulation alone, `compute` for the running mean and `reset`
-between evaluations.
+For stateful running averages over normalized predictions `preds`, install the
+optional extra (`pip install "torch2fmodel[metrics]"`) and create the metric on
+the same device with `metric = twof.TwoFModel().to(preds.device)`. `TwoFModel`
+is imported lazily so base torch2fmodel works with PyTorch alone; accessing
+`TwoFModel` without `torchmetrics` raises `ModuleNotFoundError` naming
+`torch2fmodel[metrics]`. `TwoFModel` subclasses `torchmetrics.Metric` and works
+natively inside `torchmetrics.MetricCollection`. Calling the module returns a
+differentiable batch mean and accumulates every supplied example without
+retaining the backward graph on the metric. Use `update` for accumulation alone,
+`compute` for the example-weighted mean (which synchronizes `float64`
+`sum_score` and `int64` `total` across an initialized `torch.distributed`
+process group, or returns `NaN` when empty) and `reset` between evaluations.
+Running states keep `float64` and `int64` precision across module dtype casts,
+`.type(...)`, `.set_dtype(...)` and combined device/dtype moves. Keep
+`TwoFModel` outside `DistributedDataParallel` (or set `broadcast_buffers=False`
+on wrapped modules with buffers) to keep evaluation state independent of model
+broadcasts.
 
 For `twof.score` and `twof.features`, use CPU tensors shaped
 `[channels, samples]` with one or two channels. The reference must be signed

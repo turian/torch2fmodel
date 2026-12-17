@@ -162,12 +162,33 @@ jobs:
           sha256sum --check --strict checksums.sha256
           uv --no-config pip install --no-index --no-deps --python "$(command -v python)" ./*.whl
           uv --no-config pip check --python "$(command -v python)"
-      - name: Exercise installed imports, packaged example, README and WAV CLI
+      - name: Exercise Torch-only install without optional TorchMetrics extra
         working-directory: ${{ runner.temp }}
         env:
           EXPECTED_PYTHON: ${{ matrix.python }}
           EXPECTED_TORCH: ${{ matrix.torch }}
         run: |
+          python -I -c "import importlib.util; assert importlib.util.find_spec('torchmetrics') is None"
+          python -I "$GITHUB_WORKSPACE/scripts/check_installed.py" \
+            --python "$EXPECTED_PYTHON" --torch "$EXPECTED_TORCH"
+          python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+          python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
+      - name: Install optional metrics extra and exercise TwoFModel suite
+        working-directory: ${{ runner.temp }}
+        env:
+          EXPECTED_PYTHON: ${{ matrix.python }}
+          EXPECTED_TORCH: ${{ matrix.torch }}
+          WHEEL: ${{ matrix.wheel }}
+          SHA256: ${{ matrix.sha256 }}
+        run: |
+          (cd "$GITHUB_WORKSPACE" && uv sync --locked --no-default-groups --no-install-project --extra metrics --python "$EXPECTED_PYTHON")
+          if [[ -n "$WHEEL" ]]; then
+            uv --no-config pip install --python "$(command -v python)" --no-index --no-deps \
+              --require-hashes "torch @ $WHEEL#sha256=$SHA256"
+          fi
+          uv --no-config pip install --no-index --no-deps --python "$(command -v python)" "$GITHUB_WORKSPACE"/dist/*.whl
+          uv --no-config pip check --python "$(command -v python)"
+          python -I -c "import torchmetrics; print('torchmetrics', torchmetrics.__version__)"
           python -I "$GITHUB_WORKSPACE/scripts/check_installed.py" \
             --python "$EXPECTED_PYTHON" --torch "$EXPECTED_TORCH"
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
