@@ -51,6 +51,16 @@ def _is_functorch_wrapped(value: Any) -> bool:
     return bool(check(value)) if check is not None else False
 
 
+_INTEGER_STATE_DTYPES = (
+    torch.int64,
+    torch.int32,
+    torch.int16,
+    torch.int8,
+    torch.uint8,
+    *(dtype for name in ("uint16", "uint32") if (dtype := getattr(torch, name, None)) is not None),
+)
+
+
 class _RestoreOnError:
     """Restore local metric state and grad mode on exception or requested rollback."""
 
@@ -72,8 +82,10 @@ class _RestoreOnError:
         for name in (
             "_update_count", "_computed", "_forward_cache", "_enable_grad",
             "_to_sync", "_should_unsync", "_is_synced", "_cache", "compute_on_cpu",
+            "_dtype", "_device",
         ):
             previous[name] = getattr(metric, name)
+        previous["_defaults"] = dict(metric._defaults)
         self._previous = previous
 
     def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
@@ -98,11 +110,12 @@ class TwoFModel(Metric):
     example-weighted mean (NaN when no examples have been observed), and reset
     between runs. Move the metric to the input device before use. Running
     totals stay in float64 (sum_score) and int64 (total) across module dtype
-    conversions, including casts, .type(...), set_dtype(...) and combined
-    device/dtype moves on a parent. Distributed synchronization uses
-    TorchMetrics' native sum reductions on sum_score and total. Backward
-    recomputation under activation checkpointing skips persistent state
-    accumulation in forward and update so each example is counted once.
+    conversions, including casts, .type(...), set_dtype(...), combined
+    device/dtype moves on a parent, and state_dict loads. Distributed
+    synchronization uses TorchMetrics' native sum reductions on sum_score and
+    total. Backward recomputation under activation checkpointing skips
+    persistent state accumulation in forward and update so each example is
+    counted once.
     """
 
     full_state_update = False
@@ -207,11 +220,122 @@ class TwoFModel(Metric):
     def _restore_on_error(self) -> _RestoreOnError:
         return _RestoreOnError(self)
 
-    # TorchMetrics 1.9 changes the totals on load and merge without
-    # invalidating compute(). Nested modules also load through this hook.
-    def _load_from_state_dict(self, *args: Any, **kwargs: Any) -> None:
-        self._computed = None
-        super()._load_from_state_dict(*args, **kwargs)
+    def _canonicalize_loaded_state(self, key: str, value: Any, *, assign: bool) -> Any:
+        if key not in ("sum_score", "total"):
+            return value
+        if not isinstance(value, Tensor):
+            raise TypeError(
+                f"Expected loaded {key!r} state to be a torch.Tensor, got {type(value).__name__}"
+            )
+        if _is_functorch_wrapped(value):
+            raise RuntimeError(f"Cannot load functorch-wrapped tensor into {key!r} state")
+        if value.layout != torch.strided:
+            raise TypeError(
+                f"Expected loaded {key!r} state to have torch.strided layout, got {value.layout}"
+            )
+        if value.shape != ():
+            raise ValueError(
+                f"Expected loaded {key!r} state to be a 0-D scalar tensor, got shape {tuple(value.shape)}"
+            )
+
+        if key == "sum_score":
+            if not value.is_floating_point():
+                raise TypeError(
+                    f"Expected loaded 'sum_score' state to have a floating-point dtype, got {value.dtype}"
+                )
+            expected_dtype = torch.float64
+        else:
+            if value.dtype not in _INTEGER_STATE_DTYPES:
+                raise TypeError(
+                    f"Expected loaded 'total' state to have an int64-compatible integer dtype, got {value.dtype}"
+                )
+            expected_dtype = torch.int64
+
+        current = getattr(self, key)
+        if not assign and value.is_meta != current.is_meta:
+            raise RuntimeError(
+                f"Cannot load {key!r} state across dataless meta device "
+                f"({current.device} <- {value.device}); pass assign=True to replace meta state"
+            )
+        target_device = value.device if assign else current.device
+
+        with _exit_inference():
+            if target_device.type == "meta":
+                canonical = torch.empty((), dtype=expected_dtype, device="meta")
+            else:
+                primal = torch.autograd.forward_ad.unpack_dual(value).primal
+                canonical = primal.detach().to(device=target_device, dtype=expected_dtype, copy=True)
+
+        if not canonical.is_meta:
+            if key == "sum_score":
+                if not torch.isfinite(canonical).item():
+                    raise ValueError(
+                        f"Expected finite loaded 'sum_score' state, got {canonical.item()}"
+                    )
+            elif canonical.item() < 0:
+                raise ValueError(
+                    f"Expected non-negative loaded 'total' state, got {canonical.item()}"
+                )
+        return canonical
+
+    # TorchMetrics 1.9 replaces state attributes directly with checkpoint tensors
+    # without preserving float64/int64 dtypes, device placement, or invalidating
+    # compute(). Nested modules also load through this hook.
+    def _load_from_state_dict(
+        self,
+        state_dict: dict[str, Any],
+        prefix: str,
+        local_metadata: dict[str, Any] | None,
+        strict: bool,
+        missing_keys: list[str],
+        unexpected_keys: list[str],
+        error_msgs: list[str],
+    ) -> None:
+        assign = bool((local_metadata or {}).get("assign_to_params_buffers", False))
+        # Validate and promote all present metric states before mutating
+        # state_dict or self so invalid checkpoints fail atomically.
+        canonical: dict[str, Any] = {}
+        for key in self._defaults:
+            name = prefix + key
+            if name in state_dict:
+                canonical[name] = self._canonicalize_loaded_state(
+                    key, state_dict[name], assign=assign
+                )
+
+        next_sum = canonical.get(prefix + "sum_score", self.sum_score)
+        next_total = canonical.get(prefix + "total", self.total)
+        if next_sum.device != next_total.device:
+            raise RuntimeError(
+                f"Loaded state_dict leaves 'sum_score' on {next_sum.device} and "
+                f"'total' on {next_total.device}"
+            )
+
+        with self._restore_on_error():
+            self._computed = None
+            state_dict.update(canonical)
+            super()._load_from_state_dict(
+                state_dict,
+                prefix,
+                local_metadata if local_metadata is not None else {},
+                strict,
+                missing_keys,
+                unexpected_keys,
+                error_msgs,
+            )
+            target_device = self.sum_score.device
+            self._dtype = self.sum_score.dtype
+            self._device = target_device
+            if (
+                self._defaults["sum_score"].device != target_device
+                or self._defaults["total"].device != target_device
+            ):
+                with _exit_inference():
+                    self._defaults["sum_score"] = torch.zeros(
+                        (), dtype=torch.float64, device=target_device
+                    )
+                    self._defaults["total"] = torch.zeros(
+                        (), dtype=torch.int64, device=target_device
+                    )
 
     def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
         # Copy incoming scalar totals onto the receiver's device so aggregating
