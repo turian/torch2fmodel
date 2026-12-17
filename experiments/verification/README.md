@@ -13,6 +13,14 @@ checks the observations against its own expectations.
 - `odaq.py` records batch and scalar calls, intermediate decisions and
   historical driver outputs. We use `test_observation.py` for the synthetic
   preflight, including observing calls during an interruption.
+- `metric_state.py` loads verifier-supplied checkpoint state dictionaries into
+  an installed `TwoFModel`, optionally runs a silent `update()` and
+  `merge_state`, and emits observed dtypes, binary64 values and bit patterns,
+  and raised exception metadata without verdicts.
+- `autograd_edges.py` evaluates verifier-supplied detection, modulation,
+  weighted-channel-mean, and `adb_b` / `_adb_b_batch` derivative recipes across
+  first- and second-order AD modes and emits raw binary64 values and bit
+  patterns without verdicts.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
