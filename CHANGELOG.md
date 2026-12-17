@@ -2,6 +2,31 @@
 
 ## Unreleased
 
+- **Breaking:** `TwoFModel` now subclasses `torchmetrics.Metric` behind the
+  optional `metrics` extra (`pip install "torch2fmodel[metrics]"`, requiring
+  `torchmetrics>=1.9`), while base `torch2fmodel` stays Torch-only
+  (`torch>=2.13`). `torch2fmodel` exports `TwoFModel` lazily so `import
+  torch2fmodel` and the functional/PCM APIs work with Torch alone; accessing
+  `TwoFModel` without `torchmetrics` raises `ModuleNotFoundError` naming
+  `torch2fmodel[metrics]`. When installed, `TwoFModel` works natively inside
+  `torchmetrics.MetricCollection` and `torch.distributed` reductions
+  (`dist_reduce_fx="sum"` on `float64` `sum_score` and `int64` `total`,
+  replacing private `_total` and `_count` buffers).
+- **Breaking:** calling `TwoFModel.compute()` before any update now returns a
+  `float64` `NaN` scalar tensor instead of raising `RuntimeError`; device
+  mismatches between `TwoFModel` and inputs sharing another device now raise
+  `RuntimeError` instead of `ValueError` (mixed-device `preds`/`target` pairs
+  still raise `ValueError`); `merge_state()` copies incoming real-device scalar
+  totals onto the receiving metric's device without mutating the source and
+  refuses dataless `meta` cross-device merges with `RuntimeError`; and writes outside
+  `torch.inference_mode()` to state created in inference mode are now accepted
+  via out-of-place state replacement.
+- We preserve `float64` `sum_score` and `int64` `total` across `.half()`,
+  `.bfloat16()`, `.float()`, `.type(...)`, `.set_dtype(...)` and combined
+  `.to(device=..., dtype=...)` casts on the metric or a parent module, detach
+  `_forward_cache` so dropping the forward return frees its backward graph and
+  `deepcopy`/`clone` succeed after differentiable `forward()`, and reject
+  `torch.func` transforms cleanly without mutating metric state.
 - We validate `chunk_frames` when constructing `TwoFModel` and before
   converting inputs in `two_f_model`. Values other than a positive `int`
   (including booleans and floats) now raise `ValueError` at construction
@@ -18,9 +43,9 @@
   checking tensor type, layout, device, shape, finiteness and the
   `[-32768, 32767]` float64 PCM-count range.
 - We validate `channel_dim` eagerly in `TwoFModel.__init__`, and guard
-  `TwoFModel.forward` against double-counting `_total` and `_count` during
-  `torch.utils.checkpoint.checkpoint` recomputation under both
-  `use_reentrant=True` and `use_reentrant=False`.
+  `TwoFModel.forward` against double-counting `sum_score`, `total` and
+  `update_count` during `torch.utils.checkpoint.checkpoint` recomputation under
+  both `use_reentrant=True` and `use_reentrant=False`.
 - We short-circuit empty retained frame ranges in `score`, `features`,
   `score_batch` and `features_batch`, slice batch inputs to the required sample
   span before `float64` promotion, and evaluate the fixed reference stream

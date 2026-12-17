@@ -1,6 +1,7 @@
 """Exercise the installed normalized API and the standalone batch example."""
 
 from contextlib import redirect_stdout
+import importlib.util
 from io import StringIO
 import math
 from pathlib import Path
@@ -10,6 +11,8 @@ import unittest
 import torch
 import torch2fmodel as twof
 
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
+
 
 example = runpy.run_path(str(Path(__file__).resolve().parents[1] / "examples/score_batch.py"))
 
@@ -18,14 +21,16 @@ class NormalizedInputs(unittest.TestCase):
     def test_rate_checked_at_entry(self):
         x = torch.full((1, 4096), 0.125)
         self.assertEqual(twof.two_f_model(x, x, fs=48000).item(), 100)
-        self.assertEqual(twof.TwoFModel(fs=48000)(x, x).item(), 100)
+        if HAS_TORCHMETRICS:
+            self.assertEqual(twof.TwoFModel(fs=48000)(x, x).item(), 100)
         for rate, error in ((44100, ValueError), (48000.0, TypeError),
                             (True, TypeError), ("48000", TypeError)):
             with self.subTest(fs=rate):
                 with self.assertRaisesRegex(error, "fs"):
                     twof.two_f_model(x, x, fs=rate)
-                with self.assertRaisesRegex(error, "fs"):
-                    twof.TwoFModel(fs=rate)
+                if HAS_TORCHMETRICS:
+                    with self.assertRaisesRegex(error, "fs"):
+                        twof.TwoFModel(fs=rate)
         with self.assertRaisesRegex(ValueError, "fs"):
             twof.two_f_model(None, None, fs=44100)
 

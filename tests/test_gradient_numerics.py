@@ -5,6 +5,7 @@ Catalog: https://github.com/turian/torch2fmodel/issues/323
 """
 import hashlib
 import importlib
+import importlib.util
 import unittest
 from unittest.mock import patch
 
@@ -354,6 +355,10 @@ class GradientContract(unittest.TestCase):
         self.assertGreater(hessian.abs().max().item(), 0)
         torch.testing.assert_close(hessian, hessian.T, rtol=0, atol=1e-9 * hessian.abs().max().item())
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("torchmetrics") is not None,
+        "requires torch2fmodel[metrics]",
+    )
     def test_metric_value_graph_and_transforms(self):
         # BT13: the returned mean carries the batch gradient; update builds no graph.
         # Use two distinct rows so the mean and sum differ in both value and gradient.
@@ -369,7 +374,7 @@ class GradientContract(unittest.TestCase):
         x = preds.clone().requires_grad_()
         value = metric(x, target)
         self.assertIsNone(metric.update(x, target))
-        self.assertFalse(metric._total.requires_grad)
+        self.assertFalse(metric.sum_score.requires_grad)
         value.backward()
         # Structural: dividing the two-row float64 sum by 2 shifts the exponent exactly.
         self.assertTrue(torch.equal(value.detach(), scores.mean()))
@@ -378,12 +383,17 @@ class GradientContract(unittest.TestCase):
         self.assertFalse(torch.equal(x.grad, sum_gradient))
         # TwoFModel is stateful and is not a torch.func transform target;
         # callers use two_f_model (or score_batch) instead.
-        before = (metric._total.clone(), metric._count.clone())
-        with self.assertRaisesRegex(RuntimeError, "mutate a captured Tensor"):
+        before = (metric.sum_score.clone(), metric.total.clone(), metric.update_count)
+        metric_func_error = r"Use functional two_f_model\(\) inside torch\.func transforms"
+        with self.assertRaisesRegex(RuntimeError, metric_func_error):
             torch.func.grad(lambda p: metric(p, target))(preds)
-        with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*score_batch"):
+        with self.assertRaisesRegex(RuntimeError, metric_func_error):
             torch.func.vmap(lambda p: metric(p, target[0]))(preds)
-        self.assertTrue(torch.equal(metric._total, before[0]) and torch.equal(metric._count, before[1]))
+        self.assertTrue(
+            torch.equal(metric.sum_score, before[0])
+            and torch.equal(metric.total, before[1])
+            and metric.update_count == before[2]
+        )
         # Structural: functional grad of the same mean runs the same backward graph.
         functional_grad = torch.func.grad(lambda p: self._call(p, target).mean())(preds)
         self.assertTrue(torch.equal(functional_grad, x.grad))

@@ -4,7 +4,7 @@ import base64
 import csv
 import hashlib
 import doctest
-from importlib import import_module, metadata
+from importlib import import_module, metadata, util
 import io
 from pathlib import Path
 import platform
@@ -27,8 +27,19 @@ def check_modules(wheel, dist):
             raise RuntimeError("Installed RECORD does not contain every wheel module")
         for name in sorted(paths):
             fullname = name.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
-            origin = Path(import_module(fullname).__file__).resolve()
-            if origin != Path(installed[name].locate()).resolve() or Path(sys.prefix) not in origin.parents:
+            expected_origin = Path(installed[name].locate()).resolve()
+            if fullname == "torch2fmodel.metric" and util.find_spec("torchmetrics") is None:
+                try:
+                    import_module(fullname)
+                except ModuleNotFoundError as exc:
+                    if exc.name != "torchmetrics" or "torch2fmodel[metrics]" not in str(exc):
+                        raise RuntimeError(f"Unexpected error importing {fullname}: {exc}") from exc
+                else:
+                    raise RuntimeError("Expected torch2fmodel.metric to require torch2fmodel[metrics]")
+                origin = expected_origin
+            else:
+                origin = Path(import_module(fullname).__file__).resolve()
+            if origin != expected_origin or Path(sys.prefix) not in origin.parents:
                 raise RuntimeError(f"Wrong import origin for {fullname}: {origin}")
             data = origin.read_bytes()
             digest = base64.urlsafe_b64encode(hashlib.sha256(data).digest()).rstrip(b"=").decode()

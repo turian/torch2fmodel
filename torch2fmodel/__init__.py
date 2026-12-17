@@ -2,7 +2,6 @@
 
 from .batch import features_batch, score_batch
 from .functional import two_f_model
-from .metric import TwoFModel
 from .frames import McGillFrames, mcgill_frames
 from .read_plan import McGillRead, McGillReadPlan, mcgill_read_plan
 from .reducers import adb_b, avg_mod_diff_1b
@@ -16,3 +15,16 @@ __all__ = [
     "adb_b", "avg_mod_diff_1b", "FeatureScore", "score_from_features", "TemporalSpread",
     "temporal_spread", "WaveformFeatures", "features", "score", "features_batch", "score_batch",
 ]
+
+
+def __getattr__(name: str):
+    if name == "TwoFModel":
+        from .metric import TwoFModel
+
+        globals()["TwoFModel"] = TwoFModel
+        return TwoFModel
+    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+
+def __dir__() -> list[str]:
+    return sorted(set(globals()) | set(__all__))

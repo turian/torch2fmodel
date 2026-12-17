@@ -8,6 +8,7 @@ measurements even when a check fails. experiments/cuda/modal_stress.py runs it.
 """
 import contextlib
 import gc
+import importlib.util
 import json
 import math
 import os
@@ -533,6 +534,10 @@ class CudaStress(unittest.TestCase):
         self.assertEqual(max(leaks), 0.0)
         self.assertGreater(min(own), 0.0)
 
+    @unittest.skipUnless(
+        importlib.util.find_spec("torchmetrics") is not None,
+        "requires torch2fmodel[metrics]",
+    )
     def test_d7_metric_on_device(self):
         preds, target = self.small_device
         metric = twof.TwoFModel(channel_dim=-2).to(DEVICE)
@@ -540,31 +545,40 @@ class CudaStress(unittest.TestCase):
         for m, (p, t) in ((metric, (preds, target)), (reference, self.small)):
             m.update(p[:2], t[:2])
             m(p[2:], t[2:])
-        state = (metric._total.device.type, metric._total.dtype, metric._count.dtype)
+        state = (metric.sum_score.device.type, metric.sum_score.dtype, metric.total.dtype)
         value, expected = metric.compute(), reference.compute()
         rejected = []
         if CUDA:
-            before = metric._total.clone(), metric._count.clone()
+            before = metric.sum_score.clone(), metric.total.clone()
             for p, t in ((self.small[0], self.small[1]), (preds, self.small[1])):
                 try:
                     metric.update(p, t)
-                except ValueError as error:
+                except (RuntimeError, ValueError) as error:
                     rejected.append(str(error))
-            unchanged = torch.equal(metric._total, before[0]) and torch.equal(metric._count, before[1])
+            unchanged = torch.equal(metric.sum_score, before[0]) and torch.equal(metric.total, before[1])
+            cpu_receiver = twof.TwoFModel(channel_dim=-2)
+            cpu_receiver.merge_state(metric)
+            self.assertEqual(cpu_receiver.sum_score.device.type, "cpu")
+            self.assertEqual(cpu_receiver.total.device.type, "cpu")
+            self.assertEqual(metric.sum_score.device.type, "cuda")
+            self.assertEqual(metric.total.device.type, "cuda")
+            cpu_receiver.update(self.small[0][:1], self.small[1][:1])
+            self.assertEqual(cpu_receiver.total.item(), metric.total.item() + 1)
+            self.assertEqual(cpu_receiver.sum_score.device.type, "cpu")
         else:
             unchanged = True
-        metric.half()
-        half, total = metric._total.dtype, metric._total.item()
-        moved = metric.to("cpu")._total.item() == total
+        torch.nn.ModuleList([metric]).half()
+        half, total = metric.sum_score.dtype, metric.sum_score.item()
+        moved = metric.to("cpu").sum_score.item() == total
         metric.reset()
         report("D7 metric", state=[str(s) for s in state], difference=(value.cpu() - expected).abs().item(),
                rejected=rejected, unchanged=unchanged, after_half=str(half), moved_back_exact=moved,
-               after_reset=[metric._total.item(), metric._count.item()])
+               after_reset=[metric.sum_score.item(), metric.total.item()])
         self.assertEqual(state, (DEVICE.split(":")[0], torch.float64, torch.long))
         self.assertLessEqual((value.cpu() - expected).abs().item(), BUDGET["clipped"])
         self.assertEqual(len(rejected), 2 if CUDA else 0)
         self.assertTrue(unchanged and moved)
-        self.assertEqual((half, metric._total.item(), metric._count.item()), (torch.float64, 0.0, 0))
+        self.assertEqual((half, metric.sum_score.item(), metric.total.item()), (torch.float64, 0.0, 0))
 
     def test_d8_validation_matches_cpu(self):
         preds, target = (x[:2, :, :8192] for x in self.families["random"])

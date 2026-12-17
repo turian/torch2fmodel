@@ -69,12 +69,20 @@ any audio was compared).
 
 ## Install
 
-[Version 0.9.1](https://pypi.org/project/torch2fmodel/) requires Python 3.11+
-and PyTorch 2.13+. For CUDA, install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
+We require Python 3.11+ and PyTorch 2.13+ for the base scorer. For CUDA,
+install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
 first.
 
 ```sh
 python -m pip install torch2fmodel
+```
+
+For the stateful `TwoFModel` class (`torchmetrics.Metric`, `MetricCollection`
+and distributed synchronization), install the optional `metrics` extra
+(`torchmetrics>=1.9`):
+
+```sh
+python -m pip install "torch2fmodel[metrics]"
 ```
 
 Scoring requires no model download, MATLAB or Octave.
@@ -148,10 +156,8 @@ The impulse triggers the detector but ends too early to retain a frame.
 Those four pairs alone give **0/4** and no mean. A tensor with no samples
 is an input error.
 
-Only the first pair in our opening example contributes. We follow the
-[TorchMetrics Audio call convention](https://lightning.ai/docs/torchmetrics/stable/audio/signal_distortion_ratio)
-and move the module to the input device. The running mean is local to each
-process and weights each example equally.
+Only the first pair in our opening example contributes. With the base Torch-only
+package we can filter eligible references and average `two_f_model` directly:
 
 ```pycon
 >>> pcm = (target.double() * 32768).round().clamp_max(32767).short().cpu()
@@ -159,14 +165,64 @@ process and weights each example equally.
 >>> keep = torch.tensor(eligible, device=preds.device)
 >>> keep.tolist()
 [True, False]
->>> metric = twof.TwoFModel().to(preds.device)
 >>> if keep.any():
-...     metric.update(preds[keep], target[keep])
-...     print(metric.compute().item())  # one eligible pair out of two
+...     print(twof.two_f_model(preds[keep], target[keep]).mean().item())  # one eligible pair out of two
 100.0
->>> metric.reset()
 
 ```
+
+### Mixed precision, distributed evaluation and TorchMetrics
+
+Base torch2fmodel requires PyTorch alone: `import torch2fmodel`, `two_f_model`,
+`score`, `score_batch`, `features`, `features_batch` and `mcgill_read_plan` do
+not import `torchmetrics`. To use the stateful `TwoFModel` metric, install the
+optional extra with `python -m pip install "torch2fmodel[metrics]"`; accessing
+`TwoFModel` without `torchmetrics` raises `ModuleNotFoundError` naming
+`torch2fmodel[metrics]`.
+
+`TwoFModel` subclasses `torchmetrics.Metric` (`full_state_update = False`,
+`higher_is_better = True`, `is_differentiable = True`) and works directly
+inside `torchmetrics.MetricCollection`. Its `sum_score` (`torch.float64`) and
+`total` (`torch.int64`) states use `dist_reduce_fx="sum"` and stay in full
+precision across `.half()`, `.bfloat16()`, `.float()`, `.type(...)`,
+`.set_dtype(...)` and combined `.to(device=..., dtype=...)` calls, including
+casts applied to a parent module, while honoring device placement. Accumulation
+past float16's 65,504 ceiling therefore remains finite in float64 without
+half-precision overflow or narrowing. Calling `compute()` before any update
+returns a `float64` `NaN` scalar tensor; passing aligned inputs on a different
+device than the metric raises `RuntimeError`.
+
+In distributed runs, `metric.compute()` synchronizes `sum_score` and `total`
+across the active `torch.distributed` process group automatically (with
+TorchMetrics' default `sync_on_compute=True`), weighting every example equally
+across ranks with unequal batch sizes or zero-example ranks. Explicit `metric.sync()` / `metric.unsync()` and `metric.merge_state(...)` are
+also supported: `merge_state()` copies incoming scalar totals onto the receiving
+metric's device without mutating the source (for example, aggregating GPU
+worker metrics onto a CPU receiver) and refuses dataless `meta` cross-device
+merges with `RuntimeError`. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
+(or pass `broadcast_buffers=False` on DDP-wrapped modules that hold registered
+buffers); while `TwoFModel`'s TorchMetrics states are not registered module
+buffers and are not overwritten by DDP's `broadcast_buffers=True`, keeping
+evaluation metrics outside DDP avoids coupling metric lifecycle to model
+synchronization:
+
+```python
+from torchmetrics import MetricCollection
+
+metrics = MetricCollection({
+    "two_f_mono": twof.TwoFModel(),
+    "two_f_stereo": twof.TwoFModel(channel_dim=-2),
+}).to(device)  # keep outside DistributedDataParallel
+for preds, target in local_loader:
+    metrics.update(preds.float(), target.float())
+global_means = metrics.compute()  # synchronizes float64 sum_score and int64 total across ranks
+metrics.reset()
+```
+
+We verified `MetricCollection`, mixed-precision preservation, `merge_state()`,
+two-rank unequal-size synchronization and DDP buffer-broadcast isolation on CPU
+with the `gloo` backend. Separate CUDA wrapper verification of `TwoFModel`
+remains tracked in [issue 189](https://github.com/turian/torch2fmodel/issues/189).
 
 ## Choose an interface
 
