@@ -3,6 +3,9 @@ import torch
 
 
 MODULATION_DELAY_FRAMES = 24  # ceil(0.5 seconds × 48000 Hz / 1024 samples)
+# Matches PyTorch's Log10Backward0 literal (0x1.26bb1bbb55515p+1) so normal
+# first-order gradients remain bit-identical to torch.log10 on main and 0.9.2.
+_LN10 = 2.3025850929940455
 _MIN_NORMAL = torch.finfo(torch.float64).tiny
 _SUBNORMAL_GUARD = _MIN_NORMAL * (2.0 ** 53)
 
@@ -467,6 +470,171 @@ def avg_mod_diff_1b(modulation: torch.Tensor, weights: torch.Tensor, *,
     return average
 
 
+def _frexp_exp(x: torch.Tensor) -> torch.Tensor:
+    with torch.no_grad():
+        finite_nz = torch.isfinite(x) & (x != 0)
+        _, exp = torch.frexp(torch.where(finite_nz, x, 1.0))
+        return torch.where(finite_nz, exp, 0)
+
+
+def _scaled_log10_d1(a: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    """Evaluate a / (t * ln(10)) for finite t > 0 without intermediate overflow or 0*inf=NaN."""
+    ea = _frexp_exp(a)
+    et = _frexp_exp(t)
+    a_u = _scale_pow2(a, -ea)
+    t_u = _scale_pow2(t, -et)
+    return _scale_pow2_safe(a_u / (t_u * _LN10), ea - et)
+
+
+def _scaled_log10_d2(a: torch.Tensor, b: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    """Evaluate -(a * b) / (t^2 * ln(10)) for finite t > 0 without intermediate overflow or 0*inf=NaN."""
+    ea = _frexp_exp(a)
+    eb = _frexp_exp(b)
+    et = _frexp_exp(t)
+    a_u = _scale_pow2(a, -ea)
+    b_u = _scale_pow2(b, -eb)
+    t_u = _scale_pow2(t, -et)
+    mantissa = (-(a_u * b_u)) / ((t_u * t_u) * _LN10)
+    return _scale_pow2_safe(mantissa, ea + eb - 2 * et) + 0.0
+
+
+class _SafeLog10MeanVjp(torch.autograd.Function):
+    """Linear second-backward map of _SafeLog10Mean with normalized adjoint.
+
+    Differentiates with respect to gg_t via the exact JVP transpose so
+    torch.autograd.functional.hvp normalizes cotangents before power-of-two
+    rescaling and avoids (+inf) * 0 = NaN on small normal and subnormal totals.
+    """
+
+    @staticmethod
+    def forward(
+        gg_t: torch.Tensor,
+        grad_out: torch.Tensor,
+        total: torch.Tensor,
+        need_g: bool,
+        need_t: bool,
+    ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
+        d_grad_out = _scaled_log10_d1(gg_t, total) if need_g else None
+        d_total = _scaled_log10_d2(grad_out, gg_t, total) if need_t else None
+        return d_grad_out, d_total
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        _gg_t, grad_out, total, _need_g, _need_t = inputs
+        ctx.save_for_backward(grad_out, total)
+
+    @staticmethod
+    def vmap(info, in_dims, gg_t, grad_out, total, need_g, need_t):
+        b = info.batch_size
+
+        def _align(x, d):
+            aligned = x.unsqueeze(0) if d is None else x.movedim(d, 0)
+            return aligned.expand(b, *aligned.shape[1:])
+
+        dg, dt = _SafeLog10MeanVjp.apply(
+            _align(gg_t, in_dims[0]),
+            _align(grad_out, in_dims[1]),
+            _align(total, in_dims[2]),
+            need_g,
+            need_t,
+        )
+        return (dg, dt), (0 if need_g else None, 0 if need_t else None)
+
+    @staticmethod
+    def backward(ctx, v_g: torch.Tensor | None, v_t: torch.Tensor | None):
+        grad_out, total = ctx.saved_tensors
+        if not ctx.needs_input_grad[0]:
+            return None, None, None, None, None
+        d_gg_t = None
+        if v_g is not None:
+            d_gg_t = _scaled_log10_d1(v_g, total)
+        if v_t is not None:
+            t_term = _scaled_log10_d2(grad_out, v_t, total)
+            d_gg_t = t_term if d_gg_t is None else d_gg_t + t_term
+        if d_gg_t is None:
+            d_gg_t = torch.zeros_like(total)
+        return d_gg_t, None, None, None, None
+
+
+class _SafeLog10MeanBackward(torch.autograd.Function):
+    """Differentiable first derivative of _SafeLog10Mean: grad_out / (total * ln(10)).
+
+    Supports derivatives up to second order of _SafeLog10Mean across reverse,
+    forward, jvp, hessian, vmap, and torch.autograd.functional.hvp.
+    """
+
+    @staticmethod
+    def forward(grad_out: torch.Tensor, total: torch.Tensor) -> torch.Tensor:
+        return _scaled_log10_d1(grad_out, total)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        grad_out, total = inputs
+        ctx.save_for_backward(grad_out, total)
+        ctx.save_for_forward(grad_out, total)
+
+    @staticmethod
+    def vmap(info, in_dims, grad_out, total):
+        b = info.batch_size
+
+        def _align(x, d):
+            aligned = x.unsqueeze(0) if d is None else x.movedim(d, 0)
+            return aligned.expand(b, *aligned.shape[1:])
+
+        g = _align(grad_out, in_dims[0])
+        t = _align(total, in_dims[1])
+        return _SafeLog10MeanBackward.apply(g, t), 0
+
+    @staticmethod
+    def jvp(ctx, dg, dt):
+        grad_out, total = ctx.saved_for_forward
+        tangent = None
+        if dg is not None:
+            tangent = _scaled_log10_d1(dg, total)
+        if dt is not None:
+            t_term = _scaled_log10_d2(grad_out, dt, total)
+            tangent = t_term if tangent is None else tangent + t_term
+        return torch.zeros_like(total) if tangent is None else tangent
+
+    @staticmethod
+    def backward(ctx, gg_t: torch.Tensor | None):
+        grad_out, total = ctx.saved_tensors
+        need_g, need_t = ctx.needs_input_grad
+        if gg_t is None or (not need_g and not need_t):
+            return None, None
+        return _SafeLog10MeanVjp.apply(gg_t, grad_out, total, need_g, need_t)
+
+
+class _SafeLog10Mean(torch.autograd.Function):
+    """Evaluate log10(mean) bit-identically with scaled 1st/2nd derivatives in total."""
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(total: torch.Tensor, mean: torch.Tensor) -> torch.Tensor:
+        return torch.log10(mean)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        total, _mean = inputs
+        ctx.save_for_backward(total)
+        ctx.save_for_forward(total)
+
+    @staticmethod
+    def jvp(ctx, dtotal, dmean):
+        (total,) = ctx.saved_for_forward
+        if dtotal is None:
+            return torch.zeros_like(total)
+        return _SafeLog10MeanBackward.apply(dtotal, total)
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        (total,) = ctx.saved_tensors
+        if not ctx.needs_input_grad[0]:
+            return None, None
+        return _SafeLog10MeanBackward.apply(grad_out, total), None
+
+
 def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
     """Reduce pooled Pc and Qc on every retained frame in chronological order.
 
@@ -491,6 +659,4 @@ def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
     mean = total.detach() / count
     if mean == 0:
         raise ValueError("Positive mean of detected steps underflows float64")
-    value = torch.log10(mean)
-    log_total = torch.log10(total)
-    return value + (log_total - log_total.detach())
+    return _SafeLog10Mean.apply(total, mean)

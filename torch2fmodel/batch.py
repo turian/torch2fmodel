@@ -9,7 +9,7 @@ from .excitation import _excitation, _excitation_constants
 from .modulation import ModulationState, _modulation_detached as _modulation
 from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
-from .reducers import MODULATION_DELAY_FRAMES
+from .reducers import MODULATION_DELAY_FRAMES, _SafeLog10Mean
 from .score import FeatureScore, score_from_features
 from .temporal import _temporal_spread, mcgill_retention
 from .waveform import WaveformFeatures
@@ -154,6 +154,27 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
                                 torch.cat(weights, -1), torch.cat(probability, -1), torch.cat(steps, -1))
 
 
+def _adb_b_batch(
+    retained_mask: torch.Tensor, probability: torch.Tensor, steps: torch.Tensor
+) -> torch.Tensor:
+    detected = retained_mask & (probability > 0.5)
+    count = detected.sum(-1)
+    total = torch.where(detected, steps, 0.0).cumsum(-1)[..., -1]
+    if not torch.isfinite(total).all():
+        raise ValueError("Accumulated detected steps exceed the float64 range")
+    positive = total > 0
+    safe_count = count.clamp_min(1)
+    safe_total = torch.where(positive, total, 1.0)
+    mean = safe_total.detach() / safe_count
+    if (positive & (mean == 0)).any():
+        raise ValueError("Positive mean of detected steps underflows float64")
+    # Preserve bit-exact log10(total / count) forward values while scaling 1st
+    # and 2nd derivatives in total so small normal and subnormal totals avoid
+    # total^2 underflow and 0 * inf = NaN.
+    ordinary = _SafeLog10Mean.apply(safe_total, mean)
+    return torch.where(positive, ordinary, torch.where(count > 0, -0.5, 0.0).to(total))
+
+
 def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000,
                    chunk_frames: int = 16) -> WaveformFeatures:
     """Return one pair of McGill features per row of aligned [B,C,T] CPU or CUDA waveforms.
@@ -192,23 +213,7 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
         channel_means = torch.where(finite_q, safe_q0 + (diff_term - diff_term.detach()), raw_mean)
         modulation = channel_means.mean(-1)
 
-        detected = rows.retained_mask & (rows.probability > 0.5)
-        count = detected.sum(-1)
-        total = torch.where(detected, rows.steps, 0.0).cumsum(-1)[..., -1]
-        if not torch.isfinite(total).all():
-            raise ValueError("Accumulated detected steps exceed the float64 range")
-        positive = total > 0
-        safe_count = count.clamp_min(1)
-        safe_total = torch.where(positive, total, 1.0)
-        mean = safe_total.detach() / safe_count
-        if (positive & (mean == 0)).any():
-            raise ValueError("Positive mean of detected steps underflows float64")
-        # Preserve bit-exact log10(total / count) forward values while taking
-        # derivatives from log10(total) so Log10Backward does not overflow when
-        # a positive total has a subnormal mean.
-        log_total = torch.log10(safe_total)
-        ordinary = torch.log10(mean) + (log_total - log_total.detach())
-        adb = torch.where(positive, ordinary, torch.where(count > 0, -0.5, 0.0).to(total))
+        adb = _adb_b_batch(rows.retained_mask, rows.probability, rows.steps)
         return WaveformFeatures(modulation, adb)
 
 

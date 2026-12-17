@@ -11,13 +11,20 @@ import torch
 from torch.autograd import forward_ad
 
 from torch2fmodel import adb_b, avg_mod_diff_1b, score_from_features, temporal_spread
+from torch2fmodel import batch as batch_mod
 from torch2fmodel import detection as detection_mod
 from torch2fmodel import modulation as modulation_mod
 from torch2fmodel import reducers as reducers_mod
 from torch2fmodel.detection import mcgill_detection, pool_detection
 from torch2fmodel.modulation import ModulationState, _SafePow03, mcgill_modulation
 from torch2fmodel.power import mcgill_frame_power
-from torch2fmodel.reducers import _WeightedChannelMean, _WeightedChannelMeanBackward, _scale_pow2, _scale_pow2_safe
+from torch2fmodel.reducers import (
+    _SafeLog10Mean,
+    _WeightedChannelMean,
+    _WeightedChannelMeanBackward,
+    _scale_pow2,
+    _scale_pow2_safe,
+)
 from torch2fmodel.temporal import mcgill_retention
 
 
@@ -717,7 +724,322 @@ class ReducerAutogradEdges(unittest.TestCase):
         self.assertGreaterEqual(discriminating, 2)
         p_ord = torch.ones(3, dtype=torch.float64)
         s_ord = torch.tensor([1.5, 2.5, 3.0], dtype=torch.float64, requires_grad=True)
-        self.assertTrue(torch.autograd.gradgradcheck(lambda s: adb_b(p_ord, s), (s_ord,)))
+        self.assertTrue(
+            torch.autograd.gradgradcheck(
+                lambda s: adb_b(p_ord, s),
+                (s_ord,),
+                check_fwd_over_rev=True,
+                check_rev_over_rev=True,
+            )
+        )
+
+    def test_adb_b_small_normal_hvp_and_subnormal_vjp_scalar_and_batch(self):
+        # https://github.com/turian/torch2fmodel/issues/415
+        def _log10_d1_oracle(g_val: float, t_val: float) -> float:
+            with localcontext() as ctx:
+                ctx.prec = 80
+                ln10 = Decimal(10).ln()
+                val = Decimal.from_float(g_val) / (Decimal.from_float(t_val) * ln10)
+            return float(val)
+
+        def _log10_d2_oracle(g_val: float, dt_val: float, t_val: float) -> float:
+            with localcontext() as ctx:
+                ctx.prec = 80
+                ln10 = Decimal(10).ln()
+                val = -(Decimal.from_float(g_val) * Decimal.from_float(dt_val)) / (
+                    (Decimal.from_float(t_val) ** 2) * ln10
+                )
+            return float(val)
+
+        # Planted-mistake negative control 1: pre-fix torch.log10(total) produces
+        # NaN on orthogonal/zero/scaled-tangent HVP at steps=[1.0, 1e-200], loses
+        # precision on subnormal 1st-order VJP (9.7e-10 rel err at 1e-315, 15.1%
+        # at 5e-324), underflows to 0.0 at steps=[1e308] (100% error), and gives
+        # NaN on subnormal zero-tangent HVP.
+        def _old_adb_b(prob: torch.Tensor, st: torch.Tensor) -> torch.Tensor:
+            det = st[prob > 0.5]
+            tot = det.cumsum(0)[-1]
+            mn = tot.detach() / det.numel()
+            lt = torch.log10(tot)
+            return torch.log10(mn) + (lt - lt.detach())
+
+        p_a = torch.tensor([0.1, 0.9], dtype=torch.float64)
+        s_a_ctrl = torch.tensor([1.0, 1e-200], dtype=torch.float64, requires_grad=True)
+        (g_ctrl,) = torch.autograd.grad(_old_adb_b(p_a, s_a_ctrl), (s_a_ctrl,), create_graph=True)
+        (h_orth_ctrl,) = torch.autograd.grad(
+            (g_ctrl * torch.tensor([1.0, 0.0], dtype=torch.float64)).sum(), (s_a_ctrl,), retain_graph=True
+        )
+        (h_zero_ctrl,) = torch.autograd.grad((g_ctrl * torch.zeros_like(g_ctrl)).sum(), (s_a_ctrl,))
+        self.assertTrue(torch.isnan(h_orth_ctrl[1]).item())
+        self.assertTrue(torch.isnan(h_zero_ctrl[1]).item())
+
+        p_b = torch.tensor([0.9], dtype=torch.float64)
+        for bad_step, bad_go, min_rel in ((1e-315, 1e-20, 1e-10), (5e-324, 1e-20, 0.1), (1e308, 1e308, 0.99)):
+            s_ctrl = torch.tensor([bad_step], dtype=torch.float64, requires_grad=True)
+            (g_bad,) = torch.autograd.grad(
+                _old_adb_b(p_b, s_ctrl), (s_ctrl,), grad_outputs=torch.tensor(bad_go, dtype=torch.float64)
+            )
+            ora_bad = _log10_d1_oracle(bad_go, bad_step)
+            self.assertGreater(abs(g_bad.item() - ora_bad) / abs(ora_bad), min_rel)
+        _, h_sub_ctrl = torch.autograd.functional.hvp(
+            lambda s: _old_adb_b(p_b, s) * 1e-20,
+            torch.tensor([1e-315], dtype=torch.float64),
+            torch.tensor([0.0], dtype=torch.float64),
+        )
+        self.assertTrue(torch.isnan(h_sub_ctrl).all())
+
+        # Case A (strictly normal float64): steps=[1.0, 1e-200], prob=[0.1, 0.9].
+        s_a = torch.tensor([1.0, 1e-200], dtype=torch.float64, requires_grad=True)
+        v_orth = torch.tensor([1.0, 0.0], dtype=torch.float64)
+        v_zero = torch.zeros_like(s_a)
+        v_unit_det = torch.tensor([0.0, 1.0], dtype=torch.float64)
+        v_scaled = torch.tensor([0.0, 1e-300], dtype=torch.float64)
+
+        val_a = adb_b(p_a, s_a)
+        self.assertEqual(val_a.item(), -200.0)
+        self.assertTrue(torch.equal(val_a.detach(), torch.log10(torch.tensor(1e-200, dtype=torch.float64))))
+        (g_a,) = torch.autograd.grad(val_a, (s_a,), create_graph=True)
+        expected_ga1 = _log10_d1_oracle(1.0, 1e-200)
+        self.assertEqual(g_a[0].item(), 0.0)
+        torch.testing.assert_close(g_a[1], torch.tensor(expected_ga1, dtype=torch.float64), rtol=1e-14, atol=0.0)
+
+        # Orthogonal and zero tangents give exact +0.0 across all second-order AD modes.
+        adb_a_fn = lambda s: adb_b(p_a, s)
+        for v_name, v_vec in (("orth", v_orth), ("zero", v_zero)):
+            with self.subTest(case="A_zero_tangent", tangent=v_name):
+                (h_rev,) = torch.autograd.grad((g_a * v_vec).sum(), (s_a,), retain_graph=True)
+                _, h_hvp = torch.autograd.functional.hvp(adb_a_fn, s_a.detach(), v_vec)
+                _, h_vhp = torch.autograd.functional.vhp(adb_a_fn, s_a.detach(), v_vec)
+                _, h_for = torch.func.jvp(torch.func.grad(adb_a_fn), (s_a.detach(),), (v_vec,))
+                h_rof = torch.func.jacrev(lambda z: torch.func.jvp(adb_a_fn, (z,), (v_vec,))[1])(s_a.detach())
+                for mode, got in (
+                    ("rev", h_rev),
+                    ("hvp", h_hvp),
+                    ("vhp", h_vhp),
+                    ("jvp_grad", h_for),
+                    ("jacrev_jvp", h_rof),
+                ):
+                    with self.subTest(mode=mode):
+                        self.assertTrue(torch.equal(got, v_zero))
+                        self.assertEqual(got[1].item().hex(), "0x0.0p+0")
+
+        # Exact threshold around 1 / sqrt(DBL_MAX * ln(10)) ~= 1.55e-154.
+        p_1 = torch.tensor([0.9], dtype=torch.float64)
+        for step_val in (1e-154, 1e-155):
+            with self.subTest(case="threshold", step=step_val):
+                st = torch.tensor([step_val], dtype=torch.float64)
+                _, h_t = torch.autograd.functional.hvp(lambda s: adb_b(p_1, s), st, torch.zeros_like(st))
+                self.assertEqual(h_t.item().hex(), "0x0.0p+0")
+
+        # Non-zero scaled tangent: total=1e-200, dt=1e-300, grad_out=1e-100 -> exact finite -1/ln(10).
+        adb_a_scaled = lambda s: adb_b(p_a, s) * 1e-100
+        expected_d2_sc = torch.tensor([0.0, _log10_d2_oracle(1e-100, 1e-300, 1e-200)], dtype=torch.float64)
+        s_a_sc = s_a.detach().clone().requires_grad_()
+        (g_a_sc,) = torch.autograd.grad(adb_a_scaled(s_a_sc), (s_a_sc,), create_graph=True)
+        (h_rev_sc,) = torch.autograd.grad(g_a_sc, (s_a_sc,), grad_outputs=v_scaled)
+        _, h_hvp_sc = torch.autograd.functional.hvp(adb_a_scaled, s_a.detach(), v_scaled)
+        _, h_vhp_sc = torch.autograd.functional.vhp(adb_a_scaled, s_a.detach(), v_scaled)
+        _, h_for_sc = torch.func.jvp(torch.func.grad(adb_a_scaled), (s_a.detach(),), (v_scaled,))
+        _, h_fof_sc = torch.func.jvp(
+            lambda z: torch.func.jvp(adb_a_scaled, (z,), (v_scaled,))[1], (s_a.detach(),), (v_unit_det,)
+        )
+        for mode, got in (
+            ("rev", h_rev_sc),
+            ("hvp", h_hvp_sc),
+            ("vhp", h_vhp_sc),
+            ("jvp_grad", h_for_sc),
+        ):
+            with self.subTest(case="A_scaled", mode=mode):
+                self.assertTrue(torch.isfinite(got).all())
+                torch.testing.assert_close(got, expected_d2_sc, rtol=1e-14, atol=0.0)
+        torch.testing.assert_close(h_fof_sc, expected_d2_sc[1], rtol=1e-14, atol=0.0)
+
+        # Unit tangent on detected entry genuinely overflows to -inf, while zero upstream
+        # weight returns exact +0.0 (no (+inf)*0=NaN in functional.hvp).
+        _, h_ovf = torch.autograd.functional.hvp(adb_a_fn, s_a.detach(), v_unit_det)
+        self.assertEqual(h_ovf[0].item(), 0.0)
+        self.assertEqual(h_ovf[1].item(), -math.inf)
+        hess_a = torch.func.hessian(adb_a_fn)(s_a.detach())
+        hess_a_rr = torch.func.jacrev(torch.func.jacrev(adb_a_fn))(s_a.detach())
+        expected_hess_a = torch.tensor([[0.0, 0.0], [0.0, -math.inf]], dtype=torch.float64)
+        self.assertTrue(torch.equal(hess_a, expected_hess_a))
+        self.assertTrue(torch.equal(hess_a_rr, expected_hess_a))
+
+        adb_a_zero_go = lambda s: adb_b(p_a, s) * 0.0
+        _, h_zero_go = torch.autograd.functional.hvp(adb_a_zero_go, s_a.detach(), v_unit_det)
+        self.assertTrue(torch.equal(h_zero_go, v_zero))
+
+        # Planted-mistake negative control 2: dropping _SafeLog10MeanVjp's custom transpose
+        # breaks functional.hvp with zero grad_out at steps=[1.0, 1e-200] via (+inf)*0=NaN.
+        def _direct_log10_vjp(gg_t, grad_out, total, need_g, need_t):
+            dg = reducers_mod._scaled_log10_d1(gg_t, total) if need_g else None
+            dt = reducers_mod._scaled_log10_d2(grad_out, gg_t, total) if need_t else None
+            return dg, dt
+
+        with patch.object(reducers_mod._SafeLog10MeanVjp, "apply", staticmethod(_direct_log10_vjp)):
+            _, bad_zero_go = torch.autograd.functional.hvp(adb_a_zero_go, s_a.detach(), v_unit_det)
+            self.assertTrue(torch.isnan(bad_zero_go[1]).item())
+
+        # Nonlinear composition adb_b(p, s)**2 exercises differentiable upstream grad_out.
+        sq_fn = lambda s: adb_b(p_a, s) ** 2
+        _, h_sq_orth = torch.autograd.functional.hvp(sq_fn, s_a.detach(), v_orth)
+        self.assertTrue(torch.equal(h_sq_orth, v_zero))
+        _, h_sq_sc = torch.autograd.functional.hvp(sq_fn, s_a.detach(), v_scaled)
+        with localcontext() as ctx:
+            ctx.prec = 80
+            t_d = Decimal.from_float(1e-200)
+            dt_d = Decimal.from_float(1e-300)
+            ln10 = Decimal(10).ln()
+            sq_d2_oracle = float((Decimal(2) * (Decimal(1) - t_d.ln()) / ((t_d ** 2) * (ln10 ** 2))) * dt_d)
+        torch.testing.assert_close(
+            h_sq_sc, torch.tensor([0.0, sq_d2_oracle], dtype=torch.float64), rtol=1e-13, atol=0.0
+        )
+
+        # Case B (valid subnormal float64): steps=[1e-315] and min-subnormal [5e-324].
+        for sub_val in (1e-315, 5e-324):
+            with self.subTest(case="B_subnormal", step=sub_val):
+                s_sub = torch.tensor([sub_val], dtype=torch.float64, requires_grad=True)
+                val_sub = adb_b(p_b, s_sub)
+                expected_fwd = torch.log10(torch.tensor(sub_val, dtype=torch.float64))
+                self.assertTrue(torch.equal(val_sub.detach(), expected_fwd))
+
+                (g_small,) = torch.autograd.grad(
+                    val_sub, (s_sub,), grad_outputs=torch.tensor(1e-20, dtype=torch.float64), retain_graph=True
+                )
+                ora_d1 = _log10_d1_oracle(1e-20, sub_val)
+                self.assertTrue(torch.isfinite(g_small).all())
+                torch.testing.assert_close(
+                    g_small, torch.tensor([ora_d1], dtype=torch.float64), rtol=1e-14, atol=0.0
+                )
+
+                (g_zero,) = torch.autograd.grad(
+                    val_sub, (s_sub,), grad_outputs=torch.tensor(0.0, dtype=torch.float64), retain_graph=True
+                )
+                self.assertEqual(g_zero.item().hex(), "0x0.0p+0")
+
+                (g_one,) = torch.autograd.grad(
+                    val_sub, (s_sub,), grad_outputs=torch.tensor(1.0, dtype=torch.float64)
+                )
+                self.assertEqual(g_one.item(), math.inf)
+
+                # Forward-mode AD agrees across tiny, zero, and unit tangents.
+                adb_b_fn = lambda s: adb_b(p_b, s)
+                _, t_small = torch.func.jvp(adb_b_fn, (s_sub.detach(),), (torch.tensor([1e-20], dtype=torch.float64),))
+                _, t_zero = torch.func.jvp(adb_b_fn, (s_sub.detach(),), (torch.zeros_like(s_sub),))
+                _, t_one = torch.func.jvp(adb_b_fn, (s_sub.detach(),), (torch.ones_like(s_sub),))
+                torch.testing.assert_close(t_small, torch.tensor(ora_d1, dtype=torch.float64), rtol=1e-14, atol=0.0)
+                self.assertEqual(t_zero.item().hex(), "0x0.0p+0")
+                self.assertEqual(t_one.item(), math.inf)
+
+                # Second-order HVP/VHP/jvp(grad) on subnormal steps: exact finite when scaled, exact 0 on zero tangent.
+                sub_scaled_fn = lambda s: adb_b(p_b, s) * sub_val
+                v_sub = torch.tensor([sub_val], dtype=torch.float64)
+                ora_sub_d2 = torch.tensor([_log10_d2_oracle(sub_val, sub_val, sub_val)], dtype=torch.float64)
+                _, h_sub_hvp = torch.autograd.functional.hvp(sub_scaled_fn, s_sub.detach(), v_sub)
+                _, h_sub_vhp = torch.autograd.functional.vhp(sub_scaled_fn, s_sub.detach(), v_sub)
+                _, h_sub_for = torch.func.jvp(torch.func.grad(sub_scaled_fn), (s_sub.detach(),), (v_sub,))
+                _, h_sub_zero = torch.autograd.functional.hvp(adb_b_fn, s_sub.detach(), torch.zeros_like(s_sub))
+                for got in (h_sub_hvp, h_sub_vhp, h_sub_for):
+                    self.assertTrue(torch.isfinite(got).all())
+                    torch.testing.assert_close(got, ora_sub_d2, rtol=1e-14, atol=0.0)
+                self.assertEqual(h_sub_zero.item().hex(), "0x0.0p+0")
+
+        # Large normal total where total * ln(10) overflows float64 stays finite when scaled.
+        s_big = torch.tensor([1e308], dtype=torch.float64, requires_grad=True)
+        (g_big,) = torch.autograd.grad(
+            adb_b(p_b, s_big), (s_big,), grad_outputs=torch.tensor(1e308, dtype=torch.float64)
+        )
+        torch.testing.assert_close(
+            g_big, torch.tensor([_log10_d1_oracle(1e308, 1e308)], dtype=torch.float64), rtol=1e-14, atol=0.0
+        )
+
+        # Batch _adb_b_batch mirrors scalar adb_b bit-for-bit on forward and across all AD modes.
+        retained = torch.ones((5, 2), dtype=torch.bool)
+        prob_batch = torch.tensor(
+            [[0.1, 0.9], [0.9, 0.1], [0.9, 0.1], [0.9, 0.9], [0.1, 0.1]], dtype=torch.float64
+        )
+        steps_batch = torch.tensor(
+            [[1.0, 1e-200], [1e-315, 1.0], [1e-315, 1.0], [0.0, 0.0], [1.0, 1.0]], dtype=torch.float64
+        )
+        row_weights = torch.tensor([1e-100, 1e-20, 1e-315, 1.0, 1.0], dtype=torch.float64)
+        batch_fn = lambda s: (batch_mod._adb_b_batch(retained, prob_batch, s) * row_weights).sum()
+
+        fwd_batch = batch_mod._adb_b_batch(retained, prob_batch, steps_batch)
+        for row in range(5):
+            self.assertTrue(torch.equal(fwd_batch[row], adb_b(prob_batch[row], steps_batch[row])))
+
+        g_batch = torch.func.grad(batch_fn)(steps_batch)
+        expected_g_batch = torch.tensor(
+            [
+                [0.0, _log10_d1_oracle(1e-100, 1e-200)],
+                [_log10_d1_oracle(1e-20, 1e-315), 0.0],
+                [_log10_d1_oracle(1e-315, 1e-315), 0.0],
+                [0.0, 0.0],
+                [0.0, 0.0],
+            ],
+            dtype=torch.float64,
+        )
+        self.assertTrue(torch.isfinite(g_batch).all())
+        torch.testing.assert_close(g_batch, expected_g_batch, rtol=1e-14, atol=0.0)
+
+        v_batch_orth = torch.tensor(
+            [[1.0, 0.0], [0.0, 1.0], [0.0, 1.0], [1.0, 1.0], [1.0, 1.0]], dtype=torch.float64
+        )
+        v_batch_sc = torch.tensor(
+            [[0.0, 1e-300], [0.0, 1.0], [1e-315, 0.0], [1.0, 1.0], [1.0, 1.0]], dtype=torch.float64
+        )
+        expected_h_batch_sc = torch.tensor(
+            [
+                [0.0, _log10_d2_oracle(1e-100, 1e-300, 1e-200)],
+                [0.0, 0.0],
+                [_log10_d2_oracle(1e-315, 1e-315, 1e-315), 0.0],
+                [0.0, 0.0],
+                [0.0, 0.0],
+            ],
+            dtype=torch.float64,
+        )
+        _, hb_orth_hvp = torch.autograd.functional.hvp(batch_fn, steps_batch, v_batch_orth)
+        _, hb_orth_vhp = torch.autograd.functional.vhp(batch_fn, steps_batch, v_batch_orth)
+        _, hb_orth_for = torch.func.jvp(torch.func.grad(batch_fn), (steps_batch,), (v_batch_orth,))
+        for got in (hb_orth_hvp, hb_orth_vhp, hb_orth_for):
+            self.assertTrue(torch.equal(got, torch.zeros_like(steps_batch)))
+        _, hb_sc_hvp = torch.autograd.functional.hvp(batch_fn, steps_batch, v_batch_sc)
+        _, hb_sc_vhp = torch.autograd.functional.vhp(batch_fn, steps_batch, v_batch_sc)
+        _, hb_sc_for = torch.func.jvp(torch.func.grad(batch_fn), (steps_batch,), (v_batch_sc,))
+        for got in (hb_sc_hvp, hb_sc_vhp, hb_sc_for):
+            self.assertTrue(torch.isfinite(got).all())
+            torch.testing.assert_close(got, expected_h_batch_sc, rtol=1e-14, atol=0.0)
+        hess_batch = torch.func.hessian(
+            lambda s: (batch_mod._adb_b_batch(retained[:2], prob_batch[:2], s) * row_weights[:2]).sum()
+        )(steps_batch[:2])
+        self.assertFalse(torch.isnan(hess_batch).any())
+        torch.testing.assert_close(
+            hess_batch[0, 1, 0, 1],
+            torch.tensor(_log10_d2_oracle(1e-100, 1.0, 1e-200), dtype=torch.float64),
+            rtol=1e-14,
+            atol=0.0,
+        )
+        self.assertEqual(hess_batch[0, 0, 0, 0].item(), 0.0)
+
+        # vmap(hessian) on _SafeLog10Mean across normal, threshold, subnormal, and zero-scale regimes.
+        t_vm = torch.tensor([[2.5], [1e-155], [1e-200], [1e-300], [1e-315], [1e-315]], dtype=torch.float64)
+        scale_vm = torch.tensor([1.0, 1e-155, 1e-200, 1e-300, 5e-324, 0.0], dtype=torch.float64)
+        vm_hess = torch.func.vmap(
+            lambda t, sc: torch.func.hessian(lambda z: _SafeLog10Mean.apply(z, z.detach()).sum() * sc)(t)
+        )(t_vm, scale_vm)
+        expected_vm = torch.tensor(
+            [
+                [[_log10_d2_oracle(1.0, 1.0, 2.5)]],
+                [[_log10_d2_oracle(1e-155, 1.0, 1e-155)]],
+                [[_log10_d2_oracle(1e-200, 1.0, 1e-200)]],
+                [[_log10_d2_oracle(1e-300, 1.0, 1e-300)]],
+                [[_log10_d2_oracle(5e-324, 1.0, 1e-315)]],
+                [[0.0]],
+            ],
+            dtype=torch.float64,
+        )
+        self.assertTrue(torch.isfinite(vm_hess).all())
+        torch.testing.assert_close(vm_hess, expected_vm, rtol=1e-14, atol=0.0)
 
 
 class TemporalEdges(unittest.TestCase):
