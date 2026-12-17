@@ -1,8 +1,21 @@
 """April 2020 AudioLabs calibration for McGill PEAQ Basic features."""
 
 from typing import NamedTuple
+import warnings
 
 import torch
+
+
+_COMPILE_DISABLE_REASON = (
+    "torch2fmodel executes eagerly to preserve its exact float64 reference profile "
+    "and data-dependent frame selection"
+)
+
+
+def _compiler_disable(fn):
+    """Apply torch.compiler.disable without leaking import-time warnings.filters changes."""
+    with warnings.catch_warnings():
+        return torch.compiler.disable(fn, reason=_COMPILE_DISABLE_REASON)
 
 
 class FeatureScore(NamedTuple):
@@ -10,6 +23,7 @@ class FeatureScore(NamedTuple):
     clipped: torch.Tensor
 
 
+@_compiler_disable
 def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> FeatureScore:
     """Score paired AvgModDiff1B and ADBB values, in that order.
 

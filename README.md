@@ -350,6 +350,16 @@ Jacobian is block diagonal. The stateful `TwoFModel` module is not a
 `two_f_model` (or `score_batch` for raw PCM-count scores) under `torch.func`
 transforms.
 
+Every public scoring entry point (`two_f_model`, `score_batch`,
+`features_batch`, `score`, `features` and `score_from_features`, and
+`TwoFModel` by delegation through `two_f_model`) is decorated with
+`@torch.compiler.disable`. Under `torch.compile(..., fullgraph=False)` (the
+default), surrounding user model and loss operations compile cleanly across a
+graph break while torch2fmodel executes eagerly with bitwise forward and
+backward parity on both CPU and CUDA. Under `torch.compile(..., fullgraph=True)`,
+TorchDynamo raises `torch._dynamo.exc.Unsupported` naming the disabled boundary
+rather than unrolling frame loops or altering floating-point evaluation.
+
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
 
