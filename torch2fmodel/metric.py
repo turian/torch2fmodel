@@ -146,6 +146,7 @@ class TwoFModel(Metric):
             self.add_state("sum_score", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
             self.add_state("total", default=torch.tensor(0, dtype=torch.long), dist_reduce_fx="sum")
         self._dtype = torch.float64
+        self._device = self.sum_score.device
 
     def _apply(self, fn: Callable, *args: Any, **kwargs: Any) -> Any:
         # Preserve float64 sum_score and int64 total across direct, parent,
@@ -159,6 +160,7 @@ class TwoFModel(Metric):
 
         out = super()._apply(convert, *args, **kwargs)
         out._dtype = out.sum_score.dtype
+        out._device = out.sum_score.device
         if torch.is_inference(out.sum_score) != torch.is_inference(out.total):
             mode = torch.is_inference_mode_enabled()
             if torch.is_inference(out.sum_score) != mode:
