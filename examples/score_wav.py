@@ -111,6 +111,8 @@ def read_pcm(path):
                 raise ValueError(f"{path}: duplicate data chunk")
             data = payload
         elif chunk_id == b"fact":
+            if fact_samples is not None:
+                raise ValueError(f"{path}: duplicate fact chunk")
             if chunk_size < 4:
                 raise ValueError(
                     f"{path}: truncated fact chunk (declares {chunk_size} bytes, need 4)"

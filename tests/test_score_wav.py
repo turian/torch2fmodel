@@ -250,6 +250,20 @@ class ScoreWavGuard(unittest.TestCase):
             extra_after=[(b"data", _pcm16_bytes([3, 4]))],
         )
 
+        duplicate_fact_same = _build_wav(
+            _pcm16_bytes([1, 2]),
+            channels=1,
+            fact_samples=2,
+            extra_after=[(b"fact", struct.pack("<I", 2))],
+        )
+
+        duplicate_fact_bad_then_good = _build_wav(
+            _pcm16_bytes([1, 2]),
+            channels=1,
+            fact_samples=99,
+            extra_after=[(b"fact", struct.pack("<I", 2))],
+        )
+
         cases = [
             ("empty_0byte", b"", r"empty WAV file"),
             ("truncated_header", b"RIFF\x00\x00", r"truncated RIFF/WAVE header"),
@@ -262,6 +276,8 @@ class ScoreWavGuard(unittest.TestCase):
             ("missing_pad_byte", missing_pad, r"missing RIFF pad byte"),
             ("data_before_fmt", data_before_fmt, r"data chunk appeared before fmt"),
             ("duplicate_data", duplicate_data, r"duplicate data chunk"),
+            ("duplicate_fact_same", duplicate_fact_same, r"duplicate fact chunk"),
+            ("duplicate_fact_bad_then_good", duplicate_fact_bad_then_good, r"duplicate fact chunk"),
             ("unsupported_sr_44100", _build_wav(_pcm16_bytes([0, 0]), channels=1, sample_rate=44100), r"expected 48 kHz"),
             ("unsupported_ch_3", _build_wav(_pcm16_bytes([0, 0, 0]), channels=3), r"expected 48 kHz"),
             ("unsupported_pcm24", _build_wav(b"\x00" * 6, channels=1, bits_per_sample=24), r"expected 48 kHz"),
