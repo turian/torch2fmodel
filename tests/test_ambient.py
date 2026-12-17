@@ -103,7 +103,7 @@ class AmbientState(unittest.TestCase):
         self.assertEqual(scores.tolist(), self.expected.tolist())
 
     def test_global_settings_leave_scores_bitwise_unchanged(self):
-        # A1, A2, A3 (intra-op), A4 (CPU).
+        # Default dtype, flush-denormal, intra-op thread count and deterministic mode on CPU.
         torch.set_default_dtype(torch.float64)
         self.assertBitwise(score(self.preds, self.target))
         torch.set_default_dtype(torch.float32)
@@ -123,7 +123,7 @@ class AmbientState(unittest.TestCase):
         self.assertBitwise(score(self.preds, self.target))
 
     def test_autocast_and_autograd_modes(self):
-        # A5 (CPU bfloat16) and A6.
+        # CPU bfloat16 autocast and autograd / inference context managers.
         single = score(self.preds.float(), self.target.float())
         with torch.autocast("cpu", dtype=torch.bfloat16):
             self.assertBitwise(score(self.preds, self.target))
@@ -144,7 +144,7 @@ class AmbientState(unittest.TestCase):
             self.assertBitwise(score(leaf, self.target))
 
     def test_scoring_leaves_process_state_unchanged(self):
-        # A9 in this process, including a backward pass and a rejected input.
+        # Process-state isolation in this process, including a backward pass and a rejected input.
         leaf = self.preds.clone().requires_grad_()
         score(leaf, self.target).sum().backward()
         with self.assertRaises(ValueError):
@@ -154,7 +154,7 @@ class AmbientState(unittest.TestCase):
         self.assertEqual(after[1:], self.saved[1:])
 
     def test_fresh_interpreter_import_and_single_threads(self):
-        # A3 (inter-op threads can only be set before parallel work) and A9 at import.
+        # Inter-op thread count (which can only be set before parallel work) and process-state isolation at import.
         code = FIXTURE + """
 import warnings
 before = (torch.get_rng_state(), torch.get_num_threads(), torch.get_default_dtype(), list(warnings.filters))
@@ -171,7 +171,7 @@ print(*(x.hex() for x in torch2fmodel.two_f_model(*fixture(), channel_dim=-2).to
         self.assertEqual(scores, [x.hex() for x in self.expected.tolist()])
 
     def test_thread_pool_matches_serial(self):
-        # F5: concurrent functional calls on distinct and shared inputs, in a
+        # Concurrent functional calls on distinct and shared inputs, in a
         # fresh interpreter so that a crash is reported rather than fatal.
         returncode, scores, stderr = in_fresh_interpreter(POOL)
         print("thread pool exit status", returncode)

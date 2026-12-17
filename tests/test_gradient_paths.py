@@ -1,6 +1,6 @@
 """Gradient isolation and path equivalence across the scalar and batch scorers.
 
-Catalog: https://github.com/turian/torch2fmodel/issues/323 (BP5, BP9, BP10, BP16, BT8, BT9).
+Catalog: https://github.com/turian/torch2fmodel/issues/323.
 """
 import unittest
 from unittest.mock import patch

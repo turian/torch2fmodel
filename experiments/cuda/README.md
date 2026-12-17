@@ -74,7 +74,7 @@ python modal_stress.py --commit "$scorer_commit" --platform hf --run  # one T4 o
 ~~~
 
 Optional trailing arguments select unittest targets, such as
-`tests.test_cuda_stress.CudaStress.test_d4_ambient_state`. The Hugging Face route
+`tests.test_cuda_stress.CudaStress.test_ambient_state`. The Hugging Face route
 downloads both commits from GitHub, so they must be pushed. Each test prints
 `STRESS` lines with its measurements before it asserts. The worker prints the
 device, driver, CUDA runtime, Torch build and precision and determinism flags

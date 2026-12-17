@@ -1,6 +1,6 @@
 """CUDA stress battery and the ambient default-device check that CPU CI runs.
 
-Catalog: https://github.com/turian/torch2fmodel/issues/347 (D1-D9).
+Catalog: https://github.com/turian/torch2fmodel/issues/347.
 `CudaStress` runs when CUDA is available, or on the device named by
 TORCH2FMODEL_STRESS_DEVICE (`cpu` gives a dry run of the same code). Each check
 prints one `STRESS {json}` line before it asserts, so a run records its
@@ -230,7 +230,7 @@ def outcome(call, expected):
 
 
 class DefaultDeviceOnCPU(unittest.TestCase):
-    """D4 on CPU: a default device must not reach the scorer's internal tensors."""
+    """Default device on CPU: a default device must not reach the scorer's internal tensors."""
 
     def test_default_device_leaves_cpu_scores_unchanged(self):
         preds, target = (x[:2, :, :8192] for x in families()["random"])
@@ -238,7 +238,7 @@ class DefaultDeviceOnCPU(unittest.TestCase):
         for device in ("meta", "cpu"):
             with default_device(device):
                 result = outcome(lambda: scores_and_gradient(preds, target), expected)
-            report("D4 default device on CPU inputs", setting=device, outcome=result)
+            report("default device on CPU inputs", setting=device, outcome=result)
             self.assertEqual(result, "same", device)
         # Control: a window built on the default device, as a missing device=
         # argument would build it, is caught by the same probe.
@@ -257,7 +257,7 @@ class CudaStress(unittest.TestCase):
         cls.small_device = tuple(x.to(DEVICE) for x in cls.small)
         cls.expected = scores_and_gradient(*cls.small_device)
 
-    def test_d1_decisions_and_values_against_cpu(self):
+    def test_decisions_and_values_against_cpu(self):
         for name, (preds, target) in self.families.items():
             reference, estimate = pcm(preds, target)
             cpu_features, cpu_scores, cpu_cells, cpu_pc, retained = census(reference, estimate)
@@ -281,7 +281,7 @@ class CudaStress(unittest.TestCase):
             batch_vs_scalar = worst(values_of(features, scores), expected)
             single_vs_scalar = worst(single, expected)
             clipping = [(r > 100, r < 0) for r in (scores.raw.cpu(), expected["raw"])]
-            report("D1 decisions and values", family=name, rows=len(reference), retained_frames=int(retained.sum()),
+            report("decisions and values", family=name, rows=len(reference), retained_frames=int(retained.sum()),
                    retained_cells=int(cell.sum()), changed=counts, consequential_exponent=int(consequential.sum()),
                    sign_changes_per_row=(changed["sign"] & cell).flatten(1).sum(1).tolist(),
                    max_abs_signed_db_at_exponent_change=float(cells[0][exponent].abs().max()) if exponent.any() else 0.0,
@@ -295,7 +295,7 @@ class CudaStress(unittest.TestCase):
                 self.assertTrue(all(v["within"] for v in single_vs_scalar.values()), single_vs_scalar)
                 self.assertTrue(all(torch.equal(*pair) for pair in zip(*clipping)))
 
-    def test_d2_gradients_against_cpu(self):
+    def test_gradients_against_cpu(self):
         for name in ("random", "blind spots", "hop-periodic", "endpoints"):
             reference, estimate = pcm(*self.families[name])
             grads = []
@@ -306,7 +306,7 @@ class CudaStress(unittest.TestCase):
             cpu, dev = grads
             miss = ~torch.isclose(dev, cpu, atol=GRAD_ATOL, rtol=GRAD_RTOL)
             per_row = miss.flatten(1).sum(1).tolist()
-            report("D2 gradient against CPU", family=name, samples=cpu.numel(), outside_budget=int(miss.sum()),
+            report("gradient against CPU", family=name, samples=cpu.numel(), outside_budget=int(miss.sum()),
                    outside_budget_per_row=per_row, max_abs=(dev - cpu).abs().max().item(),
                    scale=cpu.abs().max().item())
             if name == "random":
@@ -323,7 +323,7 @@ class CudaStress(unittest.TestCase):
         self.assertEqual(at_one_grad[0, 0, 4000].item(), at_cap_grad[0, 0, 4000].item())
         self.assertNotEqual(at_one_grad[0, 0, 4100].item(), 0.0)
 
-    def test_d2_gradcheck_stages(self):
+    def test_gradcheck_stages(self):
         g = torch.Generator().manual_seed(340)
 
         def rand(*shape, scale=1.0):
@@ -363,16 +363,16 @@ class CudaStress(unittest.TestCase):
                 except Exception as error:  # noqa: BLE001 - recorded, then asserted below
                     ok = f"{type(error).__name__}: {str(error)[:300]}"
                 results[f"{name}, {'fast' if fast else 'default'}"] = ok
-        report("D2 gradcheck", results=results)
+        report("gradcheck", results=results)
         self.assertEqual([k for k, v in results.items() if v is not True], [])
 
-    def test_d2_vmap_refuses_as_on_cpu(self):
+    def test_vmap_refuses_as_on_cpu(self):
         preds, target = self.small_device
         with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*score_batch"):
             torch.func.vmap(lambda p: twof.two_f_model(p, target[0], channel_dim=-2))(preds)
-        report("D2 vmap", outcome="torch2fmodel vmap RuntimeError pointing to score_batch, as on CPU (#344)")
+        report("vmap", outcome="torch2fmodel vmap RuntimeError pointing to score_batch, as on CPU (#344)")
 
-    def test_d3_repeated_calls_and_deterministic_mode(self):
+    def test_repeated_calls_and_deterministic_mode(self):
         preds, target = self.small_device
         runs = {"batch": (preds, target), "scalar": (preds[:1], target[:1])}
         distinct = {}
@@ -380,14 +380,14 @@ class CudaStress(unittest.TestCase):
             first = scores_and_gradient(p, t)
             distinct[name] = sum(not all(bitwise(a, b) for a, b in zip(scores_and_gradient(p, t), first))
                                  for _ in range(19))
-        report("D3 twenty calls", calls=20, differing_from_first=distinct)
+        report("twenty calls", calls=20, differing_from_first=distinct)
         saved = torch.are_deterministic_algorithms_enabled()
         torch.use_deterministic_algorithms(True)
         try:
             result = outcome(lambda: scores_and_gradient(preds, target), self.expected)
         finally:
             torch.use_deterministic_algorithms(saved)
-        report("D3 use_deterministic_algorithms", outcome=result,
+        report("use_deterministic_algorithms", outcome=result,
                cublas_workspace=os.environ.get("CUBLAS_WORKSPACE_CONFIG"))
         cache_results = ("same", "same")
         if CUDA:
@@ -400,13 +400,13 @@ class CudaStress(unittest.TestCase):
                 uncached = outcome(lambda: scores_and_gradient(preds, target), self.expected)
             finally:
                 cache.max_size = saved_size
-            report("D3 cuFFT plan cache", cleared=cold, disabled=uncached)
+            report("cuFFT plan cache", cleared=cold, disabled=uncached)
             cache_results = cold, uncached
         self.assertEqual(distinct, {"batch": 0, "scalar": 0})
         self.assertTrue(result == "same" or result.startswith("raised"), result)
         self.assertEqual(cache_results, ("same", "same"))
 
-    def test_d4_ambient_state(self):
+    def test_ambient_state(self):
         preds, target = self.small_device
         cpu_preds, cpu_target = self.small
         cpu_expected = scores_and_gradient(cpu_preds, cpu_target)
@@ -429,10 +429,10 @@ class CudaStress(unittest.TestCase):
 
         results = {name: outcome(lambda: within(context, inputs), expected)
                    for name, (context, inputs, expected) in settings.items()}
-        report("D4 ambient state", results=results)
+        report("ambient state", results=results)
         self.assertEqual([k for k, v in results.items() if v != "same" and not v.startswith("raised")], [])
 
-    def test_d5_chunk_frames(self):
+    def test_chunk_frames(self):
         preds, target = self.small_device
         chunks = {}
         for chunk in (1, 3, 7, 64):
@@ -442,14 +442,14 @@ class CudaStress(unittest.TestCase):
                                  max_gradient=(gradient - self.expected[1]).abs().max().item(),
                                  gradient_in_budget=bool(torch.isclose(gradient, self.expected[1], atol=GRAD_ATOL,
                                                                        rtol=GRAD_RTOL).all()))
-        report("D5 chunk_frames against 16", chunks=chunks)
+        report("chunk_frames against 16", chunks=chunks)
         # CPU chunk changes already move ordinary scores by ulps (#306), so we
         # hold the device to the preregistered score and gradient budgets.
         self.assertTrue(all(c["max_score"] <= BUDGET["clipped"] and c["gradient_in_budget"] for c in chunks.values()),
                         chunks)
 
     @unittest.skipUnless(CUDA, "CUDA memory statistics")
-    def test_d5_peak_memory(self):
+    def test_peak_memory(self):
         g = torch.Generator().manual_seed(328)
         memory = []
         for seconds, chunk in ((4, 16), (8, 16), (8, 64)):
@@ -469,11 +469,11 @@ class CudaStress(unittest.TestCase):
                 peak = torch.cuda.max_memory_allocated() - base
                 row[mode] = dict(peak_mib=peak / 2**20, mib_per_channel_second=peak / 2**20 / (4 * seconds))
             memory.append(row)
-        report("D5 peak CUDA memory", rows=memory)
+        report("peak CUDA memory", rows=memory)
         self.assertTrue(all(row["forward"]["peak_mib"] > 0 for row in memory))
 
     @unittest.skipUnless(CUDA, "CUDA memory limit")
-    def test_d5_out_of_memory_recovery(self):
+    def test_out_of_memory_recovery(self):
         g = torch.Generator().manual_seed(329)
         target = on_grid(0.1 * torch.randn((2, 2, 16 * RATE), generator=g, dtype=torch.float64)).to(DEVICE)
         preds = (target + 0.01).clamp(-1, 1)
@@ -492,10 +492,10 @@ class CudaStress(unittest.TestCase):
         gc.collect()
         after = torch.cuda.memory_allocated()
         again = outcome(lambda: scores_and_gradient(*self.small_device), self.expected)
-        report("D5 forced out-of-memory", raised=raised, baseline=baseline, after=after, next_call=again)
+        report("forced out-of-memory", raised=raised, baseline=baseline, after=after, next_call=again)
         self.assertEqual((raised, after, again), (True, baseline, "same"))
 
-    def test_d6_batch_composition_and_cross_item_gradients(self):
+    def test_batch_composition_and_cross_item_gradients(self):
         preds, target = (x[2:8, :, :36 * 1024].to(DEVICE) for x in self.families["random"])
         full = twof.two_f_model(preds, target, channel_dim=-2)
         perm = torch.randperm(6, generator=torch.Generator().manual_seed(6))
@@ -528,7 +528,7 @@ class CudaStress(unittest.TestCase):
             witness[device] = dict(single_chunk_1=twof.two_f_model(y, x, chunk_frames=1).item(),
                                    pair_chunk_1=twof.two_f_model(y.repeat(2, 1), x.repeat(2, 1), chunk_frames=1).tolist(),
                                    single_chunk_16=twof.two_f_model(y, x).item())
-        report("D6 batch composition", results=results, cross_item_max=max(leaks), own_min=min(own),
+        report("batch composition", results=results, cross_item_max=max(leaks), own_min=min(own),
                issue_306_witness=witness)
         self.assertTrue(all(r["max"] <= BUDGET["clipped"] for r in results.values()), results)
         self.assertEqual(max(leaks), 0.0)
@@ -538,7 +538,7 @@ class CudaStress(unittest.TestCase):
         importlib.util.find_spec("torchmetrics") is not None,
         "requires torch2fmodel[metrics]",
     )
-    def test_d7_metric_on_device(self):
+    def test_metric_on_device(self):
         preds, target = self.small_device
         metric = twof.TwoFModel(channel_dim=-2).to(DEVICE)
         reference = twof.TwoFModel(channel_dim=-2)
@@ -571,7 +571,7 @@ class CudaStress(unittest.TestCase):
         half, total = metric.sum_score.dtype, metric.sum_score.item()
         moved = metric.to("cpu").sum_score.item() == total
         metric.reset()
-        report("D7 metric", state=[str(s) for s in state], difference=(value.cpu() - expected).abs().item(),
+        report("metric", state=[str(s) for s in state], difference=(value.cpu() - expected).abs().item(),
                rejected=rejected, unchanged=unchanged, after_half=str(half), moved_back_exact=moved,
                after_reset=[metric.sum_score.item(), metric.total.item()])
         self.assertEqual(state, (DEVICE.split(":")[0], torch.float64, torch.long))
@@ -580,7 +580,7 @@ class CudaStress(unittest.TestCase):
         self.assertTrue(unchanged and moved)
         self.assertEqual((half, metric.sum_score.item(), metric.total.item()), (torch.float64, 0.0, 0))
 
-    def test_d8_validation_matches_cpu(self):
+    def test_validation_matches_cpu(self):
         preds, target = (x[:2, :, :8192] for x in self.families["random"])
 
         def cases(device):
@@ -621,7 +621,7 @@ class CudaStress(unittest.TestCase):
         strided = (twof.two_f_model(p[..., ::2], t[..., ::2], channel_dim=-2),
                    twof.two_f_model(p[..., ::2].contiguous(), t[..., ::2].contiguous(), channel_dim=-2))
         mixed = raised(lambda: twof.two_f_model(p, target, channel_dim=-2)) if CUDA else None
-        report("D8 validation", on_cpu=on_cpu, on_device=on_device, mixed_devices=mixed,
+        report("validation", on_cpu=on_cpu, on_device=on_device, mixed_devices=mixed,
                views_bitwise={k: bitwise(v, contiguous) for k, v in views.items()},
                strided_bitwise=bitwise(*strided))
         self.assertEqual(on_device, on_cpu)
@@ -630,7 +630,7 @@ class CudaStress(unittest.TestCase):
         if CUDA:
             self.assertEqual(mixed, ("ValueError", "Both inputs must share a CPU or CUDA device"))
 
-    def test_d9_threads_and_streams(self):
+    def test_threads_and_streams(self):
         preds, target = self.small_device
         jobs = [(preds[i % 4:i % 4 + 1], target[i % 4:i % 4 + 1]) for i in range(8)]
         serial = [scores_and_gradient(*job) for job in jobs]
@@ -645,7 +645,7 @@ class CudaStress(unittest.TestCase):
                 result = scores_and_gradient(preds, target)
             torch.cuda.current_stream().wait_stream(side)
             stream = all(bitwise(a, b) for a, b in zip(result, self.expected))
-        report("D9 threads and streams", threads=2, jobs=8, bitwise=same, side_stream=stream)
+        report("threads and streams", threads=2, jobs=8, bitwise=same, side_stream=stream)
         self.assertTrue(all(same))
         self.assertIn(stream, (None, True))
 
