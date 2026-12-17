@@ -683,14 +683,9 @@ def _worker_run(args: argparse.Namespace) -> int:
     t0 = time.perf_counter()
     loader = unittest.TestLoader()
     suite = unittest.TestSuite([
+        loader.loadTestsFromTestCase(ConstantsParityTests),
         loader.loadTestsFromTestCase(TwoFModelDtypeHardeningTests),
         loader.loadTestsFromTestCase(TwoFModelCudaLifecycleTests),
-        loader.loadTestsFromName(
-            "test_constants_inventory_is_complete_and_deterministic_on_cpu", ConstantsParityTests
-        ),
-        loader.loadTestsFromName(
-            "test_bitwise_comparator_catches_one_ulp_and_signed_zero", ConstantsParityTests
-        ),
     ])
     result = unittest.TestResult()
     suite.run(result)

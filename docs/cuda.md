@@ -16,9 +16,10 @@ Because no custom device kernels exist in the package, custom-kernel
 apply. Our CUDA audit targets the failure modes that apply to pure ATen/cuFFT
 pipelines and stateful TorchMetrics wrappers:
 
-1. **Device-independent constants parity (`constants_parity`)** — Walks all 18
-   constant tables, buffers, scalar constants, and `TwoFModel` state tensors on
-   CPU and CUDA and requires strictly `0 ULP` bitwise agreement. Planted
+1. **Device-independent constants parity (`constants_parity`)** — Walks all 23
+   constant tables, cached spreading and retention tables, scalar constants,
+   and `TwoFModel` state tensors on CPU and CUDA and requires strictly `0 ULP`
+   bitwise agreement (fail-closed, with no `xfail` or allowlist). Planted
    negative controls verify that the bitwise comparator catches 1-ULP shifts in
    `float32` and `float64` as well as `+0.0` versus `-0.0`.
 2. **Uninitialized global-memory checks (`sanitizer_initcheck`)** — Runs
@@ -82,12 +83,26 @@ MODAL_PROFILE=turian python tools/cuda_audit.py --commit HEAD --run
 Inside an existing CUDA environment, pass `--worker` to run the five sections
 directly without Modal.
 
-## Current Modal L4 findings and open constant-table drift
+## Modal L4 verification results
 
 We record Modal GPU spend receipts on
 [torchzimtohrli#229](https://github.com/turian/torchzimtohrli/issues/229).
-On NVIDIA L4 (`PyTorch 2.14.1+cu130`, `CUDA 13.0`, host CPU `AVX512`):
+An initial run of this harness caught live CPU-vs-CUDA constant-table drift
+across device-constructed float64 lookup tables
+([torch2fmodel#428](https://github.com/turian/torch2fmodel/issues/428), up to
+46 ULP on `power._calibrated_window` and 35 ULP on
+`excitation._excitation_constants.gain`), which
+[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) resolved by
+constructing all fixed float64 lookup tables on CPU and caching them per
+device.
 
+After [torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429)
+merged, all five audit sections pass on NVIDIA L4 (`PyTorch 2.14.1+cu130`,
+`CUDA 13.0`, host CPU `AVX512`) with exit code `0`:
+
+- `constants_parity`: **passed** (`controls_ok: true`; all `23/23` constant
+  tables, cached spreading/retention tables, scalar constants, and `TwoFModel`
+  state tensors match at strictly `0 ULP` between CPU and CUDA).
 - `sanitizer_initcheck`: **passed** (0 custom kernels; planted `torch.empty`
   control caught with exit `42`; full `torch2fmodel` workload exited `0` with
   `0 errors`).
@@ -95,21 +110,11 @@ On NVIDIA L4 (`PyTorch 2.14.1+cu130`, `CUDA 13.0`, host CPU `AVX512`):
   confirmed; `0 ULP` bitwise match across forward, 1st-order VJP, 2nd-order HVP,
   and `TwoFModel.compute()`).
 - `heterogeneous_200_batches`: **passed** across 200 batches / 1,200 lanes /
-  400 inactive lanes (`0` NaN/Inf, `0` failures; max singleton differences
-  `2.84e-14` forward, `3.55e-15` VJP, `2.89e-15` HVP).
-- `two_f_model_cuda_lifecycle`: **passed** across all 10 CPU and CUDA unit
+  400 inactive lanes (`0` NaN/Inf, `0` failures; exact `100.0` score and exact
+  `0.0` VJP/HVP on inactive lanes; singleton CUDA parity within strict
+  tolerances across forward, 1st-order VJP, and 2nd-order HVP).
+- `two_f_model_cuda_lifecycle`: **passed** across all 11 CPU and CUDA unit
   tests in [tests/test_cuda_metric.py](../tests/test_cuda_metric.py).
-- `constants_parity`: **fail-closed (catching live bug
-  [torch2fmodel#428](https://github.com/turian/torch2fmodel/issues/428))**.
-  10 of 18 constant items match at `0 ULP`; 8 device-constructed lookup tables
-  drift between CPU and CUDA (`power._calibrated_window` up to 46 ULP,
-  `excitation._excitation_constants.gain` up to 35 ULP, `normalization` up to
-  4 ULP, `batch.noise_weight` up to 2 ULP, and `band_weights`,
-  `internal_noise`, `temporal.retention_030`, `temporal.retention_050` at
-  1 ULP). We keep `constants_parity` strictly fail-closed at `0 ULP` (no
-  `xfail` or allowlist) so the audit turns green only after
-  [torch2fmodel#428](https://github.com/turian/torch2fmodel/issues/428) moves
-  table construction to CPU `float64` with `.to(device)` transfer.
 
 ## Limitations
 
@@ -117,6 +122,3 @@ On NVIDIA L4 (`PyTorch 2.14.1+cu130`, `CUDA 13.0`, host CPU `AVX512`):
   state-management properties on the tested NVIDIA L4 / CUDA 13.0 environment.
   It does not establish ITU conformance, listener preference, or downstream
   training effectiveness.
-- `constants_parity` remains fail-closed until
-  [torch2fmodel#428](https://github.com/turian/torch2fmodel/issues/428) lands
-  and is re-verified on Modal L4.

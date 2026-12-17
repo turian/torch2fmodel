@@ -16,7 +16,7 @@ import torch
 from torch import Tensor
 
 import torch2fmodel as twof
-from torch2fmodel import _basic_bands, excitation, power, reducers, temporal
+from torch2fmodel import _basic_bands, batch, excitation, power, reducers, temporal
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 if HAS_TORCHMETRICS:
@@ -130,6 +130,11 @@ def collect_device_constants(device: torch.device | str) -> dict[str, Tensor]:
             constants, field
         ).detach()
 
+    spread_lower = excitation._spread_lower(109, target)
+    collected["torch2fmodel.excitation._spread_lower.lower_sum"] = spread_lower.lower_sum.detach()
+    collected["torch2fmodel.excitation._spread_lower.lower_transfer"] = spread_lower.lower_transfer.detach()
+    collected["torch2fmodel.excitation._basic_upper_base"] = excitation._basic_upper_base(target).detach()
+
     collected["torch2fmodel.power._calibrated_window"] = power._calibrated_window(target).detach()
     collected["torch2fmodel.power._calibration_gain"] = torch.tensor(
         power._calibration_gain(), dtype=torch.float64, device=target
@@ -140,9 +145,13 @@ def collect_device_constants(device: torch.device | str) -> dict[str, Tensor]:
     collected["torch2fmodel.temporal.retention_050"] = temporal.mcgill_retention(
         constants.center, 0.050
     ).detach()
-    collected["torch2fmodel.batch.noise_weight"] = (
-        100 * constants.internal_noise.pow(0.3)
+    collected["torch2fmodel.temporal._basic_retention_030"] = temporal._basic_retention(
+        0.030, target
     ).detach()
+    collected["torch2fmodel.temporal._basic_retention_050"] = temporal._basic_retention(
+        0.050, target
+    ).detach()
+    collected["torch2fmodel.batch._noise_weight"] = batch._noise_weight(target).detach()
     collected["torch2fmodel.reducers.MODULATION_DELAY_FRAMES"] = torch.tensor(
         reducers.MODULATION_DELAY_FRAMES, dtype=torch.int64, device=target
     )
@@ -203,17 +212,22 @@ class ConstantsParityTests(unittest.TestCase):
 
         required = {
             "torch2fmodel._basic_bands.BANDS_HZ",
+            "torch2fmodel.batch._noise_weight",
+            "torch2fmodel.excitation._basic_upper_base",
             "torch2fmodel.excitation._excitation_constants.center",
             "torch2fmodel.excitation._excitation_constants.gain",
             "torch2fmodel.excitation._excitation_constants.band_bins",
             "torch2fmodel.excitation._excitation_constants.band_weights",
             "torch2fmodel.excitation._excitation_constants.internal_noise",
             "torch2fmodel.excitation._excitation_constants.normalization",
+            "torch2fmodel.excitation._spread_lower.lower_sum",
+            "torch2fmodel.excitation._spread_lower.lower_transfer",
             "torch2fmodel.power._calibrated_window",
             "torch2fmodel.power._calibration_gain",
+            "torch2fmodel.temporal._basic_retention_030",
+            "torch2fmodel.temporal._basic_retention_050",
             "torch2fmodel.temporal.retention_030",
             "torch2fmodel.temporal.retention_050",
-            "torch2fmodel.batch.noise_weight",
             "torch2fmodel.reducers.MODULATION_DELAY_FRAMES",
             "torch2fmodel.reducers._LN10",
             "torch2fmodel.reducers._MIN_NORMAL",
