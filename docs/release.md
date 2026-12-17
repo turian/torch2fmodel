@@ -95,17 +95,27 @@ Changing a dispatch input cannot change the classifier or promote private bytes.
 
 Before public qualification we check main protection and owner confirmation
 of Trusted Publishing for `turian/torch2fmodel`, `publish.yml`, environment
-`pypi`. For 0.9.1 the [governance rotation](https://github.com/nightbakeryai/governance/issues/495)
-must replace the sole allowed tag `v0.9.0` with `v0.9.1` for this repository
-only, after separate review and authorization. Preserve sole reviewer
+`pypi`. For each public release, the environment's deployment branch policy
+must allow only the exact release tag `vX.Y.Z` for this repository, after
+separate review and authorization (for example, the 0.9.1
+[governance rotation](https://github.com/nightbakeryai/governance/issues/495)
+replaced `v0.9.0` with `v0.9.1`). Preserve sole reviewer
 `turian`, protection, publisher and zero environment secrets. We make no
 settings changes here. Record the readback before qualification and repeat
 before promotion. Stop on drift, a wildcard, a branch or any extra policy.
 
+Both `public` and `private` modes dispatch `release-qualification.yml` with
+`include_odaq=false` (~19 minutes on GitHub Actions) to build the immutable
+`qualified-dist` artifact and run the wheel matrix, reference/census checks,
+and independent verifier synthetic replay. For `public` releases, mandatory
+full 210-trial ODAQ qualification runs off GitHub Actions on a fast 24–32 vCPU
+approved worker (Modal or devbox) rather than burning ~4.5 hours on a 4-vCPU
+GitHub-hosted runner.
+
 ```sh
 set -euo pipefail
 repo=turian/torch2fmodel
-version=${next_version:?approved patch version, e.g. 0.9.1}
+version=${next_version:?approved patch version, e.g. 0.9.2}
 tag=v$version
 test "$(git rev-parse HEAD)" = "${commit:?reviewed Torch SHA}"
 test -z "$(git status --porcelain)"
@@ -116,9 +126,9 @@ print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
 uv --no-config run --no-project --python 3.12 --script scripts/citation.py --check
 gh workflow view release-qualification.yml -R "$repo" --ref "$commit" --yaml
 gh workflow view publish.yml -R "$repo" --ref "$commit" --yaml
+odaq=false
 case "${mode:?public or private}" in
   public)
-    odaq=true
     gh api "repos/$repo/environments/pypi" | jq -e '
       select(.deployment_branch_policy.custom_branch_policies) |
       [.protection_rules[] | select(.type=="required_reviewers") | .reviewers[] |
@@ -127,18 +137,30 @@ case "${mode:?public or private}" in
       jq -e --arg tag "$tag" 'select(.total_count == 1) |
         [.branch_policies[] | [.type,.name]] | select(. == [["tag",$tag]])'
     ;;
-  private) odaq=false ;;
+  private) ;;
   *) exit 1 ;;
 esac
 ```
 
 ## Qualify once on reviewed Torch main
 
-Keep main at this commit through reinstall. Public qualification requires
-permitted noncommercial research and [all 210 ODAQ trials](https://github.com/turian/torch2fmodel/issues/264)
-on this wheel in scalar and batch modes. We recompute all 194 McGill
-originals for qualification. Neither a prior aggregate nor a
-[temporary cold and warm comparison](https://github.com/turian/verify2fmodel/pull/176)
+Keep main at this commit through reinstall. We dispatch
+`release-qualification.yml` on GitHub Actions with `include_odaq=false`
+(~19 minutes) to produce the exact immutable `qualified-dist` artifact,
+complete the 6-environment wheel matrix, reference/census checks, and
+independent verifier synthetic replay. The workflow still accepts
+`include_odaq=true` as an explicit opt-in; when a hosted ODAQ job is present
+on the run, `scripts/publish_candidate.py` requires it to have succeeded on
+that attempt and fails closed on any failure, cancellation, or skip.
+
+Public qualification still requires permitted noncommercial research and
+[all 210 ODAQ trials](https://github.com/turian/torch2fmodel/issues/264)
+on this exact wheel in scalar and batch CPU modes. Rather than recomputing
+all 194 Octave/McGill pairs sequentially on a 4-vCPU GitHub-hosted runner,
+we run the mandatory full 210-trial ODAQ qualification **off GitHub Actions**
+on a fast 24–32 vCPU approved worker (Modal or devbox) using verify2fmodel's
+`replay_odaq` with `--workers 24` or `--workers 32`. Neither a prior aggregate
+nor a [temporary cold and warm comparison](https://github.com/turian/verify2fmodel/pull/176)
 can replace the full receipt.
 
 For [offline reuse](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#reuse-private-mcgill-answers-offline)
@@ -150,12 +172,19 @@ workers may hold temporary copies only. Keep these files out of Git, CI
 storage and public uploads. Check permissions and expiry before use.
 Delete the retained copy by March 16, 2027 at 11:29 a.m. Eastern.
 
-Pin the answer digest independently. For every wheel rerun both CPU paths
-on all 210 trials. Require four exact fresh McGill controls before reusing
-190 answers. Qualification requires measured parity and a reviewed receipt
-binding the answer digest and provenance to both new archive hashes.
-Missing, expired or stale answers require a fresh comparison. Report
-integrity failures separately.
+On an initial fresh run (or whenever retained answers are missing, expired,
+or stale), we run `replay_odaq --workers 24` (or `--workers 32`) with
+`--save-answers` to compute all 194 McGill original pairs in parallel and
+privately cache SHA-256-pinned `mcgill-answers.json`. Pin the answer digest
+independently before transferring or reusing it. On subsequent releases
+within the retention window, we run `replay_odaq --workers 24` (or
+`--workers 32`) with `--reuse-answers <SHA256>`, which recomputes four fresh
+Octave/McGill controls and requires exact agreement before reusing the 190
+pinned answers, while rerunning both torch2fmodel scalar and batch CPU paths
+on all 210 trials. Qualification requires measured parity and a reviewed
+receipt recorded as `results/torch2fmodel/X.Y.Z/odaq.json` in verify2fmodel
+binding the answer digest and provenance to both new archive hashes before
+tagging and PyPI upload. Report integrity failures separately.
 
 For **each** dispatch,
 check the input names against the workflow at the selected ref. Save the
@@ -221,7 +250,29 @@ changed attempt. On expiry, changed commit or changed bytes, stop and
 requalify before promotion. A local copy cannot renew the handoff.
 
 Verify installs the wheel and checks the sdist digest. Test the sdist install
-separately outside the checkout. Record CPU and [CUDA](../experiments/cuda/README.md)
+separately outside the checkout. For `public` releases, run the mandatory full
+210-trial ODAQ qualification against the unpacked `$dest` archives on a fast
+24–32 vCPU approved worker (Modal or devbox) using verify2fmodel's
+`replay_odaq` with `--workers 24` or `--workers 32` (`--save-answers` on the
+initial fresh run to cache SHA-256-pinned `mcgill-answers.json`, or
+`--reuse-answers "$ANSWER_SHA256"` with 4 fresh Octave controls on subsequent
+releases), and record the verified `results/torch2fmodel/$version/odaq.json`
+receipt in verify2fmodel before tagging and PyPI upload. See
+[verify2fmodel's ODAQ runbook](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#reuse-private-mcgill-answers-offline)
+for staging and worker teardown requirements.
+
+```sh
+# On a 24–32 vCPU approved worker with pinned verify2fmodel ($VERIFY),
+# torch2fmodel ($PRODUCT), unpacked qualified-dist ($CANDIDATE), and verified $STAGE:
+# Initial fresh run (computes all 194 McGill pairs in parallel and writes mcgill-answers.json):
+EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" \
+  --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 32 --save-answers
+# Subsequent releases before expiry (4 fresh Octave controls + 190 pinned answers + all 210 Torch trials):
+EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" \
+  --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 32 --reuse-answers "${ANSWER_SHA256:?pinned SHA-256}"
+```
+
+Record CPU and [CUDA](../experiments/cuda/README.md)
 results on this wheel with full audio where permitted. The command only stages
 inputs. For [comparable timing](performance.md#comparable-release-measurements)
 use one measurement per dedicated worker. Save hardware, runtime, hashes,
@@ -235,11 +286,13 @@ uv --no-config run --no-project --python 3.12 python experiments/cuda/modal_whee
 ## Publish the paired GitHub Releases only after approval
 
 Private main rehearsals skip to [publisher preflight](#promote-torch-to-pypi-separately).
-For public releases check export clearance, independent review and both
-Verify proof receipts at the final `verify_release` SHA. Stop on any failed
-or missing required gate. After approval of the targets, notes and hashes,
-recheck the live qualification and push the Torch tag first. On interruption,
-verify existing targets and resume only missing steps. Never replace a tag.
+For public releases check export clearance, independent review, the recorded
+off-GitHub `results/torch2fmodel/X.Y.Z/odaq.json` receipt in verify2fmodel,
+and both verify2fmodel proof receipts at the final `verify_release` SHA. Stop
+on any failed or missing required gate. After approval of the targets, notes
+and hashes, recheck the live qualification and push the Torch tag first. On
+interruption, verify existing targets and resume only missing steps. Never
+replace a tag.
 
 ```sh
 test "$mode" = public

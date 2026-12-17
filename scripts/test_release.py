@@ -20,7 +20,7 @@ class Release(unittest.TestCase):
         self.inventory = {"total_count": 1, "artifacts": [self.artifact]}
 
     def read(self, mode="private"):
-        responses = [self.data.qual_run, {"total_count": 2, "jobs": self.data.jobs},
+        responses = [self.data.qual_run, {"total_count": len(self.data.jobs), "jobs": self.data.jobs},
                      self.inventory, self.artifact]
         with patch("release.api", side_effect=responses), contextlib.redirect_stdout(io.StringIO()):
             return release.inspect_run(self.data.sha, 12, mode)
@@ -34,8 +34,21 @@ class Release(unittest.TestCase):
         self.data.qual_run["status"] = "completed"
         with patch("release.subprocess.run", side_effect=lambda cmd, stdout, check: stdout.write(bundle)):
             self.assertEqual(self.read(), 0)
-            with self.assertRaisesRegex(ValueError, "ODAQ"):
+            with self.assertRaisesRegex(ValueError, "Qualification disagrees"):
                 self.read("public")
+            failed_odaq = dict(self.data.jobs[0],
+                               name="ODAQ full-reference replay / ODAQ original-driver comparison",
+                               conclusion="failure")
+            with patch.object(self.data, "jobs", [*self.data.jobs, failed_odaq]), \
+                 self.assertRaisesRegex(ValueError, "ODAQ"):
+                self.read("public")
+        self.data.manifest["mode"] = "public"
+        public_bundle = self.data.bundle().read_bytes()
+        self.artifact["digest"] = "sha256:" + digest(public_bundle)
+        skipped_odaq = dict(self.data.jobs[0], name="ODAQ full-reference replay", conclusion="skipped")
+        with patch.object(self.data, "jobs", [*self.data.jobs, skipped_odaq]), \
+             patch("release.subprocess.run", side_effect=lambda cmd, stdout, check: stdout.write(public_bundle)):
+            self.assertEqual(self.read("public"), 0)
 
     def test_block_incomplete(self):
         self.inventory["total_count"] = 2

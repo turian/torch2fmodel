@@ -119,23 +119,43 @@ class Handoff(unittest.TestCase):
                   archive_hash="a"*64, version=self.version, mode=mode)
 
     def test_actions_provenance(self):
-        self.check_jobs()
-        for target, values in ((self.qual_run, {"path": ".github/workflows/other.yml"}),
-                               (self.qual_run, {"conclusion": "failure"}), (self.artifact, {"expired": True}),
-                               (self.artifact, {"workflow_run": {"id": 11, "head_sha": self.sha}}),
-                               (self.jobs[0], {"conclusion": "skipped"}), (self.jobs[1], {"run_attempt": 0})):
-            with self.subTest(values=values), patch.dict(target, values):
-                with self.assertRaises(ValueError):
-                    self.check_jobs()
+        for mode in ("private", "public"):
+            self.check_jobs(mode)
+            for target, values in ((self.qual_run, {"path": ".github/workflows/other.yml"}),
+                                   (self.qual_run, {"conclusion": "failure"}), (self.artifact, {"expired": True}),
+                                   (self.artifact, {"workflow_run": {"id": 11, "head_sha": self.sha}}),
+                                   (self.jobs[0], {"conclusion": "skipped"}), (self.jobs[0], {"conclusion": "failure"}),
+                                   (self.jobs[1], {"conclusion": "failure"}), (self.jobs[1], {"run_attempt": 0})):
+                with self.subTest(mode=mode, values=values), patch.dict(target, values):
+                    with self.assertRaises(ValueError):
+                        self.check_jobs(mode)
+            for index in range(len(self.jobs)):
+                with self.subTest(mode=mode, missing=self.jobs[index]["name"]), \
+                     patch.object(self, "jobs", [job for i, job in enumerate(self.jobs) if i != index]):
+                    with self.assertRaisesRegex(ValueError, "Missing or unsuccessful"):
+                        self.check_jobs(mode)
 
-    def test_public_release_requires_real_odaq_replay(self):
-        with self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
+    def test_public_release_allows_skipped_hosted_odaq_and_fails_closed_if_hosted_fails(self):
+        # Standard public qualification uses include_odaq=false (ODAQ runs off GitHub Actions).
+        self.check_jobs("public")
+        caller_job = dict(self.jobs[0], name="ODAQ full-reference replay", conclusion="skipped")
+        with patch.object(self, "jobs", [*self.jobs, caller_job]):
             self.check_jobs("public")
+            for change in ({"conclusion": "failure"}, {"conclusion": "cancelled"},
+                           {"status": "in_progress"}, {"run_attempt": 0}):
+                with self.subTest(caller_change=change), patch.dict(caller_job, change), \
+                     self.assertRaisesRegex(ValueError, "ODAQ full-reference replay"):
+                    self.check_jobs("public")
+        # If include_odaq=true was explicitly requested, the hosted ODAQ job must succeed.
         job = dict(self.jobs[0], name="ODAQ full-reference replay / ODAQ original-driver comparison")
         self.jobs.append(job)
         self.check_jobs("public")
-        with patch.dict(job, {"conclusion": "skipped"}), self.assertRaisesRegex(ValueError, "ODAQ"):
-            self.check_jobs("public")
+        for mode in ("public", "private"):
+            for change in ({"conclusion": "failure"}, {"conclusion": "cancelled"},
+                           {"conclusion": "skipped"}, {"status": "in_progress"}, {"run_attempt": 0}):
+                with self.subTest(mode=mode, change=change), patch.dict(job, change), \
+                     self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
+                    self.check_jobs(mode)
 
     def qualification_api(self):
         attempt = self.qual_run["run_attempt"]
@@ -192,7 +212,7 @@ class Handoff(unittest.TestCase):
         for name in ("pyproject.toml", "scripts"):
             (root / name).symlink_to(publish_candidate.ROOT / name)
         self.manifest["mode"] = "public"
-        self.jobs.append(dict(self.jobs[0], name="ODAQ full-reference replay / ODAQ original-driver comparison"))
+        self.jobs.append(dict(self.jobs[0], name="ODAQ full-reference replay", conclusion="skipped"))
         archive_hash = digest(self.bundle().read_bytes())
         self.artifact["digest"] = "sha256:" + archive_hash
         tag = f"v{self.version}"

@@ -17,6 +17,8 @@ import zipfile
 REPO = "turian/torch2fmodel"
 PROJECT = "torch2fmodel"
 WORKFLOW = ".github/workflows/release-qualification.yml"
+ODAQ_JOB = "ODAQ full-reference replay / ODAQ original-driver comparison"
+ODAQ_CALLER_JOB = "ODAQ full-reference replay"
 ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -40,6 +42,7 @@ def filenames(version):
 
 
 def check_run(run, artifact, jobs, *, sha, run_id, artifact_id, archive_hash, version, mode):
+    require(mode in ("private", "public"), "Invalid qualification mode")
     require(run["id"] == run_id and run["repository"]["full_name"] == REPO
             and run["head_repository"]["full_name"] == REPO and run["head_sha"] == sha
             and run["head_branch"] in {"main", f"v{version}"}
@@ -50,12 +53,24 @@ def check_run(run, artifact, jobs, *, sha, run_id, artifact_id, archive_hash, ve
             and artifact["digest"] == "sha256:" + archive_hash and artifact["workflow_run"]["id"] == run_id
             and artifact["workflow_run"]["head_sha"] == sha, "Wrong or expired qualification artifact")
     required_jobs = ["Independent verifier / Replay installed archives", "Qualify distributions"]
-    if mode == "public":
-        required_jobs.append("ODAQ full-reference replay / ODAQ original-driver comparison")
     for name in required_jobs:
         matches = [job for job in jobs if job["name"] == name]
         require(len(matches) == 1 and matches[0]["conclusion"] == "success" and matches[0]["status"] == "completed"
                 and matches[0]["run_attempt"] == run["run_attempt"], f"Missing or unsuccessful {name} on this attempt")
+    # Public ODAQ runs off GitHub Actions on a fast worker unless include_odaq=true was requested;
+    # if a hosted ODAQ job is present on the run, require it to have succeeded on this attempt.
+    odaq_matches = [job for job in jobs if job["name"] == ODAQ_JOB]
+    if odaq_matches:
+        require(len(odaq_matches) == 1 and odaq_matches[0]["conclusion"] == "success"
+                and odaq_matches[0]["status"] == "completed"
+                and odaq_matches[0]["run_attempt"] == run["run_attempt"],
+                f"Unsuccessful {ODAQ_JOB} on this attempt")
+    odaq_caller = [job for job in jobs if job["name"] == ODAQ_CALLER_JOB]
+    if odaq_caller:
+        require(len(odaq_caller) == 1 and odaq_caller[0]["status"] == "completed"
+                and odaq_caller[0]["conclusion"] in {"skipped", "success"}
+                and odaq_caller[0]["run_attempt"] == run["run_attempt"],
+                f"Unexpected {ODAQ_CALLER_JOB} state on this attempt")
 
 
 
