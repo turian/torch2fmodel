@@ -28,7 +28,7 @@ def families():
     sparse = torch.zeros(N, dtype=torch.float64)
     sparse[torch.randint(0, N, (9,), generator=g)] = 0.7
     one_window = torch.zeros(N, dtype=torch.float64)
-    one_window[3000] = 201 / 32768  # exactly one active five-sample position run
+    one_window[3071] = 201 / 32768  # active five-sample run crossing hop 3072 retains frame 2
     return {
         "dc+1": ones, "dc-1": -ones, "dc-quiet": ones * 41 / 32768,
         "sub-80Hz": tone(20, 0.9), "23kHz": tone(23000, 0.9),
@@ -143,8 +143,11 @@ class Totality(unittest.TestCase):
         long = torch.zeros(5 * 48000, dtype=torch.float64)
         burst = (torch.randn(2048, generator=g, dtype=torch.float64) * 0.1).clamp(-1, 1)
         long[:2048], long[-2048:] = burst, burst
+        dc_quiet_long = torch.full((26 * 1024,), 41 / 32768, dtype=torch.float64)
         cases = {k: pcm_exact(fam[k]) for k in ("dc+1", "dc-quiet", "sub-80Hz", "23kHz", "one-window")}
+        cases["dc-quiet-eligible"] = pcm_exact(dc_quiet_long)
         cases["bursts-5s-apart"] = pcm_exact(long)
+        checked_weights = set()
         for name, target in cases.items():
             for kind, pred in (("silent", 0 * target), ("noisy", (target + 0.01 * torch.sin(
                     torch.arange(target.numel(), dtype=torch.float64))).clamp(-1, 1))):
@@ -153,14 +156,19 @@ class Totality(unittest.TestCase):
                     self.assertTrue(math.isfinite(value.item()))
                     reference = (target * 32768).round().clamp_max(32767).short()[None, None]
                     rows = batch._batch_precursors(reference, (pred[None, None] * 32768).clamp_max(32767))
+                    if name == "one-window":
+                        self.assertEqual(list(rows.plans[0].retained), [2])
                     eligible = rows.eligible_mask[:, None, :].expand_as(rows.weights)
                     # Zero total eligible weight would give the historical NaN.
                     # Internal noise keeps every frame's weight above one.
                     if eligible.any():
+                        checked_weights.add(name)
                         self.assertGreater(rows.weights[eligible].min().item(), 1)
                     self.assertTrue((torch.isfinite(rows.steps) & (rows.steps >= 0)).all())
                     features = twof.features(reference[0], (pred[None] * 32768).clamp_max(32767))
                     self.assertTrue(all(torch.isfinite(f) for f in features))
+        # Back the weight bound with at least two distinct families that retain eligible frames.
+        self.assertGreaterEqual(len(checked_weights), 2)
         # Detection sensitivity stays positive on a grid from -60 to 400 dB. Below
         # 0 dB the code uses the constant 1e30, and above the minimum near 98.7 dB
         # the closed form increases (reasoning, not tested beyond the grid). So

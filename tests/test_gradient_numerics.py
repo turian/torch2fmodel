@@ -300,14 +300,23 @@ class GradientContract(unittest.TestCase):
         self.assertFalse(torch.equal(x.grad, self.gradient))
 
     def test_functional_transforms(self):
-        # BP18: grad and jacrev agree with autograd; per-example vmap is
-        # rejected by input validation with PyTorch's control-flow error.
+        # BP18: grad, vjp and jacrev agree with autograd; vmap is rejected by
+        # torch2fmodel with its own RuntimeError pointing to batched entry points.
         loss = torch.func.grad(lambda p: self._call(p).sum())
         self.assertTrue(torch.equal(loss(self.preds), self.gradient))
+        primal, vjp = torch.func.vjp(self._call, self.preds)
+        self.assertTrue(torch.equal(primal, self.scores))
+        self.assertTrue(torch.equal(vjp(torch.ones_like(primal))[0], self.gradient))
         jacobian = torch.func.jacrev(self._call)(self.preds)
         self.assertTrue(torch.equal(jacobian[0], self.gradient))
-        with self.assertRaisesRegex(RuntimeError, "data-dependent control flow"):
+        vmap_error = r"torch\.func\.vmap.*score_batch"
+        with self.assertRaisesRegex(RuntimeError, vmap_error):
             torch.func.vmap(lambda p: twof.two_f_model(p, self.target[0], channel_dim=-2))(self.preds)
+        with self.assertRaisesRegex(RuntimeError, vmap_error):
+            torch.func.vmap(lambda t: twof.two_f_model(self.preds[0], t, channel_dim=-2))(self.target)
+        with self.assertRaisesRegex(RuntimeError, vmap_error):
+            torch.func.vmap(torch.func.grad(
+                lambda p: twof.two_f_model(p, self.target[0], channel_dim=-2)))(self.preds)
         # One retained frame keeps the dense Hessian small.
         short_target, short_preds = self.target[0, 0, :1024], self.preds[0, 0, :1024]
         hessian = torch.func.hessian(lambda p: twof.two_f_model(p, short_target))(short_preds)
@@ -324,11 +333,16 @@ class GradientContract(unittest.TestCase):
         self.assertFalse(metric._total.requires_grad)
         value.backward()
         self.assertTrue(torch.equal(x.grad, self.gradient / self.scores.numel()))
-        # torch.func rejects the in-place running total and leaves it unchanged.
+        # TwoFModel is stateful and is not a torch.func transform target;
+        # callers use two_f_model (or score_batch) instead.
         before = (metric._total.clone(), metric._count.clone())
         with self.assertRaisesRegex(RuntimeError, "mutate a captured Tensor"):
             torch.func.grad(lambda p: metric(p, self.target))(self.preds)
+        with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*score_batch"):
+            torch.func.vmap(lambda p: metric(p, self.target[0]))(self.preds)
         self.assertTrue(torch.equal(metric._total, before[0]) and torch.equal(metric._count, before[1]))
+        functional_grad = torch.func.grad(lambda p: self._call(p).mean())(self.preds)
+        self.assertTrue(torch.equal(functional_grad, x.grad))
 
 
 if __name__ == "__main__":

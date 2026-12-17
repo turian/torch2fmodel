@@ -65,6 +65,13 @@ PCM16. The estimate may be PCM16 or float64 in PCM counts. For equal-length
 CPU or CUDA batches, pass `[batch, channels, samples]` to `twof.score_batch`
 or `twof.features_batch`. Use `twof.score_from_features` for calibration alone.
 
+For `torch.func` transforms on `two_f_model`, we support `grad`, `vjp`,
+`jacrev` and `hessian`. We do not support `torch.func.vmap` (`two_f_model`
+rejects `vmap` inputs with a `RuntimeError`); for per-example gradients,
+differentiate `.sum()` on a batched `two_f_model` or `score_batch` call. The
+stateful `TwoFModel` module is not a `torch.func` transform target; use
+`two_f_model` (or `score_batch` for raw PCM-count scores) instead.
+
 ## What we checked
 
 We implement the April 2020 AudioLabs 2f-model and historical McGill Basic
