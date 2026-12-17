@@ -230,9 +230,33 @@ for dev in devices:
 
 
 class TestCompileContract(unittest.TestCase):
+    def test_public_entries_carry_compiler_disable_marker(self):
+        import torch2fmodel as twof
+
+        for fn in (
+            twof.two_f_model,
+            twof.score_batch,
+            twof.features_batch,
+            twof.score,
+            twof.features,
+            twof.score_from_features,
+        ):
+            self.assertTrue(
+                getattr(fn, "_torchdynamo_disable", False),
+                f"{fn!r} missing @torch.compiler.disable marker",
+            )
+
+    @unittest.skipIf(
+        sys.version_info >= (3, 15),
+        "torch.compile is not supported on Python 3.15+",
+    )
     def test_aot_eager_fullgraph_and_twofmodel_boundary(self):
         _run_compile_subprocess(_AOT_EAGER_AND_FULLGRAPH_SCRIPT)
 
+    @unittest.skipIf(
+        sys.version_info >= (3, 15),
+        "torch.compile is not supported on Python 3.15+",
+    )
     @unittest.skipUnless(
         torch.cuda.is_available() or os.environ.get("TORCH2FMODEL_TEST_INDUCTOR") == "1",
         "Inductor smoke runs on CUDA or when TORCH2FMODEL_TEST_INDUCTOR=1",
