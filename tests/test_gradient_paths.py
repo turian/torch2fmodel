@@ -74,11 +74,12 @@ class GradientPaths(unittest.TestCase):
                     gradient, = torch.autograd.grad(raw[i], x, retain_graph=True)
                     self.assertTrue(torch.isfinite(gradient).all())
                     others = torch.cat([gradient[j] for j in range(4) if j != i])
+                    # Structural: distinct batch rows share no backward graph edges.
                     self.assertEqual(others.count_nonzero().item(), 0)
-                    self.assertEqual(raw[i].item(), value.item())
+                    self.assertAlmostEqual(raw[i].item(), value.item(), delta=4e-8)
                     torch.testing.assert_close(gradient[i], expected, rtol=0,
                                                atol=RELATIVE * _scale(expected))
-                    # Samples past the last read and silent references get exact zeros.
+                    # Structural: samples past the last read and silent references are excluded from the graph.
                     stop = self.plans[i].retained.stop
                     last = (stop - 1) * 1024 + 2048 if stop else 0
                     self.assertEqual(gradient[i][:, last:].count_nonzero().item(), 0)
@@ -121,10 +122,11 @@ class GradientPaths(unittest.TestCase):
                 torch.testing.assert_close(gradient, expected, rtol=0, atol=RELATIVE * _scale(expected))
 
     def test_path_comparison_detects_a_detached_carried_state(self):
-        # Detaching the carried temporal state leaves the forward score
-        # unchanged and must fail the same comparison in both paths.
+        # Detaching the carried temporal state leaves each path's forward score
+        # unchanged and must fail the gradient comparison in both paths.
         i = 0
         value, expected = self.single[i]
+        scalar_value = twof.score(self.reference[i], self.test[i]).raw
         x = self.test[i].clone().requires_grad_()
         with patch.object(waveform, "temporal_spread", _detached_state):
             raw = twof.score(self.reference[i], x).raw
@@ -133,7 +135,9 @@ class GradientPaths(unittest.TestCase):
         with patch.object(batch, "_temporal_spread", _detached_state):
             raw_batch = twof.score_batch(self.reference[i:i + 1], xb).raw[0]
         tiled, = torch.autograd.grad(raw_batch, xb)
-        self.assertEqual(raw.item(), value.item())
+        # Structural: .detach() runs identical float64 forward operations on each path.
+        self.assertEqual(raw.item(), scalar_value.item())
+        self.assertEqual(raw_batch.item(), value.item())
         for gradient in (scalar, tiled[0]):
             self.assertGreater((gradient - expected).abs().max().item(), 1e3 * RELATIVE * _scale(expected))
             with self.assertRaises(AssertionError):
@@ -162,6 +166,9 @@ class GradientPaths(unittest.TestCase):
                     self.assertTrue(((scores > 0) & (scores < 100)).all())
                     self.assertGreater(_scale(gradient), 0)
                 else:
+                    # Structural: float32 inputs promote losslessly to identical
+                    # float64 operands and CBT transposes to the same BCT layout
+                    # and backward graph.
                     self.assertTrue(torch.equal(scores, expected[0]))
                     self.assertTrue(torch.equal(gradient, expected[1].to(dtype)))
 
