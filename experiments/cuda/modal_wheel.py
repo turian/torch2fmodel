@@ -1,4 +1,4 @@
-"""Replay a digest-pinned release wheel in one ephemeral five-minute A100 sandbox."""
+"""Replay a digest-pinned release wheel in one ephemeral five-minute CUDA sandbox."""
 import argparse
 import hashlib
 from pathlib import Path
@@ -10,13 +10,75 @@ import tempfile
 import tomllib
 
 
-IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
+IMAGE_PROFILES = {
+    "cu126": {
+        "image": "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4",
+        "torch": "2.13.0+cu126",
+        "cuda": "12.6",
+    },
+    "cu130": {
+        "image": "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44",
+        "torch": "2.14.1+cu130",
+        "cuda": "13.0",
+    },
+}
+IMAGE = IMAGE_PROFILES["cu126"]["image"]
+DEFAULT_GPU = "A100-40GB"
+GPU_SPECS = {
+    "T4": {"cc": "7.5", "default_profile": "cu126", "min_profile": "cu126"},
+    "A10": {"cc": "8.6", "default_profile": "cu126", "min_profile": "cu126"},
+    "A100-40GB": {"cc": "8.0", "default_profile": "cu126", "min_profile": "cu126"},
+    "L40S": {"cc": "8.9", "default_profile": "cu126", "min_profile": "cu126"},
+    "H200": {"cc": "9.0", "default_profile": "cu126", "min_profile": "cu126"},
+    "H100!": {"cc": "9.0", "default_profile": "cu126", "min_profile": "cu126"},
+    "B200": {"cc": "10.0", "default_profile": "cu130", "min_profile": "cu130"},
+    "B300": {"cc": "10.3", "default_profile": "cu130", "min_profile": "cu130"},
+    "RTX-PRO-6000": {"cc": "12.0", "default_profile": "cu130", "min_profile": "cu130"},
+}
 HARNESSES = ["pyproject.toml", "experiments/cuda", "experiments/batch", "experiments/first-slice",
              "experiments/six-pairs", "experiments/original-mcgill-182",
              "experiments/frozen-challenge", "experiments/mcgill-reference"]
 
 
+def resolve_runtime(gpu=DEFAULT_GPU, image_profile=None):
+    """Resolve a Modal GPU SKU and optional image profile to pinned container parameters."""
+    if gpu not in GPU_SPECS:
+        raise ValueError(f"Unsupported GPU {gpu!r}; expected one of {', '.join(GPU_SPECS)}")
+    spec = GPU_SPECS[gpu]
+    profile_name = spec["default_profile"] if image_profile is None else image_profile
+    if profile_name not in IMAGE_PROFILES:
+        raise ValueError(f"Unsupported image profile {profile_name!r}; expected one of {', '.join(IMAGE_PROFILES)}")
+    if spec["min_profile"] == "cu130" and profile_name != "cu130":
+        raise ValueError(f"Blackwell GPU {gpu} (cc {spec['cc']}) requires image profile 'cu130', not {profile_name!r}")
+    profile = IMAGE_PROFILES[profile_name]
+    return {
+        "gpu": gpu,
+        "expected_cc": spec["cc"],
+        "image_profile": profile_name,
+        "image": profile["image"],
+        "torch": profile["torch"],
+        "cuda": profile["cuda"],
+    }
+
+
+def build_worker_args(args, runtime):
+    """Build the positional and option arguments passed to experiments/cuda/check_wheel.py."""
+    worker_args = [
+        f"/inputs/{args.wheel.name}",
+        args.sha256,
+        args.commit,
+        "--expected-cc",
+        runtime["expected_cc"],
+        "--image-profile",
+        runtime["image_profile"],
+    ]
+    if args.diagnose_frozen:
+        worker_args.append("--diagnose-frozen")
+    return worker_args
+
+
 def prepare(args, directory):
+    runtime = resolve_runtime(getattr(args, "gpu", DEFAULT_GPU), getattr(args, "image_profile", None))
     if not re.fullmatch("[0-9a-f]{40}", args.commit):
         raise ValueError("Supply the full qualification commit")
     # Both the launcher and isolated worker use the selected revision, even for a historical replay.
@@ -32,26 +94,28 @@ def prepare(args, directory):
     shutil.copyfile(args.wheel, staged)
     if hashlib.sha256(staged.read_bytes()).hexdigest() != args.sha256:
         raise ValueError("Wheel SHA-256 differs from the build receipt")
+    return runtime
 
 
-def measure(args, directory):
+def measure(args, directory, runtime=None):
     import modal
 
-    image = modal.Image.from_registry(IMAGE).add_local_dir(directory, remote_path="/inputs")
+    if runtime is None:
+        runtime = resolve_runtime(getattr(args, "gpu", DEFAULT_GPU), getattr(args, "image_profile", None))
+    image = modal.Image.from_registry(runtime["image"]).add_local_dir(directory, remote_path="/inputs")
     app = modal.App("torch2fmodel-release-cuda")
     with modal.enable_output(), app.run():
-        sandbox = modal.Sandbox.create("sleep", "300", app=app, image=image, gpu="A100-40GB",
+        sandbox = modal.Sandbox.create("sleep", "300", app=app, image=image, gpu=runtime["gpu"],
                                        cpu=(2, 2), memory=(16384, 16384), timeout=300)
         try:
             print(f"app={app.app_id} sandbox={sandbox.object_id} modal={modal.__version__} "
-                  f"image={IMAGE} commit={args.commit}",
+                  f"gpu={runtime['gpu']} expected_cc={runtime['expected_cc']} "
+                  f"image_profile={runtime['image_profile']} image={runtime['image']} commit={args.commit}",
                   flush=True)
             # Extract the reviewed project metadata, harnesses and frozen data without the scorer.
             command = ('set -eu; cd /tmp; tar xzf /inputs/harness.tar.gz; '
                        'exec python -I -u experiments/cuda/check_wheel.py "$@" 2>&1')
-            process = sandbox.exec("sh", "-c", command, "cuda-replay",
-                                   f"/inputs/{args.wheel.name}", args.sha256, args.commit,
-                                   *(["--diagnose-frozen"] if args.diagnose_frozen else []))
+            process = sandbox.exec("sh", "-c", command, "cuda-replay", *build_worker_args(args, runtime))
             for line in process.stdout:
                 print(line, end="", flush=True)
             if process.wait() != 0:
@@ -60,18 +124,26 @@ def measure(args, directory):
             sandbox.terminate()
 
 
-if __name__ == "__main__":
+def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--commit", required=True)
+    parser.add_argument("--gpu", choices=tuple(GPU_SPECS), default=DEFAULT_GPU,
+                        help=f"Modal GPU SKU to allocate (default: {DEFAULT_GPU})")
+    parser.add_argument("--image-profile", choices=tuple(IMAGE_PROFILES), default=None,
+                        help="Pinned PyTorch CUDA image profile (default: cu126 on sm_75..sm_90, cu130 on Blackwell)")
     parser.add_argument("--run", action="store_true", help="Allocate the metered sandbox after staging")
     parser.add_argument("--diagnose-frozen", action="store_true",
                         help="Inventory frozen detection differences without running the qualification gate")
-    args = parser.parse_args()
+    return parser.parse_args(argv)
+
+
+if __name__ == "__main__":
+    args = parse_args()
     with tempfile.TemporaryDirectory() as tmp:
         directory = Path(tmp)
-        prepare(args, directory)
+        runtime = prepare(args, directory)
         print(f"Prepared {args.wheel.name} sha256={args.sha256} harness={args.commit}", flush=True)
         if args.run:
-            measure(args, directory)
+            measure(args, directory, runtime)

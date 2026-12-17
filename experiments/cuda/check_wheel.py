@@ -1,4 +1,5 @@
 """Run inside the pinned CUDA image with only the wheel and qualification harness available."""
+import argparse
 import contextlib
 import hashlib
 import io
@@ -7,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -18,6 +20,10 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[2]
 VERSION = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+EXPECTED_ENVIRONMENTS = {
+    "cu126": ("2.13.0+cu126", "12.6"),
+    "cu130": ("2.14.1+cu130", "13.0"),
+}
 
 
 def check_installation(dist, module, install):
@@ -26,7 +32,34 @@ def check_installation(dist, module, install):
         raise ValueError(f"Wrong installed scorer {dist.version} at {module}")
 
 
-def check(wheel, expected, commit, work, *, diagnose_frozen=False):
+def parse_cc(text):
+    if not re.fullmatch(r"[0-9]+\.[0-9]+", text):
+        raise ValueError(f"Expected compute capability major.minor (e.g. 8.0), got {text!r}")
+    major, minor = text.split(".")
+    return (int(major), int(minor))
+
+
+def check_cuda_environment(torch_version, cuda_version, image_profile, device_count, observed_cc,
+                           expected_cc, gpu_name, memory_bytes):
+    if image_profile not in EXPECTED_ENVIRONMENTS:
+        raise ValueError(f"Unsupported image profile {image_profile!r}")
+    expected_env = EXPECTED_ENVIRONMENTS[image_profile]
+    if (torch_version, cuda_version) != expected_env:
+        raise RuntimeError(
+            f"Expected pinned PyTorch {expected_env[0]} CUDA {expected_env[1]} for profile {image_profile}, "
+            f"found {torch_version} CUDA {cuda_version}"
+        )
+    expected_tuple = parse_cc(expected_cc)
+    observed_tuple = tuple(observed_cc)
+    if device_count != 1 or observed_tuple != expected_tuple:
+        raise RuntimeError(
+            f"Expected one CUDA device with compute capability {expected_cc}, "
+            f"found {device_count} devices and {gpu_name} cc={observed_tuple[0]}.{observed_tuple[1]} "
+            f"({memory_bytes} bytes)"
+        )
+
+
+def check(wheel, expected, commit, work, *, expected_cc="8.0", image_profile="cu126", diagnose_frozen=False):
     if wheel.name != f"torch2fmodel-{VERSION}-py3-none-any.whl":
         raise ValueError("Worker wheel name differs from the reviewed project")
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
@@ -48,18 +81,33 @@ def check(wheel, expected, commit, work, *, diagnose_frozen=False):
         for name in scorer_files:
             if (install / name).read_bytes() != archive.read(name):
                 raise ValueError(f"Installed {name} differs from the identified wheel")
-    if not torch.cuda.is_available() or (torch.__version__, torch.version.cuda) != ("2.13.0+cu126", "12.6"):
-        raise RuntimeError("Expected the pinned PyTorch 2.13.0 CUDA 12.6 environment and a live GPU")
+    if not torch.cuda.is_available():
+        raise RuntimeError("Expected a live CUDA GPU")
+    props = torch.cuda.get_device_properties(0)
     gpu = torch.cuda.get_device_name(0)
-    memory = torch.cuda.get_device_properties(0).total_memory
-    if torch.cuda.device_count() != 1 or "A100" not in gpu or not 38 * 2**30 <= memory <= 41 * 2**30:
-        raise RuntimeError(f"Expected one 40 GB A100, found {torch.cuda.device_count()} devices and {gpu} ({memory} bytes)")
+    memory = props.total_memory
+    cc = torch.cuda.get_device_capability(0)
+    sm_count = props.multi_processor_count
+    arch_list = list(torch.cuda.get_arch_list())
+    check_cuda_environment(
+        torch.__version__,
+        torch.version.cuda,
+        image_profile,
+        torch.cuda.device_count(),
+        cc,
+        expected_cc,
+        gpu,
+        memory,
+    )
     torch.set_num_threads(1)
     driver = subprocess.check_output(["nvidia-smi", "--query-gpu=driver_version",
                                       "--format=csv,noheader"], text=True).strip()
+    cc_text = f"{cc[0]}.{cc[1]}"
     print(json.dumps(dict(commit=commit, version=dist.version, wheel=wheel.name, sha256=digest, installed=str(module),
-                          python=platform.python_version(), platform=platform.platform(), torch=torch.__version__,
-                          cuda=torch.version.cuda, gpu=gpu, gpu_bytes=memory, driver=driver, threads=torch.get_num_threads())),
+                          python=platform.python_version(), platform=platform.platform(), image_profile=image_profile,
+                          torch=torch.__version__, cuda=torch.version.cuda, gpu=gpu, gpu_bytes=memory,
+                          compute_capability=cc_text, expected_cc=expected_cc, sm_count=sm_count,
+                          arch_list=arch_list, driver=driver, threads=torch.get_num_threads())),
           flush=True)
 
     if diagnose_frozen:
@@ -108,11 +156,29 @@ def check(wheel, expected, commit, work, *, diagnose_frozen=False):
                             chunk_frames=16, physical_samples=196608)
     if summaries != [expected_summary]:
         raise ValueError("Missing the five ordered CUDA challenge results and their 763 retained frames")
-    print(json.dumps(dict(result="PASS", wheel_sha256=digest, harness_commit=commit)), flush=True)
+    print(json.dumps(dict(result="PASS", wheel_sha256=digest, harness_commit=commit,
+                          gpu=gpu, compute_capability=cc_text, image_profile=image_profile)), flush=True)
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("wheel", type=Path)
+    parser.add_argument("expected")
+    parser.add_argument("commit")
+    parser.add_argument("--expected-cc", default="8.0",
+                        help="Expected CUDA compute capability major.minor (default: 8.0)")
+    parser.add_argument("--image-profile", choices=tuple(EXPECTED_ENVIRONMENTS), default="cu126",
+                        help="Pinned PyTorch CUDA image profile to enforce (default: cu126)")
+    parser.add_argument("--diagnose-frozen", action="store_true",
+                        help="Inventory frozen detection differences without running the qualification gate")
+    args = parser.parse_args(argv)
+    parse_cc(args.expected_cc)
+    return args
 
 
 if __name__ == "__main__":
+    args = parse_args()
     with tempfile.TemporaryDirectory() as temp:
-        if sys.argv[4:] not in ([], ["--diagnose-frozen"]):
-            raise ValueError(f"Unexpected mode: {sys.argv[4:]}")
-        check(Path(sys.argv[1]), sys.argv[2], sys.argv[3], Path(temp), diagnose_frozen=bool(sys.argv[4:]))
+        check(args.wheel, args.expected, args.commit, Path(temp),
+              expected_cc=args.expected_cc, image_profile=args.image_profile,
+              diagnose_frozen=args.diagnose_frozen)

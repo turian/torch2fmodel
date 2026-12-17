@@ -4,7 +4,7 @@ build-backend = "uv_build"
 
 [project]
 name = "torch2fmodel"
-version = "0.9.1"
+version = "0.9.2"
 description = "Full-reference 2f audio quality scoring in native PyTorch"
 authors = [{name = "Joseph Turian"}]
 maintainers = [{name = "Joseph Turian"}]

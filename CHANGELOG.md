@@ -1,14 +1,15 @@
 # Changelog
 
-## Unreleased
+## 0.9.2 (2026-12-17)
 
 - **Breaking:** `TwoFModel` now subclasses `torchmetrics.Metric` behind the
   optional `metrics` extra (`pip install "torch2fmodel[metrics]"`, requiring
   `torchmetrics>=1.9`), while base `torch2fmodel` stays Torch-only
-  (`torch>=2.13`). `torch2fmodel` exports `TwoFModel` lazily so `import
-  torch2fmodel` and the functional/PCM APIs work with Torch alone; accessing
-  `TwoFModel` without `torchmetrics` raises `ModuleNotFoundError` naming
-  `torch2fmodel[metrics]`. When installed, `TwoFModel` works natively inside
+  (`torch>=2.13`; [#354](https://github.com/turian/torch2fmodel/pull/354)).
+  `torch2fmodel` exports `TwoFModel` lazily so `import torch2fmodel` and the
+  functional/PCM APIs work with Torch alone; accessing `TwoFModel` without
+  `torchmetrics` raises `ModuleNotFoundError` naming `torch2fmodel[metrics]`.
+  When installed, `TwoFModel` works natively inside
   `torchmetrics.MetricCollection` and `torch.distributed` reductions
   (`dist_reduce_fx="sum"` on `float64` `sum_score` and `int64` `total`,
   replacing private `_total` and `_count` buffers).
@@ -24,9 +25,11 @@
 - We preserve `float64` `sum_score` and `int64` `total` across `.half()`,
   `.bfloat16()`, `.float()`, `.type(...)`, `.set_dtype(...)` and combined
   `.to(device=..., dtype=...)` casts on the metric or a parent module, detach
-  `_forward_cache` so dropping the forward return frees its backward graph and
+  `_forward_cache` and forward-mode tangents while restoring global grad mode
+  on interrupt so dropping the forward return frees its backward graph and
   `deepcopy`/`clone` succeed after differentiable `forward()`, and reject
-  `torch.func` transforms cleanly without mutating metric state.
+  `torch.func` transforms cleanly without mutating metric state
+  ([#370](https://github.com/turian/torch2fmodel/issues/370)).
 - We validate `chunk_frames` when constructing `TwoFModel` and before
   converting inputs in `two_f_model`. Values other than a positive `int`
   (including booleans and floats) now raise `ValueError` at construction
@@ -38,24 +41,50 @@
   rates raise `ValueError`.
 - We reject sparse, jagged and nested tensor layouts with `TypeError` across
   `two_f_model`, `mcgill_read_plan`, `McGillReadPlan.reads`, `score`,
-  `features`, `score_batch` and `features_batch`.
+  `features`, `score_batch` and `features_batch`, and skip inactive batch lanes
+  per chunk ([#346](https://github.com/turian/torch2fmodel/pull/346)).
 - We validate `McGillReadPlan.reads` eagerly before returning its iterator,
   checking tensor type, layout, device, shape, finiteness and the
   `[-32768, 32767]` float64 PCM-count range.
 - We validate `channel_dim` eagerly in `TwoFModel.__init__`, and guard
-  `TwoFModel.forward` against double-counting `sum_score`, `total` and
-  `update_count` during `torch.utils.checkpoint.checkpoint` recomputation under
-  both `use_reentrant=True` and `use_reentrant=False`.
+  `TwoFModel.forward` and direct `update` against double-counting `sum_score`,
+  `total` and `update_count` during `torch.utils.checkpoint.checkpoint`
+  recomputation under both `use_reentrant=True` and `use_reentrant=False`
+  ([#388](https://github.com/turian/torch2fmodel/pull/388)).
 - We short-circuit empty retained frame ranges in `score`, `features`,
   `score_batch` and `features_batch`, slice batch inputs to the required sample
-  span before `float64` promotion, and evaluate the fixed reference stream
+  span before `float64` promotion, evaluate the fixed reference stream
   under `torch.no_grad()` on a unified single-stream path across `grad` and
-  `no_grad` modes.
+  `no_grad` modes, and pass the one-sided inward derivative at the positive
+  prediction endpoint ([#350](https://github.com/turian/torch2fmodel/pull/350)).
+- We reject `torch.func.vmap` in `two_f_model` with `RuntimeError` while
+  documenting supported `torch.func` transforms
+  ([#352](https://github.com/turian/torch2fmodel/pull/352)), ship a PEP 561
+  `py.typed` marker ([#351](https://github.com/turian/torch2fmodel/pull/351)),
+  lock grouping and spreading reduction order in critical-band excitation
+  ([#348](https://github.com/turian/torch2fmodel/pull/348)), and fix autograd
+  and numerical edge cases across individual scoring stages
+  ([#338](https://github.com/turian/torch2fmodel/pull/338)).
 - We stabilize `features_batch` gradients on extreme injected precursor scales
   using exact power-of-two weight scaling and a detached-mean residual for
   `AvgModDiff1B`, while preserving bit-exact `log10(total / count)` forward
-  values for `ADBB`, differentiating through `log10(total)`, and rejecting
-  positive step sums whose mean underflows `float64`.
+  values for `ADBB`, differentiating through `log10(total)`, rejecting
+  positive step sums whose mean underflows `float64`, and strengthening
+  gradient numerics tests with decoupled controls and order-independent stage
+  checks ([#379](https://github.com/turian/torch2fmodel/pull/379)).
+- We align CPU OpenMP `pow` slices to vector steps for bitwise deterministic
+  single-thread vs. 8-thread forward and backward execution
+  ([#383](https://github.com/turian/torch2fmodel/pull/383)), and pin the
+  saved-for-backward CPU memory budget in CI with a negative control
+  ([#380](https://github.com/turian/torch2fmodel/pull/380)).
+- We validate `X.Y.Z` release version pins dynamically in the installed-wheel
+  observer check ([#390](https://github.com/turian/torch2fmodel/pull/390)),
+  enforce off-GitHub schema-2 `make odaq-release` receipts pinned to
+  `verify2fmodel@45e503bc` alongside the hosted ODAQ fallback on public
+  promotion ([#396](https://github.com/turian/torch2fmodel/pull/396)), and
+  parameterize the CUDA wheel replay harness (`experiments/cuda/modal_wheel.py`
+  and `experiments/cuda/check_wheel.py`) across GPUs and pinned `cu126`/`cu130`
+  images using expected compute capability checks.
 
 ## 0.9.1 (2026-12-16)
 

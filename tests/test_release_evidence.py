@@ -106,7 +106,7 @@ class ReleaseEvidence(unittest.TestCase):
                 (info / "METADATA").write_text(f"Name: torch2fmodel\nVersion: {version}\n")
                 return Distribution.at(info)
 
-            for version, other in (("0.9.0", "0.9.1"), ("0.9.1", "0.9.0")):
+            for version, other in (("0.9.0", "0.9.1"), ("0.9.1", "0.9.2"), ("0.9.2", "0.9.1")):
                 with self.subTest(version=version):
                     (root / "pyproject.toml").write_text(f'[project]\nname = "torch2fmodel"\nversion = "{version}"\n')
                     base = f"torch2fmodel-{version}"
