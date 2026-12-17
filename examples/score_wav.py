@@ -1,23 +1,141 @@
 """Score two aligned 48 kHz PCM16 WAV files. Run with reference.wav estimate.wav."""
 import argparse
 from array import array
+import struct
 import sys
-import wave
 
 import torch
 import torch2fmodel as twof
 
+_SENTINEL_SIZE = 0xFFFFFFFF
+_WAVE_FORMAT_PCM = 1
+
+
+def _format_chunk_id(chunk_id):
+    if all(0x20 <= byte <= 0x7E for byte in chunk_id):
+        return chunk_id.decode("ascii")
+    return "0x" + chunk_id.hex()
+
 
 def read_pcm(path):
-    with wave.open(path, "rb") as wav:
-        channels = wav.getnchannels()
-        if (wav.getframerate() != 48000 or channels not in (1, 2)
-                or wav.getsampwidth() != 2 or wav.getcomptype() != "NONE"):
-            raise ValueError(f"{path}: expected 48 kHz mono or stereo PCM16")
-        samples = array("h")
-        samples.frombytes(wav.readframes(wav.getnframes()))
-        if len(samples) != channels * wav.getnframes():
-            raise ValueError(f"{path}: truncated audio")
+    with open(path, "rb") as stream:
+        raw = stream.read()
+    size = len(raw)
+    if size == 0:
+        raise ValueError(f"{path}: empty WAV file")
+    if size < 12:
+        raise ValueError(f"{path}: truncated RIFF/WAVE header ({size} bytes < 12)")
+    if raw[0:4] != b"RIFF":
+        raise ValueError(f"{path}: invalid RIFF header")
+    (riff_size,) = struct.unpack_from("<I", raw, 4)
+    if riff_size == _SENTINEL_SIZE:
+        raise ValueError(f"{path}: 0xFFFFFFFF sentinel size in RIFF header")
+    if raw[8:12] != b"WAVE":
+        raise ValueError(f"{path}: invalid WAVE header")
+    declared_total = riff_size + 8
+    if declared_total != size:
+        raise ValueError(
+            f"{path}: RIFF size mismatch (header declares {declared_total} bytes, file has {size})"
+        )
+
+    view = memoryview(raw)
+    offset = 12
+    fmt = None
+    data = None
+    fact_samples = None
+    while offset < size:
+        if size - offset < 8:
+            raise ValueError(f"{path}: truncated chunk header at byte {offset}")
+        chunk_id = raw[offset : offset + 4]
+        chunk_name = _format_chunk_id(chunk_id)
+        (chunk_size,) = struct.unpack_from("<I", raw, offset + 4)
+        if chunk_size == _SENTINEL_SIZE:
+            raise ValueError(f"{path}: 0xFFFFFFFF sentinel size in {chunk_name} chunk")
+        payload_start = offset + 8
+        available = size - payload_start
+        if chunk_size > available:
+            raise ValueError(
+                f"{path}: truncated {chunk_name} chunk (declares {chunk_size} bytes, {available} available)"
+            )
+        payload_end = payload_start + chunk_size
+        payload = view[payload_start:payload_end]
+
+        if chunk_size % 2 == 1:
+            if payload_end >= size:
+                raise ValueError(
+                    f"{path}: missing RIFF pad byte after odd-sized {chunk_name} chunk"
+                )
+            pad = raw[payload_end]
+            if pad != 0:
+                raise ValueError(
+                    f"{path}: non-zero RIFF pad byte 0x{pad:02x} after odd-sized {chunk_name} chunk"
+                )
+            offset = payload_end + 1
+        else:
+            offset = payload_end
+
+        if chunk_id == b"fmt ":
+            if fmt is not None:
+                raise ValueError(f"{path}: duplicate fmt chunk")
+            if chunk_size < 16:
+                raise ValueError(f"{path}: invalid fmt chunk size {chunk_size}")
+            format_tag, channels, sample_rate, byte_rate, block_align, bits_per_sample = (
+                struct.unpack_from("<HHIIHH", payload, 0)
+            )
+            if (
+                format_tag != _WAVE_FORMAT_PCM
+                or sample_rate != 48000
+                or channels not in (1, 2)
+                or bits_per_sample != 16
+            ):
+                raise ValueError(f"{path}: expected 48 kHz mono or stereo PCM16")
+            if chunk_size not in (16, 18):
+                raise ValueError(f"{path}: invalid fmt chunk size {chunk_size}")
+            if chunk_size == 18 and struct.unpack_from("<H", payload, 16)[0] != 0:
+                raise ValueError(f"{path}: non-zero cbSize in PCM fmt chunk")
+            expected_block_align = channels * 2
+            if block_align != expected_block_align:
+                raise ValueError(
+                    f"{path}: inconsistent fmt block_align {block_align} (expected {expected_block_align})"
+                )
+            expected_byte_rate = sample_rate * expected_block_align
+            if byte_rate != expected_byte_rate:
+                raise ValueError(
+                    f"{path}: inconsistent fmt byte_rate {byte_rate} (expected {expected_byte_rate})"
+                )
+            fmt = (channels, block_align)
+        elif chunk_id == b"data":
+            if fmt is None:
+                raise ValueError(f"{path}: data chunk appeared before fmt chunk")
+            if data is not None:
+                raise ValueError(f"{path}: duplicate data chunk")
+            data = payload
+        elif chunk_id == b"fact":
+            if chunk_size < 4:
+                raise ValueError(
+                    f"{path}: truncated fact chunk (declares {chunk_size} bytes, need 4)"
+                )
+            (fact_samples,) = struct.unpack_from("<I", payload, 0)
+
+    if fmt is None:
+        raise ValueError(f"{path}: missing fmt chunk")
+    if data is None:
+        raise ValueError(f"{path}: missing data chunk")
+    channels, block_align = fmt
+    if len(data) == 0:
+        raise ValueError(f"{path}: empty WAV data chunk (0 samples)")
+    if len(data) % block_align != 0:
+        raise ValueError(
+            f"{path}: partial audio frame (data length {len(data)} not divisible by block_align {block_align})"
+        )
+    frames = len(data) // block_align
+    if fact_samples is not None and fact_samples != frames:
+        raise ValueError(
+            f"{path}: fact chunk declares {fact_samples} frames, data chunk has {frames}"
+        )
+
+    samples = array("h")
+    samples.frombytes(data)
     if sys.byteorder != "little":
         samples.byteswap()
     return torch.tensor(samples, dtype=torch.int16).reshape(-1, channels).T

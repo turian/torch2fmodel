@@ -1,0 +1,309 @@
+"""Fail-closed RIFF/WAVE container checks for examples/score_wav.py."""
+from array import array
+from contextlib import redirect_stderr, redirect_stdout
+from io import StringIO
+from pathlib import Path
+import runpy
+import struct
+import sys
+import tempfile
+import unittest
+from unittest.mock import patch
+import wave
+
+import torch
+import torch2fmodel as twof
+
+
+EXAMPLE = Path(__file__).resolve().parents[1] / "examples/score_wav.py"
+score_wav = runpy.run_path(str(EXAMPLE))
+
+
+def _chunk(chunk_id, payload):
+    pad = b"\x00" if len(payload) % 2 == 1 else b""
+    return chunk_id + struct.pack("<I", len(payload)) + payload + pad
+
+
+def _pcm16_bytes(samples):
+    buf = array("h", samples)
+    if sys.byteorder != "little":
+        buf.byteswap()
+    return buf.tobytes()
+
+
+def _build_wav(
+    data,
+    *,
+    channels=2,
+    sample_rate=48000,
+    format_tag=1,
+    bits_per_sample=16,
+    block_align=None,
+    byte_rate=None,
+    fmt_extra=b"",
+    extra_before=(),
+    extra_after=(),
+    fact_samples=None,
+):
+    bytes_per_sample = bits_per_sample // 8
+    if block_align is None:
+        block_align = channels * bytes_per_sample
+    if byte_rate is None:
+        byte_rate = sample_rate * block_align
+    fmt_payload = (
+        struct.pack(
+            "<HHIIHH",
+            format_tag,
+            channels,
+            sample_rate,
+            byte_rate,
+            block_align,
+            bits_per_sample,
+        )
+        + fmt_extra
+    )
+    body = bytearray()
+    for chunk_id, payload in extra_before:
+        body.extend(_chunk(chunk_id, payload))
+    body.extend(_chunk(b"fmt ", fmt_payload))
+    if fact_samples is not None:
+        body.extend(_chunk(b"fact", struct.pack("<I", fact_samples)))
+    body.extend(_chunk(b"data", data))
+    for chunk_id, payload in extra_after:
+        body.extend(_chunk(chunk_id, payload))
+    return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + bytes(body)
+
+
+def _corrupt_witnesses():
+    """Build the corrupt WAV witnesses from issue #411 plus truncated_data."""
+    valid_stereo = _build_wav(
+        _pcm16_bytes([-32768, 0, 16384, -16384, 32767, -1, 1, 0]),
+        channels=2,
+        sample_rate=48000,
+    )
+
+    riff_sentinel = bytearray(valid_stereo)
+    riff_sentinel[4:8] = struct.pack("<I", 0xFFFFFFFF)
+
+    trailing_garbage = valid_stereo + b"TRAILING"
+
+    odd_bytes_pcm16 = _build_wav(b"\x01\x02\x03\x04\x05", channels=2, sample_rate=48000)
+
+    header_only_0samples = _build_wav(b"", channels=2, sample_rate=48000)
+
+    truncated_data = bytearray(valid_stereo)
+    data_pos = truncated_data.index(b"data")
+    truncated_data[data_pos + 4 : data_pos + 8] = struct.pack("<I", 192000)
+
+    return {
+        "riff_sentinel_u32max": (bytes(riff_sentinel), r"0xFFFFFFFF sentinel"),
+        "trailing_garbage": (trailing_garbage, r"RIFF size mismatch"),
+        "odd_bytes_pcm16": (odd_bytes_pcm16, r"partial audio frame"),
+        "header_only_0samples": (header_only_0samples, r"empty WAV data"),
+        "truncated_data": (bytes(truncated_data), r"truncated data chunk"),
+    }
+
+
+def _unprotected_wave_read_pcm(path):
+    """Historical stdlib wave.open loader kept only as a planted-mistake control."""
+    with wave.open(str(path), "rb") as wav:
+        channels = wav.getnchannels()
+        if (
+            wav.getframerate() != 48000
+            or channels not in (1, 2)
+            or wav.getsampwidth() != 2
+            or wav.getcomptype() != "NONE"
+        ):
+            raise ValueError(f"{path}: expected 48 kHz mono or stereo PCM16")
+        samples = array("h")
+        samples.frombytes(wav.readframes(wav.getnframes()))
+        if len(samples) != channels * wav.getnframes():
+            raise ValueError(f"{path}: truncated audio")
+    if sys.byteorder != "little":
+        samples.byteswap()
+    return torch.tensor(samples, dtype=torch.int16).reshape(-1, channels).T
+
+
+class ScoreWavGuard(unittest.TestCase):
+    def test_clean_mono_and_stereo_round_trip(self):
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+
+            mono_samples = [-32768, -1234, 0, 1234, 32767]
+            mono_path = root / "mono.wav"
+            mono_path.write_bytes(_build_wav(_pcm16_bytes(mono_samples), channels=1))
+            mono = score_wav["read_pcm"](str(mono_path))
+            self.assertEqual(mono.dtype, torch.int16)
+            self.assertEqual(mono.shape, (1, 5))
+            self.assertEqual(mono.tolist(), [mono_samples])
+
+            # Stereo PCM16 with odd-sized metadata chunks (valid 0x00 RIFF pad bytes),
+            # 18-byte PCM fmt chunk (cbSize=0), and matching fact chunk.
+            stereo_interleaved = [-32768, 32767, 1000, -1000, 0, 1, -1, 2048]
+            stereo_path = root / "stereo_padded.wav"
+            stereo_path.write_bytes(
+                _build_wav(
+                    _pcm16_bytes(stereo_interleaved),
+                    channels=2,
+                    fmt_extra=b"\x00\x00",
+                    extra_before=[(b"JUNK", b"odd")],
+                    extra_after=[(b"PAD ", b"xyz")],
+                    fact_samples=4,
+                )
+            )
+            stereo = score_wav["read_pcm"](stereo_path)
+            self.assertEqual(stereo.dtype, torch.int16)
+            self.assertEqual(stereo.shape, (2, 4))
+            self.assertEqual(
+                stereo.tolist(),
+                [[-32768, 1000, 0, -1], [32767, -1000, 1, 2048]],
+            )
+
+            stdout, stderr = StringIO(), StringIO()
+            with (
+                patch.object(sys, "argv", ["score_wav.py", str(stereo_path), str(stereo_path)]),
+                redirect_stdout(stdout),
+                redirect_stderr(stderr),
+            ):
+                score_wav["main"]()
+            self.assertIn("Clipped 100.000", stdout.getvalue())
+            self.assertIn("no retained frames", stderr.getvalue())
+
+    def test_corrupt_witnesses_fail_closed_in_read_pcm_and_cli(self):
+        witnesses = _corrupt_witnesses()
+        valid_bytes = _build_wav(_pcm16_bytes([1000, -1000] * 4), channels=2)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            valid_path = root / "valid.wav"
+            valid_path.write_bytes(valid_bytes)
+
+            for name, (payload, pattern) in witnesses.items():
+                bad_path = root / f"{name}.wav"
+                bad_path.write_bytes(payload)
+                with self.subTest(witness=name, entry="read_pcm"):
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        score_wav["read_pcm"](str(bad_path))
+                with self.subTest(witness=name, entry="cli_both"):
+                    with (
+                        patch.object(sys, "argv", ["score_wav.py", str(bad_path), str(bad_path)]),
+                        redirect_stdout(StringIO()),
+                        redirect_stderr(StringIO()),
+                        self.assertRaisesRegex(ValueError, pattern),
+                    ):
+                        score_wav["main"]()
+                with self.subTest(witness=name, entry="cli_estimate"):
+                    with (
+                        patch.object(sys, "argv", ["score_wav.py", str(valid_path), str(bad_path)]),
+                        redirect_stdout(StringIO()),
+                        redirect_stderr(StringIO()),
+                        self.assertRaisesRegex(ValueError, pattern),
+                    ):
+                        score_wav["main"]()
+
+            # Exercise the script __main__ entrypoint directly without spawning a subprocess.
+            sentinel_path = root / "riff_sentinel_u32max.wav"
+            with (
+                patch.object(sys, "argv", [str(EXAMPLE), str(sentinel_path), str(sentinel_path)]),
+                redirect_stdout(StringIO()),
+                redirect_stderr(StringIO()),
+                self.assertRaisesRegex(ValueError, r"0xFFFFFFFF sentinel"),
+            ):
+                runpy.run_path(str(EXAMPLE), run_name="__main__")
+
+    def test_additional_malformed_and_unsupported_containers_fail_closed(self):
+        valid = _build_wav(_pcm16_bytes([1000, -1000, 2000, -2000]), channels=2)
+        data_pos = valid.index(b"data")
+
+        data_sentinel = bytearray(valid)
+        data_sentinel[data_pos + 4 : data_pos + 8] = struct.pack("<I", 0xFFFFFFFF)
+
+        truncated_outer = valid[:-2]
+
+        bad_riff = b"NOPE" + valid[4:]
+        bad_wave = valid[:8] + b"AVI " + valid[12:]
+
+        nonzero_pad = bytearray(
+            _build_wav(_pcm16_bytes([1, 2]), channels=1, extra_before=[(b"JUNK", b"odd")])
+        )
+        junk_pos = nonzero_pad.index(b"JUNK")
+        nonzero_pad[junk_pos + 8 + 3] = 0x01
+
+        missing_pad_body = (
+            _chunk(b"fmt ", struct.pack("<HHIIHH", 1, 1, 48000, 96000, 2, 16))
+            + _chunk(b"data", _pcm16_bytes([1, 2]))
+            + b"PAD "
+            + struct.pack("<I", 3)
+            + b"xyz"
+        )
+        missing_pad = b"RIFF" + struct.pack("<I", 4 + len(missing_pad_body)) + b"WAVE" + missing_pad_body
+
+        data_before_fmt_body = _chunk(b"data", _pcm16_bytes([1, 2])) + _chunk(
+            b"fmt ", struct.pack("<HHIIHH", 1, 1, 48000, 96000, 2, 16)
+        )
+        data_before_fmt = (
+            b"RIFF" + struct.pack("<I", 4 + len(data_before_fmt_body)) + b"WAVE" + data_before_fmt_body
+        )
+
+        duplicate_data = _build_wav(
+            _pcm16_bytes([1, 2]),
+            channels=1,
+            extra_after=[(b"data", _pcm16_bytes([3, 4]))],
+        )
+
+        cases = [
+            ("empty_0byte", b"", r"empty WAV file"),
+            ("truncated_header", b"RIFF\x00\x00", r"truncated RIFF/WAVE header"),
+            ("corrupt_riff_magic", bad_riff, r"invalid RIFF header"),
+            ("corrupt_wave_header", bad_wave, r"invalid WAVE header"),
+            ("data_sentinel_u32max", bytes(data_sentinel), r"0xFFFFFFFF sentinel"),
+            ("truncated_file_outer", truncated_outer, r"RIFF size mismatch"),
+            ("even_partial_frame_stereo", _build_wav(b"\x00" * 6, channels=2), r"partial audio frame"),
+            ("nonzero_pad_byte", bytes(nonzero_pad), r"non-zero RIFF pad byte"),
+            ("missing_pad_byte", missing_pad, r"missing RIFF pad byte"),
+            ("data_before_fmt", data_before_fmt, r"data chunk appeared before fmt"),
+            ("duplicate_data", duplicate_data, r"duplicate data chunk"),
+            ("unsupported_sr_44100", _build_wav(_pcm16_bytes([0, 0]), channels=1, sample_rate=44100), r"expected 48 kHz"),
+            ("unsupported_ch_3", _build_wav(_pcm16_bytes([0, 0, 0]), channels=3), r"expected 48 kHz"),
+            ("unsupported_pcm24", _build_wav(b"\x00" * 6, channels=1, bits_per_sample=24), r"expected 48 kHz"),
+            ("unsupported_float32", _build_wav(b"\x00" * 8, channels=1, format_tag=3, bits_per_sample=32), r"expected 48 kHz"),
+            ("nonzero_cbsize", _build_wav(_pcm16_bytes([0, 0]), channels=1, fmt_extra=b"\x02\x00"), r"non-zero cbSize"),
+            ("inconsistent_block_align", _build_wav(_pcm16_bytes([0, 0]), channels=1, block_align=4, byte_rate=96000), r"inconsistent fmt block_align"),
+            ("inconsistent_byte_rate", _build_wav(_pcm16_bytes([0, 0]), channels=1, byte_rate=12345), r"inconsistent fmt byte_rate"),
+            ("fact_mismatch", _build_wav(_pcm16_bytes([0, 0]), channels=1, fact_samples=99), r"fact chunk declares 99 frames"),
+        ]
+
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for name, payload, pattern in cases:
+                path = root / f"{name}.wav"
+                path.write_bytes(payload)
+                with self.subTest(case=name):
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        score_wav["read_pcm"](str(path))
+
+    def test_planted_mistake_stdlib_wave_open_accepts_corrupt_witnesses(self):
+        """Prove the RIFF/WAVE guard is load-bearing by showing wave.open accepts the #411 witnesses."""
+        witnesses = _corrupt_witnesses()
+        silently_accepted_by_wave = (
+            "riff_sentinel_u32max",
+            "trailing_garbage",
+            "odd_bytes_pcm16",
+            "header_only_0samples",
+        )
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            for name in silently_accepted_by_wave:
+                payload, pattern = witnesses[name]
+                path = root / f"{name}.wav"
+                path.write_bytes(payload)
+                with self.subTest(witness=name):
+                    pcm = _unprotected_wave_read_pcm(path)
+                    with torch.no_grad():
+                        result = twof.score(pcm, pcm)
+                    self.assertEqual(result.clipped.item(), 100.0)
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        score_wav["read_pcm"](str(path))
+
+
+if __name__ == "__main__":
+    unittest.main()
