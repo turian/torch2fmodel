@@ -37,6 +37,7 @@
   dependencies and verdict of each checker. For extracted Rust, also change a source
   branch, demonstrate the wrong result, regenerate and restore. State what remains trusted.
 - **DO: Distinguish observed execution from inference.** Label planned reads and recomputed decisions explicitly. Claim that an operation executed only when we observed it in the actual caller.
+- **DO: Turn every discovered bug into a permanent verifier claim, probe the pinned upstream reference with the same witness, and record what we tried in the PR description.** Add a deterministic Rust check (and a Lean `Float32.Model` or statement lemma for scalar or structural bounds) paired with a planted-mistake negative control in the verifier, replay the bit-exact shrunk witness against the pinned upstream reference to classify whether it breaks similarly (implementation-only bug, shared upstream defect, upstream-only defect, or perturbation fragility), and state the sweep or tool, witness, reference outcome, and new claim in the fix PR body.
 
 ## Where things run
 
