@@ -25,16 +25,25 @@ CHUNK_FRAMES = 16
 CHANNEL_SECONDS = float(BATCH_SIZE * CHANNELS * SECONDS)
 MIB = float(2**20)
 
-# Upper bound on deduplicated saved-for-backward tensor storage per channel-second
-# (excluding caller input tensors), derived from the PR #367 CPU remeasurement on
-# the 32-channel-second stereo fixture (seed 328, chunk_frames=16, Torch 2.13.0+cpu;
-# https://github.com/turian/torch2fmodel/pull/367#issuecomment-7789710563):
-# - main at 68fbb83 (detached reference, PR #341): 706.0 MiB / 32 = 22.06 MiB/ch-s
-# - 2dc7b1b (before PR #346/#348, stacked reference): 1,005.0 MiB / 32 = 31.41 MiB/ch-s
-# - ea1238f (after PR #346/#348, stacked reference): 1,362.0 MiB / 32 = 42.56 MiB/ch-s
-# A 25.0 MiB/ch-s ceiling leaves ~13% headroom above current main for minor Torch
-# version differences while catching both a +33% PR #348-style regression (~29.3 MiB/ch-s)
-# and a stacked-reference regression (~42.6 MiB/ch-s).
+# Upper bound on live deduplicated saved-for-backward storage per channel-second
+# (weak-ref live count at end of forward, excluding caller input storages).
+#
+# MEASURED at base 18064ed (post-PR #350) on this test's 8-channel-second stereo
+# fixture (batch=2, channels=2, seconds=2, noise=0.05, chunk_frames=16),
+# byte-identical on Torch 2.13.0+cpu and Torch 2.15.0+cpu:
+# - live training path: 175,137,265 bytes (20.878 MiB/ch-s)
+# - stacked-reference negative control: 346,461,559 bytes (41.301 MiB/ch-s, 1.978x)
+#
+# A 25.0 MiB/ch-s ceiling leaves 19.7% headroom (34,577,935 bytes, 4.122 MiB/ch-s)
+# above the 20.878 MiB/ch-s baseline for minor Torch autograd shifts, while failing
+# any increase above 19.7%, including a +33% PR #348-style step (~27.8 MiB/ch-s)
+# and the stacked-reference control (41.301 MiB/ch-s).
+#
+# Historical context from the PR #367 review
+# (https://github.com/turian/torch2fmodel/pull/367#issuecomment-7789710563):
+# 22.06 MiB/ch-s at 68fbb83, 31.41 MiB/ch-s at 2dc7b1b, and 42.56 MiB/ch-s at
+# ea1238f used a plain-dict counting rule (counting storages freed before return),
+# an 8 s / 32-channel-second fixture with 0.01 noise, and commits before PR #350.
 MAX_SAVED_MIB_PER_CHANNEL_SECOND = 25.0
 
 
