@@ -146,9 +146,20 @@ requires the selected mode to match the checkout.
   `main` stops before the [release reader](../scripts/release.py), which
   accepts only a manual qualification on `main`.
 - **Public distribution** — Qualify reviewed `main` with public metadata
-  and `include_odaq=true` for the permitted noncommercial comparison. The
-  [publisher](../scripts/publish_candidate.py) requires a successful ODAQ
-  job on the same attempt, the current main commit and its exact approved tag.
+  and provide full 210-trial ODAQ evidence through one of two enforced paths:
+  (1) an off-GitHub `schema_version: 2` `odaq.json` and `odaq.sha256` receipt
+  produced by `make odaq-release` at pinned
+  `verify2fmodel@45e503bca75abf91a4b5e00f4bb18bdb5660937a`, committed to
+  verify2fmodel under `results/torch2fmodel/X.Y.Z/`, and verified during
+  [publisher](../scripts/publish_candidate.py) preflight by calling pinned
+  `replay_odaq --verify-receipt` and checking schema, verdict, version, source
+  commit, both archive hashes, public mode, verifier and observer pins, and an
+  earlier fresh receipt with matching `answers_sha256` whenever
+  `mcgill.provenance == "reused"`; or (2) the hosted `include_odaq=true` job
+  succeeding on the same qualification attempt (retained as fallback until an
+  end-to-end devbox run completes). The publisher rejects any public promotion
+  lacking valid ODAQ evidence, and requires the current `main` commit and its
+  exact approved tag.
 
 Before building, we check [candidate version and archive guards](https://github.com/turian/torch2fmodel/issues/276),
 the citation date and the `pypi` environment rule. For a new version we

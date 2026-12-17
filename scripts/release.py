@@ -1,6 +1,7 @@
 """Read a main-branch qualification and print a resumable receipt. Never dispatch or publish."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -8,11 +9,28 @@ import tempfile
 import tomllib
 import zipfile
 
-from publish_candidate import REPO, ROOT, WORKFLOW, api, check_run, require, unpack
+from publish_candidate import (
+    REPO,
+    ROOT,
+    WORKFLOW,
+    api,
+    check_run,
+    filenames,
+    require,
+    unpack,
+    verify_off_github_odaq,
+)
 
 
-def inspect_run(sha, run_id, mode):
+def inspect_run(sha, run_id, mode, *, odaq_receipt_ref="", prior_fresh_odaq_version="", odaq_verifier_bin=""):
     require(re.fullmatch("[0-9a-f]{40}", sha) and run_id > 0, "Use a full commit and positive run ID")
+    odaq_receipt_ref = odaq_receipt_ref.strip()
+    prior_fresh_odaq_version = prior_fresh_odaq_version.strip()
+    if prior_fresh_odaq_version:
+        require(bool(odaq_receipt_ref), "prior-fresh-odaq-version requires odaq-receipt-ref")
+    if odaq_receipt_ref:
+        require(mode == "public", "odaq-receipt-ref is only valid for public mode")
+        require(re.fullmatch("[0-9a-f]{40}", odaq_receipt_ref), "Expected a 40-character verify2fmodel commit SHA")
     endpoint = f"actions/runs/{run_id}"
     run = api(endpoint)
     require(run["head_sha"] == sha and run["path"] == WORKFLOW and run["head_branch"] == "main"
@@ -42,7 +60,7 @@ def inspect_run(sha, run_id, mode):
     checkout_version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
     require(checkout_version == version, "Checkout version differs from selected commit")
     check_run(run, artifact, jobs["jobs"], sha=sha, run_id=run_id, artifact_id=artifact_id,
-              archive_hash=digest, version=version, mode=mode)
+              archive_hash=digest, version=version, mode=mode, has_odaq_receipt=bool(odaq_receipt_ref))
     with tempfile.TemporaryDirectory() as tmp:
         archive = Path(tmp) / "qualified.zip"
         with archive.open("xb") as output:
@@ -50,9 +68,29 @@ def inspect_run(sha, run_id, mode):
                            stdout=output, check=True)
         hashes = unpack(archive, digest, Path(tmp), sha=sha, run_id=run_id, attempt=attempt,
                         version=version, mode=mode)
-    print(json.dumps(dict(mode=mode, version=version, commit=sha, qualification_run=run_id,
-                          attempt=attempt, artifact_id=artifact_id, artifact_sha256=digest,
-                          expires=artifact["expires_at"], files=hashes), sort_keys=True))
+    summary = dict(mode=mode, version=version, commit=sha, qualification_run=run_id,
+                   attempt=attempt, artifact_id=artifact_id, artifact_sha256=digest,
+                   expires=artifact["expires_at"], files=hashes)
+    if odaq_receipt_ref:
+        verifier_bin = (odaq_verifier_bin or os.environ.get("ODAQ_VERIFIER_BIN", "")).strip()
+        require(bool(verifier_bin),
+                "Set --odaq-verifier-bin or ODAQ_VERIFIER_BIN to verify an off-GitHub ODAQ receipt")
+        source, wheel = filenames(version)
+        odaq_digest, _ = verify_off_github_odaq(
+            odaq_receipt_ref,
+            version=version,
+            source_sha=sha,
+            wheel_sha256=hashes[wheel],
+            sdist_sha256=hashes[source],
+            mode=mode,
+            verifier_cmd=[verifier_bin],
+            prior_fresh_version=prior_fresh_odaq_version,
+        )
+        summary["odaq_receipt_ref"] = odaq_receipt_ref
+        summary["odaq_receipt_sha256"] = odaq_digest
+        if prior_fresh_odaq_version:
+            summary["prior_fresh_odaq_version"] = prior_fresh_odaq_version
+    print(json.dumps(summary, sort_keys=True))
     print(f"PASS {mode} archive handoff")
     return 0
 
@@ -62,9 +100,22 @@ if __name__ == "__main__":
     parser.add_argument("--ref", required=True, help="reviewed 40-character commit")
     parser.add_argument("--run", required=True, type=int, help="release-qualification.yml run ID")
     parser.add_argument("--mode", required=True, choices=("private", "public"))
+    parser.add_argument("--odaq-receipt-ref", default="",
+                        help="40-character turian/verify2fmodel commit with off-GitHub schema-2 odaq.json and odaq.sha256")
+    parser.add_argument("--prior-fresh-odaq-version", default="",
+                        help="earlier X.Y.Z version in turian/verify2fmodel whose fresh ODAQ receipt shares answers_sha256")
+    parser.add_argument("--odaq-verifier-bin", default="",
+                        help="path to pinned verify2fmodel replay_odaq binary (defaults to ODAQ_VERIFIER_BIN)")
     args = parser.parse_args()
     try:
-        raise SystemExit(inspect_run(args.ref, args.run, args.mode))
+        raise SystemExit(inspect_run(
+            args.ref,
+            args.run,
+            args.mode,
+            odaq_receipt_ref=args.odaq_receipt_ref,
+            prior_fresh_odaq_version=args.prior_fresh_odaq_version,
+            odaq_verifier_bin=args.odaq_verifier_bin,
+        ))
     except (OSError, subprocess.CalledProcessError) as exc:
         print("BLOCKED", exc)
         raise SystemExit(2)

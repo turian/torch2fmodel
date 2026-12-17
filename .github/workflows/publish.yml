@@ -26,6 +26,14 @@ on:
       artifact_sha256:
         description: Qualified artifact ZIP SHA-256 (64 hex characters)
         required: true
+      odaq_receipt_ref:
+        description: Optional 40-hex turian/verify2fmodel commit with results/torch2fmodel/<version>/odaq.json and odaq.sha256 (required in public mode when hosted ODAQ was skipped)
+        required: false
+        default: ''
+      prior_fresh_odaq_version:
+        description: Optional earlier X.Y.Z version in turian/verify2fmodel at odaq_receipt_ref whose fresh ODAQ receipt shares answers_sha256 (required only when mcgill.provenance is reused)
+        required: false
+        default: ''
 
 permissions: {}
 
@@ -44,10 +52,31 @@ jobs:
         with:
           group: dev
           python: '3.12.12'
+      - name: Checkout pinned verify2fmodel for ODAQ receipt verification control
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/verify2fmodel
+          ref: 45e503bca75abf91a4b5e00f4bb18bdb5660937a
+          path: .verify2fmodel-odaq-verifier
+          persist-credentials: false
+      - name: Build pinned replay_odaq receipt verifier
+        working-directory: .verify2fmodel-odaq-verifier
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "45e503bca75abf91a4b5e00f4bb18bdb5660937a"
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          rustup toolchain install "$rust" --profile minimal --no-self-update
+          rustc --version --verbose | grep -Fx "release: $rust"
+          cargo build --locked --bin replay_odaq
+          install -m 0755 target/debug/replay_odaq "$RUNNER_TEMP/replay_odaq"
+      - name: Remove temporary verifier checkout before handoff controls
+        run: rm -rf .verify2fmodel-odaq-verifier
       - name: Exercise private handoff with real archives and negative controls
         env:
           CONTROL_ARCHIVES: ${{ runner.temp }}/qualification-control
           CONTROL_OUTPUT: ${{ github.workspace }}/dist
+          ODAQ_VERIFIER_BIN: ${{ runner.temp }}/replay_odaq
         run: |
           uv build --no-sources --out-dir "$CONTROL_ARCHIVES" --no-create-gitignore
           python -B scripts/test_publish_candidate.py -v
@@ -78,6 +107,29 @@ jobs:
         with:
           group: dev
           python: '3.12.12'
+      - name: Checkout pinned verify2fmodel for off-GitHub ODAQ receipt verification
+        if: inputs.mode == 'public' && inputs.odaq_receipt_ref != ''
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: turian/verify2fmodel
+          ref: 45e503bca75abf91a4b5e00f4bb18bdb5660937a
+          path: .verify2fmodel-odaq-verifier
+          persist-credentials: false
+      - name: Build pinned replay_odaq receipt verifier
+        if: inputs.mode == 'public' && inputs.odaq_receipt_ref != ''
+        working-directory: .verify2fmodel-odaq-verifier
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "45e503bca75abf91a4b5e00f4bb18bdb5660937a"
+          rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
+          [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
+          rustup toolchain install "$rust" --profile minimal --no-self-update
+          rustc --version --verbose | grep -Fx "release: $rust"
+          cargo build --locked --bin replay_odaq
+          install -m 0755 target/debug/replay_odaq "$RUNNER_TEMP/replay_odaq"
+      - name: Remove temporary verifier checkout before preflight
+        if: inputs.mode == 'public' && inputs.odaq_receipt_ref != ''
+        run: rm -rf .verify2fmodel-odaq-verifier
       - name: Verify qualification identity, evidence, classifier, names and both digests
         id: verify
         env:
@@ -87,6 +139,9 @@ jobs:
           QUALIFICATION_RUN: ${{ inputs.qualification_run }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
           ARCHIVE_SHA256: ${{ inputs.artifact_sha256 }}
+          ODAQ_RECEIPT_REF: ${{ inputs.odaq_receipt_ref }}
+          PRIOR_FRESH_ODAQ_VERSION: ${{ inputs.prior_fresh_odaq_version }}
+          ODAQ_VERIFIER_BIN: ${{ inputs.mode == 'public' && inputs.odaq_receipt_ref != '' && format('{0}/replay_odaq', runner.temp) || '' }}
         run: python -I scripts/publish_candidate.py preflight
       - name: Rehearse installing the qualified private wheel
         if: inputs.mode == 'private'

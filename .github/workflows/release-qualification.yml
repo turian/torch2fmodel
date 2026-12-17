@@ -9,7 +9,7 @@ on:
         options: [private, public]
         default: private
       include_odaq:
-        description: Run the complete ODAQ noncommercial research comparison for these archives
+        description: Run the hosted ODAQ noncommercial research comparison (fallback until devbox make odaq-release completes end to end)
         type: boolean
         default: false
 
@@ -41,7 +41,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@a2efe7f6944db7355dfbcae6abcd4850d427b6fb
+    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@45e503bca75abf91a4b5e00f4bb18bdb5660937a
     with:
       source_sha: ${{ github.sha }}
       run_id: ${{ format('{0}', github.run_id) }}
@@ -59,7 +59,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: turian/verify2fmodel/.github/workflows/odaq.yml@a2efe7f6944db7355dfbcae6abcd4850d427b6fb
+    uses: turian/verify2fmodel/.github/workflows/odaq.yml@45e503bca75abf91a4b5e00f4bb18bdb5660937a
     with:
       noncommercial_research: true
       source_sha: ${{ github.sha }}
