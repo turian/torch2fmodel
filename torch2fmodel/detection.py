@@ -3,6 +3,8 @@ from typing import NamedTuple
 
 import torch
 
+from .excitation import _cpu_pow
+
 
 class PooledDetection(NamedTuple):
     pc: torch.Tensor
@@ -77,10 +79,10 @@ def _detection(reference, test, pool=_pool_detection):
     positive = level > 0
     x = torch.where(positive, level, 1.0)
     polynomial = 0.0550197 + x * (-0.00102438 + x * (5.05622e-6 + x * 9.01033e-11))
-    sensitivity = torch.where(positive, 5.95072 * (6.39468 / x).pow(1.71332)
+    sensitivity = torch.where(positive, 5.95072 * _cpu_pow(6.39468 / x, 1.71332)
                               + (-0.198719) + x * polynomial, 1e30)
     exponent = torch.where(ref_louder, 4, 6)
-    probability = 1 - 0.5 ** ((signed_db / sensitivity).pow(exponent))
+    probability = 1 - _cpu_pow(0.5, (signed_db / sensitivity).pow(exponent))
     trunc_db = torch.trunc(signed_db)
     steps = trunc_db.abs() / sensitivity
     pooled = pool(probability, steps)

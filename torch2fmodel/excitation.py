@@ -13,6 +13,29 @@ class Excitation(NamedTuple):
     unsmeared: torch.Tensor
 
 
+# PyTorch CPU pow dispatches full SIMD vectors to SLEEF and each OpenMP thread's
+# trailing remainder (len % Vec::size) to scalar libm, which can differ by 1 ULP.
+# Chunking large CPU inputs at 16,384 (< ATen GRAIN_SIZE = 32,768 and divisible
+# by AVX2/AVX-512 vector widths) keeps every full chunk single-threaded and
+# tail-free, matching single-thread execution bit-for-bit across thread counts
+# in both forward and backward passes.
+_CPU_POW_CHUNK = 16384
+
+
+def _cpu_pow(base, exponent) -> torch.Tensor:
+    if isinstance(base, torch.Tensor):
+        if base.device.type != "cpu" or base.numel() <= _CPU_POW_CHUNK:
+            return base.pow(exponent)
+        return torch.cat([
+            chunk.pow(exponent) for chunk in base.reshape(-1).split(_CPU_POW_CHUNK)
+        ]).reshape(base.shape)
+    if exponent.device.type != "cpu" or exponent.numel() <= _CPU_POW_CHUNK:
+        return base ** exponent
+    return torch.cat([
+        base ** chunk for chunk in exponent.reshape(-1).split(_CPU_POW_CHUNK)
+    ]).reshape(exponent.shape)
+
+
 def _spread(pitch, center):
     # Each matrix entry transfers a source band's power to a target band.
     # The target index is the last dimension, the source index the penultimate.
@@ -20,7 +43,7 @@ def _spread(pitch, center):
     bands = torch.arange(n, device=center.device)
     distance = bands.unsqueeze(0) - bands.unsqueeze(1)
     lower = 10 ** (-2.7 / 4)
-    upper = 10 ** ((-2.4 - 23 / center) / 4) * pitch.pow(0.2 / 4)
+    upper = 10 ** ((-2.4 - 23 / center) / 4) * _cpu_pow(pitch, 0.2 / 4)
 
     lower_sum = (1 - lower ** (1 + bands.to(center.dtype))) / (1 - lower)
     upper_sum = (1 - upper.pow(n - bands)) / (1 - upper)
@@ -29,7 +52,8 @@ def _spread(pitch, center):
                            upper.unsqueeze(-1).pow(distance.clamp_min(0)),
                            lower ** (-distance).clamp_min(0).to(center.dtype))
     # Sum source bands in ascending order so reduction does not vary with batch shape.
-    return (normalized.unsqueeze(-1) * transfer).pow(0.4).cumsum(dim=-2)[..., -1, :].pow(1 / 0.4)
+    spread = _cpu_pow(normalized.unsqueeze(-1) * transfer, 0.4).cumsum(dim=-2)[..., -1, :]
+    return _cpu_pow(spread, 1 / 0.4)
 
 
 def _overlap_weights(hz, low, high):
