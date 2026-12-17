@@ -104,13 +104,28 @@ replaced `v0.9.0` with `v0.9.1`). Preserve sole reviewer
 settings changes here. Record the readback before qualification and repeat
 before promotion. Stop on drift, a wildcard, a branch or any extra policy.
 
-Both `public` and `private` modes dispatch `release-qualification.yml` with
-`include_odaq=false` (~19 minutes on GitHub Actions) to build the immutable
-`qualified-dist` artifact and run the wheel matrix, reference/census checks,
-and independent verifier synthetic replay. For `public` releases, mandatory
-full 210-trial ODAQ qualification runs off GitHub Actions on a fast 24–32 vCPU
-approved worker (Modal or devbox) rather than burning ~4.5 hours on a 4-vCPU
-GitHub-hosted runner.
+Public releases require ODAQ evidence through one of two enforced paths:
+
+1. **Off-GitHub schema-2 receipt (`make odaq-release`).** We dispatch
+   `release-qualification.yml` with `mode=public` and `include_odaq=false`
+   (~19 minutes on GitHub Actions) to build the immutable `qualified-dist`
+   artifact and run the wheel matrix, reference/census checks, and independent
+   verifier synthetic replay. We then run `make odaq-release` at pinned
+   `verify2fmodel@45e503bca75abf91a4b5e00f4bb18bdb5660937a` on an approved
+   32-vCPU Linux worker (`devbox run -workload octave -size 8xlarge`), copy
+   the canonical `odaq.json` and `odaq.sha256` into verify2fmodel's
+   `results/torch2fmodel/X.Y.Z/` alongside `record.sha256`, and pass
+   `odaq_receipt_ref=<verify2fmodel_commit_sha>` to `publish.yml` (and
+   `--odaq-receipt-ref` to `scripts/release.py`).
+2. **Hosted ODAQ fallback (`include_odaq=true`).** No end-to-end devbox run
+   has completed yet (tracked in
+   [devbox#1386](https://github.com/turian-2027/devbox/issues/1386) and
+   [verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238)).
+   Until an end-to-end devbox run completes, the hosted `include_odaq=true`
+   job in `release-qualification.yml` remains available as the working
+   fallback. Whenever `odaq_receipt_ref` is omitted in `public` mode, both
+   `scripts/publish_candidate.py` and `scripts/release.py` require that
+   hosted ODAQ job to have succeeded on the same qualification attempt.
 
 ```sh
 set -euo pipefail
@@ -126,9 +141,11 @@ print(tomllib.load(open("pyproject.toml","rb"))["project"]["version"])')"
 uv --no-config run --no-project --python 3.12 --script scripts/citation.py --check
 gh workflow view release-qualification.yml -R "$repo" --ref "$commit" --yaml
 gh workflow view publish.yml -R "$repo" --ref "$commit" --yaml
-odaq=false
 case "${mode:?public or private}" in
   public)
+    # Use include_odaq=false when supplying odaq_receipt_ref from make odaq-release,
+    # or include_odaq=true as the hosted fallback until devbox#1386 completes end to end.
+    odaq=${include_odaq:-false}
     gh api "repos/$repo/environments/pypi" | jq -e '
       select(.deployment_branch_policy.custom_branch_policies) |
       [.protection_rules[] | select(.type=="required_reviewers") | .reviewers[] |
@@ -137,7 +154,7 @@ case "${mode:?public or private}" in
       jq -e --arg tag "$tag" 'select(.total_count == 1) |
         [.branch_policies[] | [.type,.name]] | select(. == [["tag",$tag]])'
     ;;
-  private) ;;
+  private) odaq=false ;;
   *) exit 1 ;;
 esac
 ```
@@ -145,22 +162,35 @@ esac
 ## Qualify once on reviewed Torch main
 
 Keep main at this commit through reinstall. We dispatch
-`release-qualification.yml` on GitHub Actions with `include_odaq=false`
-(~19 minutes) to produce the exact immutable `qualified-dist` artifact,
-complete the 6-environment wheel matrix, reference/census checks, and
-independent verifier synthetic replay. The workflow still accepts
-`include_odaq=true` as an explicit opt-in; when a hosted ODAQ job is present
-on the run, `scripts/publish_candidate.py` requires it to have succeeded on
-that attempt and fails closed on any failure, cancellation, or skip.
+`release-qualification.yml` on GitHub Actions (pinned to
+`verify2fmodel@45e503bca75abf91a4b5e00f4bb18bdb5660937a`) with
+`include_odaq=false` (~19 minutes) when supplying an off-GitHub schema-2
+receipt, or with `include_odaq=true` as the hosted fallback while
+[devbox#1386](https://github.com/turian-2027/devbox/issues/1386) and
+[verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238) are
+open. Both `scripts/publish_candidate.py` and `scripts/release.py` fail closed
+if `mode=public` lacks valid ODAQ evidence, and also fail closed whenever a
+hosted ODAQ job ran and did not succeed on the same attempt.
 
-Public qualification still requires permitted noncommercial research and
+Public qualification requires permitted noncommercial research and
 [all 210 ODAQ trials](https://github.com/turian/torch2fmodel/issues/264)
-on this exact wheel in scalar and batch CPU modes. Rather than recomputing
-all 194 Octave/McGill pairs sequentially on a 4-vCPU GitHub-hosted runner,
-we run the mandatory full 210-trial ODAQ qualification **off GitHub Actions**
-on a fast 24–32 vCPU approved worker (Modal or devbox) using verify2fmodel's
-`replay_odaq` with `--workers 24` or `--workers 32`. Neither a prior aggregate
-nor a [temporary cold and warm comparison](https://github.com/turian/verify2fmodel/pull/176)
+on this exact wheel in scalar and batch CPU modes. For off-GitHub
+qualification, we run `make odaq-release` at pinned
+`verify2fmodel@45e503bca75abf91a4b5e00f4bb18bdb5660937a` on an approved
+32-vCPU Linux worker (`devbox run -workload octave -size 8xlarge`, tracked in
+[verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233) and
+[torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)).
+`make odaq-release` accepts an unpacked `qualified-dist` directory directly
+via `CANDIDATE_DIR` or `DEVBOX_DATA_DIR` (without requiring `identity.json`,
+`GITHUB_*` variables, or `gh api`), defaults to `WORKERS=32` and the pinned
+Hugging Face Hub commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b`
+(`turian/ODAQ-Collection`), observes `verifier_sha`
+(`45e503bca75abf91a4b5e00f4bb18bdb5660937a`), `observer_sha`
+(`9d1aa538863a90aaac8ad196da80fe7e1642a872`), and `historical_product_sha`
+(`491f4d35d0210c5cdd0daead2003980547bd8a46`) from clean git checkouts, and
+writes canonical `schema_version: 2` `odaq.json` and `odaq.sha256` to
+`OUT_DIR` (or `DEVBOX_OUT_DIR`). Neither a prior aggregate nor a
+[temporary cold and warm comparison](https://github.com/turian/verify2fmodel/pull/176)
 can replace the full receipt.
 
 For [offline reuse](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#reuse-private-mcgill-answers-offline)
@@ -172,19 +202,24 @@ workers may hold temporary copies only. Keep these files out of Git, CI
 storage and public uploads. Check permissions and expiry before use.
 Delete the retained copy by March 16, 2027 at 11:29 a.m. Eastern.
 
-On an initial fresh run (or whenever retained answers are missing, expired,
-or stale), we run `replay_odaq --workers 24` (or `--workers 32`) with
-`--save-answers` to compute all 194 McGill original pairs in parallel and
-privately cache SHA-256-pinned `mcgill-answers.json`. Pin the answer digest
-independently before transferring or reusing it. On subsequent releases
-within the retention window, we run `replay_odaq --workers 24` (or
-`--workers 32`) with `--reuse-answers <SHA256>`, which recomputes four fresh
-Octave/McGill controls and requires exact agreement before reusing the 190
-pinned answers, while rerunning both torch2fmodel scalar and batch CPU paths
-on all 210 trials. Qualification requires measured parity and a reviewed
-receipt recorded as `results/torch2fmodel/X.Y.Z/odaq.json` in verify2fmodel
-binding the answer digest and provenance to both new archive hashes before
-tagging and PyPI upload. Report integrity failures separately.
+**Reused-answers policy for public promotion.** A fresh `make odaq-release`
+receipt (`mcgill.provenance == "fresh"`, 194 fresh McGill pairs, optionally
+with `ODAQ_SAVE_ANSWERS=true` to record `answers_sha256`) qualifies directly.
+A reused-answers receipt (`mcgill.provenance == "reused"`, 4 fresh Octave
+controls + 190 reused answers + all 210 torch2fmodel scalar and batch CPU
+trials, produced by `make odaq-release` with
+`ODAQ_REUSE_ANSWERS=<SHA256>`) qualifies **only** when an earlier public
+release (`prior_fresh_odaq_version < version`) in verify2fmodel at
+`odaq_receipt_ref` has a verified passing `schema_version: 2` receipt with
+`mcgill.provenance == "fresh"` and the exact same `mcgill.answers_sha256`.
+Saved answers bind exact runtime versions (`python`, `torch`, `octave`,
+`ffmpeg`), `runtime.workers` (for example, 24-worker or Octave 8.4.0 answers
+cannot be reused on 32-worker Octave 9.4.0), and pinned verifier/observer
+file digests; any drift fails closed and requires a fresh `make odaq-release`
+run. Note that `qualified-dist` expires after one day, so off-GitHub
+execution, receipt commit/review in verify2fmodel, tagging, and PyPI
+preflight must complete within that window. Report integrity failures
+separately.
 
 For **each** dispatch,
 check the input names against the workflow at the selected ref. Save the
@@ -223,8 +258,14 @@ recheck the ref, authorization and any PyPI activity.
 test "$(git rev-parse HEAD)" = "$commit"
 test -z "$(git status --porcelain)"
 gh run view "${run:?qualification ID}" -R "$repo"
+# Hosted ODAQ fallback (or private mode):
 uv --no-config run --no-project --python 3.12 python scripts/release.py \
   --ref "$commit" --run "$run" --mode "$mode"
+# Off-GitHub schema-2 receipt (once committed to verify2fmodel at $odaq_receipt_ref):
+# uv --no-config run --no-project --python 3.12 python scripts/release.py \
+#   --ref "$commit" --run "$run" --mode public \
+#   --odaq-receipt-ref "${odaq_receipt_ref:?verify2fmodel SHA}" \
+#   --odaq-verifier-bin "${odaq_verifier_bin:?pinned replay_odaq binary}"
 ```
 
 Retry only the reader on pending (3). Stop on failure (1) or blocked (2).
@@ -250,26 +291,30 @@ changed attempt. On expiry, changed commit or changed bytes, stop and
 requalify before promotion. A local copy cannot renew the handoff.
 
 Verify installs the wheel and checks the sdist digest. Test the sdist install
-separately outside the checkout. For `public` releases, run the mandatory full
-210-trial ODAQ qualification against the unpacked `$dest` archives on a fast
-24–32 vCPU approved worker (Modal or devbox) using verify2fmodel's
-`replay_odaq` with `--workers 24` or `--workers 32` (`--save-answers` on the
-initial fresh run to cache SHA-256-pinned `mcgill-answers.json`, or
-`--reuse-answers "$ANSWER_SHA256"` with 4 fresh Octave controls on subsequent
-releases), and record the verified `results/torch2fmodel/$version/odaq.json`
-receipt in verify2fmodel before tagging and PyPI upload. See
-[verify2fmodel's ODAQ runbook](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#reuse-private-mcgill-answers-offline)
-for staging and worker teardown requirements.
+separately outside the checkout. For `public` releases without hosted
+`include_odaq=true`, run `make odaq-release` at pinned
+`verify2fmodel@45e503bca75abf91a4b5e00f4bb18bdb5660937a` against the unpacked
+`$dest` candidate directory on an approved 32-vCPU Linux worker
+(`devbox run -workload octave -size 8xlarge`), verify the emitted `odaq.json`
+and `odaq.sha256` offline with `replay_odaq --verify-receipt`, copy both files
+into verify2fmodel's `results/torch2fmodel/$version/` alongside
+`record.sha256`, and record the merged verify2fmodel commit SHA as
+`odaq_receipt_ref` before tagging and PyPI upload. Until an end-to-end devbox
+run completes ([devbox#1386](https://github.com/turian-2027/devbox/issues/1386),
+[verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238)), the
+hosted `include_odaq=true` path remains the working fallback.
 
 ```sh
-# On a 24–32 vCPU approved worker with pinned verify2fmodel ($VERIFY),
-# torch2fmodel ($PRODUCT), unpacked qualified-dist ($CANDIDATE), and verified $STAGE:
-# Initial fresh run (computes all 194 McGill pairs in parallel and writes mcgill-answers.json):
-EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" \
-  --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 32 --save-answers
-# Subsequent releases before expiry (4 fresh Octave controls + 190 pinned answers + all 210 Torch trials):
-EXTEND=true "$VERIFY/target/debug/replay_odaq" "$PRODUCT" \
-  --candidate-dir "$CANDIDATE" --stage "$STAGE" --workers 32 --reuse-answers "${ANSWER_SHA256:?pinned SHA-256}"
+# Off-GitHub 32-vCPU qualification at pinned verify2fmodel@45e503bca75abf91a4b5e00f4bb18bdb5660937a:
+odaq_out=$(mktemp -d)
+devbox run -workload octave -size 8xlarge \
+  -data-in "$dest" -data-out "$odaq_out" \
+  turian/verify2fmodel@45e503bca75abf91a4b5e00f4bb18bdb5660937a -- make odaq-release
+# Verify offline with the pinned replay_odaq binary before committing to verify2fmodel:
+"${odaq_verifier_bin:?pinned replay_odaq binary}" \
+  --verify-receipt "$odaq_out/odaq.json" --receipt-sha256 "$odaq_out/odaq.sha256"
+# Copy $odaq_out/odaq.json and $odaq_out/odaq.sha256 into verify2fmodel
+# results/torch2fmodel/$version/ with record.sha256 and record its commit as odaq_receipt_ref.
 ```
 
 Record CPU and [CUDA](../experiments/cuda/README.md)
@@ -333,6 +378,14 @@ Check both rendered GitHub pages and links. For 0.9.0 stop here.
 Public upload requires separate owner approval for this commit and both
 file hashes. Recheck protection, publisher, exact tag, main, unused PyPI
 version and unexpired receipt. Use the qualification ID and **ZIP** digest.
+For `public` mode with off-GitHub ODAQ, pass `-f odaq_receipt_ref="$odaq_receipt_ref"`
+(and `-f prior_fresh_odaq_version="$prior_fresh_odaq_version"` when
+`mcgill.provenance == "reused"`): `publish.yml` `preflight` checks out pinned
+`verify2fmodel@45e503bca75abf91a4b5e00f4bb18bdb5660937a`, builds `replay_odaq`,
+runs `replay_odaq --verify-receipt`, and verifies all release bindings in
+`scripts/publish_candidate.py`. When `odaq_receipt_ref` is omitted in `public`
+mode, `preflight` requires the hosted ODAQ job to have succeeded on the same
+qualification attempt.
 
 ```sh
 case "$mode" in
@@ -342,7 +395,9 @@ case "$mode" in
 esac
 gh workflow run publish.yml -R "$repo" --ref "$ref" -f mode="$mode" \
   -f version="$version" -f qualification_run="$run" \
-  -f artifact_id="$artifact_id" -f artifact_sha256="$artifact_sha256"
+  -f artifact_id="$artifact_id" -f artifact_sha256="$artifact_sha256" \
+  -f odaq_receipt_ref="${odaq_receipt_ref:-}" \
+  -f prior_fresh_odaq_version="${prior_fresh_odaq_version:-}"
 ```
 
 Compare preflight hashes before protected environment approval. Resume by

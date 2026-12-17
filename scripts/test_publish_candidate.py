@@ -15,7 +15,31 @@ from urllib.error import HTTPError
 import zipfile
 
 import publish_candidate
-from publish_candidate import PROJECT, REPO, WORKFLOW, check_run, digest, fetch_served, filenames, unpack, validate_index
+from publish_candidate import (
+    PINNED_OBSERVER_SHA,
+    PINNED_VERIFIER_SHA,
+    PROJECT,
+    REPO,
+    WORKFLOW,
+    check_run,
+    digest,
+    fetch_served,
+    filenames,
+    unpack,
+    validate_index,
+    verify_odaq_receipt,
+    verify_off_github_odaq,
+)
+
+
+def canonical_receipt_pair(receipt):
+    data = (json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
+    sidecar = f"{digest(data)}  odaq.json\n".encode("ascii")
+    return data, sidecar
+
+
+def ok_subprocess_run(*args, **kwargs):
+    return subprocess.CompletedProcess(args[0], 0, stdout="PASS\n", stderr="")
 
 
 class Handoff(unittest.TestCase):
@@ -114,13 +138,122 @@ class Handoff(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Missing passing CPU evidence"):
             self.qualify()
 
-    def check_jobs(self, mode="private"):
+    def prior_version(self):
+        major, minor, patch = (int(part) for part in self.version.split("."))
+        if patch > 0:
+            return f"{major}.{minor}.{patch - 1}"
+        if minor > 0:
+            return f"{major}.{minor - 1}.0"
+        return f"{major - 1}.0.0"
+
+    def make_odaq_receipt(self, *, version=None, source_sha=None, wheel_sha256=None, sdist_sha256=None,
+                          mode="public", provenance="fresh", answers_sha256=None,
+                          verifier_sha=PINNED_VERIFIER_SHA, observer_sha=PINNED_OBSERVER_SHA):
+        ver = version or self.version
+        src = source_sha or self.sha
+        sdist_name, wheel_name = filenames(ver)
+        sdist_hash = sdist_sha256 or self.hashes[self.names[0]]
+        wheel_hash = wheel_sha256 or self.hashes[self.names[1]]
+        zero = {"adb_b": 0.0, "avg_mod_diff_1b": 0.0, "clipped": 0.0, "raw": 0.0}
+        orig_peak = {"adb_b": 4.4e-16, "avg_mod_diff_1b": 3.5e-14, "clipped": 2.8e-14, "raw": 2.8e-14}
+        cpu_peak = {"adb_b": 4.4e-16, "avg_mod_diff_1b": 1.4e-14, "clipped": 1.4e-14, "raw": 1.4e-14}
+        mcgill_sha = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a"
+        manifest_sha = "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d"
+        hist_sha = "491f4d35d0210c5cdd0daead2003980547bd8a46"
+        hub_rev = "64f2f2e7f8bc43a788d534a6c95a1372eacccf3b"
+        if provenance == "fresh":
+            mcgill = {
+                "answers_sha256": answers_sha256,
+                "archive_sha256": mcgill_sha,
+                "fresh_pairs": 194,
+                "provenance": "fresh",
+                "reused_pairs": 0,
+            }
+        else:
+            mcgill = {
+                "answers_sha256": answers_sha256 or ("e" * 64),
+                "archive_sha256": mcgill_sha,
+                "fresh_pairs": 4,
+                "provenance": provenance,
+                "reused_pairs": 190,
+            }
+        return {
+            "budgets": {"adb_b": 1e-09, "avg_mod_diff_1b": 1e-08, "clipped": 4e-08, "raw": 4e-08},
+            "candidate": {
+                "distribution": PROJECT,
+                "mode": mode,
+                "repository": REPO,
+                "sdist_filename": sdist_name,
+                "sdist_sha256": sdist_hash,
+                "source_sha": src,
+                "verifier_sha": verifier_sha,
+                "version": ver,
+                "wheel_filename": wheel_name,
+                "wheel_sha256": wheel_hash,
+            },
+            "distinct_pcm_pairs": 194,
+            "historical_product_sha": hist_sha,
+            "manifest_sha256": manifest_sha,
+            "maximum_absolute_error_between_cpu_modes": cpu_peak,
+            "maximum_absolute_error_between_cpu_modes_by_condition": {
+                "DE": cpu_peak, "LP": zero, "PE": zero, "SH": zero, "TM": zero, "UN": zero,
+            },
+            "maximum_absolute_error_from_original": orig_peak,
+            "maximum_absolute_error_from_original_by_condition": {
+                "DE": orig_peak, "LP": zero, "PE": zero, "SH": zero, "TM": zero, "UN": zero,
+            },
+            "mcgill": mcgill,
+            "observer_sha": observer_sha,
+            "odaq_source": {
+                "dataset": "turian/ODAQ-Collection",
+                "manifest_sha256": manifest_sha,
+                "revision": hub_rev,
+            },
+            "profile": "mcgill-v1r0-basic",
+            "references": 22,
+            "retained_frames": 121191,
+            "runtime": {
+                "arch": "x86_64",
+                "cpu_cores": 32,
+                "cpu_model": "AMD EPYC-Milan Processor",
+                "ffmpeg": "6.1.1",
+                "mcgill_archive_sha256": mcgill_sha,
+                "observer_revision": hist_sha,
+                "octave": "9.4.0",
+                "os": "linux",
+                "python": "3.12.12",
+                "thread_limits": {
+                    "MKL_NUM_THREADS": "1",
+                    "OMP_NUM_THREADS": "1",
+                    "OPENBLAS_NUM_THREADS": "1",
+                },
+                "torch": "2.13.0+cpu",
+                "workers": 32,
+            },
+            "schema_version": 2,
+            "source_sha": src,
+            "study": "ODAQ-v1-BSU-full",
+            "timings_s": {
+                "acquire_s": 12.5,
+                "cpu_s": 42.0,
+                "mcgill_s": 310.25,
+                "replay_s": 355.0,
+                "setup_s": 8.0,
+                "total_s": 375.5,
+            },
+            "trials": 210,
+            "trials_by_condition": {"DE": 70, "LP": 28, "PE": 28, "SH": 28, "TM": 28, "UN": 28},
+            "verdict": "PASS",
+            "verifier_sha": verifier_sha,
+        }
+
+    def check_jobs(self, mode="private", *, has_odaq_receipt=False):
         check_run(self.qual_run, self.artifact, self.jobs, sha=self.sha, run_id=12, artifact_id=13,
-                  archive_hash="a"*64, version=self.version, mode=mode)
+                  archive_hash="a"*64, version=self.version, mode=mode, has_odaq_receipt=has_odaq_receipt)
 
     def test_actions_provenance(self):
-        for mode in ("private", "public"):
-            self.check_jobs(mode)
+        for mode, has_receipt in (("private", False), ("public", True)):
+            self.check_jobs(mode, has_odaq_receipt=has_receipt)
             for target, values in ((self.qual_run, {"path": ".github/workflows/other.yml"}),
                                    (self.qual_run, {"conclusion": "failure"}), (self.artifact, {"expired": True}),
                                    (self.artifact, {"workflow_run": {"id": 11, "head_sha": self.sha}}),
@@ -128,34 +261,209 @@ class Handoff(unittest.TestCase):
                                    (self.jobs[1], {"conclusion": "failure"}), (self.jobs[1], {"run_attempt": 0})):
                 with self.subTest(mode=mode, values=values), patch.dict(target, values):
                     with self.assertRaises(ValueError):
-                        self.check_jobs(mode)
+                        self.check_jobs(mode, has_odaq_receipt=has_receipt)
             for index in range(len(self.jobs)):
                 with self.subTest(mode=mode, missing=self.jobs[index]["name"]), \
                      patch.object(self, "jobs", [job for i, job in enumerate(self.jobs) if i != index]):
                     with self.assertRaisesRegex(ValueError, "Missing or unsuccessful"):
-                        self.check_jobs(mode)
+                        self.check_jobs(mode, has_odaq_receipt=has_receipt)
 
-    def test_public_release_allows_skipped_hosted_odaq_and_fails_closed_if_hosted_fails(self):
-        # Standard public qualification uses include_odaq=false (ODAQ runs off GitHub Actions).
-        self.check_jobs("public")
+    def test_public_release_requires_odaq_evidence_and_fails_closed_if_hosted_fails(self):
+        # Public promotion without an off-GitHub receipt MUST still require hosted ODAQ.
+        with self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
+            self.check_jobs("public")
         caller_job = dict(self.jobs[0], name="ODAQ full-reference replay", conclusion="skipped")
         with patch.object(self, "jobs", [*self.jobs, caller_job]):
-            self.check_jobs("public")
+            with self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
+                self.check_jobs("public")
+            # With an off-GitHub receipt, a skipped hosted ODAQ caller is allowed...
+            self.check_jobs("public", has_odaq_receipt=True)
+            # ...but any non-skipped/non-success caller state still fails closed.
             for change in ({"conclusion": "failure"}, {"conclusion": "cancelled"},
                            {"status": "in_progress"}, {"run_attempt": 0}):
                 with self.subTest(caller_change=change), patch.dict(caller_job, change), \
                      self.assertRaisesRegex(ValueError, "ODAQ full-reference replay"):
-                    self.check_jobs("public")
-        # If include_odaq=true was explicitly requested, the hosted ODAQ job must succeed.
+                    self.check_jobs("public", has_odaq_receipt=True)
+        # If include_odaq=true was requested, the hosted ODAQ job satisfies public mode when successful...
         job = dict(self.jobs[0], name="ODAQ full-reference replay / ODAQ original-driver comparison")
         self.jobs.append(job)
         self.check_jobs("public")
-        for mode in ("public", "private"):
+        self.check_jobs("public", has_odaq_receipt=True)
+        # ...and fails closed if it failed, cancelled, skipped, or ran on another attempt.
+        for mode, has_receipt in (("public", False), ("public", True), ("private", False)):
             for change in ({"conclusion": "failure"}, {"conclusion": "cancelled"},
                            {"conclusion": "skipped"}, {"status": "in_progress"}, {"run_attempt": 0}):
-                with self.subTest(mode=mode, change=change), patch.dict(job, change), \
+                with self.subTest(mode=mode, has_receipt=has_receipt, change=change), patch.dict(job, change), \
                      self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
-                    self.check_jobs(mode)
+                    self.check_jobs(mode, has_odaq_receipt=has_receipt)
+
+    def test_off_github_odaq_receipt_controls(self):
+        sdist_hash = self.hashes[self.names[0]]
+        wheel_hash = self.hashes[self.names[1]]
+        fresh = self.make_odaq_receipt()
+        fresh_bytes, fresh_sha = canonical_receipt_pair(fresh)
+
+        def check(receipt_bytes, sha_bytes, **kwargs):
+            params = dict(
+                version=self.version,
+                source_sha=self.sha,
+                wheel_sha256=wheel_hash,
+                sdist_sha256=sdist_hash,
+                mode="public",
+                verifier_cmd=["fake-replay-odaq"],
+            )
+            params.update(kwargs)
+            return verify_odaq_receipt(receipt_bytes, sha_bytes, **params)
+
+        with patch("publish_candidate.subprocess.run", side_effect=ok_subprocess_run) as run_mock:
+            verified_digest, parsed = check(fresh_bytes, fresh_sha)
+            self.assertEqual(verified_digest, digest(fresh_bytes))
+            self.assertEqual(parsed["verdict"], "PASS")
+            self.assertEqual(run_mock.call_count, 1)
+
+            # Missing or tampered sidecar / receipt bytes must fail.
+            for label, r_bytes, s_bytes, pattern in (
+                ("missing_receipt", b"", fresh_sha, "Missing ODAQ receipt"),
+                ("missing_sidecar", fresh_bytes, b"", "Missing ODAQ receipt"),
+                ("wrong_digest", fresh_bytes, f"{'0' * 64}  odaq.json\n".encode(), "sidecar mismatch"),
+                ("wrong_filename", fresh_bytes, f"{digest(fresh_bytes)}  other.json\n".encode(), "sidecar mismatch"),
+                ("missing_lf", fresh_bytes, fresh_sha.rstrip(b"\n"), "sidecar format"),
+                ("extra_line", fresh_bytes, fresh_sha + fresh_sha, "sidecar format"),
+            ):
+                with self.subTest(sidecar=label), self.assertRaisesRegex(ValueError, pattern):
+                    check(r_bytes, s_bytes)
+
+            # Mutated receipt fields must fail with matching reasons.
+            mutations = (
+                ("wrong_schema", lambda r: r.__setitem__("schema_version", 1), "schema_version"),
+                ("wrong_verdict", lambda r: r.__setitem__("verdict", "FAIL"), "verdict"),
+                ("wrong_version", lambda r: r["candidate"].__setitem__("version", "9.9.9"), "version mismatch"),
+                ("wrong_top_source_sha", lambda r: r.__setitem__("source_sha", "1" * 40), "source_sha mismatch"),
+                ("wrong_cand_source_sha", lambda r: r["candidate"].__setitem__("source_sha", "1" * 40), "source_sha mismatch"),
+                ("wrong_wheel_sha256", lambda r: r["candidate"].__setitem__("wheel_sha256", "2" * 64), "wheel_sha256 mismatch"),
+                ("wrong_sdist_sha256", lambda r: r["candidate"].__setitem__("sdist_sha256", "3" * 64), "sdist_sha256 mismatch"),
+                ("wrong_mode", lambda r: r["candidate"].__setitem__("mode", "private"), "candidate mode"),
+                ("wrong_verifier_sha", lambda r: r.__setitem__("verifier_sha", "4" * 40), "verifier_sha mismatch"),
+                ("wrong_cand_verifier_sha", lambda r: r["candidate"].__setitem__("verifier_sha", "4" * 40), "verifier_sha mismatch"),
+                ("wrong_observer_sha", lambda r: r.__setitem__("observer_sha", "5" * 40), "observer_sha mismatch"),
+                ("bad_provenance", lambda r: r["mcgill"].__setitem__("provenance", "cached"), "provenance"),
+            )
+            for label, mutate, pattern in mutations:
+                mutated = json.loads(fresh_bytes.decode("utf-8"))
+                mutate(mutated)
+                m_bytes, m_sha = canonical_receipt_pair(mutated)
+                with self.subTest(mutation=label), self.assertRaisesRegex(ValueError, pattern):
+                    check(m_bytes, m_sha)
+
+            # Unexpected prior receipt passed for a fresh receipt must fail.
+            with self.assertRaisesRegex(ValueError, "Unexpected prior fresh ODAQ receipt"):
+                check(fresh_bytes, fresh_sha, prior_fresh_receipt=(fresh_bytes, fresh_sha),
+                      prior_fresh_version=self.prior_version())
+
+            # Reused answers policy: require an earlier passing fresh receipt with identical answers_sha256.
+            answers_pin = "d" * 64
+            prior_ver = self.prior_version()
+            reused = self.make_odaq_receipt(provenance="reused", answers_sha256=answers_pin)
+            reused_bytes, reused_sha = canonical_receipt_pair(reused)
+            prior_fresh = self.make_odaq_receipt(version=prior_ver, provenance="fresh", answers_sha256=answers_pin)
+            prior_bytes, prior_sha = canonical_receipt_pair(prior_fresh)
+
+            # Reused with matching valid earlier fresh receipt passes and verifies both receipts.
+            run_mock.reset_mock()
+            check(reused_bytes, reused_sha, prior_fresh_receipt=(prior_bytes, prior_sha),
+                  prior_fresh_version=prior_ver)
+            self.assertEqual(run_mock.call_count, 2)
+
+            # Reused without earlier fresh receipt fails.
+            with self.assertRaisesRegex(ValueError, "earlier fresh ODAQ receipt"):
+                check(reused_bytes, reused_sha)
+
+            # Reused with same or newer prior version fails.
+            with self.assertRaisesRegex(ValueError, "must precede"):
+                check(reused_bytes, reused_sha, prior_fresh_receipt=(prior_bytes, prior_sha),
+                      prior_fresh_version=self.version)
+
+            # Reused with mismatched answers_sha256 fails.
+            bad_answers = self.make_odaq_receipt(version=prior_ver, provenance="fresh", answers_sha256="c" * 64)
+            with self.assertRaisesRegex(ValueError, "answers_sha256 does not match"):
+                check(reused_bytes, reused_sha, prior_fresh_receipt=canonical_receipt_pair(bad_answers),
+                      prior_fresh_version=prior_ver)
+
+            # Reused with non-fresh prior receipt fails.
+            prior_reused = self.make_odaq_receipt(version=prior_ver, provenance="reused", answers_sha256=answers_pin)
+            with self.assertRaisesRegex(ValueError, "mcgill.provenance == 'fresh'"):
+                check(reused_bytes, reused_sha, prior_fresh_receipt=canonical_receipt_pair(prior_reused),
+                      prior_fresh_version=prior_ver)
+
+            # Reused with failing prior verdict fails.
+            prior_fail = self.make_odaq_receipt(version=prior_ver, provenance="fresh", answers_sha256=answers_pin)
+            prior_fail["verdict"] = "FAIL"
+            with self.assertRaisesRegex(ValueError, "passing schema_version 2"):
+                check(reused_bytes, reused_sha, prior_fresh_receipt=canonical_receipt_pair(prior_fail),
+                      prior_fresh_version=prior_ver)
+
+            # Reused with tampered prior sidecar fails.
+            with self.assertRaisesRegex(ValueError, "sidecar mismatch"):
+                check(reused_bytes, reused_sha,
+                      prior_fresh_receipt=(prior_bytes, f"{'0' * 64}  odaq.json\n".encode()),
+                      prior_fresh_version=prior_ver)
+
+        # Pinned replay_odaq --verify-receipt exiting non-zero must fail closed.
+        failing_run = lambda *a, **kw: subprocess.CompletedProcess(a[0], 1, stdout="", stderr="receipt budgets")
+        with patch("publish_candidate.subprocess.run", side_effect=failing_run), \
+             self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):
+            check(fresh_bytes, fresh_sha)
+
+        # Missing file on verify2fmodel raises ValueError cleanly.
+        with patch("publish_candidate.subprocess.check_output",
+                   side_effect=subprocess.CalledProcessError(1, ["gh", "api"])), \
+             self.assertRaisesRegex(ValueError, "Missing turian/verify2fmodel file"):
+            verify_off_github_odaq("9" * 40, version=self.version, source_sha=self.sha,
+                                   wheel_sha256=wheel_hash, sdist_sha256=sdist_hash,
+                                   mode="public", verifier_cmd=["fake-replay-odaq"])
+
+    def test_real_pinned_odaq_verifier_binary(self):
+        verifier_bin = os.getenv("ODAQ_VERIFIER_BIN")
+        if not verifier_bin:
+            self.skipTest("ODAQ_VERIFIER_BIN not set")
+        sdist_hash = self.hashes[self.names[0]]
+        wheel_hash = self.hashes[self.names[1]]
+        answers_pin = "d" * 64
+        prior_ver = self.prior_version()
+
+        fresh_bytes, fresh_sha = canonical_receipt_pair(self.make_odaq_receipt())
+        verify_odaq_receipt(fresh_bytes, fresh_sha, version=self.version, source_sha=self.sha,
+                            wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
+                            verifier_cmd=[verifier_bin])
+
+        reused_bytes, reused_sha = canonical_receipt_pair(
+            self.make_odaq_receipt(provenance="reused", answers_sha256=answers_pin)
+        )
+        prior_bytes, prior_sha = canonical_receipt_pair(
+            self.make_odaq_receipt(version=prior_ver, provenance="fresh", answers_sha256=answers_pin)
+        )
+        verify_odaq_receipt(reused_bytes, reused_sha, version=self.version, source_sha=self.sha,
+                            wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
+                            verifier_cmd=[verifier_bin], prior_fresh_receipt=(prior_bytes, prior_sha),
+                            prior_fresh_version=prior_ver)
+
+        # Non-canonical pretty-printed JSON with a matching sidecar must be rejected by replay_odaq.
+        pretty_bytes = (json.dumps(self.make_odaq_receipt(), indent=2, sort_keys=True) + "\n").encode("ascii")
+        pretty_sha = f"{digest(pretty_bytes)}  odaq.json\n".encode("ascii")
+        with self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):
+            verify_odaq_receipt(pretty_bytes, pretty_sha, version=self.version, source_sha=self.sha,
+                                wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
+                                verifier_cmd=[verifier_bin])
+
+        # Receipt exceeding error budgets must be rejected by replay_odaq.
+        over_budget = self.make_odaq_receipt()
+        over_budget["maximum_absolute_error_from_original"]["raw"] = 1.0
+        over_budget["maximum_absolute_error_from_original_by_condition"]["DE"]["raw"] = 1.0
+        over_bytes, over_sha = canonical_receipt_pair(over_budget)
+        with self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):
+            verify_odaq_receipt(over_bytes, over_sha, version=self.version, source_sha=self.sha,
+                                wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
+                                verifier_cmd=[verifier_bin])
 
     def qualification_api(self):
         attempt = self.qual_run["run_attempt"]
@@ -213,6 +521,8 @@ class Handoff(unittest.TestCase):
             (root / name).symlink_to(publish_candidate.ROOT / name)
         self.manifest["mode"] = "public"
         self.jobs.append(dict(self.jobs[0], name="ODAQ full-reference replay", conclusion="skipped"))
+        odaq_receipt_ref = "7" * 40
+        receipt_bytes, receipt_sha = canonical_receipt_pair(self.make_odaq_receipt())
         archive_hash = digest(self.bundle().read_bytes())
         self.artifact["digest"] = "sha256:" + archive_hash
         tag = f"v{self.version}"
@@ -232,16 +542,25 @@ class Handoff(unittest.TestCase):
         output = self.tmp / "output"
         env = dict(VERSION=self.version, MODE="public", GITHUB_SHA=self.sha, GITHUB_REF=f"refs/tags/{tag}",
                    GITHUB_REPOSITORY=REPO, QUALIFICATION_RUN="12", ARTIFACT_ID="13", ARCHIVE_SHA256=archive_hash,
-                   RUNNER_TEMP=str(self.tmp), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(self.tmp / "summary"))
+                   RUNNER_TEMP=str(self.tmp), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(self.tmp / "summary"),
+                   ODAQ_RECEIPT_REF=odaq_receipt_ref, ODAQ_VERIFIER_BIN="/fake/replay_odaq")
         real_archives = os.getenv("CONTROL_ARCHIVES")
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch.object(publish_candidate, "ROOT", root))
         self.enterContext(patch.object(sys, "argv", ["publish_candidate.py", "preflight"]))
         commands = self.enterContext(patch("publish_candidate.subprocess"))
         index = self.enterContext(patch("publish_candidate.urlopen"))
+        receipt_files = {
+            f"results/{PROJECT}/{self.version}/odaq.json": receipt_bytes,
+            f"results/{PROJECT}/{self.version}/odaq.sha256": receipt_sha,
+        }
+        self.enterContext(patch("publish_candidate.fetch_verifier_file",
+                                side_effect=lambda ref, path: receipt_files[path]))
 
         for fixture, change, reason in (
             (os.environ, {"GITHUB_REF": "refs/heads/main"}, "exact release tag"),
+            (os.environ, {"PRIOR_FRESH_ODAQ_VERSION": self.prior_version(), "ODAQ_RECEIPT_REF": ""},
+             "PRIOR_FRESH_ODAQ_VERSION requires ODAQ_RECEIPT_REF"),
             (target, {"sha": "c" * 40}, "exact release tag"),
             (environment, {"protection_rules": []}, "release reviewer"),
             (rule, {"reviewers": []}, "release reviewer"),
@@ -268,9 +587,19 @@ class Handoff(unittest.TestCase):
         commands.run.assert_not_called()
         self.assertFalse(output.exists())
 
-        def run(cmd, *, check, stdout=None):
+        # Public preflight with skipped hosted ODAQ and NO off-GitHub receipt must fail closed.
+        index.side_effect = self.enterContext(HTTPError("", 404, "Absent", {}, None))
+        with patch.dict(os.environ, {"ODAQ_RECEIPT_REF": "", "ODAQ_VERIFIER_BIN": ""}), \
+             self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
+            publish_candidate.main()
+
+        def run(cmd, *, check=False, stdout=None, capture_output=False, text=False):
             if stdout is not None:
                 self.download(cmd, stdout=stdout, check=check)
+            elif cmd[0] == "/fake/replay_odaq":
+                self.assertEqual(cmd[1], "--verify-receipt")
+                self.assertEqual(cmd[3], "--receipt-sha256")
+                return subprocess.CompletedProcess(cmd, 0, stdout="PASS\n", stderr="")
             else:
                 self.assertTrue(check)
                 self.assertEqual(cmd, [sys.executable, "-I", str(root / "scripts/check_dist.py"),
@@ -282,7 +611,7 @@ class Handoff(unittest.TestCase):
         index.side_effect = self.enterContext(HTTPError("", 404, "Absent", {}, None))
         with redirect_stdout(StringIO()):
             publish_candidate.main()
-        self.assertEqual(commands.run.call_count, 2)
+        self.assertEqual(commands.run.call_count, 3)
         source, wheel = self.names
         self.assertEqual(output.read_text().splitlines(),
                          [f"source_hash={self.hashes[source]}", f"wheel_hash={self.hashes[wheel]}"])
