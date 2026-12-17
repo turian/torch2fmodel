@@ -42,7 +42,9 @@ nonempty, finite float32 or float64 waveforms in [−1, 1]. We return one
 clipped score per leading index in `[..., time]`. For joint stereo use
 `channel_dim=-2` on `[..., 2, time]`. We scale both signals by 32,768 and
 cap both at 32,767 counts. We round targets to nearest-even PCM16.
-Predictions retain fractional counts below saturation.
+Predictions retain fractional counts below saturation; for samples in
+(32767/32768, 1], we clamp forward values to 32,767 counts while passing
+the one-sided inward derivative.
 
 **Check coverage before averaging.** A silent, quiet or short reference
 can retain no frames and yield 100 even with an audible estimate. A valid
