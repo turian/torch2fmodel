@@ -5,13 +5,11 @@ from math import prod
 import torch
 
 from .batch import _check_chunk_frames, score_batch
+from .read_plan import _check_sample_rate
 
 
 def _check_fs(fs: int) -> None:
-    if isinstance(fs, bool) or not isinstance(fs, int):
-        raise TypeError("fs must be an integer sample rate in Hz")
-    if fs != 48_000:
-        raise ValueError("fs must be 48000 Hz")
+    _check_sample_rate(fs, name="fs")
 
 
 def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
@@ -27,7 +25,8 @@ def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
 
     We scale by 32768 in float64, saturate the positive endpoint at 32767,
     and round the fixed target to nearest-even PCM16. Predictions retain
-    fractional counts and local gradients through the selected branches.
+    fractional counts and local gradients through the selected branches,
+    passing the one-sided inward derivative for samples in (32767/32768, 1].
     """
     _check_fs(fs)
     _check_chunk_frames(chunk_frames)
@@ -47,12 +46,15 @@ def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
                 or preds.size(channel_dim) not in (1, 2)):
             raise ValueError("channel_dim must select one or two channels before the time axis")
         preds, target = preds.movedim(channel_dim, -2), target.movedim(channel_dim, -2)
-    if not ((preds.abs() <= 1).all() & (target.abs() <= 1).all()):
-        raise ValueError("Normalized samples must be finite and in [-1, 1]")
 
-    shape = preds.shape[:-2]
-    batch = (prod(shape), *preds.shape[-2:])
-    reference = (target.detach().reshape(batch).double() * 32768).round().clamp_max(32767).short()
-    estimate = (preds.reshape(batch).double() * 32768).clamp_max(32767)
-    scores = score_batch(reference, estimate, sample_rate=fs, chunk_frames=chunk_frames)
-    return scores.clipped.reshape(shape)
+    with torch.amp.autocast(device_type=preds.device.type, enabled=False):
+        if not ((preds.abs() <= 1).all() & (target.abs() <= 1).all()):
+            raise ValueError("Normalized samples must be finite and in [-1, 1]")
+
+        shape = preds.shape[:-2]
+        batch = (prod(shape), *preds.shape[-2:])
+        reference = (target.detach().reshape(batch).double() * 32768).round().clamp_max(32767).short()
+        scaled = preds.reshape(batch).double() * 32768
+        estimate = scaled + (scaled.clamp_max(32767) - scaled).detach()
+        scores = score_batch(reference, estimate, sample_rate=fs, chunk_frames=chunk_frames)
+        return scores.clipped.reshape(shape)

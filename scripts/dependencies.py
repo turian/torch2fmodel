@@ -5,6 +5,7 @@
 """Check update policy offline, or query OSV for the public versions in this tree."""
 import argparse
 import json
+import os
 from pathlib import Path
 import re
 import subprocess
@@ -106,10 +107,35 @@ def inventory(root):
     return packages, actions
 
 
+def github_tags(name):
+    headers = {
+        "Accept": "application/vnd.github+json",
+        "User-Agent": "torch2fmodel-dependencies",
+    }
+    token = os.environ.get("GH_TOKEN") or os.environ.get("GITHUB_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    tags = []
+    seen = set()
+    url = f"https://api.github.com/repos/{name}/tags?per_page=100"
+    while url:
+        require(url.startswith("https://api.github.com/"), f"Unexpected pagination URL: {url}")
+        require(url not in seen, f"Pagination loop for {name}")
+        seen.add(url)
+        with urlopen(Request(url, headers=headers), timeout=30) as response:
+            page = json.load(response)
+            require(isinstance(page, list), f"Unexpected GitHub tags response for {name}")
+            tags.extend(page)
+            links = ", ".join(response.headers.get_all("Link", []))
+            match = re.search(r'<([^>]+)>;\s*rel="next"', links)
+            url = match.group(1) if match else None
+    return tags
+
+
 def audit(packages, actions):
     # Map the immutable action commits to public release versions, ignoring inline comments.
     for name, sha in sorted(actions):
-        tags = json.loads(subprocess.check_output(["gh", "api", f"repos/{name}/tags?per_page=100"]))
+        tags = github_tags(name)
         versions = {t["name"][1:] for t in tags if t["commit"]["sha"] == sha
                     and re.fullmatch(r"v\d+\.\d+\.\d+", t["name"])}
         require(len(versions) == 1, f"Check the release tag for {name}@{sha}")

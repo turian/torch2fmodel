@@ -100,20 +100,28 @@ no frames to compare, so the historical score saturates at 100. Callers
 should [exclude that pair from the mean](#check-coverage-before-averaging)
 and check separately for audible output during silence.
 
-Use aligned, nonempty float32 or float64 tensors of the same shape on the
-same CPU or CUDA device. We reject nonfinite samples and values outside
+Use aligned, nonempty, dense strided float32 or float64 tensors of the same
+shape on the same CPU or CUDA device. Sparse, jagged and nested layouts raise
+`TypeError`. We reject nonfinite samples and values outside
 [−1, 1]. If the original rate differs, resample both signals together,
 preserve their alignment and check the range after filtering. The integer
 `fs=48000` describes the samples we receive. It does not resample them.
-In 0.9.1 both `two_f_model` and `TwoFModel` reject the float `48000.0`.
+Both `two_f_model` and `TwoFModel` require a Python integer `fs=48000` and
+reject floats such as `48000.0`, booleans and NumPy integers with `TypeError`.
 
 Each leading index in `[..., time]` gets its own score. For joint stereo,
 pass `channel_dim=-2` to the function or constructor. This turns `[B, 2, T]`
 into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips.
+`TwoFModel` validates `fs`, `channel_dim` and `chunk_frames` at construction.
+Under `torch.utils.checkpoint.checkpoint` (both `use_reentrant=True` and
+`use_reentrant=False`), `TwoFModel` skips duplicate accumulation of `_total`
+and `_count` during backward recomputation.
 
 We multiply by 32,768 in float64, round the target to nearest-even PCM16 and
 cap both signals at 32,767 counts. Predictions keep fractional counts and
-local gradients up to saturation. The return value is clipped to 0–100.
+local gradients through the selected branches; for samples in
+(32767/32768, 1], we clamp forward values to 32,767 counts while passing
+the one-sided inward derivative. The return value is clipped to 0–100.
 For raw scores use the PCM interface.
 
 ## Check coverage before averaging
@@ -201,9 +209,16 @@ print(result.raw.item())      # Before clipping
 
 - Use **48 kHz**, one or two channels, and identical shapes and alignment.
   We apply no resampling, alignment, gain normalization or downmixing.
-- Pass the **reference first** as signed `torch.int16`. The estimate can
-  be `torch.int16` or `torch.float64` in PCM counts from −32,768 to 32,767.
-  We never infer units from amplitude.
+  Across `mcgill_read_plan`, `score`, `features`, `score_batch` and
+  `features_batch`, pass the Python integer `sample_rate=48000`; floats such
+  as `48000.0`, booleans and NumPy integers raise `TypeError`, and other
+  integers raise `ValueError`.
+- Pass dense strided tensors with the **reference first** as signed
+  `torch.int16`. Sparse, jagged and nested layouts raise `TypeError`. The
+  estimate can be `torch.int16` or `torch.float64` in PCM counts from −32,768
+  to 32,767. We never infer units from amplitude. `McGillReadPlan.reads`
+  validates tensor type, layout, device, shape, finiteness and the
+  `[-32768, 32767]` float64 range eagerly before yielding any window.
 - For normalized model output, use `estimate.to(torch.float64) * 32768`
   when −1 represents −32,768 counts. The upper limit is 32,767/32,768.
   Choose an explicit range policy if the model can produce +1.
@@ -243,6 +258,10 @@ spectral calculation. Backward can retain state across chunks.
 ## Waveform gradients
 
 Autograd computes local derivatives with the discrete decisions held fixed.
+We evaluate the fixed reference stream under `torch.no_grad()` so only the
+prediction enters the backward graph, and `TwoFModel` supports activation
+checkpointing (`torch.utils.checkpoint.checkpoint`, both reentrant and
+non-reentrant) without double-counting its running mean.
 Frame selection, truncation, maxima and absolute values introduce hard choices.
 Clipping gives zero gradient outside the reporting range. We have not validated
 these derivatives as a perceptual training objective.

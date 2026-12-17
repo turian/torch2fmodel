@@ -141,39 +141,86 @@ class DeadZones(unittest.TestCase):
             with torch.no_grad():
                 self.assertEqual(twof.features_batch(pcm, (preds * 32768)[None, None]).adb_b.item(), -0.5)
 
-    def test_positive_endpoint_has_no_gradient(self):
+    def test_positive_endpoint_passes_inward_gradient(self):
         # https://github.com/turian/torch2fmodel/issues/336
         target = _noise(8192, 0)
-        preds = target.clone()
-        preds[4000], preds[4100] = 1.0, -1.0
-        score, _, grad = _gain_slope(preds, target)
-        self.assertEqual(grad[4000].item(), 0)
-        self.assertNotEqual(grad[4100].item(), 0)
-        for index, inward in ((4000, -1e-3), (4100, 1e-3)):
-            moved = preds.clone()
+        reference = (target * 32768).round().clamp_max(32767).short()[None, None]
+        boundary = target.clone()
+        boundary[4000], boundary[4100] = 32767 / 32768, -1.0
+        boundary_score, _, boundary_grad = _gain_slope(boundary, target)
+
+        h = 1e-7
+        inward_fd = {}
+        for index, inward in ((4000, -h), (4100, h)):
+            moved = boundary.clone()
             moved[index] += inward
-            self.assertGreater(_score(moved, target), score)
+            inward_fd[index] = (_score(moved, target) - boundary_score) / inward
+            self.assertAlmostEqual(boundary_grad[index].item(), inward_fd[index],
+                                   delta=1e-5 * abs(inward_fd[index]))
+        self.assertLess(inward_fd[4000], 0)
+        self.assertGreater(inward_fd[4100], 0)
+
+        for value in (0.99999, 1.0):
+            with self.subTest(positive_sample=value):
+                preds = boundary.clone()
+                preds[4000] = value
+                score, _, grad = _gain_slope(preds, target)
+                clamped = twof.score_batch(reference, (preds * 32768).clamp_max(32767)[None, None]).clipped.item()
+                self.assertEqual(score, clamped)
+                self.assertEqual(score, boundary_score)
+                self.assertEqual(grad[4000].item(), boundary_grad[4000].item())
+                self.assertAlmostEqual(grad[4000].item(), inward_fd[4000],
+                                       delta=1e-5 * abs(inward_fd[4000]))
+                self.assertAlmostEqual(grad[4100].item(), inward_fd[4100],
+                                       delta=1e-5 * abs(inward_fd[4100]))
+                for index, inward in ((4000, -1e-3), (4100, 1e-3)):
+                    moved = preds.clone()
+                    moved[index] += inward
+                    self.assertGreater(_score(moved, target), score)
+                    self.assertGreater(grad[index].item() * inward, 0)
+
+        # Forward-mode AD and double backward agree with the boundary at +1.0.
+        preds = boundary.clone()
+        preds[4000] = 1.0
+        unit = torch.zeros_like(preds)
+        unit[4000] = 1.0
+        with torch.autograd.forward_ad.dual_level():
+            dual = torch.autograd.forward_ad.make_dual(preds, unit)
+            tangent = torch.autograd.forward_ad.unpack_dual(twof.two_f_model(dual, target)).tangent.item()
+        self.assertAlmostEqual(tangent, boundary_grad[4000].item(),
+                               delta=1e-10 * abs(boundary_grad[4000].item()))
+
+        curvatures = []
+        for sample in (boundary, preds):
+            x = sample.clone().requires_grad_()
+            first, = torch.autograd.grad(twof.two_f_model(x, target), x, create_graph=True)
+            second, = torch.autograd.grad(first[4000], x)
+            self.assertTrue(torch.isfinite(second).all())
+            curvatures.append(second[4000].item())
+        self.assertEqual(curvatures[1], curvatures[0])
+        self.assertNotEqual(curvatures[1], 0)
 
 
-def _tie_aware_modulation(es, previous, retention, noise_weight):
-    # Copy of modulation._modulation whose first abs passes no gradient at a
-    # near tie. The forward value is unchanged.
+def _tie_aware_modulation(ref_es, test_es, ref_state, test_state, retention, noise_weight):
+    # Variant of modulation._modulation_detached whose test-stream envelope abs
+    # passes no gradient at a near tie. The forward value is unchanged.
+    with torch.no_grad():
+        ref_pattern, next_ref = modulation._modulation_stream(ref_es, ref_state, retention)
+        ref_average = next_ref.average
+        weight = (ref_average / (ref_average + noise_weight)).cumsum(-1)[..., -1]
     frames_per_second = 48000 / 1024
     update = 1 - retention
-    compressed = es.pow(0.3)
-    delta = compressed - previous.compressed
+    compressed = test_es.pow(0.3)
+    delta = compressed - test_state.compressed
     tie = delta.abs() <= 1e-9 * compressed
     difference = torch.where(tie, delta.abs().detach(), delta.abs())
-    change = retention * previous.change + (update * frames_per_second) * difference
-    average = retention * previous.average + update * compressed
-    pattern = change / (1 + average / 0.3)
-    ref, test = pattern.unbind(0)
-    diff = (test - ref).abs() / (1 + ref)
+    change = retention * test_state.change + (update * frames_per_second) * difference
+    average = retention * test_state.average + update * compressed
+    test_pattern = change / (1 + average / 0.3)
+    next_test = modulation.ModulationState(compressed, change, average)
+    diff = (test_pattern - ref_pattern).abs() / (1 + ref_pattern)
     value = (100 / 109) * diff.cumsum(-1)[..., -1]
-    ref_average = average[0]
-    weight = (ref_average / (ref_average + noise_weight)).cumsum(-1)[..., -1]
-    return modulation.ModulationFrame(value, weight, pattern,
-                                      modulation.ModulationState(compressed, change, average))
+    return value, weight, ref_pattern, test_pattern, next_ref, next_test
 
 
 class HopPeriodic(unittest.TestCase):

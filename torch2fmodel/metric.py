@@ -28,6 +28,8 @@ class TwoFModel(torch.nn.Module):
                  chunk_frames: int = 16) -> None:
         super().__init__()
         _check_fs(fs)
+        if channel_dim is not None and (type(channel_dim) is not int or channel_dim == -1):
+            raise ValueError("channel_dim must be None or an integer axis other than -1")
         _check_chunk_frames(chunk_frames)
         self.fs = fs
         self.channel_dim = channel_dim
@@ -57,11 +59,14 @@ class TwoFModel(torch.nn.Module):
         """Return the differentiable current mean and accumulate each example once."""
         if isinstance(preds, torch.Tensor) and preds.device != self._total.device:
             raise ValueError("Move TwoFModel to the prediction device with .to(preds.device)")
-        self._check_writable()
+        recomputing = torch._C._current_graph_task_id() != -1
+        if not recomputing:
+            self._check_writable()
         scores = two_f_model(preds, target, self.fs, channel_dim=self.channel_dim,
                              chunk_frames=self.chunk_frames)
-        self._total.add_(scores.detach().sum())
-        self._count.add_(scores.numel())
+        if not recomputing:
+            self._total.add_(scores.detach().sum())
+            self._count.add_(scores.numel())
         return scores.mean()
 
     @torch.no_grad()
