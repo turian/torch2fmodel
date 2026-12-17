@@ -199,9 +199,9 @@ class ArchiveTests(unittest.TestCase):
         original = self.wheel.read_bytes()
         digest = hashlib.sha256(original).hexdigest()
 
-        def stage(wheel):
+        def stage(wheel, *extra_args):
             return subprocess.run([sys.executable, "-I", str(ROOT / "experiments/cuda/modal_wheel.py"),
-                                   "--commit", commit, "--wheel", str(wheel), "--sha256", digest],
+                                   "--commit", commit, "--wheel", str(wheel), "--sha256", digest, *extra_args],
                                   cwd=self.dist, capture_output=True, text=True)
 
         renamed = self.dist / f"torch2fmodel-{self.version}.post1-py3-none-any.whl"
@@ -217,6 +217,12 @@ class ArchiveTests(unittest.TestCase):
         result = stage(self.wheel)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), f"Prepared {self.wheel.name} sha256={digest} harness={commit}")
+        result = stage(self.wheel, "--gpu", "B200")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), f"Prepared {self.wheel.name} sha256={digest} harness={commit}")
+        result = stage(self.wheel, "--gpu", "B200", "--image-profile", "cu126")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires image profile 'cu130'", result.stderr)
 
     def test_handoff_checks_both_digests(self):
         manifest = self.dist / "checksums.sha256"

@@ -15,7 +15,7 @@ python -m pip install torch2fmodel
 python -m pip install "torch2fmodel[metrics]"
 ```
 
-[Examples](https://github.com/turian/torch2fmodel#readme) · [Score two WAV files](https://github.com/turian/torch2fmodel#score-two-wav-files) · [verify2fmodel](https://github.com/turian/verify2fmodel) · [0.9.1 verification](https://github.com/turian/verify2fmodel/issues/142)
+[Examples](https://github.com/turian/torch2fmodel#readme) · [Score two WAV files](https://github.com/turian/torch2fmodel#score-two-wav-files) · [verify2fmodel](https://github.com/turian/verify2fmodel) · [Verification releases](https://github.com/turian/verify2fmodel/releases)
 
 ## Score a mono tone
 
@@ -38,8 +38,9 @@ result.raw.backward()        # Before clipping.
 ## Prepare the inputs
 
 Use aligned tensors of the same shape on the same device. Resample both
-signals together before scoring if necessary. In 0.9.1, `two_f_model` and
-`TwoFModel` require integer `fs=48000` and reject `48000.0`.
+signals together before scoring if necessary. Both `two_f_model` and
+`TwoFModel` require integer `fs=48000` and reject `48000.0`, and the PCM APIs
+enforce the same strict integer check on `sample_rate=48000`.
 For normalized audio, pass
 nonempty, finite float32 or float64 waveforms in [−1, 1]. We return one
 clipped score per leading index in `[..., time]`. For joint stereo use

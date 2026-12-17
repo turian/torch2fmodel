@@ -14,8 +14,16 @@ python3 experiments/cuda/modal_wheel.py --wheel "$wheel" --sha256 "$wheel_sha256
 ~~~
 
 For a funded run, use that command with the Modal SDK (reference launcher version 1.7.0) and append
-`--run`. The launch uses one A100-40GB, at most two CPU cores, 16 GiB, a 300-second
-sandbox timeout and the pinned PyTorch 2.13.0+cu126 image. Each invocation makes one
+`--run`. By default the launch uses `--gpu A100-40GB` (`cc=8.0`), `--image-profile cu126`
+(the pinned PyTorch 2.13.0+cu126 image), at most two CPU cores, 16 GiB, and a 300-second
+sandbox timeout. Supported `--gpu` SKUs are `T4` (`7.5`), `A10` (`8.6`), `A100-40GB` (`8.0`),
+`L40S` (`8.9`), `H100!` (`9.0`), `H200` (`9.0`), `B200` (`10.0`), `B300` (`10.3`), and
+`RTX-PRO-6000` (`12.0`). Pre-Blackwell GPUs default to `--image-profile cu126` and accept
+explicit `--image-profile cu130` (pinned PyTorch 2.14.1+cu130); Blackwell GPUs (`B200`, `B300`,
+`RTX-PRO-6000`) default to and require `--image-profile cu130`. The worker enforces the
+expected compute capability and pinned Torch/CUDA versions and records the observed GPU name,
+VRAM, compute capability, SM count, driver version, `torch.__version__`, `torch.version.cuda`,
+and `torch.cuda.get_arch_list()` in its JSON header. Each invocation makes one
 attempt and terminates the sandbox. Save stdout, the exit status and Modal app ID with
 the release receipt. A successful run exercises the six historical traces, all 182
 published comparisons, five frozen asymmetric challenges (763 retained frames),
