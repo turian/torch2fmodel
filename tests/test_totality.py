@@ -44,7 +44,7 @@ def families():
 
 class Totality(unittest.TestCase):
     def test_families_identity_range_and_gradients(self):
-        # C5, C6, C7, D1, D2: four predictions per seeded target in one batch.
+        # Diverse signal families, identity score, range and finite gradients: four predictions per seeded target in one batch.
         g = torch.Generator().manual_seed(7)
         names, rows, targets = [], [], []
         for name, target in families().items():
@@ -70,7 +70,7 @@ class Totality(unittest.TestCase):
         self.assertGreater(preds.grad.abs().amax(-1).count_nonzero().item(), 20)
 
     def test_silence_negative_zero_and_subnormal_samples(self):
-        # C2, C3: silence on either side or in one channel, signed zeros and subnormals.
+        # Silence on either side or in one channel, signed zeros and subnormals.
         target = pcm_exact(families()["white"])
         silent = torch.zeros_like(target)
         stereo = torch.stack([target, silent])
@@ -89,7 +89,7 @@ class Totality(unittest.TestCase):
                                      twof.two_f_model(silent.to(dtype), target.to(dtype)).item())
 
     def test_pcm_boundaries_and_precision(self):
-        # C3, T6: saturation, adjacent floats, half-count targets and float32 against float64.
+        # Saturation, adjacent floats, half-count targets and float32 against float64.
         target = pcm_exact(families()["chirp"])
         score = lambda p, t=target: twof.two_f_model(p, t).item()
         full = torch.ones_like(target)
@@ -136,7 +136,7 @@ class Totality(unittest.TestCase):
                 self.assertEqual(value == 100, not kept)
 
     def test_post_validation_raises_are_unreachable(self):
-        # T2, C8. Each candidate is valid input. We observe the operands that
+        # Post-validation raises and endpoint invariants. Each candidate is valid input. We observe the operands that
         # guard the remaining raises rather than only the final score.
         fam = families()
         g = torch.Generator().manual_seed(11)
@@ -179,7 +179,7 @@ class Totality(unittest.TestCase):
         self.assertGreater(sensitivity.min().item(), 0.17)
 
     def test_mcgill_endpoints_on_tail_lengths(self):
-        # C8: "inconsistent McGill sample endpoints". The forward and reverse
+        # Guard against "inconsistent McGill sample endpoints". The forward and reverse
         # scans tile the signal differently; short tail blocks use shorter
         # windows. A lone 201-count sample at p is active in every five-sample
         # window that contains it, so low = max(0, p - 4) and high = min(p + 4, L - 1).

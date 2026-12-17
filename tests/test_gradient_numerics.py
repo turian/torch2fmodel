@@ -1,7 +1,6 @@
 """Stage derivatives, forward and double backward, transforms and the gradient contract.
 
-Catalog: https://github.com/turian/torch2fmodel/issues/323
-(BP6, BP7, BP8, BP11, BP12, BP16, BP17, BP18, BT11, BT12, BT13).
+Catalog: https://github.com/turian/torch2fmodel/issues/323.
 """
 import hashlib
 import importlib
@@ -216,7 +215,7 @@ class WholeCallDerivatives(unittest.TestCase):
         self.assertGreater(abs(wrong - reverse), 1e-3 * abs(reverse))
 
     def test_saturated_cumprod_is_built_but_never_differentiated(self):
-        # BT11: (1 - p) contains exact zeros, and Pc feeds only the strict
+        # (1 - p) contains exact zeros, and Pc feeds only the strict
         # Pc > 0.5 comparison, so its cumprod backward must never run.
         calls, saturated = [], []
 
@@ -281,7 +280,7 @@ class GradientContract(unittest.TestCase):
         self.assertTrue(((self.scores > 0) & (self.scores < 100)).all())
 
     def test_target_receives_no_gradient(self):
-        # BP11: the normalized target is fixed. Requesting its gradient raises
+        # The normalized target is fixed. Requesting its gradient raises
         # the standard unused-input error; allow_unused returns None.
         x = self.preds.clone().requires_grad_()
         target = self.target.clone().requires_grad_()
@@ -330,7 +329,7 @@ class GradientContract(unittest.TestCase):
         self.assertFalse(torch.equal(x.grad, self.gradient))
 
     def test_functional_transforms(self):
-        # BP18: grad, vjp and jacrev agree with autograd; vmap is rejected by
+        # grad, vjp and jacrev agree with autograd; vmap is rejected by
         # torch2fmodel with its own RuntimeError pointing to batched entry points.
         # Structural: torch.func transforms run the same float64 operands and backward graph.
         loss = torch.func.grad(lambda p: self._call(p).sum())
@@ -360,7 +359,7 @@ class GradientContract(unittest.TestCase):
         "requires torch2fmodel[metrics]",
     )
     def test_metric_value_graph_and_transforms(self):
-        # BT13: the returned mean carries the batch gradient; update builds no graph.
+        # The returned mean carries the batch gradient; update builds no graph.
         # Use two distinct rows so the mean and sum differ in both value and gradient.
         reference2, test2, _ = _pair(47, channels=2)
         target = torch.cat((self.target, reference2.double()[None] / 32768), dim=0)
