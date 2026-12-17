@@ -45,7 +45,9 @@ nonempty, finite float32 or float64 waveforms in [−1, 1]. We return one
 clipped score per leading index in `[..., time]`. For joint stereo use
 `channel_dim=-2` on `[..., 2, time]`. We scale both signals by 32,768 and
 cap both at 32,767 counts. We round targets to nearest-even PCM16.
-Predictions retain fractional counts below saturation.
+Predictions retain fractional counts below saturation; for samples in
+(32767/32768, 1], we clamp forward values to 32,767 counts while passing
+the one-sided inward derivative.
 
 **Check coverage before averaging.** A silent, quiet or short reference
 can retain no frames and yield 100 even with an audible estimate. A valid
@@ -77,6 +79,13 @@ For `twof.score` and `twof.features`, use CPU tensors shaped
 PCM16. The estimate may be PCM16 or float64 in PCM counts. For equal-length
 CPU or CUDA batches, pass `[batch, channels, samples]` to `twof.score_batch`
 or `twof.features_batch`. Use `twof.score_from_features` for calibration alone.
+
+For `torch.func` transforms on `two_f_model`, we support `grad`, `vjp`,
+`jacrev` and `hessian`. We do not support `torch.func.vmap` (`two_f_model`
+rejects `vmap` inputs with a `RuntimeError`); for per-example gradients,
+differentiate `.sum()` on a batched `two_f_model` or `score_batch` call. The
+stateful `TwoFModel` module is not a `torch.func` transform target; use
+`two_f_model` (or `score_batch` for raw PCM-count scores) instead.
 
 ## What we checked
 

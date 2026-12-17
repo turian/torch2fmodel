@@ -312,9 +312,16 @@ class CudaStress(unittest.TestCase):
             if name == "random":
                 with self.subTest(name):
                     self.assertEqual(int(miss.sum()), 0)
-        # #336: the normalized sample at +1 receives no gradient on the device either; -1 does.
-        _, endpoint = scores_and_gradient(*(x.to(DEVICE) for x in self.families["endpoints"]))
-        self.assertEqual((endpoint[0, 0, 4000].item(), endpoint[0, 0, 4100].item() != 0), (0.0, True))
+        # #336: normalized +1 clamps forward to 32767 counts while passing the gradient at 32767/32768.
+        ep_preds, ep_target = (x.to(DEVICE) for x in self.families["endpoints"])
+        at_one_scores, at_one_grad = scores_and_gradient(ep_preds, ep_target)
+        at_cap_preds = ep_preds.clone()
+        at_cap_preds[0, 0, 4000] = 32767 / 32768
+        at_cap_scores, at_cap_grad = scores_and_gradient(at_cap_preds, ep_target)
+        self.assertTrue(bitwise(at_one_scores, at_cap_scores))
+        self.assertNotEqual(at_one_grad[0, 0, 4000].item(), 0.0)
+        self.assertEqual(at_one_grad[0, 0, 4000].item(), at_cap_grad[0, 0, 4000].item())
+        self.assertNotEqual(at_one_grad[0, 0, 4100].item(), 0.0)
 
     def test_d2_gradcheck_stages(self):
         g = torch.Generator().manual_seed(340)
@@ -361,9 +368,9 @@ class CudaStress(unittest.TestCase):
 
     def test_d2_vmap_refuses_as_on_cpu(self):
         preds, target = self.small_device
-        with self.assertRaisesRegex(RuntimeError, "data-dependent control flow"):
+        with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*score_batch"):
             torch.func.vmap(lambda p: twof.two_f_model(p, target[0], channel_dim=-2))(preds)
-        report("D2 vmap", outcome="data-dependent control flow RuntimeError, as on CPU (#344)")
+        report("D2 vmap", outcome="torch2fmodel vmap RuntimeError pointing to score_batch, as on CPU (#344)")
 
     def test_d3_repeated_calls_and_deterministic_mode(self):
         preds, target = self.small_device

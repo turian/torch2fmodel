@@ -127,7 +127,9 @@ and `_count` during backward recomputation.
 
 We multiply by 32,768 in float64, round the target to nearest-even PCM16 and
 cap both signals at 32,767 counts. Predictions keep fractional counts and
-local gradients up to saturation. The return value is clipped to 0–100.
+local gradients through the selected branches; for samples in
+(32767/32768, 1], we clamp forward values to 32,767 counts while passing
+the one-sided inward derivative. The return value is clipped to 0–100.
 For raw scores use the PCM interface.
 
 ## Check coverage before averaging
@@ -319,6 +321,17 @@ non-reentrant) without double-counting its running mean.
 Frame selection, truncation, maxima and absolute values introduce hard choices.
 Clipping gives zero gradient outside the reporting range. We have not validated
 these derivatives as a perceptual training objective.
+
+On the functional entry point `two_f_model`, we support `torch.func.grad`,
+`torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not
+support `torch.func.vmap` because scoring uses data-dependent frame selection
+and detection thresholds; `two_f_model` rejects `vmap` inputs with a
+`RuntimeError`. For per-example gradients, pass a batch directly to
+`two_f_model` or `score_batch` and differentiate `.sum()`, because the batch
+Jacobian is block diagonal. The stateful `TwoFModel` module is not a
+`torch.func` transform target because it updates running buffers in place; use
+`two_f_model` (or `score_batch` for raw PCM-count scores) under `torch.func`
+transforms.
 
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
