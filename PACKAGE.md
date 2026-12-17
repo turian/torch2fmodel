@@ -72,7 +72,14 @@ Running states keep `float64` and `int64` precision across module dtype casts,
 `.type(...)`, `.set_dtype(...)` and combined device/dtype moves. Keep
 `TwoFModel` outside `DistributedDataParallel` (or set `broadcast_buffers=False`
 on wrapped modules with buffers) to keep evaluation state independent of model
-broadcasts.
+broadcasts. Under `torch.utils.checkpoint.checkpoint` (both `use_reentrant=True`
+and `use_reentrant=False`), `TwoFModel` skips duplicate accumulation during
+backward recomputation for both `forward` and direct `update`; calls inside a
+backward hook or custom `torch.autograd.Function.backward` therefore skip
+persistent state updates (`forward` still returns the batch mean), only
+`forward` and `update` are guarded inside a checkpointed region (keep
+`merge_state`, `reset` and `load_state_dict` outside), and saved-tensor reads
+outside backward are not caught.
 
 For `twof.score` and `twof.features`, use CPU tensors shaped
 `[channels, samples]` with one or two channels. The reference must be signed

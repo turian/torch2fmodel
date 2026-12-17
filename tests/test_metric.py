@@ -1,6 +1,7 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
 import importlib.util
 import unittest
+from unittest.mock import patch
 import warnings
 
 import torch
@@ -10,6 +11,7 @@ from torch2fmodel.functional import two_f_model
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 if HAS_TORCHMETRICS:
     import torchmetrics
+    from torch2fmodel import metric as metric_module
 
 
 class AudioMetric(unittest.TestCase):
@@ -161,3 +163,348 @@ class AudioMetric(unittest.TestCase):
         for a, b in ((x, x[0]), (x[:0], x[:0]), (x[:, :0], x[:, :0]), (x[0, 0], x[0, 0])):
             with self.assertRaises(ValueError):
                 two_f_model(a, b)
+
+
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+class MetricCheckpointRecomputation(unittest.TestCase):
+    @staticmethod
+    def _pairs() -> tuple[torch.Tensor, torch.Tensor]:
+        """Return three active nonidentity mono pairs with distinct interior scores."""
+        i = torch.arange(4096, dtype=torch.float64)
+        preds_rows = []
+        target_rows = []
+        for ref_period, ref_amp, dist_period, dist_amp in (
+            (23, 8200, 9, 9500),
+            (37, 6000, 7, 22000),
+            (19, 7500, 5, 28000),
+        ):
+            ref = ref_amp * (2 * ((i // ref_period) % 2) - 1) / 32768.0
+            pred = ref.clone()
+            pred[:1536] = dist_amp * (2 * ((i[:1536] // dist_period) % 2) - 1) / 32768.0
+            preds_rows.append(pred.float())
+            target_rows.append(ref.float())
+        return torch.stack(preds_rows), torch.stack(target_rows)
+
+    def test_checkpoint_recomputation_counts_examples_once_and_matches_gradients(self):
+        preds, target = self._pairs()
+        per_example = two_f_model(preds, target)
+        self.assertTrue(((per_example > 0) & (per_example < 100)).all().item())
+        self.assertEqual(len({round(v, 2) for v in per_example.tolist()}), 3)
+
+        cases = (
+            ("reentrant-square", True, {}, True),
+            ("reentrant-direct", True, {}, False),
+            ("nonreentrant-square", False, {}, True),
+            ("nonreentrant-square-debug", False, {"debug": True}, True),
+            # Control: with early_stop=True and no downstream op saving the metric output,
+            # PyTorch can stop recomputation before TorchMetrics reduces batch state.
+            ("nonreentrant-direct-control", False, {}, False),
+            ("nonreentrant-direct-no-early-stop", False, {"early_stop": False}, False),
+        )
+        for label, use_reentrant, ckpt_kwargs, post_square in cases:
+            with self.subTest(case=label):
+                def apply(metric, x, post_square=post_square):
+                    value = metric(x, target)
+                    return value.square() if post_square else value
+
+                ref_metric = twof.TwoFModel()
+                y_ref = preds.clone().requires_grad_()
+                ref_loss = apply(ref_metric, y_ref)
+                ref_loss.backward()
+                expected_total = ref_metric.total.clone()
+                expected_sum = ref_metric.sum_score.clone()
+                expected_compute = ref_metric.compute().clone()
+                expected_grad = y_ref.grad.clone()
+                self.assertEqual(expected_total.item(), 3)
+                self.assertEqual(ref_metric.update_count, 1)
+                self.assertTrue(torch.isfinite(expected_grad).all().item())
+                self.assertGreater(expected_grad.abs().max().item(), 0.0)
+
+                metric = twof.TwoFModel()
+                y = preds.clone().requires_grad_()
+                loss = torch.utils.checkpoint.checkpoint(
+                    lambda x: apply(metric, x),
+                    y,
+                    use_reentrant=use_reentrant,
+                    **ckpt_kwargs,
+                )
+                self.assertTrue(torch.equal(loss.detach(), ref_loss.detach()))
+                self.assertTrue(torch.equal(metric.total, expected_total))
+                self.assertEqual(metric.update_count, 1)
+                self.assertTrue(torch.equal(metric.sum_score, expected_sum))
+
+                loss.backward()
+                self.assertTrue(torch.equal(metric.total, expected_total))
+                self.assertEqual(metric.update_count, 1)
+                self.assertTrue(torch.equal(metric.sum_score, expected_sum))
+                self.assertTrue(torch.equal(metric.compute(), expected_compute))
+                self.assertTrue(torch.equal(y.grad, expected_grad))
+                self.assertFalse(metric.sum_score.requires_grad)
+                self.assertFalse(metric.total.requires_grad)
+                self.assertIsNotNone(metric._forward_cache)
+                self.assertFalse(metric._forward_cache.requires_grad)
+
+                # Ordinary accumulation outside backward still counts a second batch normally.
+                metric(preds.detach(), target)
+                self.assertEqual(metric.total.item(), 6)
+                self.assertEqual(metric.update_count, 2)
+                self.assertTrue(torch.equal(metric.sum_score, expected_sum + expected_sum))
+
+                if not use_reentrant and not ckpt_kwargs:
+                    grad_metric = twof.TwoFModel()
+                    y_ag = preds.clone().requires_grad_()
+                    ag_loss = torch.utils.checkpoint.checkpoint(
+                        lambda x: apply(grad_metric, x), y_ag, use_reentrant=False
+                    )
+                    (ag_grad,) = torch.autograd.grad(ag_loss, y_ag)
+                    self.assertTrue(torch.equal(ag_grad, expected_grad))
+                    self.assertTrue(torch.equal(grad_metric.total, expected_total))
+                    self.assertEqual(grad_metric.update_count, 1)
+                    self.assertTrue(torch.equal(grad_metric.sum_score, expected_sum))
+
+    def test_checkpoint_negative_control_double_counts_without_guard(self):
+        preds, target = self._pairs()
+        ref_metric = twof.TwoFModel()
+        y_ref = preds.clone().requires_grad_()
+        ref_metric(y_ref, target).square().backward()
+        expected_total = ref_metric.total.clone()
+        expected_sum = ref_metric.sum_score.clone()
+
+        # Fail-closed control: without the backward-task guard, checkpoint
+        # recomputation through TwoFModel.forward must double-count both modes.
+        for use_reentrant in (True, False):
+            with self.subTest(use_reentrant=use_reentrant):
+                with patch.object(metric_module, "_in_autograd_backward", lambda: False):
+                    metric = twof.TwoFModel()
+                    y = preds.clone().requires_grad_()
+                    loss = torch.utils.checkpoint.checkpoint(
+                        lambda x: metric(x, target).square(), y, use_reentrant=use_reentrant
+                    )
+                    self.assertTrue(torch.equal(metric.total, expected_total))
+                    self.assertEqual(metric.update_count, 1)
+                    loss.backward()
+                    self.assertEqual(metric.total.item(), expected_total.item() * 2)
+                    self.assertEqual(metric.update_count, 2)
+                    self.assertTrue(torch.equal(metric.sum_score, expected_sum + expected_sum))
+
+    def test_checkpoint_preserves_prior_state_reset_cache_retain_graph_and_nested(self):
+        preds, target = self._pairs()
+        ref_metric = twof.TwoFModel()
+        ref_metric.update(preds[:1], target[:1])
+        y_ref = preds[1:].clone().requires_grad_()
+        ref_metric(y_ref, target[1:]).square().backward()
+
+        ref_nested = twof.TwoFModel()
+        y_nested_ref = preds[1:].clone().requires_grad_()
+        ref_nested.forward(y_nested_ref, target[1:]).square().backward()
+
+        for use_reentrant in (True, False):
+            with self.subTest(use_reentrant=use_reentrant):
+                # 1. Pre-existing update + checkpointed batch + retain_graph=True second backward.
+                metric = twof.TwoFModel()
+                metric.update(preds[:1], target[:1])
+                y = preds[1:].clone().requires_grad_()
+                loss = torch.utils.checkpoint.checkpoint(
+                    lambda x: metric(x, target[1:]).square(), y, use_reentrant=use_reentrant
+                )
+                cached = metric.compute()
+                loss.backward(retain_graph=True)
+                self.assertTrue(torch.equal(y.grad, y_ref.grad))
+                self.assertEqual(metric.total.item(), 3)
+                self.assertEqual(metric.update_count, 2)
+                self.assertTrue(torch.equal(metric.sum_score, ref_metric.sum_score))
+                self.assertIs(metric._computed, cached)
+
+                y.grad.zero_()
+                loss.backward()
+                self.assertTrue(torch.equal(y.grad, y_ref.grad))
+                self.assertEqual(metric.total.item(), 3)
+                self.assertEqual(metric.update_count, 2)
+                self.assertTrue(torch.equal(metric.sum_score, ref_metric.sum_score))
+                self.assertIs(metric._computed, cached)
+
+                # 2. reset() between checkpoint forward and backward stays reset after recomputation.
+                reset_metric = twof.TwoFModel()
+                y_reset = preds[1:].clone().requires_grad_()
+                reset_loss = torch.utils.checkpoint.checkpoint(
+                    lambda x: reset_metric(x, target[1:]).square(), y_reset, use_reentrant=use_reentrant
+                )
+                self.assertEqual(reset_metric.total.item(), 2)
+                self.assertEqual(reset_metric.update_count, 1)
+                reset_metric.reset()
+                self.assertEqual(reset_metric.total.item(), 0)
+                self.assertEqual(reset_metric.update_count, 0)
+                reset_loss.backward()
+                self.assertEqual(reset_metric.total.item(), 0)
+                self.assertEqual(reset_metric.update_count, 0)
+                self.assertEqual(reset_metric.sum_score.item(), 0.0)
+                self.assertTrue(torch.equal(y_reset.grad, y_ref.grad))
+
+                # 3. Direct .forward() inside nested checkpoints counts once and matches gradients.
+                nested = twof.TwoFModel()
+                y_nested = preds[1:].clone().requires_grad_()
+                nested_loss = torch.utils.checkpoint.checkpoint(
+                    lambda a: torch.utils.checkpoint.checkpoint(
+                        lambda b: nested.forward(b, target[1:]).square(),
+                        a,
+                        use_reentrant=use_reentrant,
+                    ),
+                    y_nested,
+                    use_reentrant=use_reentrant,
+                )
+                nested_loss.backward()
+                self.assertEqual(nested.total.item(), 2)
+                self.assertEqual(nested.update_count, 1)
+                self.assertTrue(torch.equal(nested.sum_score, ref_nested.sum_score))
+                self.assertTrue(torch.equal(y_nested.grad, y_nested_ref.grad))
+
+    def test_checkpoint_direct_update_and_dist_sync_on_step_count_once(self):
+        preds, target = self._pairs()
+
+        def block(metric, x):
+            metric.update(x, target)
+            return (x - target).square().mean()
+
+        ref_metric = twof.TwoFModel()
+        y_ref = preds.clone().requires_grad_()
+        block(ref_metric, y_ref).backward()
+
+        synced_ref = twof.TwoFModel(
+            dist_sync_on_step=True,
+            distributed_available_fn=lambda: True,
+            dist_sync_fn=lambda value, group=None: [value],
+        )
+        y_sref = preds.clone().requires_grad_()
+        synced_ref(y_sref, target).square().backward()
+
+        for use_reentrant in (True, False):
+            with self.subTest(use_reentrant=use_reentrant):
+                # 1. Direct metric.update inside a checkpointed region counts once.
+                metric = twof.TwoFModel()
+                y = preds.clone().requires_grad_()
+                loss = torch.utils.checkpoint.checkpoint(
+                    lambda x: block(metric, x), y, use_reentrant=use_reentrant
+                )
+                loss.backward()
+                self.assertTrue(torch.equal(metric.total, ref_metric.total))
+                self.assertEqual(metric.update_count, 1)
+                self.assertTrue(torch.equal(metric.sum_score, ref_metric.sum_score))
+                self.assertTrue(torch.equal(y.grad, y_ref.grad))
+
+                # Fail-closed negative control for direct update inside checkpoint.
+                with patch.object(metric_module, "_in_autograd_backward", lambda: False):
+                    unguarded = twof.TwoFModel()
+                    y_neg = preds.clone().requires_grad_()
+                    torch.utils.checkpoint.checkpoint(
+                        lambda x: block(unguarded, x), y_neg, use_reentrant=use_reentrant
+                    ).backward()
+                    self.assertEqual(unguarded.total.item(), 6)
+                    self.assertEqual(unguarded.update_count, 2)
+                    self.assertTrue(
+                        torch.equal(unguarded.sum_score, ref_metric.sum_score + ref_metric.sum_score)
+                    )
+
+                # 2. dist_sync_on_step=True counts once and preserves exact saved tensors.
+                synced = twof.TwoFModel(
+                    dist_sync_on_step=True,
+                    distributed_available_fn=lambda: True,
+                    dist_sync_fn=lambda value, group=None: [value],
+                )
+                y_s = preds.clone().requires_grad_()
+                ckpt_kwargs = {} if use_reentrant else {"debug": True}
+                torch.utils.checkpoint.checkpoint(
+                    lambda x: synced(x, target).square(),
+                    y_s,
+                    use_reentrant=use_reentrant,
+                    **ckpt_kwargs,
+                ).backward()
+                self.assertTrue(torch.equal(synced.total, synced_ref.total))
+                self.assertEqual(synced.update_count, 1)
+                self.assertTrue(torch.equal(synced.sum_score, synced_ref.sum_score))
+                self.assertTrue(torch.equal(y_s.grad, y_sref.grad))
+
+    def test_checkpoint_merge_state_after_backward(self):
+        preds, target = self._pairs()
+        ref_a = twof.TwoFModel()
+        y_ref = preds[:2].clone().requires_grad_()
+        ref_a(y_ref, target[:2]).square().backward()
+        ref_b = twof.TwoFModel()
+        ref_b.update(preds[2:], target[2:])
+        ref_a.merge_state(ref_b)
+        expected_mean = two_f_model(preds, target).mean()
+
+        for use_reentrant in (True, False):
+            with self.subTest(use_reentrant=use_reentrant):
+                metric_a = twof.TwoFModel()
+                y = preds[:2].clone().requires_grad_()
+                torch.utils.checkpoint.checkpoint(
+                    lambda x: metric_a(x, target[:2]).square(), y, use_reentrant=use_reentrant
+                ).backward()
+                self.assertTrue(torch.equal(y.grad, y_ref.grad))
+                self.assertEqual(metric_a.total.item(), 2)
+                self.assertEqual(metric_a.update_count, 1)
+
+                metric_b = twof.TwoFModel()
+                metric_b.update(preds[2:], target[2:])
+                metric_a.merge_state(metric_b)
+                self.assertEqual(metric_a.total.item(), 3)
+                self.assertTrue(torch.equal(metric_a.sum_score, ref_a.sum_score))
+                self.assertTrue(torch.equal(metric_a.compute(), ref_a.compute()))
+                torch.testing.assert_close(metric_a.compute(), expected_mean, rtol=0, atol=1e-12)
+
+                # Merging the checkpointed metric into a fresh receiver also matches exactly.
+                receiver = twof.TwoFModel()
+                receiver.merge_state(metric_a)
+                self.assertEqual(receiver.total.item(), 3)
+                self.assertTrue(torch.equal(receiver.sum_score, ref_a.sum_score))
+                self.assertTrue(torch.equal(receiver.compute(), ref_a.compute()))
+
+    def test_backward_hook_and_custom_function_backward_documented_tradeoff(self):
+        # Documented trade-off of torch._C._current_graph_task_id() != -1:
+        # calls inside a tensor backward hook or custom Function.backward still
+        # return the batch mean from forward, while skipping persistent state updates.
+        preds, target = self._pairs()
+        expected = two_f_model(preds[:1], target[:1]).mean()
+
+        metric = twof.TwoFModel()
+        observed = []
+        probe = torch.ones(1, requires_grad=True)
+
+        def hook(grad):
+            observed.append(metric(preds[:1], target[:1]))
+            metric.update(preds[1:], target[1:])
+            return grad
+
+        probe.register_hook(hook)
+        probe.square().sum().backward()
+
+        self.assertEqual(len(observed), 1)
+        self.assertTrue(torch.equal(observed[0], expected))
+        self.assertEqual(metric.total.item(), 0)
+        self.assertEqual(metric.update_count, 0)
+        self.assertEqual(metric.sum_score.item(), 0.0)
+        self.assertIsNone(metric._forward_cache)
+
+        fn_metric = twof.TwoFModel()
+        fn_observed = []
+
+        class _ProbeFunction(torch.autograd.Function):
+            @staticmethod
+            def forward(ctx, x):
+                return x.clone()
+
+            @staticmethod
+            def backward(ctx, grad_output):
+                fn_observed.append(fn_metric(preds[:1], target[:1]))
+                fn_metric.update(preds[1:], target[1:])
+                return grad_output
+
+        probe_fn = torch.ones(1, requires_grad=True)
+        _ProbeFunction.apply(probe_fn).sum().backward()
+
+        self.assertEqual(len(fn_observed), 1)
+        self.assertTrue(torch.equal(fn_observed[0], expected))
+        self.assertEqual(fn_metric.total.item(), 0)
+        self.assertEqual(fn_metric.update_count, 0)
+        self.assertEqual(fn_metric.sum_score.item(), 0.0)
+        self.assertIsNone(fn_metric._forward_cache)
