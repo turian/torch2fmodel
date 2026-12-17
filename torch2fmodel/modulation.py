@@ -5,6 +5,7 @@ import torch
 
 from ._basic_bands import BANDS_HZ
 from .excitation import _cpu_pow, _internal_noise
+from .reducers import _scale_pow2, _scale_pow2_safe
 from .temporal import mcgill_retention
 
 
@@ -77,6 +78,91 @@ def mcgill_modulation(es: torch.Tensor, previous: ModulationState | None = None)
     return frame
 
 
+def _safe_pow03_d2_term(
+    a: torch.Tensor, b: torch.Tensor, es: torch.Tensor, out: torch.Tensor
+) -> torch.Tensor:
+    """Evaluate -0.21 * a * b * es^(-1.7) on es > 0 without intermediate overflow/underflow."""
+    positive = es > 0
+    safe_es = torch.where(positive, es, 1.0)
+    d1 = 0.3 * out / safe_es
+    with torch.no_grad():
+        _, ea = torch.frexp(a)
+        _, eb = torch.frexp(b)
+        _, ed1 = torch.frexp(d1)
+        _, ees = torch.frexp(safe_es)
+    a_u = _scale_pow2(a, -ea)
+    b_u = _scale_pow2(b, -eb)
+    d1_u = _scale_pow2(d1, -ed1)
+    es_u = _scale_pow2(safe_es, -ees)
+    mantissa = (-0.7) * (a_u * b_u) * (d1_u / es_u)
+    term = _scale_pow2_safe(mantissa, ea + eb + ed1 - ees)
+    # Normalize -0.0 from zero a or b to +0.0 while preserving signed inf and nan,
+    # and short-circuit when both factors are zero so functional.hvp avoids (+inf)*0=NaN.
+    return torch.where(positive & ((a != 0) | (b != 0)), term + 0.0, 0.0)
+
+
+class _SafePow03Backward(torch.autograd.Function):
+    """Differentiable first derivative of _SafePow03: scale * (0.3 * es^(-0.7)) on es > 0.
+
+    Supports derivatives up to second order of _SafePow03 (out is detached,
+    so third-order and higher derivatives are incomplete).
+    """
+
+    @staticmethod
+    def forward(scale: torch.Tensor, es: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+        positive = es > 0
+        safe_es = torch.where(positive, es, 1.0)
+        return torch.where(positive, scale * (0.3 * out / safe_es), 0.0)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        scale, es, out = inputs
+        ctx.save_for_backward(scale, es, out)
+        ctx.save_for_forward(scale, es, out)
+
+    @staticmethod
+    def vmap(info, in_dims, scale, es, out):
+        def _align(t, d):
+            return t.unsqueeze(0) if d is None else t.movedim(d, 0)
+
+        s, e, o = torch.broadcast_tensors(
+            _align(scale, in_dims[0]),
+            _align(es, in_dims[1]),
+            _align(out, in_dims[2]),
+        )
+        return _SafePow03Backward.apply(s, e, o), 0
+
+    @staticmethod
+    def jvp(ctx, dscale, des, dout):
+        scale, es, out = ctx.saved_for_forward
+        positive = es > 0
+        safe_es = torch.where(positive, es, 1.0)
+        tangent = None
+        if dscale is not None:
+            tangent = torch.where(positive, dscale * (0.3 * out / safe_es), 0.0)
+        if des is not None:
+            es_term = _safe_pow03_d2_term(scale, des, es, out)
+            tangent = es_term if tangent is None else tangent + es_term
+        return torch.zeros_like(out) if tangent is None else tangent
+
+    @staticmethod
+    def backward(ctx, grad_out: torch.Tensor):
+        scale, es, out = ctx.saved_tensors
+        positive = es > 0
+        safe_es = torch.where(positive, es, 1.0)
+        grad_scale = (
+            torch.where(positive, grad_out * (0.3 * out / safe_es), 0.0)
+            if ctx.needs_input_grad[0]
+            else None
+        )
+        grad_es = (
+            _safe_pow03_d2_term(scale, grad_out, es, out)
+            if ctx.needs_input_grad[1]
+            else None
+        )
+        return grad_scale, grad_es, None
+
+
 class _SafePow03(torch.autograd.Function):
     """Evaluate es.pow(0.3) with its original layout while returning zero gradient at es == 0."""
 
@@ -97,16 +183,12 @@ class _SafePow03(torch.autograd.Function):
         es, out = ctx.saved_for_forward
         if des is None:
             return torch.zeros_like(out)
-        positive = es > 0
-        safe_es = torch.where(positive, es, 1.0)
-        return torch.where(positive, (0.3 * out / safe_es) * des, 0.0)
+        return _SafePow03Backward.apply(des, es, out.detach())
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
         es, out = ctx.saved_tensors
-        positive = es > 0
-        safe_es = torch.where(positive, es, 1.0)
-        return torch.where(positive, grad_out * (0.3 * out / safe_es), 0.0)
+        return _SafePow03Backward.apply(grad_out, es, out.detach())
 
 
 def _modulation_stream(es: torch.Tensor, previous: ModulationState,
