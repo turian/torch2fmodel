@@ -1,4 +1,6 @@
 """Fixed-length batches for the historical 48 kHz McGill waveform scorer."""
+from contextlib import nullcontext
+from functools import lru_cache
 from typing import NamedTuple
 
 import torch
@@ -11,8 +13,44 @@ from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
 from .reducers import MODULATION_DELAY_FRAMES, _SafeLog10Mean
 from .score import FeatureScore, score_from_features
-from .temporal import _temporal_spread, mcgill_retention
+from .temporal import _basic_retention, _temporal_spread, mcgill_retention
 from .waveform import WaveformFeatures
+
+
+def _normalize_device(device) -> torch.device:
+    target = torch.get_default_device() if device is None else torch.device(device)
+    if target.type == "cuda" and target.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    if target.type == "cpu" and target.index is not None:
+        return torch.device("cpu")
+    return target
+
+
+@lru_cache(maxsize=1)
+def _noise_weight_cpu() -> torch.Tensor:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+        return 100 * _excitation_constants("cpu").internal_noise.pow(0.3)
+
+
+@lru_cache(maxsize=16)
+def _noise_weight_cuda(device: torch.device) -> torch.Tensor:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.cuda.device(device):
+        stream = torch.cuda.default_stream(device)
+        with torch.cuda.stream(stream):
+            weight = _noise_weight_cpu().to(device=device)
+        stream.synchronize()
+        return weight
+
+
+def _noise_weight(device) -> torch.Tensor:
+    target = _normalize_device(device)
+    if target.type == "cpu":
+        return _noise_weight_cpu()
+    if target.type == "cuda" and not torch.cuda.is_current_stream_capturing():
+        return _noise_weight_cuda(target)
+    return _noise_weight_cpu().to(device=target)
 
 
 class _BatchPrecursors(NamedTuple):
@@ -74,9 +112,9 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
         active_index = None if full else torch.tensor(active, dtype=torch.long, device=device)
         constants = _excitation_constants(device)
         window = _calibrated_window(device)
-        temporal_retention = mcgill_retention(constants.center, 0.030)
-        modulation_retention = mcgill_retention(constants.center, 0.050)
-        noise_weight = 100 * constants.internal_noise.pow(0.3)
+        temporal_retention = _basic_retention(0.030, device)
+        modulation_retention = _basic_retention(0.050, device)
+        noise_weight = _noise_weight(device)
 
         with torch.no_grad():
             ref_active = ref_slice if full else ref_slice.index_select(0, active_index)
