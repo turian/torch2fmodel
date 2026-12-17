@@ -2,8 +2,11 @@
 from importlib import metadata
 import os
 from pathlib import Path
+import re
 import sys
 import tomllib
+
+_RELEASE_VERSION_RE = re.compile(r"(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)")
 
 
 def check_version(installed, wheel=None):
@@ -13,7 +16,7 @@ def check_version(installed, wheel=None):
     if expected is None:
         project = Path(__file__).resolve().parents[2] / "pyproject.toml"
         expected = tomllib.loads(project.read_text(encoding="utf-8"))["project"]["version"]
-    if expected not in ("0.9.0", "0.9.1"):
+    if not isinstance(expected, str) or not _RELEASE_VERSION_RE.fullmatch(expected):
         raise RuntimeError(f"Unsupported torch2fmodel version pin {expected!r}")
     if installed != expected:
         raise RuntimeError(f"Expected torch2fmodel {expected}, installed {installed}")
