@@ -341,9 +341,10 @@ class GradientContract(unittest.TestCase):
         # TwoFModel is stateful and is not a torch.func transform target;
         # callers use two_f_model (or score_batch) instead.
         before = (metric.sum_score.clone(), metric.total.clone(), metric.update_count)
-        with self.assertRaisesRegex(RuntimeError, "torch.func"):
+        metric_func_error = r"Use functional two_f_model\(\) inside torch\.func transforms"
+        with self.assertRaisesRegex(RuntimeError, metric_func_error):
             torch.func.grad(lambda p: metric(p, self.target))(self.preds)
-        with self.assertRaisesRegex(RuntimeError, "torch.func"):
+        with self.assertRaisesRegex(RuntimeError, metric_func_error):
             torch.func.vmap(lambda p: metric(p, self.target[0]))(self.preds)
         self.assertTrue(
             torch.equal(metric.sum_score, before[0])

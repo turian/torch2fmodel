@@ -15,6 +15,7 @@ import warnings
 import weakref
 
 import torch
+from torch.autograd import forward_ad
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 import torch2fmodel as twof
@@ -24,6 +25,7 @@ HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 if HAS_TORCHMETRICS:
     import torchmetrics
     from torchmetrics import MetricCollection
+    from torch2fmodel import metric as metric_module
 
 SAMPLES = 4096
 
@@ -643,6 +645,352 @@ class DistributedTwoFModel(unittest.TestCase):
                 raise
             for rank, (code, out, err) in enumerate(outputs):
                 self.assertEqual(code, 0, f"rank {rank} exited {code}\nstdout:\n{out}\nstderr:\n{err}")
+
+
+def _fast_stub_score(
+    preds: torch.Tensor, target: torch.Tensor, fs: int = 48_000, **kwargs
+) -> torch.Tensor:
+    with torch.no_grad():
+        _ = preds.shape
+    return (preds.double() - target.double()).square().mean(dim=-1)
+
+
+def _metric_snapshot(metric) -> tuple:
+    flags = tuple(
+        getattr(metric, name)
+        for name in ("_enable_grad", "_to_sync", "_should_unsync", "_is_synced", "compute_on_cpu")
+    )
+    return (
+        metric.sum_score.clone(),
+        metric.total.clone(),
+        metric.update_count,
+        metric._computed,
+        metric._forward_cache,
+        metric._cache,
+        flags,
+    )
+
+
+def _trace_points(invoke, metric) -> list[tuple[str, str, int, str]]:
+    points: list[tuple[str, str, int, str]] = []
+
+    def record(frame, event, arg):
+        if event in ("call", "line", "return"):
+            filename = frame.f_code.co_filename.rsplit("/", 1)[-1]
+            points.append((filename, frame.f_code.co_name, frame.f_lineno, event))
+        return record
+
+    sys.settrace(record)
+    try:
+        invoke(metric)
+    finally:
+        sys.settrace(None)
+    return points
+
+
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+class ForwardAdAndInterruptHardening(unittest.TestCase):
+    def _assert_snapshot_unchanged(self, metric, before: tuple) -> None:
+        after = _metric_snapshot(metric)
+        self.assertTrue(torch.equal(after[0], before[0]))
+        self.assertTrue(torch.equal(after[1], before[1]))
+        self.assertEqual(after[2], before[2])
+        self.assertIs(after[3], before[3])
+        self.assertIs(after[4], before[4])
+        self.assertIs(after[5], before[5])
+        self.assertEqual(after[6], before[6])
+
+    def test_forward_ad_does_not_leak_tangents_into_metric_state(self):
+        # https://github.com/turian/torch2fmodel/issues/370 (item 1)
+        (preds_a, target_a), (preds_b, target_b) = _joint_stereo_batches()
+        g = torch.Generator().manual_seed(7)
+        tangent_dir = torch.randn(preds_a.shape, generator=g, dtype=preds_a.dtype)
+
+        with forward_ad.dual_level():
+            dual_ref = forward_ad.make_dual(preds_a, tangent_dir)
+            expected_mean_a = two_f_model(dual_ref, target_a, channel_dim=-2).mean()
+            expected_tangent = forward_ad.unpack_dual(expected_mean_a).tangent
+            self.assertIsNotNone(expected_tangent)
+            self.assertTrue(torch.isfinite(expected_tangent).item())
+            self.assertGreater(expected_tangent.abs().item(), 0.0)
+            expected_tangent = expected_tangent.detach().clone()
+
+        scores_a = two_f_model(preds_a, target_a, channel_dim=-2)
+        scores_b = two_f_model(preds_b, target_b, channel_dim=-2)
+        expected_combined = (scores_a.sum() + scores_b.sum()) / (scores_a.numel() + scores_b.numel())
+
+        for use_forward in (False, True):
+            with self.subTest(use_forward=use_forward):
+                metric = twof.TwoFModel(channel_dim=-2)
+                call = metric if use_forward else metric.update
+                with forward_ad.dual_level():
+                    dual_a = forward_ad.make_dual(preds_a, tangent_dir)
+                    batch_val = call(dual_a, target_a)
+                    self.assertIsNone(forward_ad.unpack_dual(metric.sum_score).tangent)
+                    if use_forward:
+                        self.assertIsNone(forward_ad.unpack_dual(metric._forward_cache).tangent)
+                        batch_tangent = forward_ad.unpack_dual(batch_val).tangent
+                        self.assertIsNotNone(batch_tangent)
+                        torch.testing.assert_close(batch_tangent, expected_tangent, rtol=0, atol=1e-12)
+                    metric.update(preds_b, target_b)
+                    mean = metric.compute()
+                    self.assertIsNone(forward_ad.unpack_dual(metric.sum_score).tangent)
+                    self.assertIsNone(forward_ad.unpack_dual(mean).tangent)
+                    torch.testing.assert_close(mean, expected_combined, rtol=0, atol=0)
+
+        # Merging a dual state dict also strips forward-mode tangents.
+        receiver = twof.TwoFModel(channel_dim=-2)
+        with forward_ad.dual_level():
+            dual_sum = forward_ad.make_dual(
+                torch.tensor(50.0, dtype=torch.float64),
+                torch.tensor(1.0, dtype=torch.float64),
+            )
+            receiver.merge_state({"sum_score": dual_sum, "total": torch.tensor(1, dtype=torch.int64)})
+            self.assertIsNone(forward_ad.unpack_dual(receiver.sum_score).tangent)
+            self.assertIsNone(forward_ad.unpack_dual(receiver.compute()).tangent)
+
+        # Negative control: omitting state detaching leaks tangents into sum_score.
+        class _LeakyMetric(twof.TwoFModel):
+            def _detach_state(self) -> None:
+                pass
+
+            def update(self, preds: torch.Tensor, target: torch.Tensor) -> None:
+                self._check_call_inputs(preds, target)
+                scores = two_f_model(
+                    preds,
+                    target,
+                    self.fs,
+                    channel_dim=self.channel_dim,
+                    chunk_frames=self.chunk_frames,
+                )
+                new_sum = (self.sum_score + scores.sum(dtype=self.sum_score.dtype)).to(self.sum_score)
+                self.sum_score, self.total = new_sum, self.total + scores.numel()
+
+        for use_forward in (False, True):
+            with self.subTest(control_use_forward=use_forward):
+                leaky = _LeakyMetric(channel_dim=-2)
+                call = leaky if use_forward else leaky.update
+                with forward_ad.dual_level():
+                    dual_a = forward_ad.make_dual(preds_a, tangent_dir)
+                    call(dual_a, target_a)
+                    leaked = forward_ad.unpack_dual(leaky.sum_score).tangent
+                    self.assertIsNotNone(leaked)
+                    self.assertGreater(leaked.abs().item(), 0.0)
+
+    def test_inference_mode_leaves_non_inference_state_after_update_forward_and_reset(self):
+        x = torch.zeros(1, 1, 16)
+        for use_forward in (False, True):
+            for sync_on_step in (False, True):
+                with self.subTest(use_forward=use_forward, sync_on_step=sync_on_step):
+                    with torch.inference_mode():
+                        metric = twof.TwoFModel(channel_dim=-2, dist_sync_on_step=sync_on_step)
+                        call = metric if use_forward else metric.update
+                        call(x, x)
+                    self.assertFalse(torch.is_inference(metric.sum_score))
+                    self.assertFalse(torch.is_inference(metric.total))
+                    metric.sum_score.add_(0.0)
+                    metric.total.add_(0)
+                    with torch.inference_mode():
+                        metric.reset()
+                    self.assertFalse(torch.is_inference(metric.sum_score))
+                    self.assertFalse(torch.is_inference(metric.total))
+                    metric.sum_score.add_(0.0)
+                    metric.total.add_(0)
+
+    def test_interrupt_sweep_preserves_grad_mode_and_state(self):
+        # https://github.com/turian/torch2fmodel/issues/370 (item 2)
+        # Sweeping every trace point inside metric.py and torch's grad_mode.py
+        # (plus every 10th point elsewhere) hits TorchMetrics' set_grad_enabled
+        # and no_grad transitions as well as the restore path.
+        preds = torch.tensor([0.2, -0.3])
+        target = torch.tensor([0.0, 0.1])
+        next_preds = torch.tensor([-0.4, 0.5])
+        next_target = torch.tensor([0.1, -0.2])
+
+        saved_grad = torch.is_grad_enabled()
+        with patch.object(metric_module, "two_f_model", _fast_stub_score):
+            try:
+                for mode in ("forward", "update", "forward_sync", "merge_state"):
+                    sync = mode == "forward_sync"
+
+                    def make_metric(cls=twof.TwoFModel, sync=sync):
+                        metric = cls(
+                            dist_sync_on_step=sync,
+                            distributed_available_fn=(lambda: True) if sync else None,
+                            dist_sync_fn=(lambda value, group=None: [value]) if sync else None,
+                        )
+                        metric.update(preds, target)
+                        metric.compute()
+                        return metric
+
+                    donor = make_metric()
+                    if mode in ("forward", "forward_sync"):
+                        invoke = lambda m: m(next_preds, next_target)  # noqa: E731
+                        expected_delta = (float(_fast_stub_score(next_preds, next_target).item()), 1, 1)
+                    elif mode == "update":
+                        invoke = lambda m: m.update(next_preds, next_target)  # noqa: E731
+                        expected_delta = (float(_fast_stub_score(next_preds, next_target).item()), 1, 1)
+                    else:
+                        invoke = lambda m, d=donor: m.merge_state(d)  # noqa: E731
+                        expected_delta = (float(donor.sum_score.item()), int(donor.total.item()), 0)
+
+                    for grad_enabled in (True, False):
+                        with self.subTest(mode=mode, grad_enabled=grad_enabled):
+                            torch.set_grad_enabled(grad_enabled)
+                            invoke(make_metric())
+                            points = _trace_points(invoke, make_metric())
+                            selected = [
+                                index
+                                for index, (filename, _, _, _) in enumerate(points, 1)
+                                if filename in ("metric.py", "grad_mode.py") or index % 10 == 0
+                            ]
+                            self.assertTrue(selected)
+                            for stop in selected:
+                                torch.set_grad_enabled(grad_enabled)
+                                metric = make_metric()
+                                before = _metric_snapshot(metric)
+                                seen = 0
+
+                                def interrupt(frame, event, arg, stop=stop):
+                                    nonlocal seen
+                                    if event in ("call", "line", "return"):
+                                        seen += 1
+                                        if seen == stop:
+                                            sys.settrace(None)
+                                            raise KeyboardInterrupt
+                                    return interrupt
+
+                                sys.settrace(interrupt)
+                                raised = False
+                                try:
+                                    invoke(metric)
+                                except KeyboardInterrupt:
+                                    raised = True
+                                finally:
+                                    sys.settrace(None)
+                                self.assertTrue(
+                                    raised,
+                                    f"{mode}@{stop} ({points[stop - 1]}) swallowed KeyboardInterrupt",
+                                )
+                                self.assertEqual(
+                                    torch.is_grad_enabled(),
+                                    grad_enabled,
+                                    f"{mode}@{stop} ({points[stop - 1]}) flipped grad mode",
+                                )
+                                if metric.total.item() == before[1].item():
+                                    self._assert_snapshot_unchanged(metric, before)
+                                else:
+                                    delta_sum, delta_total, delta_updates = expected_delta
+                                    self.assertEqual(metric.total.item(), before[1].item() + delta_total)
+                                    self.assertEqual(metric.update_count, before[2] + delta_updates)
+                                    torch.testing.assert_close(
+                                        metric.sum_score, before[0] + delta_sum, rtol=1e-12, atol=1e-12
+                                    )
+                                    self.assertFalse(metric._enable_grad)
+                                    self.assertFalse(metric._is_synced)
+                                    if isinstance(metric._forward_cache, torch.Tensor):
+                                        self.assertFalse(metric._forward_cache.requires_grad)
+
+                # Negative control: omitting grad restoration in _RestoreOnError
+                # leaves global grad mode flipped on interrupts in TorchMetrics'
+                # own grad blocks for both forward and update.
+                class _NoGradRestore(metric_module._RestoreOnError):
+                    def __exit__(self, exc_type, exc_val, exc_tb):
+                        if exc_type is not None:
+                            self._metric.__dict__.update(self._previous)
+
+                class _NoGradRestoreMetric(twof.TwoFModel):
+                    def _restore_on_error(self):
+                        return _NoGradRestore(self)
+
+                def _plain_stub(preds, target, fs=48_000, **kwargs):
+                    return (preds.double() - target.double()).square().mean(dim=-1)
+
+                with patch.object(metric_module, "two_f_model", _plain_stub):
+                    for mode, invoke in (
+                        ("forward", lambda m: m(next_preds, next_target)),
+                        ("update", lambda m: m.update(next_preds, next_target)),
+                    ):
+                        with self.subTest(control_mode=mode):
+                            torch.set_grad_enabled(True)
+                            probe = _NoGradRestoreMetric()
+                            probe.update(preds, target)
+                            probe.compute()
+                            points = _trace_points(invoke, probe)
+                            grad_stops = [
+                                index
+                                for index, (filename, _, _, _) in enumerate(points, 1)
+                                if filename == "grad_mode.py"
+                            ]
+                            self.assertTrue(grad_stops)
+                            flipped = 0
+                            for stop in grad_stops:
+                                torch.set_grad_enabled(True)
+                                metric = _NoGradRestoreMetric()
+                                metric.update(preds, target)
+                                metric.compute()
+                                seen = 0
+
+                                def interrupt(frame, event, arg, stop=stop):
+                                    nonlocal seen
+                                    if event in ("call", "line", "return"):
+                                        seen += 1
+                                        if seen == stop:
+                                            sys.settrace(None)
+                                            raise KeyboardInterrupt
+                                    return interrupt
+
+                                sys.settrace(interrupt)
+                                try:
+                                    invoke(metric)
+                                except KeyboardInterrupt:
+                                    pass
+                                finally:
+                                    sys.settrace(None)
+                                if not torch.is_grad_enabled():
+                                    flipped += 1
+                            self.assertGreater(flipped, 0, f"Control did not observe grad flip in {mode}")
+            finally:
+                sys.settrace(None)
+                torch.set_grad_enabled(saved_grad)
+
+    def test_generator_exit_and_abandoned_restore_context(self):
+        preds = torch.tensor([0.2, -0.3])
+        target = torch.tensor([0.0, 0.1])
+        saved_grad = torch.is_grad_enabled()
+        try:
+            for use_forward in (False, True):
+                for grad_enabled in (True, False):
+                    with self.subTest(use_forward=use_forward, grad_enabled=grad_enabled):
+                        with patch.object(metric_module, "two_f_model", _fast_stub_score):
+                            metric = twof.TwoFModel()
+                            metric.update(preds, target)
+                            metric.compute()
+                            before = _metric_snapshot(metric)
+
+                        def raise_gen_exit(*args, **kwargs):
+                            raise GeneratorExit
+
+                        torch.set_grad_enabled(grad_enabled)
+                        with patch.object(metric_module, "two_f_model", raise_gen_exit):
+                            with self.assertRaises(GeneratorExit):
+                                (metric if use_forward else metric.update)(preds, target)
+                        self.assertEqual(torch.is_grad_enabled(), grad_enabled)
+                        self._assert_snapshot_unchanged(metric, before)
+
+            # An entered restore context that is abandoned without __exit__
+            # must not overwrite newer state when garbage collected.
+            with patch.object(metric_module, "two_f_model", _fast_stub_score):
+                metric = twof.TwoFModel()
+                context = metric._restore_on_error()
+                context.__enter__()
+                metric.update(preds, target)
+                context = None
+                gc.collect()
+                self.assertEqual(metric.total.item(), 1)
+                self.assertEqual(metric.update_count, 1)
+        finally:
+            torch.set_grad_enabled(saved_grad)
 
 
 if __name__ == "__main__":

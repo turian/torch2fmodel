@@ -1,7 +1,7 @@
 """Stateful 2f quality metric built on TorchMetrics."""
 
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from collections.abc import Callable
+from contextlib import AbstractContextManager, nullcontext
 from functools import wraps
 from typing import Any
 
@@ -22,11 +22,49 @@ from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
 
 
+def _exit_inference() -> AbstractContextManager[None]:
+    """Leave inference mode only when active so non-inference calls avoid the C++ guard."""
+    return torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+
+
 def _is_functorch_wrapped(value: Any) -> bool:
     if not isinstance(value, Tensor):
         return False
     check = getattr(torch._C._functorch, "is_functorch_wrapped_tensor", None)
     return bool(check(value)) if check is not None else False
+
+
+class _RestoreOnError:
+    """Restore local metric state and grad mode if a call exits via an exception."""
+
+    __slots__ = ("_metric", "_previous", "_grad_enabled")
+
+    def __init__(self, metric: "TwoFModel") -> None:
+        self._metric = metric
+        self._previous: dict[str, Any] = {}
+        self._grad_enabled = True
+
+    def __enter__(self) -> None:
+        # TorchMetrics 1.9 temporarily resets state and changes these flags
+        # during forward. Step synchronization can also update the global
+        # totals in place before scoring the batch a second time.
+        metric = self._metric
+        self._grad_enabled = torch.is_grad_enabled()
+        previous = metric._copy_state_dict()
+        for name in (
+            "_update_count", "_computed", "_forward_cache", "_enable_grad",
+            "_to_sync", "_should_unsync", "_is_synced", "_cache", "compute_on_cpu",
+        ):
+            previous[name] = getattr(metric, name)
+        self._previous = previous
+
+    def __exit__(self, exc_type: Any, exc_val: Any, exc_tb: Any) -> None:
+        # An interrupt on entry to __exit__ abandons this context instead of
+        # restoring; because restoration runs only here, later garbage
+        # collection never writes the old snapshot over newer state.
+        if exc_type is not None:
+            self._metric.__dict__.update(self._previous)
+            torch.set_grad_enabled(self._grad_enabled)
 
 
 class TwoFModel(Metric):
@@ -69,9 +107,11 @@ class TwoFModel(Metric):
         self.fs = fs
         self.channel_dim = channel_dim
         self.chunk_frames = chunk_frames
-        # Keep full-precision accumulation even under reduced default or model dtypes.
-        self.add_state("sum_score", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
-        self.add_state("total", default=torch.tensor(0, dtype=torch.long), dist_reduce_fx="sum")
+        # Keep full-precision accumulation even under reduced default or model dtypes,
+        # and keep state tensors outside inference mode even if constructed inside it.
+        with _exit_inference():
+            self.add_state("sum_score", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
+            self.add_state("total", default=torch.tensor(0, dtype=torch.long), dist_reduce_fx="sum")
         self._dtype = torch.float64
 
     def _apply(self, fn: Callable, *args: Any, **kwargs: Any) -> Any:
@@ -99,6 +139,19 @@ class TwoFModel(Metric):
                     device=out.total.device, copy=True
                 )
         return out
+
+    def _copy_state_dict(self) -> dict[str, Any]:
+        with _exit_inference():
+            return super()._copy_state_dict()
+
+    def _detach_state(self) -> None:
+        with _exit_inference():
+            self.sum_score = self.sum_score.detach().clone()
+            self.total = self.total.detach().clone()
+
+    def reset(self) -> None:
+        with _exit_inference():
+            super().reset()
 
     def _check_call_inputs(self, preds: Tensor, target: Tensor) -> None:
         if _is_functorch_wrapped(preds) or _is_functorch_wrapped(target):
@@ -134,31 +187,16 @@ class TwoFModel(Metric):
             return batch_sum / count
         with self._restore_on_error():
             value = super().forward(preds, target)
-        # Detach the cached batch output so dropping the returned tensor frees
-        # its backward graph and deepcopy/clone succeed after differentiable forward.
-        if isinstance(self._forward_cache, Tensor):
-            self._forward_cache = self._forward_cache.detach()
-        return value
+            # Detach the cached batch output and persistent state so dropping the
+            # returned tensor frees its backward graph, deepcopy/clone succeed, and
+            # forward-mode AD tangents never leak into sum_score or _forward_cache.
+            if isinstance(self._forward_cache, Tensor):
+                self._forward_cache = self._forward_cache.detach()
+            self._detach_state()
+            return value
 
-    @contextmanager
-    def _restore_on_error(self) -> Iterator[None]:
-        # TorchMetrics 1.9 temporarily resets state and changes these flags
-        # during forward. Step synchronization can also update the global
-        # totals in place before scoring the batch a second time.
-        previous = self._copy_state_dict()
-        for name in (
-            "_update_count", "_computed", "_forward_cache", "_enable_grad",
-            "_to_sync", "_should_unsync", "_is_synced", "_cache", "compute_on_cpu",
-        ):
-            previous[name] = getattr(self, name)
-        try:
-            yield
-        except GeneratorExit:
-            raise
-        except BaseException:
-            for name, value in previous.items():
-                setattr(self, name, value)
-            raise
+    def _restore_on_error(self) -> _RestoreOnError:
+        return _RestoreOnError(self)
 
     # TorchMetrics 1.9 changes the totals on load and merge without
     # invalidating compute(). Nested modules also load through this hook.
@@ -210,6 +248,7 @@ class TwoFModel(Metric):
         with self._restore_on_error():
             self._computed = None
             super().merge_state(merged_input)
+            self._detach_state()
 
     def _wrap_compute(self, compute: Callable) -> Callable:
         synced = super()._wrap_compute(compute)
@@ -245,10 +284,23 @@ class TwoFModel(Metric):
             channel_dim=self.channel_dim,
             chunk_frames=self.chunk_frames,
         )
-        # A prior inference-mode call can leave inference tensors in state.
-        # Compute both replacements before changing either running total.
-        new_sum = (self.sum_score + scores.sum(dtype=self.sum_score.dtype)).to(self.sum_score)
-        self.sum_score, self.total = new_sum, self.total + scores.numel()
+        batch_sum = scores.sum(dtype=self.sum_score.dtype)
+        count = scores.numel()
+        if self._enable_grad:
+            # Forward call: preserve reverse/forward AD for batch compute() only.
+            new_sum = (self.sum_score + batch_sum).to(self.sum_score)
+            self.sum_score, self.total = new_sum, self.total + count
+        else:
+            # Strip reverse/forward AD and inference mode from persistent state.
+            # Compute both replacements before changing either running total.
+            # Enter inference_mode(False) only when inference mode is active:
+            # inside TorchMetrics' set_grad_enabled(False) wrapper, an orphaned
+            # _InferenceMode guard's destructor would otherwise restore grad=False
+            # after _RestoreOnError restores the caller's grad=True.
+            with _exit_inference():
+                new_sum = (self.sum_score.detach() + batch_sum.detach()).to(self.sum_score).clone()
+                new_total = (self.total.detach() + count).clone()
+            self.sum_score, self.total = new_sum, new_total
 
     def compute(self) -> Tensor:
         """Return the example-weighted mean, or NaN when no examples have been observed."""
