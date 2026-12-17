@@ -1,0 +1,266 @@
+"""Fast offline unit tests for the persistent Octave fuzz protocol and Modal launcher.
+
+Runs in PR CI without GNU Octave, Modal, PyTorch, or Hypothesis.
+"""
+from __future__ import annotations
+
+import importlib.util
+import math
+from pathlib import Path
+import sys
+import tempfile
+import textwrap
+import unittest
+
+
+ROOT = Path(__file__).resolve().parents[1]
+HARNESS = ROOT / "experiments" / "octave-fuzz"
+
+
+def _load(name: str, path: Path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+protocol = _load("octave_fuzz_protocol_under_test", HARNESS / "protocol.py")
+modal_fuzz = _load("octave_fuzz_modal_under_test", HARNESS / "modal_fuzz.py")
+
+
+# Fake persistent worker implemented in pure stdlib Python to exercise
+# PersistentOctaveWorker IPC guardrails offline without GNU Octave.
+MOCK_WORKER_CODE = textwrap.dedent(r"""
+import os, struct, sys, time
+
+mode = sys.argv[1]
+stderr_spam = int(sys.argv[2]) if len(sys.argv) > 2 else 0
+sys.stdout.write("READY\t8.4.0-mock\n")
+sys.stdout.flush()
+
+acc = 0.0
+for raw in sys.stdin:
+    line = raw.rstrip("\r\n")
+    if not line:
+        continue
+    parts = line.split("\t")
+    cmd = parts[0]
+    req_id = parts[1] if len(parts) >= 2 else ""
+    if stderr_spam > 0:
+        sys.stderr.write("W" * stderr_spam + "\n")
+        sys.stderr.flush()
+    if cmd == "QUIT":
+        sys.stdout.write(f"BYE\t{req_id}\n")
+        sys.stdout.flush()
+        break
+    if cmd == "PING":
+        sys.stdout.write(f"PONG\t{req_id}\n")
+        sys.stdout.flush()
+        continue
+    if cmd == "EVAL":
+        ref_path, test_path = parts[2], parts[3]
+        if "trigger-error" in ref_path:
+            sys.stdout.write(f"ERR\t{req_id}\toctave:channels\tNumber of channels differ\n")
+            sys.stdout.flush()
+            continue
+        if "trigger-mismatch" in ref_path:
+            sys.stdout.write(f"OK\twrong-req-id\t0000000000000000\t0000000000000000\n")
+            sys.stdout.flush()
+            continue
+        if "trigger-timeout" in ref_path:
+            time.sleep(5.0)
+            continue
+        if "trigger-eof" in ref_path:
+            sys.exit(0)
+        # Deterministic value from filename hash; leaky mode adds persistent state.
+        base = (sum(ord(c) for c in os.path.basename(ref_path)) % 100) / 100.0
+        if mode == "leaky":
+            acc += 1e-4
+            adb = base + acc
+        else:
+            adb = base
+        mod = base * 2.0
+        adb_hex = struct.pack(">d", adb).hex()
+        mod_hex = struct.pack(">d", mod).hex()
+        sys.stdout.write(f"OK\t{req_id}\t{adb_hex}\t{mod_hex}\n")
+        sys.stdout.flush()
+""")
+
+
+class ProtocolCodecTests(unittest.TestCase):
+    def test_ieee754_hex_roundtrip_special_and_normal_values(self):
+        samples = [
+            (0.0, "0000000000000000"),
+            (-0.0, "8000000000000000"),
+            (1.0, "3ff0000000000000"),
+            (-2.5, "c004000000000000"),
+            (5e-324, "0000000000000001"),
+            (3.35801, None),
+        ]
+        for value, expected_hex in samples:
+            encoded = protocol.float64_to_hex(value)
+            if expected_hex is not None:
+                self.assertEqual(encoded, expected_hex)
+            decoded = protocol.hex_to_float64(encoded)
+            self.assertEqual(protocol.float64_to_hex(decoded), encoded)
+
+    def test_hex_decoder_rejects_malformed_words(self):
+        for bad in ("", "0000", "0" * 15, "0" * 17, "zzzzzzzzzzzzzzzz", "3ff000000000000g"):
+            with self.subTest(bad=bad), self.assertRaises(protocol.ProtocolError):
+                protocol.hex_to_float64(bad)
+
+    def test_format_and_parse_protocol_lines_and_reject_desync(self):
+        self.assertEqual(protocol.parse_ready_line("READY\t8.4.0\n"), "8.4.0")
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.parse_ready_line("NOT_READY\t8.4.0\n")
+
+        req = protocol.format_request("EVAL", "req-000001", "/tmp/a.wav", "/tmp/b.wav")
+        self.assertEqual(req, "EVAL\treq-000001\t/tmp/a.wav\t/tmp/b.wav\n")
+        for bad in ("a\tb", "a\nb", "a\rb", "a\x00b", ""):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                protocol.format_request("EVAL", "req-000001", bad, "/tmp/b.wav")
+
+        ok = protocol.parse_response_line("OK\treq-000001\t3ff0000000000000\t4000000000000000\n", "req-000001")
+        self.assertEqual((ok.kind, ok.adb_hex, ok.mod_hex), ("OK", "3ff0000000000000", "4000000000000000"))
+
+        err = protocol.parse_response_line("ERR\treq-000002\toctave:channels\tdifferent\n", "req-000002")
+        self.assertEqual((err.kind, err.error_id, err.error_message), ("ERR", "octave:channels", "different"))
+
+        with self.assertRaisesRegex(protocol.ProtocolError, "Request ID mismatch"):
+            protocol.parse_response_line("OK\treq-999999\t0000000000000000\t0000000000000000\n", "req-000001")
+
+        with self.assertRaises(protocol.ProtocolError):
+            protocol.parse_response_line("OK\treq-000001\tnothex\t0000000000000000\n", "req-000001")
+
+    def test_2f_score_formula_matches_known_identity(self):
+        raw, clipped = protocol.compute_2f_scores(0.0, 0.0)
+        self.assertTrue(math.isfinite(raw))
+        self.assertEqual(clipped, 100.0)
+
+
+class PersistentWorkerLifecycleTests(unittest.TestCase):
+    def _mock_cmd(self, mode: str = "clean", stderr_spam: int = 0) -> list[str]:
+        return [sys.executable, "-I", "-u", "-c", MOCK_WORKER_CODE, mode, str(stderr_spam)]
+
+    def test_eval_ping_and_automatic_restart_on_error_desync_timeout_eof(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            with protocol.PersistentOctaveWorker(self._mock_cmd("clean"), cwd=cwd, timeout=0.4) as worker:
+                self.assertEqual(worker.octave_version, "8.4.0-mock")
+                self.assertIsNotNone(worker.stderr_path)
+                worker.ping()
+
+                res1 = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+                self.assertEqual(worker.restart_count, 0)
+
+                # ERR triggers automatic restart and clean recovery.
+                with self.assertRaises(protocol.WorkerEvalError):
+                    worker.eval_pair(cwd / "trigger-error.wav", cwd / "x.wav")
+                self.assertEqual(worker.restart_count, 1)
+                res_after_err = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+                self.assertEqual((res_after_err.adb_hex, res_after_err.mod_hex), (res1.adb_hex, res1.mod_hex))
+
+                # Request ID mismatch triggers ProtocolError + automatic restart.
+                with self.assertRaises(protocol.ProtocolError):
+                    worker.eval_pair(cwd / "trigger-mismatch.wav", cwd / "x.wav")
+                self.assertEqual(worker.restart_count, 2)
+
+                # Timeout triggers WorkerTimeoutError + automatic restart.
+                with self.assertRaises(protocol.WorkerTimeoutError):
+                    worker.eval_pair(cwd / "trigger-timeout.wav", cwd / "x.wav")
+                self.assertEqual(worker.restart_count, 3)
+
+                # Unexpected EOF triggers ProtocolError + automatic restart.
+                with self.assertRaises(protocol.ProtocolError):
+                    worker.eval_pair(cwd / "trigger-eof.wav", cwd / "x.wav")
+                self.assertEqual(worker.restart_count, 4)
+
+                # Still healthy after all four failure modes.
+                res_final = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+                self.assertEqual((res_final.adb_hex, res_final.mod_hex), (res1.adb_hex, res1.mod_hex))
+
+    def test_bounded_stderr_cap_triggers_rotation_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            with protocol.PersistentOctaveWorker(
+                self._mock_cmd("clean", stderr_spam=512),
+                cwd=cwd,
+                max_stderr_bytes=800,
+            ) as worker:
+                worker.eval_pair(cwd / "a.wav", cwd / "b.wav")
+                self.assertEqual(worker.restart_count, 0)
+                worker.eval_pair(cwd / "a.wav", cwd / "b.wav")
+                self.assertEqual(worker.restart_count, 1)
+                self.assertTrue(worker.restart_reasons[-1].startswith("stderr-cap:"))
+
+    def test_order_permutation_gate_passes_clean_and_catches_leaky_worker(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            pairs = [
+                ("p0", cwd / "alpha.wav", cwd / "alpha_t.wav"),
+                ("p1", cwd / "bravo.wav", cwd / "bravo_t.wav"),
+                ("p2", cwd / "charlie.wav", cwd / "charlie_t.wav"),
+            ]
+
+            def fresh_eval(mode: str):
+                def _run(ref_wav: Path, test_wav: Path):
+                    with protocol.PersistentOctaveWorker(self._mock_cmd(mode), cwd=cwd) as one_shot:
+                        return one_shot.eval_pair(ref_wav, test_wav)
+                return _run
+
+            with protocol.PersistentOctaveWorker(self._mock_cmd("clean"), cwd=cwd) as clean_worker:
+                summary = protocol.check_order_permutation_invariance(clean_worker, fresh_eval("clean"), pairs)
+                self.assertEqual(summary["forward_exact_matches"], 3)
+                self.assertEqual(summary["reverse_exact_matches"], 3)
+                self.assertEqual(summary["max_adb_diff"], 0.0)
+
+            with protocol.PersistentOctaveWorker(self._mock_cmd("leaky"), cwd=cwd) as leaky_worker:
+                with self.assertRaises(protocol.StateLeakageError) as ctx:
+                    protocol.check_order_permutation_invariance(leaky_worker, fresh_eval("leaky"), pairs)
+                self.assertGreater(ctx.exception.witness["adb_abs_diff"], 0.0)
+
+
+class WorkerScriptGuardrailTests(unittest.TestCase):
+    def test_worker_m_contains_required_guardrails_and_only_proven_warnings(self):
+        text = (HARNESS / "worker.m").read_text(encoding="utf-8")
+        for required in (
+            "page_screen_output(0);",
+            "more off;",
+            "input('', 's')",
+            "num2hex(",
+            "fflush(stdout);",
+            "READY\\t%s\\n",
+        ):
+            self.assertIn(required, text)
+        for forbidden in ("fgetl(stdin)", "fgets(0)"):
+            self.assertNotIn(forbidden, text)
+        for proven in protocol.PROVEN_WARNING_IDS:
+            self.assertIn(f"warning('error', '{proven}');", text)
+        for dropped in protocol.DROPPED_WARNING_IDS:
+            self.assertNotIn(f"warning('error', '{dropped}')", text)
+
+    def test_modal_launcher_cli_defaults_and_driver_args(self):
+        args = modal_fuzz.parse_args(["--mode", "hunt", "--examples", "200", "--seed", "42"])
+        self.assertEqual(args.mode, "hunt")
+        self.assertEqual(args.examples, 200)
+        self.assertEqual(args.seed, 42)
+        self.assertFalse(args.run)
+        self.assertEqual((args.cpu, args.memory), (8, 16384))
+        commit = "a" * 40
+        driver_args = modal_fuzz.build_driver_args(args, commit)
+        self.assertEqual(
+            driver_args,
+            [
+                "--scorer-dir", "/inputs/scorer",
+                "--scorer-commit", commit,
+                "--mode", "hunt",
+                "--examples", "200",
+                "--seed", "42",
+            ],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()
