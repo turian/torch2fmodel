@@ -1,7 +1,18 @@
 """McGill Basic calibrated spectral power at 48 kHz."""
+from contextlib import nullcontext
+from functools import lru_cache
 import math
 
 import torch
+
+
+def _normalize_device(device) -> torch.device:
+    target = torch.get_default_device() if device is None else torch.device(device)
+    if target.type == "cuda" and target.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    if target.type == "cpu" and target.index is not None:
+        return torch.device("cpu")
+    return target
 
 
 def _calibration_gain() -> float:
@@ -37,8 +48,31 @@ def mcgill_frame_power(frame: torch.Tensor) -> torch.Tensor:
     return power
 
 
+@lru_cache(maxsize=1)
+def _calibrated_window_cpu() -> torch.Tensor:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+        return torch.hann_window(2048, periodic=False, dtype=torch.float64, device="cpu") * _calibration_gain()
+
+
+@lru_cache(maxsize=16)
+def _calibrated_window_cuda(device: torch.device) -> torch.Tensor:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.cuda.device(device):
+        stream = torch.cuda.default_stream(device)
+        with torch.cuda.stream(stream):
+            window = _calibrated_window_cpu().to(device=device)
+        stream.synchronize()
+        return window
+
+
 def _calibrated_window(device):
-    return torch.hann_window(2048, periodic=False, dtype=torch.float64, device=device) * _calibration_gain()
+    target = _normalize_device(device)
+    if target.type == "cpu":
+        return _calibrated_window_cpu()
+    if target.type == "cuda" and not torch.cuda.is_current_stream_capturing():
+        return _calibrated_window_cuda(target)
+    return _calibrated_window_cpu().to(device=target)
 
 
 def _frame_power(frame, window):

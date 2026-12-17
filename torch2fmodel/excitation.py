@@ -1,10 +1,21 @@
 """Critical-band processing for the 48 kHz McGill Basic FFT ear model."""
+from contextlib import nullcontext
+from functools import lru_cache
 from typing import NamedTuple
 
 import torch
 from torch.nn.functional import pad
 
 from ._basic_bands import BANDS_HZ
+
+
+def _normalize_device(device) -> torch.device:
+    target = torch.get_default_device() if device is None else torch.device(device)
+    if target.type == "cuda" and target.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    if target.type == "cpu" and target.index is not None:
+        return torch.device("cpu")
+    return target
 
 
 class Excitation(NamedTuple):
@@ -180,21 +191,110 @@ def _cpu_row_pow(base: torch.Tensor, exponent: torch.Tensor, *, unsqueeze_last: 
     return out.reshape(out_shape)
 
 
-def _spread(pitch, center):
+class _SpreadLowerConstants(NamedTuple):
+    remaining: torch.Tensor
+    pos_mask: torch.Tensor
+    pos_distance: torch.Tensor
+    lower_sum: torch.Tensor
+    lower_transfer: torch.Tensor
+
+
+@lru_cache(maxsize=4)
+def _spread_lower_cpu(n: int) -> _SpreadLowerConstants:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+        bands = torch.arange(n, dtype=torch.int64, device="cpu")
+        distance = bands.unsqueeze(0) - bands.unsqueeze(1)
+        lower = 10 ** (-2.7 / 4)
+        lower_sum = (1 - lower ** (1 + bands.to(torch.float64))) / (1 - lower)
+        lower_transfer = lower ** (-distance).clamp_min(0).to(torch.float64)
+        return _SpreadLowerConstants(
+            n - bands,
+            distance > 0,
+            distance.clamp_min(0),
+            lower_sum,
+            lower_transfer,
+        )
+
+
+@lru_cache(maxsize=16)
+def _spread_lower_cuda(n: int, device: torch.device) -> _SpreadLowerConstants:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.cuda.device(device):
+        stream = torch.cuda.default_stream(device)
+        with torch.cuda.stream(stream):
+            tables = _SpreadLowerConstants(*(t.to(device=device) for t in _spread_lower_cpu(n)))
+        stream.synchronize()
+        return tables
+
+
+def _spread_lower(n: int, device) -> _SpreadLowerConstants:
+    target = _normalize_device(device)
+    if target.type == "cpu":
+        return _spread_lower_cpu(n)
+    if target.type == "cuda" and not torch.cuda.is_current_stream_capturing():
+        return _spread_lower_cuda(n, target)
+    return _SpreadLowerConstants(*(t.to(device=target) for t in _spread_lower_cpu(n)))
+
+
+@lru_cache(maxsize=1)
+def _basic_upper_base_cpu() -> torch.Tensor:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+        center = torch.tensor(BANDS_HZ, dtype=torch.float64, device="cpu")[:, 1]
+        return 10 ** ((-2.4 - 23 / center) / 4)
+
+
+@lru_cache(maxsize=16)
+def _basic_upper_base_cuda(device: torch.device) -> torch.Tensor:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.cuda.device(device):
+        stream = torch.cuda.default_stream(device)
+        with torch.cuda.stream(stream):
+            table = _basic_upper_base_cpu().to(device=device)
+        stream.synchronize()
+        return table
+
+
+def _basic_upper_base(device) -> torch.Tensor:
+    target = _normalize_device(device)
+    if target.type == "cpu":
+        return _basic_upper_base_cpu()
+    if target.type == "cuda" and not torch.cuda.is_current_stream_capturing():
+        return _basic_upper_base_cuda(target)
+    return _basic_upper_base_cpu().to(device=target)
+
+
+def _spread(pitch, center, *, _upper_base=None):
     # Each matrix entry transfers a source band's power to a target band.
     # The target index is the last dimension, the source index the penultimate.
     n = center.numel()
-    bands = torch.arange(n, device=center.device)
-    distance = bands.unsqueeze(0) - bands.unsqueeze(1)
-    lower = 10 ** (-2.7 / 4)
-    upper = 10 ** ((-2.4 - 23 / center) / 4) * _cpu_pow(pitch, 0.2 / 4)
+    tables = _spread_lower(n, center.device)
+    if _upper_base is None:
+        if (
+            center.device.type == "cuda"
+            and not center.requires_grad
+            and torch.autograd.forward_ad.unpack_dual(center).tangent is None
+            and not torch._C._functorch.is_functorch_wrapped_tensor(center)
+        ):
+            if center is _excitation_constants(center.device).center:
+                _upper_base = _basic_upper_base(center.device)
+            else:
+                with torch.amp.autocast(device_type="cpu", enabled=False):
+                    _upper_base = (10 ** ((-2.4 - 23 / center.detach().cpu()) / 4)).to(device=center.device)
+        else:
+            _upper_base = 10 ** ((-2.4 - 23 / center) / 4)
+    upper = _upper_base * _cpu_pow(pitch, 0.2 / 4)
 
-    lower_sum = (1 - lower ** (1 + bands.to(center.dtype))) / (1 - lower)
-    upper_sum = (1 - _cpu_row_pow(upper, n - bands)) / (1 - upper)
+    lower_sum = tables.lower_sum if center.dtype == torch.float64 else tables.lower_sum.to(center.dtype)
+    lower_transfer = (
+        tables.lower_transfer if center.dtype == torch.float64 else tables.lower_transfer.to(center.dtype)
+    )
+    upper_sum = (1 - _cpu_row_pow(upper, tables.remaining)) / (1 - upper)
     normalized = pitch / (lower_sum + upper_sum - 1)
-    transfer = torch.where(distance > 0,
-                           _cpu_row_pow(upper, distance.clamp_min(0), unsqueeze_last=True),
-                           lower ** (-distance).clamp_min(0).to(center.dtype))
+    transfer = torch.where(tables.pos_mask,
+                           _cpu_row_pow(upper, tables.pos_distance, unsqueeze_last=True),
+                           lower_transfer)
     # Sum source bands in ascending order so reduction does not vary with batch shape.
     spread = _cpu_pow(normalized.unsqueeze(-1) * transfer, 0.4).cumsum(dim=-2)[..., -1, :]
     return _cpu_pow(spread, 1 / 0.4)
@@ -272,19 +372,53 @@ class _ExcitationConstants(NamedTuple):
     normalization: torch.Tensor
 
 
-def _excitation_constants(device):
-    hz = torch.arange(1025, dtype=torch.float64, device=device) * (48000 / 2048)
-    khz = hz / 1000
-    gain_db = -2.184 * khz.pow(-0.8) + 6.5 * torch.exp(-0.6 * (khz - 3.3).square()) - 0.001 * khz.pow(3.6)
-    low, center, high = hz.new_tensor(BANDS_HZ).unbind(dim=-1)
-    band_bins, band_weights = _grouping_table(_overlap_weights(hz, low, high))
-    return _ExcitationConstants(center, 10 ** (gain_db / 10), band_bins, band_weights,
-                                _internal_noise(center), _spread(torch.ones_like(center), center))
+@lru_cache(maxsize=1)
+def _excitation_constants_cpu() -> _ExcitationConstants:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+        hz = torch.arange(1025, dtype=torch.float64, device="cpu") * (48000 / 2048)
+        khz = hz / 1000
+        gain_db = -2.184 * khz.pow(-0.8) + 6.5 * torch.exp(-0.6 * (khz - 3.3).square()) - 0.001 * khz.pow(3.6)
+        low, center, high = hz.new_tensor(BANDS_HZ).unbind(dim=-1)
+        band_bins, band_weights = _grouping_table(_overlap_weights(hz, low, high))
+        return _ExcitationConstants(
+            center,
+            10 ** (gain_db / 10),
+            band_bins,
+            band_weights,
+            _internal_noise(center),
+            _spread(torch.ones_like(center), center, _upper_base=_basic_upper_base_cpu()),
+        )
+
+
+@lru_cache(maxsize=16)
+def _excitation_constants_cuda(device: torch.device) -> _ExcitationConstants:
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with exit_inference, torch.no_grad(), torch.cuda.device(device):
+        stream = torch.cuda.default_stream(device)
+        with torch.cuda.stream(stream):
+            constants = _ExcitationConstants(*(t.to(device=device) for t in _excitation_constants_cpu()))
+        stream.synchronize()
+        return constants
+
+
+def _excitation_constants(device) -> _ExcitationConstants:
+    target = _normalize_device(device)
+    if target.type == "cpu":
+        return _excitation_constants_cpu()
+    if target.type == "cuda" and not torch.cuda.is_current_stream_capturing():
+        return _excitation_constants_cuda(target)
+    return _ExcitationConstants(*(t.to(device=target) for t in _excitation_constants_cpu()))
 
 
 def _excitation(power, constants):
     weighted = power * constants.gain
     grouped = _apply_grouping(weighted, constants.band_bins, constants.band_weights)
     pitch = grouped + constants.internal_noise
-    unsmeared = _spread(pitch, constants.center) / constants.normalization
+    upper_base = (
+        _basic_upper_base(constants.center.device)
+        if constants.center is _excitation_constants(constants.center.device).center
+        else None
+    )
+    unsmeared = _spread(pitch, constants.center, _upper_base=upper_base) / constants.normalization
     return Excitation(weighted, grouped, pitch, unsmeared)
