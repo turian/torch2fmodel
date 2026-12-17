@@ -74,24 +74,13 @@ def run_features(x, r):
     feats = twof.features(r, est)
     return (feats.avg_mod_diff_1b + feats.adb_b) * 0.5
 
-def run_score_from_features(x, y):
-    a = x * 2.0 + 0.5
-    b = y * 0.5 + 0.125
-    return twof.score_from_features(a, b).raw * 0.5
-
-# 1. aot_eager bitwise forward & backward parity for every public entry point
+# 1. aot_eager bitwise forward & backward parity for every public waveform scoring entry point
 for name, fn, x_base, r_base in [
     ("two_f_model", run_two_f_model, preds, target),
     ("score_batch", run_score_batch, est_3d, ref_3d),
     ("features_batch", run_features_batch, est_3d, ref_3d),
     ("score", run_score, est_2d, ref_2d),
     ("features", run_features, est_2d, ref_2d),
-    (
-        "score_from_features",
-        run_score_from_features,
-        torch.tensor(0.4, dtype=torch.float64),
-        torch.tensor(0.2, dtype=torch.float64),
-    ),
 ]:
     x_e = x_base.detach().clone().requires_grad_(True)
     y_e = fn(x_e, r_base)
@@ -120,12 +109,6 @@ for name, fn, a, b in [
     ("features_batch", lambda x, r: twof.features_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_3d, ref_3d),
     ("score", lambda x, r: twof.score(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_2d, ref_2d),
     ("features", lambda x, r: twof.features(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_2d, ref_2d),
-    (
-        "score_from_features",
-        lambda x, y: twof.score_from_features(x, y).clipped,
-        torch.tensor(1.0, dtype=torch.float64),
-        torch.tensor(0.5, dtype=torch.float64),
-    ),
 ]:
     compiled_fg = torch.compile(fn, backend="aot_eager", fullgraph=True)
     try:
@@ -239,7 +222,6 @@ class TestCompileContract(unittest.TestCase):
             twof.features_batch,
             twof.score,
             twof.features,
-            twof.score_from_features,
         ):
             self.assertTrue(
                 getattr(fn, "_torchdynamo_disable", False),

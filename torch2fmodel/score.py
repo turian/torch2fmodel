@@ -23,7 +23,6 @@ class FeatureScore(NamedTuple):
     clipped: torch.Tensor
 
 
-@_compiler_disable
 def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> FeatureScore:
     """Score paired AvgModDiff1B and ADBB values, in that order.
 
