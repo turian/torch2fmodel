@@ -135,7 +135,6 @@ class StageDerivatives(unittest.TestCase):
 
     def _check_second_order(self, f, x, label):
         # Double backward gives u'Hv; difference the first-order VJP along v.
-        # Normalize by |Hv| * |v| so nearly orthogonal random projections cannot cancel.
         g = _case_generator(label)
         v = torch.randn(x.shape, generator=g, dtype=torch.float64) * x.abs().clamp_min(1e-3)
         u = torch.randn(f(x).shape, generator=g, dtype=torch.float64)
@@ -149,8 +148,7 @@ class StageDerivatives(unittest.TestCase):
         exact = (curvature * v).sum().item()
         central = min(abs((_directional(first, x, v, h) * v).sum().item() - exact)
                       for h in (1e-6, 1e-7))
-        scale = max((torch.linalg.vector_norm(curvature) * torch.linalg.vector_norm(v)).item(), 1e-300)
-        return curvature, central / scale
+        return curvature, central, exact
 
     def test_stage_jacobians_agree_in_three_modes(self):
         self.assertEqual(self.saturated.tolist(), [1.0, 1.0])
@@ -176,18 +174,18 @@ class StageDerivatives(unittest.TestCase):
                      "modulation detached"):
             f, x = self.cases[name]
             with self.subTest(name):
-                curvature, difference = self._check_second_order(f, x, f"second:{name}")
+                curvature, central, exact = self._check_second_order(f, x, f"second:{name}")
                 self.assertTrue(torch.isfinite(curvature).all())
-                self.assertLess(difference, 1e-6)
+                self.assertLess(central, 1e-6 * abs(exact))
 
     def test_second_order_stage_check_detects_a_detached_term(self):
         constants = excitation._excitation_constants("cpu")
         _, x = self.cases["spreading"]
-        curvature, difference = self._check_second_order(
+        curvature, central, exact = self._check_second_order(
             lambda p: _detached_slope(p, constants.center), x, "second:spreading",
         )
         self.assertTrue(torch.isfinite(curvature).all())
-        self.assertGreater(difference, 1e-3)
+        self.assertGreater(central, 1e-3 * abs(exact))
 
 
 class WholeCallDerivatives(unittest.TestCase):
