@@ -19,6 +19,11 @@
 
 page_screen_output(0);
 more off;
+% Pin FFTW threads and planner explicitly so direct invocations match single-thread
+% OMP_NUM_THREADS=1 runs at 0 ULP (GNU Octave 8.4.0 otherwise defaults fftw('threads')
+% to 3, shifting 2048-point FFT rounding; see verify2fmodel#268).
+fftw('threads', 1);
+fftw('planner', 'estimate');
 % Append McGill subdirectories behind --path <shims> so shims take precedence.
 addpath(genpath(pwd), '-end');
 

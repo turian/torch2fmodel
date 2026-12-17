@@ -145,6 +145,7 @@ def run_modal(args: argparse.Namespace, directory: Path, scorer_commit: str) -> 
                 "OMP_NUM_THREADS=1",
                 "MKL_NUM_THREADS=1",
                 "OPENBLAS_NUM_THREADS=1",
+                "OPENBLAS_CORETYPE=Haswell",
                 "python3",
                 "-u",
                 f"/inputs/harness/{HARNESS_DIR}/fuzz_driver.py",
