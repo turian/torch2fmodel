@@ -3,6 +3,7 @@
 Catalog: https://github.com/turian/torch2fmodel/issues/323
 (BP6, BP7, BP8, BP11, BP12, BP16, BP17, BP18, BT11, BT12, BT13).
 """
+import hashlib
 import importlib
 import unittest
 from unittest.mock import patch
@@ -39,6 +40,27 @@ def _detached_modulation(ref_es, test_es, ref_state, test_state, retention, nois
     return modulation._modulation_detached(ref_es, test_es, ref_state, detached_test, retention, noise)
 
 
+def _detached_slope(pitch, center):
+    # Freeze the level-dependent upper slope, as a careless rewrite might.
+    upper = 10 ** ((-2.4 - 23 / center) / 4) * pitch.detach().pow(0.2 / 4)
+    n = center.numel()
+    bands = torch.arange(n, device=center.device)
+    distance = bands.unsqueeze(0) - bands.unsqueeze(1)
+    lower = 10 ** (-2.7 / 4)
+    lower_sum = (1 - lower ** (1 + bands.to(center.dtype))) / (1 - lower)
+    upper_sum = (1 - upper.pow(n - bands)) / (1 - upper)
+    transfer = torch.where(distance > 0, upper.unsqueeze(-1).pow(distance.clamp_min(0)),
+                           lower ** (-distance).clamp_min(0).to(center.dtype))
+    normalized = pitch / (lower_sum + upper_sum - 1)
+    return (normalized.unsqueeze(-1) * transfer).pow(0.4).cumsum(dim=-2)[..., -1, :].pow(1 / 0.4)
+
+
+def _case_generator(label):
+    # Seed each stage check from its own label so checks do not depend on test order.
+    seed = int.from_bytes(hashlib.sha256(label.encode("utf-8")).digest()[:4], "little")
+    return torch.Generator().manual_seed(seed)
+
+
 def _directional(f, x, v, h):
     return (f(x + h * v) - f(x - h * v)) / (2 * h)
 
@@ -49,7 +71,6 @@ class StageDerivatives(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         g = torch.Generator().manual_seed(12)
-        cls.g = g
         constants = excitation._excitation_constants("cpu")
         frames = 3000 * torch.randn((2, 1, 2048), generator=g, dtype=torch.float64)
         spectrum = power._frame_power(frames, power._calibrated_window("cpu"))
@@ -94,11 +115,13 @@ class StageDerivatives(unittest.TestCase):
         cls.saturated = detection._detection(ehs, close).probability[0, :, 30]
         cls.pc = detection._detection(ehs, close).pc
 
-    def _check(self, f, x):
+    def _check(self, f, x, label):
         # Scale each coordinate by its magnitude so one relative step suits
         # operands from 1e-3 to 1e8. Report forward/reverse agreement and the
-        # worse of two central differences, one step size apart.
-        g = self.g
+        # better of two central differences, one step size apart (at h = 1e-7
+        # error is dominated by roundoff). Normalize by |u| * |Jv| so nearly
+        # orthogonal random projections cannot cancel.
+        g = _case_generator(label)
         v = torch.randn(x.shape, generator=g, dtype=torch.float64) * x.abs().clamp_min(1e-3)
         u = torch.randn(f(x).shape, generator=g, dtype=torch.float64)
         _, vjp = torch.func.vjp(f, x)
@@ -106,9 +129,28 @@ class StageDerivatives(unittest.TestCase):
         _, tangent = torch.func.jvp(f, (x,), (v,))
         forward = (u * tangent).sum()
         central = [(u * _directional(f, x, v, h)).sum() for h in (1e-6, 1e-7)]
-        scale = max(abs(reverse.item()), 1e-300)
+        scale = max((torch.linalg.vector_norm(u) * torch.linalg.vector_norm(tangent)).item(), 1e-300)
         return (abs(forward - reverse).item() / scale,
                 min(abs(c - reverse).item() for c in central) / scale)
+
+    def _check_second_order(self, f, x, label):
+        # Double backward gives u'Hv; difference the first-order VJP along v.
+        # Normalize by |Hv| * |v| so nearly orthogonal random projections cannot cancel.
+        g = _case_generator(label)
+        v = torch.randn(x.shape, generator=g, dtype=torch.float64) * x.abs().clamp_min(1e-3)
+        u = torch.randn(f(x).shape, generator=g, dtype=torch.float64)
+
+        def first(y, create_graph=False):
+            y = y if create_graph else y.clone().requires_grad_()
+            return torch.autograd.grad((u * f(y)).sum(), y, create_graph=create_graph)[0]
+
+        leaf = x.clone().requires_grad_()
+        curvature = torch.autograd.grad((first(leaf, True) * v).sum(), leaf)[0]
+        exact = (curvature * v).sum().item()
+        central = min(abs((_directional(first, x, v, h) * v).sum().item() - exact)
+                      for h in (1e-6, 1e-7))
+        scale = max((torch.linalg.vector_norm(curvature) * torch.linalg.vector_norm(v)).item(), 1e-300)
+        return curvature, central / scale
 
     def test_stage_jacobians_agree_in_three_modes(self):
         self.assertEqual(self.saturated.tolist(), [1.0, 1.0])
@@ -116,54 +158,36 @@ class StageDerivatives(unittest.TestCase):
         self.assertTrue((self.pc[1:] < 1).all())
         for name, (f, x) in self.cases.items():
             with self.subTest(name):
-                modes, difference = self._check(f, x)
+                modes, difference = self._check(f, x, f"first:{name}")
                 self.assertLess(modes, 1e-12)
                 self.assertLess(difference, 1e-6)
 
     def test_stage_check_detects_a_detached_term(self):
         constants = excitation._excitation_constants("cpu")
         _, x = self.cases["spreading"]
-
-        def detached_slope(pitch, center):
-            # Freeze the level-dependent upper slope, as a careless rewrite might.
-            upper = 10 ** ((-2.4 - 23 / center) / 4) * pitch.detach().pow(0.2 / 4)
-            n = center.numel()
-            bands = torch.arange(n)
-            distance = bands.unsqueeze(0) - bands.unsqueeze(1)
-            lower = 10 ** (-2.7 / 4)
-            lower_sum = (1 - lower ** (1 + bands.to(center.dtype))) / (1 - lower)
-            upper_sum = (1 - upper.pow(n - bands)) / (1 - upper)
-            transfer = torch.where(distance > 0, upper.unsqueeze(-1).pow(distance.clamp_min(0)),
-                                   lower ** (-distance).clamp_min(0).to(center.dtype))
-            normalized = pitch / (lower_sum + upper_sum - 1)
-            return (normalized.unsqueeze(-1) * transfer).pow(0.4).cumsum(dim=-2)[..., -1, :].pow(1 / 0.4)
-
         original = excitation._spread(x, constants.center)
-        torch.testing.assert_close(detached_slope(x, constants.center), original, rtol=0, atol=0)
-        _, difference = self._check(lambda p: detached_slope(p, constants.center), x)
+        # Structural: .detach() executes identical float64 forward operations.
+        torch.testing.assert_close(_detached_slope(x, constants.center), original, rtol=0, atol=0)
+        _, difference = self._check(lambda p: _detached_slope(p, constants.center), x, "first:spreading")
         self.assertGreater(difference, 1e-3)
 
     def test_second_order_stage_checks(self):
-        # Double backward gives u'Hv; difference the first-order VJP along v.
         for name in ("spreading", "modulation", "pooled Pc with a saturated band", "detection steps",
                      "modulation detached"):
             f, x = self.cases[name]
             with self.subTest(name):
-                g = self.g
-                v = torch.randn(x.shape, generator=g, dtype=torch.float64) * x.abs().clamp_min(1e-3)
-                u = torch.randn(f(x).shape, generator=g, dtype=torch.float64)
-
-                def first(y, create_graph=False, f=f, u=u):
-                    y = y if create_graph else y.clone().requires_grad_()
-                    return torch.autograd.grad((u * f(y)).sum(), y, create_graph=create_graph)[0]
-
-                leaf = x.clone().requires_grad_()
-                curvature = torch.autograd.grad((first(leaf, True) * v).sum(), leaf)[0]
+                curvature, difference = self._check_second_order(f, x, f"second:{name}")
                 self.assertTrue(torch.isfinite(curvature).all())
-                exact = (curvature * v).sum().item()
-                central = min(abs((_directional(first, x, v, h) * v).sum().item() - exact)
-                              for h in (1e-6, 1e-7))
-                self.assertLess(central, 1e-6 * abs(exact))
+                self.assertLess(difference, 1e-6)
+
+    def test_second_order_stage_check_detects_a_detached_term(self):
+        constants = excitation._excitation_constants("cpu")
+        _, x = self.cases["spreading"]
+        curvature, difference = self._check_second_order(
+            lambda p: _detached_slope(p, constants.center), x, "second:spreading",
+        )
+        self.assertTrue(torch.isfinite(curvature).all())
+        self.assertGreater(difference, 1e-3)
 
 
 class WholeCallDerivatives(unittest.TestCase):
@@ -210,14 +234,16 @@ class WholeCallDerivatives(unittest.TestCase):
             raw.backward()
         self.assertTrue(any(saturated))
         self.assertEqual(calls, [])
+        # Structural: observing an unused tensor does not alter the backward graph.
         self.assertTrue(torch.equal(x.grad, self.gradient.detach()))
         # Control: the same hook fires when Pc itself is differentiated.
+        # Single-zero-factor cumprod derivatives and finiteness are checked in
+        # StageDerivatives under "pooled Pc with a saturated band".
         reference = torch.full((1, 109), 1e8, dtype=torch.float64)
         test = reference.clone().requires_grad_()
         result = observed(reference, test * torch.linspace(1, 1e-6, 109, dtype=torch.float64))
         result.pc.backward()
         self.assertEqual(len(calls), 1)
-        self.assertTrue(torch.isfinite(test.grad).all())
 
     def test_double_backward_matches_differenced_gradient(self):
         # Steps of 1e-3 and 1e-4 counts along this direction cross no branch
@@ -266,6 +292,7 @@ class GradientContract(unittest.TestCase):
         self.assertIsNone(torch.autograd.grad(value, target, allow_unused=True, retain_graph=True)[0])
         value.backward()
         self.assertIsNone(target.grad)
+        # Structural: identical float64 operands and backward graph (target is unused).
         self.assertTrue(torch.equal(x.grad, self.gradient))
 
     def test_leaf_accumulation_retain_graph_and_non_leaf(self):
@@ -273,6 +300,7 @@ class GradientContract(unittest.TestCase):
         value = self._call(leaf * 1).sum()
         value.backward(retain_graph=True)
         value.backward()
+        # Structural: exact float64 accumulation (g + g == 2 * g; 2 * g + g == 3 * g).
         self.assertTrue(torch.equal(leaf.grad, 2 * self.gradient))
         with self.assertRaisesRegex(RuntimeError, "backward through the graph a second time"):
             value.backward()
@@ -280,6 +308,9 @@ class GradientContract(unittest.TestCase):
         self.assertTrue(torch.equal(leaf.grad, 3 * self.gradient))
 
     def test_bitwise_repeatable_across_calls_and_threads(self):
+        # OBSERVED: bitwise equality across CPU thread counts (1 vs 4) holds by
+        # observation on the current kernels rather than structural guarantee
+        # (same-thread repeats execute identical operands and graph).
         threads = torch.get_num_threads()
         try:
             for count in (1, 4):
@@ -302,6 +333,7 @@ class GradientContract(unittest.TestCase):
     def test_functional_transforms(self):
         # BP18: grad, vjp and jacrev agree with autograd; vmap is rejected by
         # torch2fmodel with its own RuntimeError pointing to batched entry points.
+        # Structural: torch.func transforms run the same float64 operands and backward graph.
         loss = torch.func.grad(lambda p: self._call(p).sum())
         self.assertTrue(torch.equal(loss(self.preds), self.gradient))
         primal, vjp = torch.func.vjp(self._call, self.preds)
@@ -326,22 +358,36 @@ class GradientContract(unittest.TestCase):
 
     def test_metric_value_graph_and_transforms(self):
         # BT13: the returned mean carries the batch gradient; update builds no graph.
+        # Use two distinct rows so the mean and sum differ in both value and gradient.
+        reference2, test2, _ = _pair(47, channels=2)
+        target = torch.cat((self.target, reference2.double()[None] / 32768), dim=0)
+        preds = torch.cat((self.preds, (test2[None] / 32768).clamp(-1, 1)), dim=0)
+        ref_x = preds.clone().requires_grad_()
+        scores = self._call(ref_x, target)
+        self.assertEqual(scores.shape, (2,))
+        sum_gradient, = torch.autograd.grad(scores.sum(), ref_x)
+
         metric = twof.TwoFModel(channel_dim=-2)
-        x = self.preds.clone().requires_grad_()
-        value = metric(x, self.target)
-        self.assertIsNone(metric.update(x, self.target))
+        x = preds.clone().requires_grad_()
+        value = metric(x, target)
+        self.assertIsNone(metric.update(x, target))
         self.assertFalse(metric._total.requires_grad)
         value.backward()
-        self.assertTrue(torch.equal(x.grad, self.gradient / self.scores.numel()))
+        # Structural: dividing the two-row float64 sum by 2 shifts the exponent exactly.
+        self.assertTrue(torch.equal(value.detach(), scores.mean()))
+        self.assertFalse(torch.equal(value.detach(), scores.sum()))
+        self.assertTrue(torch.equal(x.grad, sum_gradient / scores.numel()))
+        self.assertFalse(torch.equal(x.grad, sum_gradient))
         # TwoFModel is stateful and is not a torch.func transform target;
         # callers use two_f_model (or score_batch) instead.
         before = (metric._total.clone(), metric._count.clone())
         with self.assertRaisesRegex(RuntimeError, "mutate a captured Tensor"):
-            torch.func.grad(lambda p: metric(p, self.target))(self.preds)
+            torch.func.grad(lambda p: metric(p, target))(preds)
         with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*score_batch"):
-            torch.func.vmap(lambda p: metric(p, self.target[0]))(self.preds)
+            torch.func.vmap(lambda p: metric(p, target[0]))(preds)
         self.assertTrue(torch.equal(metric._total, before[0]) and torch.equal(metric._count, before[1]))
-        functional_grad = torch.func.grad(lambda p: self._call(p).mean())(self.preds)
+        # Structural: functional grad of the same mean runs the same backward graph.
+        functional_grad = torch.func.grad(lambda p: self._call(p, target).mean())(preds)
         self.assertTrue(torch.equal(functional_grad, x.grad))
 
 
