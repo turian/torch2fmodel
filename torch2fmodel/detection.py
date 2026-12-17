@@ -82,7 +82,7 @@ def _detection(reference, test, pool=_pool_detection):
     sensitivity = torch.where(positive, 5.95072 * _cpu_pow(6.39468 / x, 1.71332)
                               + (-0.198719) + x * polynomial, 1e30)
     exponent = torch.where(ref_louder, 4, 6)
-    probability = 1 - _cpu_pow(0.5, (signed_db / sensitivity).pow(exponent))
+    probability = 1 - _cpu_pow(0.5, _cpu_pow(signed_db / sensitivity, exponent))
     trunc_db = torch.trunc(signed_db)
     steps = trunc_db.abs() / sensitivity
     pooled = pool(probability, steps)
