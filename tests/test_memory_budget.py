@@ -39,12 +39,12 @@ MAX_SAVED_MIB_PER_CHANNEL_SECOND = 25.0
 
 
 def _stereo_fixture():
-    """Build a deterministic multi-chunk stereo fixture matching test_d5_peak_memory."""
+    """Build a deterministic multi-chunk stereo fixture with interior scores."""
     g = torch.Generator().manual_seed(328)
     samples = SECONDS * RATE
     raw_target = 0.1 * torch.randn((BATCH_SIZE, CHANNELS, samples), generator=g, dtype=torch.float64)
     target = (raw_target * 32768).round().clamp(-32768, 32767) / 32768
-    noise = 0.01 * torch.randn(target.shape, generator=g, dtype=torch.float64)
+    noise = 0.05 * torch.randn(target.shape, generator=g, dtype=torch.float64)
     preds = (target + noise).clamp(-1, 1)
     return preds, target
 
@@ -164,10 +164,8 @@ class SavedBackwardStorageBudget(unittest.TestCase):
         live_scores_detached = live_scores.detach().clone()
 
         grad, = torch.autograd.grad(live_scores.sum(), x_live)
-        self.assertTrue(torch.isfinite(live_scores_detached).all())
-        self.assertTrue(((live_scores_detached > 0) & (live_scores_detached < 100)).all(), live_scores_detached)
-        self.assertTrue(torch.isfinite(grad).all())
-        self.assertGreater(grad.abs().max().item(), 0.0)
+        grad_finite = bool(torch.isfinite(grad).all())
+        grad_max = grad.abs().max().item()
         del live_scores, grad
 
         # Fail-closed negative control: retaining the reference stream in autograd
@@ -198,6 +196,7 @@ class SavedBackwardStorageBudget(unittest.TestCase):
                     "control_mib_per_ch_s": round(control_mib_per_ch_s, 4),
                     "control_to_live_ratio": round(ratio, 4),
                     "budget_mib_per_ch_s": MAX_SAVED_MIB_PER_CHANNEL_SECOND,
+                    "scores": [round(float(v), 6) for v in live_scores_detached.tolist()],
                     "max_score_diff": max_score_diff,
                 },
                 sort_keys=True,
@@ -205,6 +204,10 @@ class SavedBackwardStorageBudget(unittest.TestCase):
             flush=True,
         )
 
+        self.assertTrue(torch.isfinite(live_scores_detached).all())
+        self.assertTrue(((live_scores_detached > 0) & (live_scores_detached < 100)).all(), live_scores_detached)
+        self.assertTrue(grad_finite)
+        self.assertGreater(grad_max, 0.0)
         self.assertGreater(live_bytes, 0)
         self.assertLessEqual(
             live_mib_per_ch_s,
