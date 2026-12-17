@@ -122,8 +122,23 @@ pass `channel_dim=-2` to the function or constructor. This turns `[B, 2, T]`
 into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips.
 `TwoFModel` validates `fs`, `channel_dim` and `chunk_frames` at construction.
 Under `torch.utils.checkpoint.checkpoint` (both `use_reentrant=True` and
-`use_reentrant=False`), `TwoFModel` skips duplicate accumulation of `_total`
-and `_count` during backward recomputation.
+`use_reentrant=False`, including `early_stop=False`, `dist_sync_on_step=True`,
+downstream operations that save the metric output and direct `update` calls),
+we detect the active backward graph task via
+`torch._C._current_graph_task_id() != -1`: `forward` runs unchanged to preserve
+the exact autograd graph and saved tensors and then restores persistent state
+(`sum_score`, `total`, `update_count`, cached outputs and flags), while direct
+`update` calls return without accumulating. Because PyTorch exposes no public
+checkpoint-recomputation predicate, this check carries three scope limits:
+calls inside a tensor or module backward hook or a custom
+`torch.autograd.Function.backward` also see an active graph task (`forward`
+still returns the batch mean while persistent state updates are skipped and
+`update` is a no-op); only `forward` and `update` are guarded, so
+`merge_state`, `reset` and `load_state_dict` inside a checkpointed region still
+execute again on recomputation (call them outside the checkpointed region); and
+reading a saved tensor of a non-reentrant checkpoint outside backward (for
+example `loss.grad_fn._saved_self`) triggers recomputation outside an active
+backward graph task that this check does not catch.
 
 We multiply by 32,768 in float64, round the target to nearest-even PCM16 and
 cap both signals at 32,767 counts. Predictions keep fractional counts and
@@ -317,7 +332,9 @@ Autograd computes local derivatives with the discrete decisions held fixed.
 We evaluate the fixed reference stream under `torch.no_grad()` so only the
 prediction enters the backward graph, and `TwoFModel` supports activation
 checkpointing (`torch.utils.checkpoint.checkpoint`, both reentrant and
-non-reentrant) without double-counting its running mean.
+non-reentrant, for both `forward` and direct `update`) without double-counting
+its running mean (subject to the backward-hook and scope limits
+[noted above](#score-normalized-model-outputs)).
 Frame selection, truncation, maxima and absolute values introduce hard choices.
 Clipping gives zero gradient outside the reporting range. We have not validated
 these derivatives as a perceptual training objective.

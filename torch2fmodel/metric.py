@@ -27,6 +27,23 @@ def _exit_inference() -> AbstractContextManager[None]:
     return torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
 
 
+def _in_autograd_backward() -> bool:
+    """Return True while the autograd engine is executing a backward graph task.
+
+    PyTorch activation checkpointing (both ``use_reentrant=True`` and
+    ``use_reentrant=False``) recomputes the checkpointed region inside an active
+    backward graph task without exposing a public recomputation predicate.
+    Trade-off: calling ``TwoFModel`` from a backward hook or a custom
+    ``torch.autograd.Function.backward`` also sees an active graph task and
+    skips persistent state accumulation while ``forward`` still returns the
+    batch mean. Only ``forward`` and ``update`` are guarded; ``merge_state``,
+    ``reset`` and ``load_state_dict`` inside a checkpointed region still run on
+    recomputation, and reading a saved tensor outside backward triggers a
+    recomputation that this check does not catch.
+    """
+    return torch._C._current_graph_task_id() != -1
+
+
 def _is_functorch_wrapped(value: Any) -> bool:
     if not isinstance(value, Tensor):
         return False
@@ -35,14 +52,15 @@ def _is_functorch_wrapped(value: Any) -> bool:
 
 
 class _RestoreOnError:
-    """Restore local metric state and grad mode if a call exits via an exception."""
+    """Restore local metric state and grad mode on exception or requested rollback."""
 
-    __slots__ = ("_metric", "_previous", "_grad_enabled")
+    __slots__ = ("_metric", "_previous", "_grad_enabled", "_always_restore")
 
-    def __init__(self, metric: "TwoFModel") -> None:
+    def __init__(self, metric: "TwoFModel", *, always_restore: bool = False) -> None:
         self._metric = metric
         self._previous: dict[str, Any] = {}
         self._grad_enabled = True
+        self._always_restore = always_restore
 
     def __enter__(self) -> None:
         # TorchMetrics 1.9 temporarily resets state and changes these flags
@@ -62,7 +80,7 @@ class _RestoreOnError:
         # An interrupt on entry to __exit__ abandons this context instead of
         # restoring; because restoration runs only here, later garbage
         # collection never writes the old snapshot over newer state.
-        if exc_type is not None:
+        if exc_type is not None or self._always_restore:
             self._metric.__dict__.update(self._previous)
             torch.set_grad_enabled(self._grad_enabled)
 
@@ -82,7 +100,9 @@ class TwoFModel(Metric):
     totals stay in float64 (sum_score) and int64 (total) across module dtype
     conversions, including casts, .type(...), set_dtype(...) and combined
     device/dtype moves on a parent. Distributed synchronization uses
-    TorchMetrics' native sum reductions on sum_score and total.
+    TorchMetrics' native sum reductions on sum_score and total. Backward
+    recomputation under activation checkpointing skips persistent state
+    accumulation in forward and update so each example is counted once.
     """
 
     full_state_update = False
@@ -171,28 +191,17 @@ class TwoFModel(Metric):
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """Return the differentiable current batch mean and accumulate each example once."""
         self._check_call_inputs(preds, target)
-        if torch._C._current_graph_task_id() != -1:
-            # During activation-checkpoint recomputation in backward, mirror the exact
-            # differentiable graph of update() + compute() without mutating metric state.
-            scores = two_f_model(
-                preds,
-                target,
-                self.fs,
-                channel_dim=self.channel_dim,
-                chunk_frames=self.chunk_frames,
-            )
-            zero = self._defaults["sum_score"].detach().clone().to(self.sum_score.device)
-            count = self._defaults["total"].detach().clone().to(self.total.device) + scores.numel()
-            batch_sum = (zero + scores.sum(dtype=self.sum_score.dtype)).to(self.sum_score)
-            return batch_sum / count
-        with self._restore_on_error():
+        recomputing = _in_autograd_backward()
+        guard = _RestoreOnError(self, always_restore=True) if recomputing else self._restore_on_error()
+        with guard:
             value = super().forward(preds, target)
-            # Detach the cached batch output and persistent state so dropping the
-            # returned tensor frees its backward graph, deepcopy/clone succeed, and
-            # forward-mode AD tangents never leak into sum_score or _forward_cache.
-            if isinstance(self._forward_cache, Tensor):
-                self._forward_cache = self._forward_cache.detach()
-            self._detach_state()
+            if not recomputing:
+                # Detach the cached batch output and persistent state so dropping the
+                # returned tensor frees its backward graph, deepcopy/clone succeed, and
+                # forward-mode AD tangents never leak into sum_score or _forward_cache.
+                if isinstance(self._forward_cache, Tensor):
+                    self._forward_cache = self._forward_cache.detach()
+                self._detach_state()
             return value
 
     def _restore_on_error(self) -> _RestoreOnError:
@@ -269,6 +278,8 @@ class TwoFModel(Metric):
 
         @wraps(update)
         def checked(*args: Any, **kwargs: Any) -> None:
+            if not self._enable_grad and _in_autograd_backward():
+                return
             with self._restore_on_error():
                 counted(*args, **kwargs)
 
