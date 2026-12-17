@@ -84,11 +84,18 @@ def _detection(reference, test, pool=_pool_detection):
     exponent = torch.where(ref_louder, 4, 6)
     exponent_arg = _cpu_pow(signed_db / sensitivity, exponent)
     raw_prob = 1 - _cpu_pow(0.5, exponent_arg)
-    # Non-RNE libm/FMA rounding can push 0.5**x 1 ULP above 1.0 for tiny x >= 0,
-    # yielding raw_prob == -2^-52. Guard strictly on raw_prob < 0 (never clamping
-    # raw_prob == 0.0) so RNE forward, 1st-order VJP, and 2nd-order HVP remain
+    # Non-RNE libm/FMA rounding can push 0.5**x a few ULPs above 1.0 for tiny
+    # x >= 0 (e.g. raw_prob == -2^-52). Guard strictly on small negative roundoff
+    # in [-4*eps, 0) (never clamping raw_prob == 0.0 or masking grossly wrong
+    # negative values) so RNE forward, 1st-order VJP, and 2nd-order HVP remain
     # bit-identical while preventing negative roundoff from reaching pool_detection.
-    negative_roundoff = (raw_prob < 0) & (exponent_arg >= 0) & torch.isfinite(exponent_arg)
+    min_roundoff = -4.0 * torch.finfo(raw_prob.dtype).eps
+    negative_roundoff = (
+        (raw_prob < 0)
+        & (raw_prob >= min_roundoff)
+        & (exponent_arg >= 0)
+        & torch.isfinite(exponent_arg)
+    )
     probability = torch.where(negative_roundoff, raw_prob.new_zeros(()), raw_prob)
     trunc_db = torch.trunc(signed_db)
     steps = trunc_db.abs() / sensitivity

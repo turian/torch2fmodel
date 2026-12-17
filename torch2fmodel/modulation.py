@@ -96,12 +96,17 @@ def _safe_pow03_d2_term(
     es_u = _scale_pow2(safe_es, -ees)
     mantissa = (-0.7) * (a_u * b_u) * (d1_u / es_u)
     term = _scale_pow2_safe(mantissa, ea + eb + ed1 - ees)
-    # Normalize -0.0 from zero a or b to +0.0 while preserving signed inf and nan.
-    return torch.where(positive, term + 0.0, 0.0)
+    # Normalize -0.0 from zero a or b to +0.0 while preserving signed inf and nan,
+    # and short-circuit when both factors are zero so functional.hvp avoids (+inf)*0=NaN.
+    return torch.where(positive & ((a != 0) | (b != 0)), term + 0.0, 0.0)
 
 
 class _SafePow03Backward(torch.autograd.Function):
-    """Differentiable first derivative of _SafePow03: scale * (0.3 * es^(-0.7)) on es > 0."""
+    """Differentiable first derivative of _SafePow03: scale * (0.3 * es^(-0.7)) on es > 0.
+
+    Supports derivatives up to second order of _SafePow03 (out is detached,
+    so third-order and higher derivatives are incomplete).
+    """
 
     @staticmethod
     def forward(scale: torch.Tensor, es: torch.Tensor, out: torch.Tensor) -> torch.Tensor:

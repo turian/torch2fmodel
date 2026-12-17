@@ -1,4 +1,6 @@
 """Autograd and numerical-edge regressions across the individual scoring stages."""
+from decimal import Decimal, localcontext
+from fractions import Fraction
 import math
 import sys
 import unittest
@@ -10,10 +12,12 @@ from torch.autograd import forward_ad
 
 from torch2fmodel import adb_b, avg_mod_diff_1b, score_from_features, temporal_spread
 from torch2fmodel import detection as detection_mod
+from torch2fmodel import modulation as modulation_mod
+from torch2fmodel import reducers as reducers_mod
 from torch2fmodel.detection import mcgill_detection, pool_detection
 from torch2fmodel.modulation import ModulationState, _SafePow03, mcgill_modulation
 from torch2fmodel.power import mcgill_frame_power
-from torch2fmodel.reducers import _WeightedChannelMean, _scale_pow2
+from torch2fmodel.reducers import _WeightedChannelMean, _WeightedChannelMeanBackward, _scale_pow2, _scale_pow2_safe
 from torch2fmodel.temporal import mcgill_retention
 
 
@@ -192,6 +196,170 @@ class ModulationAutogradEdges(unittest.TestCase):
         _, fof = torch.func.jvp(lambda z: torch.func.jvp(_SafePow03.apply, (z,), (v1,))[1], (pos,), (v2,))
         expected_fof = -0.21 * pos.pow(-1.7) * v1 * v2
         torch.testing.assert_close(fof, expected_fof, rtol=1e-13, atol=0.0)
+
+    def test_functional_hvp_small_es_and_subnormal_weights_match_oracles(self):
+        # Regression for _scale_pow2_safe derivative w.r.t. zero/saturated inputs
+        # exercised by torch.autograd.functional.hvp's double-backward trick.
+        def _old_clamped_scale_pow2_safe(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
+            with torch.no_grad():
+                _, ex = torch.frexp(x)
+                eff = (ex + exp).clamp(-1100, 1100)
+            x_u = _scale_pow2(x, -ex)
+            return _scale_pow2(x_u, eff)
+
+        def _pow03_d2_oracle(es_val: float, v_val: float) -> float:
+            with localcontext() as ctx:
+                ctx.prec = 80
+                es_d = Decimal.from_float(es_val)
+                v_d = Decimal.from_float(v_val)
+                val = Decimal("-0.21") * v_d * (es_d ** Decimal("-1.7"))
+            return float(val)
+
+        def _rational_avg_mod_hvp(
+            m_t: torch.Tensor, w_t: torch.Tensor, vm_t: torch.Tensor, vw_t: torch.Tensor
+        ) -> tuple[torch.Tensor, torch.Tensor]:
+            channels, frames = m_t.shape
+            inv_c = Fraction(1, channels)
+            out_m = torch.empty_like(m_t)
+            out_w = torch.empty_like(w_t)
+            for c in range(channels):
+                m_row = [Fraction.from_float(float(x)) for x in m_t[c]]
+                w_row = [Fraction.from_float(float(x)) for x in w_t[c]]
+                vm_row = [Fraction.from_float(float(x)) for x in vm_t[c]]
+                vw_row = [Fraction.from_float(float(x)) for x in vw_t[c]]
+                w_tot = sum(w_row, Fraction(0))
+                mu = sum((m_row[j] * w_row[j] for j in range(frames)), Fraction(0)) / w_tot
+                delta = [m_row[j] - mu for j in range(frames)]
+                s_vm = sum((vm_row[j] * w_row[j] for j in range(frames)), Fraction(0)) / w_tot
+                s_vw = sum(vw_row, Fraction(0))
+                d_vw = sum((delta[j] * vw_row[j] for j in range(frames)), Fraction(0))
+                for j in range(frames):
+                    hm = inv_c * (vw_row[j] - (w_row[j] / w_tot) * s_vw) / w_tot
+                    hw = inv_c * ((vm_row[j] - s_vm) / w_tot - (delta[j] * s_vw + d_vw) / (w_tot * w_tot))
+                    out_m[c, j] = float(hm)
+                    out_w[c, j] = float(hw)
+            return out_m, out_w
+
+        # Direct _scale_pow2_safe derivative at zero and saturated primal inputs.
+        exp_big = torch.tensor([2050], dtype=torch.int32)
+        v_tiny = torch.tensor([1e-310], dtype=torch.float64)
+        expected_deriv = torch.tensor([math.ldexp(1e-310, 2050)], dtype=torch.float64)
+        for x_val in (0.0, 1e300):
+            x_s = torch.tensor([x_val], dtype=torch.float64, requires_grad=True)
+            y_s = _scale_pow2_safe(x_s, exp_big)
+            (g_s,) = torch.autograd.grad(y_s, (x_s,), grad_outputs=v_tiny)
+            torch.testing.assert_close(g_s, expected_deriv, rtol=0.0, atol=0.0)
+
+        # Witnesses 1-3: _SafePow03 functional.hvp at es=1e-200, 1e-250, 1e-300, 1e-308.
+        pow03_fn = lambda z: _SafePow03.apply(z).sum()
+        for es_val, v_val in ((1e-200, 1e-100), (1e-250, 1e-150), (1e-308, 1e-300)):
+            with self.subTest(witness="pow03_finite", es=es_val, v=v_val):
+                x = torch.tensor([es_val], dtype=torch.float64)
+                v = torch.tensor([v_val], dtype=torch.float64)
+                _, hvp = torch.autograd.functional.hvp(pow03_fn, x, v)
+                oracle = _pow03_d2_oracle(es_val, v_val)
+                self.assertTrue(torch.isfinite(hvp).all())
+                torch.testing.assert_close(
+                    hvp, torch.tensor([oracle], dtype=torch.float64), rtol=1e-12, atol=0.0
+                )
+        for es_val, v_val in ((1e-300, 1e-200), (1e-308, 1e-200)):
+            with self.subTest(witness="pow03_overflow", es=es_val, v=v_val):
+                x = torch.tensor([es_val], dtype=torch.float64)
+                v = torch.tensor([v_val], dtype=torch.float64)
+                _, hvp = torch.autograd.functional.hvp(pow03_fn, x, v)
+                self.assertEqual(hvp.item(), -math.inf)
+
+        # Witness 4: avg_mod_diff_1b at weights ~1e-308 (2x6) and subnormal ~1e-315 vs exact rational oracle.
+        gen = torch.Generator().manual_seed(408)
+        m_rand = 0.5 + 3.0 * torch.rand((2, 6), generator=gen, dtype=torch.float64)
+        w_308 = (1.0 + 4.0 * torch.rand((2, 6), generator=gen, dtype=torch.float64)) * 1e-308
+        vm_rand = torch.randn((2, 6), generator=gen, dtype=torch.float64)
+        vw_308 = torch.randn((2, 6), generator=gen, dtype=torch.float64) * 1e-309
+        avg_fn = lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24)
+        _, (hvp_m, hvp_w) = torch.autograd.functional.hvp(avg_fn, (m_rand, w_308), (vm_rand, vw_308))
+        ora_m, ora_w = _rational_avg_mod_hvp(m_rand, w_308, vm_rand, vw_308)
+        torch.testing.assert_close(hvp_m, ora_m, rtol=1e-13, atol=0.0)
+        torch.testing.assert_close(hvp_w, ora_w, rtol=1e-13, atol=0.0)
+
+        m_sub = (0.5 + 3.0 * torch.rand((2, 6), generator=gen, dtype=torch.float64)) * 1e-10
+        w_sub = (1.0 + 4.0 * torch.rand((2, 6), generator=gen, dtype=torch.float64)) * 1e-315
+        vm_sub = torch.randn((2, 6), generator=gen, dtype=torch.float64) * 1e-15
+        vw_sub = torch.randn((2, 6), generator=gen, dtype=torch.float64) * 1e-318
+        _, (hvp_ms, hvp_ws) = torch.autograd.functional.hvp(avg_fn, (m_sub, w_sub), (vm_sub, vw_sub))
+        ora_ms, ora_ws = _rational_avg_mod_hvp(m_sub, w_sub, vm_sub, vw_sub)
+        torch.testing.assert_close(hvp_ms, ora_ms, rtol=1e-13, atol=0.0)
+        torch.testing.assert_close(hvp_ws, ora_ws, rtol=1e-13, atol=0.0)
+
+        # Constant m with subnormal weights has exact zero functional.hvp even for unit tangents.
+        m_const = torch.full((1, 2), 2.5, dtype=torch.float64)
+        w_const = torch.full((1, 2), 1e-315, dtype=torch.float64)
+        _, (hc_m, hc_w) = torch.autograd.functional.hvp(
+            avg_fn, (m_const, w_const), (torch.ones_like(m_const), torch.ones_like(w_const))
+        )
+        self.assertTrue(torch.equal(hc_m, torch.zeros_like(hc_m)))
+        self.assertTrue(torch.equal(hc_w, torch.zeros_like(hc_w)))
+
+        # Witness 5: mcgill_modulation with es in [1e-280, 1e-190] vs central-difference oracle.
+        exps = torch.linspace(-280.0, -190.0, 2 * 1 * 109, dtype=torch.float64).reshape(2, 1, 109)
+        es_mod = torch.pow(10.0, exps)
+        v_mod = es_mod * (0.25 + 0.5 * torch.rand((2, 1, 109), generator=gen, dtype=torch.float64))
+        mod_fn = lambda z: mcgill_modulation(z).modulation.sum()
+        _, hvp_mod = torch.autograd.functional.hvp(mod_fn, es_mod, v_mod)
+        h_step = 1e-6
+        g_plus = torch.func.grad(mod_fn)(es_mod + h_step * v_mod)
+        g_minus = torch.func.grad(mod_fn)(es_mod - h_step * v_mod)
+        cd_mod = (g_plus - g_minus) / (2.0 * h_step)
+        self.assertTrue(torch.isfinite(hvp_mod).all())
+        torch.testing.assert_close(hvp_mod, cd_mod, rtol=1e-7, atol=0.0)
+
+        # Identical small streams under functional.hvp return exact zero (no (+inf)*0=NaN).
+        es_id = torch.full((2, 1, 109), 1e-200, dtype=torch.float64)
+        _, hvp_id = torch.autograd.functional.hvp(mod_fn, es_id, torch.ones_like(es_id))
+        self.assertTrue(torch.equal(hvp_id, torch.zeros_like(hvp_id)))
+
+        # Planted negative control: reverting _scale_pow2_safe to the +/-1100 clamp
+        # breaks functional.hvp across all five witness regimes (and reverting the
+        # normalized VJP adjoint reproduces the avg_mod_diff_1b regression).
+        def _direct_vjp(gg_x, gg_w, grad_out, x, w, means, shift_w, need_g, need_x, need_w):
+            return reducers_mod._weighted_mean_bwd_vjp(
+                grad_out, x, w, means, shift_w, gg_x, gg_w, need_g, need_x, need_w
+            )
+
+        with (
+            patch.object(reducers_mod, "_scale_pow2_safe", _old_clamped_scale_pow2_safe),
+            patch.object(modulation_mod, "_scale_pow2_safe", _old_clamped_scale_pow2_safe),
+            patch.object(reducers_mod._WeightedChannelMeanVjp, "apply", staticmethod(_direct_vjp)),
+        ):
+            _, bad_200 = torch.autograd.functional.hvp(
+                pow03_fn,
+                torch.tensor([1e-200], dtype=torch.float64),
+                torch.tensor([1e-100], dtype=torch.float64),
+            )
+            ora_200 = _pow03_d2_oracle(1e-200, 1e-100)
+            self.assertGreater(abs(bad_200.item() - ora_200) / abs(ora_200), 0.99)
+
+            _, bad_250 = torch.autograd.functional.hvp(
+                pow03_fn,
+                torch.tensor([1e-250], dtype=torch.float64),
+                torch.tensor([1e-150], dtype=torch.float64),
+            )
+            ora_250 = _pow03_d2_oracle(1e-250, 1e-150)
+            self.assertGreater(abs(bad_250.item() - ora_250) / abs(ora_250), 0.99)
+
+            _, bad_300 = torch.autograd.functional.hvp(
+                pow03_fn,
+                torch.tensor([1e-300], dtype=torch.float64),
+                torch.tensor([1e-200], dtype=torch.float64),
+            )
+            self.assertTrue(torch.isfinite(bad_300).all())
+
+            _, (_, bad_w) = torch.autograd.functional.hvp(avg_fn, (m_rand, w_308), (vm_rand, vw_308))
+            rel_err_w = ((bad_w - ora_w).abs() / ora_w.abs()).max().item()
+            self.assertGreater(rel_err_w, 1e-3)
+
+            _, bad_mod = torch.autograd.functional.hvp(mod_fn, es_mod, v_mod)
+            rel_err_mod = ((bad_mod - cd_mod).abs() / cd_mod.abs()).max().item()
+            self.assertGreater(rel_err_mod, 0.99)
 
 
 class ReducerAutogradEdges(unittest.TestCase):
@@ -376,6 +544,27 @@ class ReducerAutogradEdges(unittest.TestCase):
         (dgw1_dw,) = torch.autograd.grad(gw_mix[0, 1], (w_mix,))
         torch.testing.assert_close(dgw1_dm, torch.tensor([[-1e100, 1e100]], dtype=torch.float64), rtol=1e-14, atol=0.0)
         torch.testing.assert_close(dgw1_dw, torch.tensor([[-4e200, -8e200]], dtype=torch.float64), rtol=1e-14, atol=0.0)
+
+        # When only w requires grad, _WeightedChannelMean.backward skips grad_x
+        # while still supporting first-order, Hessian, vmap(hessian), and functional.hvp.
+        m_no_grad = m.detach()
+        w_only = w.detach().clone().requires_grad_()
+        out_w = avg_mod_diff_1b(m_no_grad, w_only, warmup_frames=24)
+        (gw_only,) = torch.autograd.grad(out_w, (w_only,), create_graph=True)
+        torch.testing.assert_close(gw_only, gw.detach(), rtol=0.0, atol=0.0)
+        h_ww_only = torch.func.hessian(lambda y: fn(m_no_grad, y))(w.detach())
+        torch.testing.assert_close(h_ww_only, h_ww, rtol=0.0, atol=0.0)
+        # Verify need_x=False returns None for grad_x directly.
+        gx_skip, gw_skip = _WeightedChannelMeanBackward.apply(
+            torch.ones((1,), dtype=torch.float64),
+            m_no_grad,
+            w.detach(),
+            out_w.detach().unsqueeze(0),
+            torch.tensor([[1024]], dtype=torch.int32),
+            False,
+        )
+        self.assertIsNone(gx_skip)
+        torch.testing.assert_close(gw_skip, gw.detach(), rtol=0.0, atol=0.0)
 
     def test_avg_mod_diff_1b_func_and_forward_ad(self):
         m = torch.tensor([[1.2, 3.4, 2.1, 0.7], [0.5, 4.2, 1.8, 2.9]], dtype=torch.float64)
@@ -679,48 +868,43 @@ class DetectionAutogradEdges(unittest.TestCase):
         self.assertTrue(torch.equal(det.probability, zeros))
         self.assertEqual(det.pc.item(), 0.0)
 
-        # Negative control 2: invalid negative exponent_arg must NOT be silently masked.
-        def bad_neg_exponent_pow(base, exp):
+        # Negative control 2: grossly wrong negative raw_prob (beyond the bounded
+        # 4-ULP roundoff guard) must NOT be masked even when exponent_arg >= 0.
+        def grossly_wrong_pow(base, exp):
+            out = real_cpu_pow(base, exp)
             if not isinstance(base, torch.Tensor) and base == 0.5:
-                return real_cpu_pow(base, exp)
-            if isinstance(exp, torch.Tensor):
-                return torch.full_like(base, -1.0)
-            return real_cpu_pow(base, exp)
+                return torch.full_like(out, 1.0 + 1e-6)
+            return out
 
-        with patch.object(detection_mod, "_cpu_pow", bad_neg_exponent_pow):
+        with patch.object(detection_mod, "_cpu_pow", grossly_wrong_pow):
             with self.assertRaisesRegex(ValueError, "Band probabilities must be in"):
                 mcgill_detection(ref, ref)
 
-        # Negative control 3: a <= 0 clamp (e.g. torch.relu / strict > 0 backward mask,
-        # as in newer PyTorch clamp_min) zeroes VJP/HVP where 1 - 0.5**x == 0.0, and
-        # -expm1(-x * ln 2) breaks bit-exact McGill parity at tiny positive x, whereas
-        # the strict raw_prob < 0 torch.where guard preserves exact forward, ln(2), and -(ln 2)^2.
-        for x_val in (0.0, 2.0**-60, 2.0**-55, 2.0**-54):
-            with self.subTest(x=x_val):
-                x_base = torch.tensor(x_val, dtype=torch.float64, requires_grad=True)
-                p_base = 1.0 - 0.5**x_base
-                g1_base, = torch.autograd.grad(p_base, (x_base,), create_graph=True)
-                g2_base, = torch.autograd.grad(g1_base, (x_base,))
+        # Negative control 3: at tiny positive delta_db where 1 - 0.5**exponent_arg
+        # rounds to exact 0.0 in float64, mcgill_detection preserves nonzero 1st-order
+        # VJP and 2nd-order HVP bit-for-bit, whereas a <= 0 clamp (relu) zeroes both
+        # and -expm1(-x * ln 2) breaks forward bit-parity.
+        ref_tiny = torch.full((1, 109), 100.0, dtype=torch.float64)
+        tst_tiny = (ref_tiny * (10.0 ** (-1e-4 / 10.0))).clone().requires_grad_()
+        det_tiny = mcgill_detection(ref_tiny, tst_tiny)
+        self.assertEqual(det_tiny.probability.abs().max().item(), 0.0)
+        (g1_tiny,) = torch.autograd.grad(det_tiny.probability.sum(), (tst_tiny,), create_graph=True)
+        (g2_tiny,) = torch.autograd.grad(g1_tiny.sum(), (tst_tiny,))
+        self.assertGreater(g1_tiny.abs().max().item(), 0.0)
+        self.assertGreater(g2_tiny.abs().max().item(), 0.0)
 
-                x_relu = torch.tensor(x_val, dtype=torch.float64, requires_grad=True)
-                p_relu = torch.relu(1.0 - 0.5**x_relu)
-                g1_relu, = torch.autograd.grad(p_relu, (x_relu,), create_graph=True)
-                g2_relu, = torch.autograd.grad(g1_relu, (x_relu,))
-                self.assertEqual(g1_relu.item(), 0.0)
-                self.assertEqual(g2_relu.item(), 0.0)
+        tst_relu = tst_tiny.detach().clone().requires_grad_()
+        det_relu = mcgill_detection(ref_tiny, tst_relu)
+        p_relu = torch.relu(det_relu.probability)
+        (g1_relu,) = torch.autograd.grad(p_relu.sum(), (tst_relu,), create_graph=True)
+        (g2_relu,) = torch.autograd.grad(g1_relu.sum(), (tst_relu,))
+        self.assertEqual(g1_relu.abs().max().item(), 0.0)
+        self.assertEqual(g2_relu.abs().max().item(), 0.0)
 
-                if x_val > 0.0:
-                    p_expm1 = -torch.expm1(-x_base.detach() * math.log(2.0))
-                    self.assertFalse(torch.equal(p_expm1, p_base.detach()))
-
-                x_where = torch.tensor(x_val, dtype=torch.float64, requires_grad=True)
-                raw = 1.0 - 0.5**x_where
-                p_where = torch.where((raw < 0) & (x_where >= 0) & torch.isfinite(x_where), raw.new_zeros(()), raw)
-                g1_where, = torch.autograd.grad(p_where, (x_where,), create_graph=True)
-                g2_where, = torch.autograd.grad(g1_where, (x_where,))
-                self.assertTrue(torch.equal(p_where.detach(), p_base.detach()))
-                self.assertTrue(torch.equal(g1_where.detach(), g1_base.detach()))
-                self.assertTrue(torch.equal(g2_where, g2_base))
+        with torch.no_grad():
+            exp_arg = detection_mod._cpu_pow(det_tiny.signed_db / det_tiny.sensitivity, 4)
+            p_expm1 = -torch.expm1(-exp_arg * math.log(2.0))
+        self.assertFalse(torch.equal(p_expm1, det_tiny.probability.detach()))
 
         # End-to-end mcgill_detection forward, VJP, and HVP bit-parity across signed_db regimes.
         base_ref = torch.full((1, 109), 100.0, dtype=torch.float64)
