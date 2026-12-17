@@ -549,6 +549,15 @@ class CudaStress(unittest.TestCase):
                 except (RuntimeError, ValueError) as error:
                     rejected.append(str(error))
             unchanged = torch.equal(metric.sum_score, before[0]) and torch.equal(metric.total, before[1])
+            cpu_receiver = twof.TwoFModel(channel_dim=-2)
+            cpu_receiver.merge_state(metric)
+            self.assertEqual(cpu_receiver.sum_score.device.type, "cpu")
+            self.assertEqual(cpu_receiver.total.device.type, "cpu")
+            self.assertEqual(metric.sum_score.device.type, "cuda")
+            self.assertEqual(metric.total.device.type, "cuda")
+            cpu_receiver.update(self.small[0][:1], self.small[1][:1])
+            self.assertEqual(cpu_receiver.total.item(), metric.total.item() + 1)
+            self.assertEqual(cpu_receiver.sum_score.device.type, "cpu")
         else:
             unchanged = True
         torch.nn.ModuleList([metric]).half()

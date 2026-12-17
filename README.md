@@ -193,11 +193,11 @@ device than the metric raises `RuntimeError`.
 In distributed runs, `metric.compute()` synchronizes `sum_score` and `total`
 across the active `torch.distributed` process group automatically (with
 TorchMetrics' default `sync_on_compute=True`), weighting every example equally
-across ranks with unequal batch sizes or zero-example ranks. Explicit
-`metric.sync()` / `metric.unsync()` and same-device `metric.merge_state(...)`
-are also supported (merging states from a different device raises
-`RuntimeError` without modifying local state; move both metrics to the same
-device first). Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
+across ranks with unequal batch sizes or zero-example ranks. Explicit `metric.sync()` / `metric.unsync()` and `metric.merge_state(...)` are
+also supported: `merge_state()` copies incoming scalar totals onto the receiving
+metric's device without mutating the source (for example, aggregating GPU
+worker metrics onto a CPU receiver) and refuses dataless `meta` cross-device
+merges with `RuntimeError`. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
 (or pass `broadcast_buffers=False` on DDP-wrapped modules that hold registered
 buffers); while `TwoFModel`'s TorchMetrics states are not registered module
 buffers and are not overwritten by DDP's `broadcast_buffers=True`, keeping

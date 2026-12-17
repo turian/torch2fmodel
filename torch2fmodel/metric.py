@@ -167,39 +167,49 @@ class TwoFModel(Metric):
         super()._load_from_state_dict(*args, **kwargs)
 
     def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
-        # Validate device placement and integer count dtype before delegating to
-        # TorchMetrics _reduce_states, where adding 0-D tensors moves the result
-        # to the incoming state's device or promotes total to floating point.
+        # Copy incoming scalar totals onto the receiver's device so aggregating
+        # cross-device metrics (e.g. CUDA -> CPU) keeps state on the receiver's
+        # device without mutating the source. Refuse dataless meta transfers and
+        # non-int64 counts before delegating to TorchMetrics _reduce_states.
         if isinstance(incoming_state, Metric):
-            incoming = {
+            source = {
                 attr: getattr(incoming_state, attr)
                 for attr in self._defaults
                 if hasattr(incoming_state, attr)
             }
         elif isinstance(incoming_state, dict):
-            incoming = incoming_state
+            source = incoming_state
         else:
-            incoming = {}
+            source = None
+
         expected_device = self.sum_score.device
-        for attr in self._defaults:
-            if attr not in incoming:
-                continue
-            tensor = incoming[attr]
-            if isinstance(tensor, Tensor):
-                if tensor.device != expected_device:
-                    raise RuntimeError(
-                        f"TwoFModel is on {expected_device}, but incoming state is on "
-                        f"{tensor.device}. Move both metrics to the same device before merge_state()"
-                    )
-                if attr == "total" and tensor.dtype != torch.int64:
-                    raise TypeError(
-                        f"Expected incoming 'total' state to have dtype torch.int64, got {tensor.dtype}"
-                    )
+        merged_input: dict[str, Any] | Metric = incoming_state
+        if source is not None:
+            copied: dict[str, Any] = {}
+            moved = False
+            for key, value in source.items():
+                if key in self._defaults and isinstance(value, Tensor):
+                    if key == "total" and value.dtype != torch.int64:
+                        raise TypeError(
+                            f"Expected incoming 'total' state to have dtype torch.int64, got {value.dtype}"
+                        )
+                    if value.device != expected_device:
+                        if value.is_meta or self.sum_score.is_meta:
+                            raise RuntimeError(
+                                f"Cannot merge state across dataless meta device "
+                                f"({expected_device} <- {value.device})"
+                            )
+                        value = value.detach().to(device=expected_device)
+                        moved = True
+                copied[key] = value
+            if moved:
+                merged_input = copied
+
         # TorchMetrics adds one state at a time, so a missing state or an
         # interrupt could otherwise leave a partial merge.
         with self._restore_on_error():
             self._computed = None
-            super().merge_state(incoming_state)
+            super().merge_state(merged_input)
 
     def _wrap_compute(self, compute: Callable) -> Callable:
         synced = super()._wrap_compute(compute)

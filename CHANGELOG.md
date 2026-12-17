@@ -16,8 +16,9 @@
   `float64` `NaN` scalar tensor instead of raising `RuntimeError`; device
   mismatches between `TwoFModel` and inputs sharing another device now raise
   `RuntimeError` instead of `ValueError` (mixed-device `preds`/`target` pairs
-  still raise `ValueError`); cross-device `merge_state()` raises
-  `RuntimeError` instead of moving local state; and writes outside
+  still raise `ValueError`); `merge_state()` copies incoming real-device scalar
+  totals onto the receiving metric's device without mutating the source and
+  refuses dataless `meta` cross-device merges with `RuntimeError`; and writes outside
   `torch.inference_mode()` to state created in inference mode are now accepted
   via out-of-place state replacement.
 - We preserve `float64` `sum_score` and `int64` `total` across `.half()`,

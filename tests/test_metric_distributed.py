@@ -323,8 +323,8 @@ class TorchMetricsAndDtypeHardening(unittest.TestCase):
         self.assertTrue(torch.equal(metric.total, before[1]))
         torch.testing.assert_close(metric.compute(), before[2], rtol=0, atol=0)
 
-        # Cross-device merge_state raises RuntimeError without moving local state or
-        # breaking subsequent CPU updates (tested with both a meta Metric and a meta dict).
+        # Cross-device meta merge_state raises RuntimeError naming both devices without
+        # moving local state or breaking subsequent CPU updates (both directions).
         meta_metric = twof.TwoFModel(channel_dim=-2).to("meta")
         meta_dict = {
             "sum_score": torch.empty((), dtype=torch.float64, device="meta"),
@@ -336,13 +336,17 @@ class TorchMetricsAndDtypeHardening(unittest.TestCase):
         }
         for incoming in (meta_metric, meta_dict, mixed_dict):
             with self.subTest(incoming=type(incoming).__name__):
-                with self.assertRaisesRegex(RuntimeError, "same device before merge_state"):
+                with self.assertRaisesRegex(RuntimeError, r"meta.*cpu|cpu.*meta"):
                     metric.merge_state(incoming)
                 self.assertEqual(metric.sum_score.device, torch.device("cpu"))
                 self.assertEqual(metric.total.device, torch.device("cpu"))
                 self.assertTrue(torch.equal(metric.sum_score, before[0]))
                 self.assertTrue(torch.equal(metric.total, before[1]))
                 torch.testing.assert_close(metric.compute(), before[2], rtol=0, atol=0)
+        with self.assertRaisesRegex(RuntimeError, r"meta.*cpu|cpu.*meta"):
+            meta_metric.merge_state(metric)
+        self.assertEqual(meta_metric.sum_score.device, torch.device("meta"))
+        self.assertEqual(meta_metric.total.device, torch.device("meta"))
 
         # Floating-point incoming total is rejected so total stays int64.
         with self.assertRaisesRegex(TypeError, "torch.int64"):
