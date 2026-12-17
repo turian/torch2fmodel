@@ -49,7 +49,7 @@ hosted tests and approved CPU and GPU capacity before the one-day artifact windo
 
 1. **Review the documentation on the combined tree** using the [paired review](https://github.com/turian/torch2fmodel/issues/274#issuecomment-7749923086).
    Check [README](../README.md), [PACKAGE.md](../PACKAGE.md), [changelog](../CHANGELOG.md)
-   and draft notes for installation (Python ≥3.11, Torch ≥2.13, CUDA build first),
+   and draft thematic GitHub Release notes (no repetitive install boilerplate),
    a small call, metric device placement, aligned external resampling to 48 kHz
    and invalid `fs` on the function and metric. Cover both public APIs and
    stricter type rejection in the changelog.
@@ -357,7 +357,7 @@ Lake import and proof. Keep Verify off PyPI and the workspace off crates.io.
 ### Publish the Torch notes
 
 Link the matching verifier release, PyPI, original qualification and exact
-evidence. Include commands, hashes, limits and failures. Keep the qualification
+evidence. Use thematic bullets with merged PR links, a short plain-English Verification summary (including notable release/verification speed highlights, also noted in the annotated tag message), archive SHA-256 hashes, and a Full Changelog compare link; do not repeat install boilerplate. Keep the qualification
 SHA and any observer pin distinct from the later evidence tag. Use one source
 line per paragraph or list item and preserve code blocks. Confirm Verify's
 release is public and the Torch tag matches before creating missing notes.
