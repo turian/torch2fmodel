@@ -47,6 +47,7 @@
 
 ## Git and review
 
+- **DO: Use GitHub Releases as the changelog; do not add a `CHANGELOG.md` or repeat install boilerplate.** Start with a one-line link to the paired release, group changes into thematic bullets with merged PR links, keep internal security-advisory labels and internal tracking codes out of public notes, add a short plain-English `Verification` summary including measured release/verification speed highlights when notable (and in annotated tag messages), include a compact `SHA-256` block for product archives, and end with the GitHub `Full Changelog` compare link when a previous tag exists.
 - **DO: Keep each PR focused.** Link its requirement and the evidence appropriate to the change. Keep changing implementation status in the [README](README.md#implementation-status) and link historical findings to their receipts.
 - **DO: Name tasks, claims, checks, issues and findings in plain English with full links; ban opaque letter-number tracking codes.** Never invent or introduce cryptic shorthand prefixes in docs, `AGENTS.md`, release notes, issue titles, comments or new code; keep only external technical standards and identifiers (such as `SHA-256`, `IEEE-754`, `f32`, `PCM16`, GPU SKUs, version tags and GitHub issue or PR links).
 - **DO: Use a separate Claude Code subagent as the PR judge.** Select the latest Claude
