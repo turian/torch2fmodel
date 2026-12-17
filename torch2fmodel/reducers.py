@@ -28,6 +28,25 @@ def _scale_pow2(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
     return ((x * f1) * f2) * f3
 
 
+def _scale_pow2_safe(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
+    """Multiply x by 2**exp for arbitrary integer exp without 0*inf=NaN."""
+    with torch.no_grad():
+        _, ex = torch.frexp(x)
+        eff = (ex + exp).clamp(-1100, 1100)
+    x_u = _scale_pow2(x, -ex)
+    return _scale_pow2(x_u, eff)
+
+
+def _row_normalize_pow2(t: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """Scale t by a row-wise power of two so finite nonzero rows have max abs in [0.5, 1)."""
+    with torch.no_grad():
+        amax = t.abs().amax(dim=-1, keepdim=True)
+        finite_pos = torch.isfinite(amax) & (amax > 0)
+        _, exp = torch.frexp(torch.where(finite_pos, amax, 1.0))
+        exp = torch.where(finite_pos, exp, 0)
+    return _scale_pow2(t, -exp), exp
+
+
 def _weight_shift(w: torch.Tensor) -> torch.Tensor:
     with torch.no_grad():
         amax_w = w.amax(dim=-1, keepdim=True)
@@ -110,16 +129,160 @@ class _WeightedChannelMean(torch.autograd.Function):
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
         x, w, means, shift_w = ctx.saved_tensors
+        need_x, need_w = ctx.needs_input_grad
+        if not need_x and not need_w:
+            return None, None
+        if not need_w:
+            w_s = _scale_pow2(w, shift_w)
+            w_total_s = w_s.cumsum(-1)[..., -1:]
+            return grad_out.unsqueeze(-1) * (w_s / w_total_s), None
+        grad_x, grad_w = _WeightedChannelMeanBackward.apply(
+            grad_out, x, w, means.detach(), shift_w
+        )
+        return (grad_x if need_x else None), grad_w
+
+
+class _WeightedChannelMeanBackward(torch.autograd.Function):
+    """Differentiable backward of _WeightedChannelMean without 2^shift_w cotangent overflow."""
+
+    @staticmethod
+    def forward(
+        grad_out: torch.Tensor,
+        x: torch.Tensor,
+        w: torch.Tensor,
+        means: torch.Tensor,
+        shift_w: torch.Tensor,
+    ) -> tuple[torch.Tensor, torch.Tensor]:
         w_s = _scale_pow2(w, shift_w)
         w_total_s = w_s.cumsum(-1)[..., -1:]
         grad_col = grad_out.unsqueeze(-1)
-        grad_x = grad_col * (w_s / w_total_s) if ctx.needs_input_grad[0] else None
-        grad_w = (
-            _scale_pow2(grad_col * ((x - means.unsqueeze(-1)) / w_total_s), shift_w)
-            if ctx.needs_input_grad[1]
-            else None
-        )
+        grad_x = grad_col * (w_s / w_total_s)
+        grad_w = _scale_pow2(grad_col * ((x - means.unsqueeze(-1)) / w_total_s), shift_w)
         return grad_x, grad_w
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        grad_out, x, w, means, shift_w = inputs
+        ctx.save_for_backward(grad_out, x, w, means, shift_w)
+        ctx.save_for_forward(grad_out, x, w, means, shift_w)
+
+    @staticmethod
+    def vmap(info, in_dims, grad_out, x, w, means, shift_w):
+        b = info.batch_size
+
+        def _align(t, d):
+            aligned = t.unsqueeze(0) if d is None else t.movedim(d, 0)
+            return aligned.expand(b, *aligned.shape[1:])
+
+        g = _align(grad_out, in_dims[0])
+        xb = _align(x, in_dims[1])
+        wb = _align(w, in_dims[2])
+        mb = _align(means, in_dims[3])
+        sb = _align(shift_w, in_dims[4])
+        gx, gw = _WeightedChannelMeanBackward.apply(g, xb, wb, mb, sb)
+        return (gx, gw), (0, 0)
+
+    @staticmethod
+    def jvp(ctx, dg, dx, dw, dmeans, dshift):
+        grad_out, x, w, means, shift_w = ctx.saved_for_forward
+        w_s = _scale_pow2(w, shift_w)
+        w_total_s = w_s.cumsum(-1)[..., -1:]
+        p = w_s / w_total_s
+        g_col = grad_out.unsqueeze(-1)
+        g_u, eg = _row_normalize_pow2(g_col)
+        delta = x - means.unsqueeze(-1)
+        delta_u, ed = _row_normalize_pow2(delta)
+
+        dgrad_x = None
+        dgrad_w = None
+
+        if dg is not None:
+            dg_col = dg.unsqueeze(-1)
+            dgrad_x = dg_col * p
+            dg_u, edg = _row_normalize_pow2(dg_col)
+            dgrad_w = _scale_pow2_safe(dg_u * (delta_u / w_total_s), shift_w + edg + ed)
+
+        if dx is not None:
+            dx_u, edx = _row_normalize_pow2(dx)
+            mean_dx_u = (dx_u * w_s).cumsum(-1)[..., -1:] / w_total_s
+            gw_from_x = _scale_pow2_safe(
+                g_u * ((dx_u - mean_dx_u) / w_total_s),
+                shift_w + eg + edx,
+            )
+            dgrad_w = gw_from_x if dgrad_w is None else dgrad_w + gw_from_x
+
+        if dw is not None:
+            dw_u, edw = _row_normalize_pow2(dw)
+            sum_dw_u = dw_u.cumsum(-1)[..., -1:]
+            gx_from_w = _scale_pow2_safe(
+                g_u * ((dw_u - p * sum_dw_u) / w_total_s),
+                shift_w + eg + edw,
+            )
+            dgrad_x = gx_from_w if dgrad_x is None else dgrad_x + gx_from_w
+
+            dot_d_dw_u = (delta_u * dw_u).cumsum(-1)[..., -1:]
+            gw_from_w = _scale_pow2_safe(
+                (-g_u) * ((dot_d_dw_u + delta_u * sum_dw_u) / (w_total_s * w_total_s)),
+                2 * shift_w + eg + ed + edw,
+            ) + 0.0
+            dgrad_w = gw_from_w if dgrad_w is None else dgrad_w + gw_from_w
+
+        if dgrad_x is None:
+            dgrad_x = torch.zeros_like(x)
+        if dgrad_w is None:
+            dgrad_w = torch.zeros_like(w)
+        return dgrad_x, dgrad_w
+
+    @staticmethod
+    def backward(ctx, gg_x: torch.Tensor | None, gg_w: torch.Tensor | None):
+        grad_out, x, w, means, shift_w = ctx.saved_tensors
+        need_g, need_x, need_w = ctx.needs_input_grad[:3]
+        w_s = _scale_pow2(w, shift_w)
+        w_total_s = w_s.cumsum(-1)[..., -1:]
+        p = w_s / w_total_s
+        g_col = grad_out.unsqueeze(-1)
+        g_u, eg = _row_normalize_pow2(g_col)
+        delta = x - means.unsqueeze(-1)
+        delta_u, ed = _row_normalize_pow2(delta)
+
+        d_grad_out = None
+        d_x = None
+        d_w = None
+
+        if gg_x is not None:
+            a_u, ea = _row_normalize_pow2(gg_x)
+            mean_a_u = (a_u * w_s).cumsum(-1)[..., -1:] / w_total_s
+            if need_g:
+                d_grad_out = _scale_pow2_safe(mean_a_u, ea).squeeze(-1)
+            if need_w:
+                d_w = _scale_pow2_safe(
+                    g_u * ((a_u - mean_a_u) / w_total_s),
+                    shift_w + eg + ea,
+                )
+
+        if gg_w is not None:
+            b_u, eb = _row_normalize_pow2(gg_w)
+            sum_b_u = b_u.cumsum(-1)[..., -1:]
+            dot_bd_u = (b_u * delta_u).cumsum(-1)[..., -1:]
+            if need_g:
+                dg_from_w = _scale_pow2_safe(
+                    dot_bd_u / w_total_s,
+                    shift_w + eb + ed,
+                ).squeeze(-1)
+                d_grad_out = dg_from_w if d_grad_out is None else d_grad_out + dg_from_w
+            if need_x:
+                d_x = _scale_pow2_safe(
+                    g_u * ((b_u - sum_b_u * p) / w_total_s),
+                    shift_w + eg + eb,
+                )
+            if need_w:
+                dw_from_w = _scale_pow2_safe(
+                    (-g_u) * ((sum_b_u * delta_u + dot_bd_u) / (w_total_s * w_total_s)),
+                    2 * shift_w + eg + eb + ed,
+                ) + 0.0
+                d_w = dw_from_w if d_w is None else d_w + dw_from_w
+
+        return d_grad_out, d_x, d_w, None, None
 
 
 def _check(x: torch.Tensor, name: str, rank: int) -> None:
