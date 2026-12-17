@@ -46,6 +46,7 @@
 
 ## Git and review
 
+- **DO: Write GitHub Release notes as a thematic changelog, without maintaining a `CHANGELOG.md` or repeating install boilerplate.** Start with a 1-line link to the paired release, group changes into thematic bullets with merged PR links, keep internal security-advisory labels and cryptic issue shorthand (such as `V20`/`T22`/`T23`) out of public notes, add a short plain-English `Verification` summary, include a compact `SHA-256` block for product archives, and end with the GitHub `Full Changelog` compare link.
 - **DO: Keep each PR focused.** Link its requirement and the evidence appropriate to the change. Keep changing implementation status in the [README](README.md#implementation-status) and link historical findings to their receipts.
 - **DO: Use a separate Claude Code subagent as the PR judge.** Select the latest Claude
   Opus (`model: opus`) and set `effort: xhigh` on the subagent. Confirm the resolved model
