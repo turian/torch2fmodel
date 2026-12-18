@@ -23,10 +23,11 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 EXPECTED_ALL = [
     "TwoFModel",
     "TwoFModelDetails",
-    "__version__",
     "two_f_model",
     "two_f_model_details",
 ]
+
+EXPECTED_DIR = sorted([*EXPECTED_ALL, "__version__"])
 
 REMOVED_LEGACY_ATTRS = (
     "FeatureScore",
@@ -57,13 +58,14 @@ def _sig_spec(callable_obj) -> list[tuple[str, inspect._ParameterKind, object]]:
 class PublicApiSnapshot(unittest.TestCase):
     def test_exact_all_dir_and_version(self):
         self.assertEqual(sorted(twof.__all__), EXPECTED_ALL)
-        self.assertEqual(dir(twof), EXPECTED_ALL)
+        self.assertNotIn("__version__", twof.__all__)
+        self.assertEqual(dir(twof), EXPECTED_DIR)
         self.assertIsInstance(twof.__version__, str)
         self.assertTrue(twof.__version__)
         try:
             installed_version = metadata.version("torch2fmodel")
         except metadata.PackageNotFoundError:
-            pass
+            self.assertEqual(twof.__version__, "0+unknown")
         else:
             self.assertEqual(twof.__version__, installed_version)
 
@@ -211,7 +213,7 @@ class PublicApiSnapshot(unittest.TestCase):
 
         # Swapping positional (preds, target) produces a strictly different score.
         swapped = twof.two_f_model(target_batch, preds_batch, fs=48_000)
-        self.assertEqual(swapped[0].shape, ())
+        self.assertNotEqual(swapped[0].item(), direct[0].item())
         self.assertLess(swapped[1].item(), 50.0)
         self.assertEqual(direct[1].item(), 100.0)
 
@@ -247,6 +249,57 @@ class PublicApiSnapshot(unittest.TestCase):
             twof.two_f_model_details(reference=None, degraded=None, fs=44_100)  # type: ignore[arg-type]
         with self.assertRaisesRegex(ValueError, "chunk_frames"):
             twof.two_f_model_details(reference=None, degraded=None, chunk_frames=0)  # type: ignore[arg-type]
+
+    def test_torch_func_transforms_on_two_f_model_details(self):
+        t = torch.arange(4096, dtype=torch.float64) / 48_000
+        ref = 0.25 * torch.sin(2.0 * torch.pi * 440.0 * t)
+        deg = (ref + 0.05 * torch.sin(2.0 * torch.pi * 2200.0 * t)).clamp(-1.0, 1.0)
+
+        deg_req = deg.clone().requires_grad_()
+        raw_eager = twof.two_f_model_details(reference=ref, degraded=deg_req, fs=48_000).raw
+        raw_eager.backward()
+        expected_grad = deg_req.grad
+        self.assertIsNotNone(expected_grad)
+        self.assertTrue(torch.isfinite(expected_grad).all())
+        self.assertGreater(expected_grad.abs().max().item(), 0.0)
+
+        fn = lambda x: twof.two_f_model_details(reference=ref, degraded=x, fs=48_000).raw
+
+        # torch.func.grad matches .backward() bitwise.
+        func_grad = torch.func.grad(fn)(deg)
+        torch.testing.assert_close(func_grad, expected_grad, rtol=0, atol=0)
+
+        # torch.func.vjp matches eager primal and .backward() bitwise.
+        primal, vjp_fn = torch.func.vjp(fn, deg)
+        torch.testing.assert_close(primal, raw_eager.detach(), rtol=0, atol=0)
+        torch.testing.assert_close(vjp_fn(torch.ones_like(primal))[0], expected_grad, rtol=0, atol=0)
+
+        # torch.func.jacrev over a 2-clip batch matches batched .backward() bitwise and is block diagonal.
+        deg2 = (ref + 0.09 * torch.sin(2.0 * torch.pi * 1760.0 * t)).clamp(-1.0, 1.0)
+        ref_batch = torch.stack([ref, ref])
+        deg_batch = torch.stack([deg, deg2])
+        deg_batch_req = deg_batch.clone().requires_grad_()
+        twof.two_f_model_details(reference=ref_batch, degraded=deg_batch_req, fs=48_000).raw.sum().backward()
+        jac = torch.func.jacrev(
+            lambda x: twof.two_f_model_details(reference=ref_batch, degraded=x, fs=48_000).raw
+        )(deg_batch)
+        self.assertEqual(jac.shape, (2, 2, 4096))
+        torch.testing.assert_close(jac[0, 0], deg_batch_req.grad[0], rtol=0, atol=0)
+        torch.testing.assert_close(jac[1, 1], deg_batch_req.grad[1], rtol=0, atol=0)
+        torch.testing.assert_close(jac[0, 1], torch.zeros_like(deg), rtol=0, atol=0)
+        torch.testing.assert_close(jac[1, 0], torch.zeros_like(deg), rtol=0, atol=0)
+
+        # torch.func.hessian on one retained frame (1024 samples) is finite, nonzero, and symmetric.
+        short_ref, short_deg = ref[:1024], deg[:1024]
+        short_details = twof.two_f_model_details(reference=short_ref, degraded=short_deg, fs=48_000)
+        self.assertEqual(short_details.active_frames.item(), 1)
+        hessian = torch.func.hessian(
+            lambda x: twof.two_f_model_details(reference=short_ref, degraded=x, fs=48_000).raw
+        )(short_deg)
+        self.assertEqual(hessian.shape, (1024, 1024))
+        self.assertTrue(torch.isfinite(hessian).all())
+        self.assertGreater(hessian.abs().max().item(), 0.0)
+        torch.testing.assert_close(hessian, hessian.T, rtol=0, atol=1e-9 * hessian.abs().max().item())
 
 
 class RunnableExamplesSmoke(unittest.TestCase):

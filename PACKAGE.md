@@ -108,7 +108,8 @@ datacenter GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio (such as
 NVIDIA A100, H200 and B200; measured on A100 40 GB) accelerate batched
 scoring, whereas inference and consumer GPUs have much lower theoretical
 FP64:FP32 throughput (1:32 on T4; 1:64 on L4, L40S and consumer RTX
-30xx/40xx/50xx GPUs).
+30xx/40xx/50xx GPUs) and may be slower than CPU (end-to-end scorer throughput
+on T4, L40S and consumer RTX GPUs is unmeasured).
 
 **Experimental, branch-conditioned waveform gradients.** Autograd computes
 local derivatives with discrete decisions (frame selection, truncation, maxima

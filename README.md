@@ -354,7 +354,7 @@ print(details.has_active_reference.item())  # True when active_frames > 0
   ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
   [`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)), so digital gain
   directly changes masking thresholds and scores.
-- If you start from signed `torch.int16` PCM samples, convert with
+- When starting from signed `torch.int16` PCM samples, we convert with
   `pcm.to(torch.float64) / 32768.0` (exact in IEEE-754 `float64` with bitwise
   PCM16 round-trip). See [COMPATIBILITY.md](COMPATIBILITY.md) for the `0.9.x → 1.0`
   migration table.

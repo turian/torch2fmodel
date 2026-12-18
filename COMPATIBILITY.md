@@ -6,8 +6,10 @@ migration guide from `0.9.x`.
 
 ## Public API surface
 
-The stable public namespace of torch2fmodel consists strictly of the five names
-exported in `torch2fmodel.__all__`:
+The stable public namespace of torch2fmodel consists strictly of the four names
+exported in `torch2fmodel.__all__`, plus the lazily resolved `torch2fmodel.__version__`
+attribute (intentionally omitted from `__all__` so `from torch2fmodel import *`
+does not overwrite a caller's `__version__`):
 
 | Symbol | Kind | Contract |
 | --- | --- | --- |
@@ -15,7 +17,7 @@ exported in `torch2fmodel.__all__`:
 | `two_f_model_details(*, reference, degraded, fs=48_000, channel_dim=None, chunk_frames=16)` | Function | Strictly keyword-only diagnostic helper returning `TwoFModelDetails`. Rejects positional arguments with `TypeError` so DSP callers cannot swap asymmetric inputs. |
 | `TwoFModelDetails` | `NamedTuple` | Typed return container of `two_f_model_details` with fields `(raw, clipped, avg_mod_diff_1b, adb_b, active_frames, has_active_reference)`. |
 | `TwoFModel(fs=48_000, *, channel_dim=None, chunk_frames=16, **kwargs)` | `torchmetrics.Metric` | Stateful metric subclass (`higher_is_better=True`, `is_differentiable=True`, `full_state_update=False`) using `(preds, target)` order in `forward` and `update`. Lazily imported; requires the optional `torch2fmodel[metrics]` extra. |
-| `__version__` | `str` | Installed package version string. |
+| `torch2fmodel.__version__` | `str` (module attribute) | Installed package version string (lazily resolved; not in `__all__`). |
 
 Submodules under `torch2fmodel.*` (including `torch2fmodel.batch`,
 `torch2fmodel.frames`, `torch2fmodel.read_plan`, `torch2fmodel.reducers`,
@@ -111,7 +113,7 @@ reference-first diagnostics use strictly keyword-only
 | --- | --- | --- |
 | `twof.two_f_model(preds, target, fs=48000, ...)` | `twof.two_f_model(preds, target, fs=48_000, ...)` | Unchanged; prediction/degraded first, reference second. |
 | `twof.TwoFModel(fs=48000, ...)` | `twof.TwoFModel(fs=48_000, ...)` | Unchanged; requires `torch2fmodel[metrics]`. |
-| `twof.score(reference_pcm, test_pcm)` | `twof.two_f_model_details(reference=reference_pcm.double() / 32768, degraded=test_pcm.double() / 32768, channel_dim=0)` | Keyword-only; returns `raw`, `clipped`, `avg_mod_diff_1b`, `adb_b`, `active_frames`, `has_active_reference`. Exact PCM16 round-trip via `/ 32768` in `float64`. |
+| `twof.score(reference_pcm, test_pcm)` | `twof.two_f_model_details(reference=reference_pcm.double() / 32768, degraded=test_pcm.double() / 32768, channel_dim=0)` | Keyword-only; returns `raw`, `clipped`, `avg_mod_diff_1b`, `adb_b`, `active_frames`, `has_active_reference`. Inputs round-trip exactly in `float64` via `/ 32768`; executes via the batched scorer, which agrees with the legacy scalar `score` path within the `4e-8` raw/clipped budget (not guaranteed bitwise identical). |
 | `twof.score_batch(refs_pcm, tests_pcm, chunk_frames=16)` | `twof.two_f_model_details(reference=refs_pcm.double() / 32768, degraded=tests_pcm.double() / 32768, channel_dim=-2, chunk_frames=16)` | Same batched CPU/CUDA execution and unclipped `.raw` gradients. |
 | `twof.features(reference_pcm, test_pcm)` / `twof.features_batch(...)` | `details = twof.two_f_model_details(reference=..., degraded=..., channel_dim=...)` | Read `details.avg_mod_diff_1b` and `details.adb_b`. |
 | `len(twof.mcgill_read_plan(reference_pcm).retained)` | `twof.two_f_model_details(reference=target, degraded=preds, ...).active_frames` | Single-pass coverage count alongside `has_active_reference`. |

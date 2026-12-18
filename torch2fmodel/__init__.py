@@ -7,7 +7,6 @@ __all__ = [
     "two_f_model_details",
     "TwoFModelDetails",
     "TwoFModel",
-    "__version__",
 ]
 
 
@@ -23,11 +22,11 @@ def __getattr__(name: str):
         try:
             ver = metadata.version("torch2fmodel")
         except metadata.PackageNotFoundError:
-            ver = "0.9.4"
+            ver = "0+unknown"
         globals()["__version__"] = ver
         return ver
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:
-    return sorted(__all__)
+    return sorted(set(__all__) | {"__version__"})

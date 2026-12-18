@@ -227,7 +227,7 @@ ordered waveform pairs, checks both decoded PCM hashes for every pair and
 rejects a changed maximum. The six detailed traces share five of the 14
 references. The 188 supplied-feature comparisons above use two overlapping
 sources. The 182 waveform comparisons also include those six development
-pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the public `features` and `score_from_features` functions. The six detailed pairs also exercise `score` directly.
+pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the internal `torch2fmodel.waveform.features` and `torch2fmodel.score.score_from_features` functions. The six detailed pairs also exercise `torch2fmodel.waveform.score` directly.
 
 The CPU record marks CUDA **unmeasured**. We use the [separate GPU
 receipt](#a100-comparisons) for claims about the A100.

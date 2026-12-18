@@ -123,7 +123,19 @@ def main() -> None:
             subprocess.Popen([*cmd, script, "--worker", str(rank), store_path], env=env)
             for rank in range(2)
         ]
-        codes = [proc.wait(timeout=60) for proc in procs]
+        try:
+            codes = [proc.wait(timeout=60) for proc in procs]
+        finally:
+            for proc in procs:
+                if proc.poll() is None:
+                    proc.terminate()
+            for proc in procs:
+                if proc.poll() is None:
+                    try:
+                        proc.wait(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                        proc.wait()
         if any(code != 0 for code in codes):
             raise SystemExit(f"Distributed worker exited non-zero: {codes}")
 
