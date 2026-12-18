@@ -17,6 +17,7 @@ keywords = ["2f-model", "pytorch", "PEAQ", "audio-quality", "source-separation"]
 classifiers = [
     "Programming Language :: Python :: 3",
     "Topic :: Multimedia :: Sound/Audio :: Analysis",
+    "Typing :: Typed",
 ]
 
 [project.optional-dependencies]
