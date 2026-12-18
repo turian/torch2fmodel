@@ -36,8 +36,7 @@ class ReplayIntegrity(unittest.TestCase):
 
     def test_optimized_assertion_based_entry_points_refuse_to_run(self):
         for script in ("first-slice/run.py", "first-slice/power/replay.py",
-                       "first-slice/temporal/replay.py", "first-slice/excitation/replay.py",
-                       "torchlean/probe.py"):
+                       "first-slice/temporal/replay.py", "first-slice/excitation/replay.py"):
             with self.subTest(script=script):
                 run = subprocess.run([sys.executable, "-O", EXPERIMENTS / script], capture_output=True, text=True)
                 self.assertNotEqual(run.returncode, 0)

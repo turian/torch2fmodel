@@ -51,34 +51,6 @@ jobs:
       - name: Replay calibration, gradients, FFT and archived features
         run: make test
 
-  boundaries:
-    name: Rust scanners and Lean proof
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-      - name: Install the reference toolchains
-        run: |
-          bash .github/stage-rust.sh
-          version=$(sed -n 's/^leanprover\/lean4:v//p' lean-toolchain)
-          [[ "$version" =~ ^4[.][0-9]+[.][0-9]+$ ]]
-          cd "$RUNNER_TEMP"
-          curl --proto '=https' --proto-redir '=https' --fail --location --silent --show-error --retry 2 -o lean.tar.zst \
-            "https://github.com/leanprover/lean4/releases/download/v$version/lean-$version-linux.tar.zst"
-          echo '2b7ab1ed8b92d2e6abfaf41344823b510064dbc9c0260cac73eb496ab2dea6eb  lean.tar.zst' | sha256sum --check
-          tar --zstd -xf lean.tar.zst
-          echo "$RUNNER_TEMP/lean-$version-linux/bin" >> "$GITHUB_PATH"
-      - name: Check the Lean theorems, Rust tests and two mutation controls
-        run: python3 experiments/first-slice/run.py --formal-only
-      - name: Check the McGill first-block selection model
-        run: lean -DwarningAsError=true experiments/frame-pilot/McGillBlock.lean
-      - name: Prove exact FFT-bin overlap geometry and check native witness numerators
-        run: lean -DwarningAsError=true experiments/first-slice/excitation/BandGeometry.lean
-      - name: Compare 32 shared PCM fixtures in Rust and executable Lean
-        run: python3 experiments/paper-replay/replay.py
-
   mcgill:
     name: Original McGill stereo and frame witnesses
     runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}

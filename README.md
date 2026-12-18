@@ -484,12 +484,12 @@ full table in [docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontie
   memory), with zero batch-extent rejections across all tested `B ≤ 64,
   D ≤ 10 s` cells.
 - **8-thread CPU beats L4 at `B = 1`:** `8`-thread CPU (`22.8x–23.9x` RTF) is
-  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF) — near-flat L4 latency from
+  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF) — sublinear L4 latency from
   `B = 1` to `B = 64` (`569.7 ms` → `974.8 ms` at `10 s`) suggests unbatched L4
   is latency-bound rather than FP64-throughput-bound; we have not isolated the
   cause — and reaches `76.5x–91.6x` RTF when batched (`~626×–730×` faster than
   persistent Octave across `B = 8..64`). Single-thread CPU (`13.0x–14.1x` RTF)
-  trails L4 CUDA by `1.23×–1.31×` at `B = 1` while still running `103×–116×`
+  trails L4 CUDA by `1.22×–1.31×` at `B = 1` while still running `103×–116×`
   faster than persistent Octave (`0.12x–0.13x` RTF).
 - **Differentiable forward+backward on L4 CUDA (`MEASURED`):** `B = 1 × 5 s`
   takes `631.2 ms` (`7.92x` RTF, `120.6 MiB` GPU memory) and `B = 8 × 5 s`

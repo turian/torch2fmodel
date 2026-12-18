@@ -14,11 +14,11 @@ code against recorded inputs. Each method establishes a different claim.
 
 | Question | What we establish | Boundary of the claim |
 | --- | --- | --- |
-| Can magnitude overflow on −32,768? | [Widened arithmetic](experiments/first-slice/aeneas/README.md) gives the intended absolute value for every signed PCM16 input. The five-sample test uses a strict sum greater than 200. | The theorem covers every five-sample tuple under the extracted integer semantics. |
-| Does the search read the right samples? | [Borrowed indexing](experiments/first-slice/aeneas/window/README.md) connects five checked loads to the mathematical window. | A correct predicate on supplied values would leave the indexing question open. |
-| Is this the first qualifying window? | The [loop invariant](experiments/first-slice/aeneas/borrowed/README.md) excludes earlier hits and covers absence on aligned channels. | This is the publication-derived search. |
-| What does reversal establish? | The [representation bridge](experiments/first-slice/aeneas/paper/README.md) relates planar signed samples to the frozen paired representation. The reversed-input theorem characterizes the original-time inclusive endpoint. | The caller must supply the actual reversal. This does not prove a historical backward scanner. |
-| Which onset does McGill select? | The [historical refinement](experiments/first-slice/aeneas/mcgill/README.md) covers the extracted forward driver on aligned channels of at least five samples. | The proof concerns the owned Rust function. It gives no general theorem about the third-party scorer or Torch kernels. |
+| Can magnitude overflow on −32,768? | [Widened arithmetic](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/MagnitudeRefinement.lean) gives the intended absolute value for every signed PCM16 input. The five-sample test uses a strict sum greater than 200. | The theorem covers every five-sample tuple under the extracted integer semantics. |
+| Does the search read the right samples? | [Borrowed indexing](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/first-slice/aeneas/window/README.md) connects five checked loads to the mathematical window. | A correct predicate on supplied values would leave the indexing question open. |
+| Is this the first qualifying window? | The [loop invariant](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/first-slice/aeneas/borrowed/README.md) excludes earlier hits and covers absence on aligned channels. | This is the publication-derived search. |
+| What does reversal establish? | The [representation bridge](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/first-slice/aeneas/paper/README.md) relates planar signed samples to the frozen paired representation. The reversed-input theorem characterizes the original-time inclusive endpoint. | The caller must supply the actual reversal. This does not prove a historical backward scanner. |
+| Which onset does McGill select? | The [historical refinement](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/first-slice/aeneas/mcgill/README.md) covers the extracted forward driver on aligned channels of at least five samples. | The proof concerns the owned Rust function. It gives no general theorem about the third-party scorer or Torch kernels. |
 
 ## Why the two search rules matter
 
@@ -33,14 +33,14 @@ A one-sample change can attain that bound. Delaying the right onset from
 4,091 to 4,092 moves its qualifying window into the next block. The selected
 start jumps from 4,087 back to 2,044. An implementation that always selects
 the earlier channel or always selects the later channel misses part of this
-behavior. [Concrete witnesses](experiments/first-slice/aeneas/mcgill/README.md)
+behavior. [Concrete witnesses](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/first-slice/aeneas/mcgill/README.md)
 
 ## How we challenge a proof
 
 We change a real read or comparison, regenerate the extracted semantics and
 look for an input that falsifies the intended property. A proof script can
 fail after a harmless refactor, so a broken script alone tells us little.
-For the [threshold mutation](experiments/first-slice/aeneas/EqualityMutant.lean)
+For the [threshold mutation](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/EqualityMutant.lean)
 five magnitudes of 40 sum to exactly 200. The original rejects the window
 and the inclusive mutant accepts it. A separate indexing mutation reads
 absolute sample four in place of the fifth sample relative to the cursor.
@@ -76,7 +76,7 @@ FFT or modulation history. We choose the method according to the claim.
   0.5 forces detection. An upper endpoint at or below 0.5 forces rejection.
   An enclosure crossing the threshold cannot settle the decision. The useful
   next step is to establish a sound bound for the actual operations.
-- **Tensor execution.** The [TorchLean experiment](experiments/torchlean/README.md)
+- **Tensor execution.** The [archived TorchLean experiment](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/torchlean/README.md)
   established limits of the tested setup. A successful eager addition and an
   incomplete toolchain build provide no theorem about the waveform scorer.
   We would revisit this approach for a specific operation that the available

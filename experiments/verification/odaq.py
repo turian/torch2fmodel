@@ -99,7 +99,7 @@ def inputs(tool, reader, stage, group):
 
 
 def scores(tool, reader, stage, group):
-    # Use the pinned public call sequence and score conversion. Its compare()
+    # Use the pinned submodule call sequence and score conversion. Its compare()
     # also applies tolerances, so we return both measurements before that step.
     refs, tests = inputs(tool, reader, stage, group)
     multi = tool.values(batch.features_batch(refs, tests))

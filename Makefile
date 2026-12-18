@@ -3,7 +3,6 @@
 
 help:
 	@$(info make compare-six and compare-existing run six pairs. make compare-sassec runs audioeval-rs on all 182.)
-	@$(info make torchlean-smoke runs the pinned TorchLean experiment on devbox.)
 	@$(info make verify (or check) checks the report against published main after merge.)
 	@$(info make test runs the PyTorch feature and gradient checks on CI or a warm Python devbox.)
 
@@ -18,7 +17,7 @@ test:
 deploy:
 	@$(error The metric library has no deployable service)
 
-.PHONY: compare-six compare-existing compare-sassec torchlean-smoke require-staging
+.PHONY: compare-six compare-existing compare-sassec require-staging
 require-staging:
 	@test -n "$$DEVBOX_DATA_DIR" && test -n "$$DEVBOX_OUT_DIR" || { \
 	    echo "Set DEVBOX_DATA_DIR and DEVBOX_OUT_DIR for this experiment." >&2; exit 2; }
@@ -31,13 +30,6 @@ compare-existing: require-staging
 
 compare-sassec: require-staging
 	@python3 experiments/six-pairs/sassec.py
-
-torchlean-smoke: require-staging
-	@if test -e "$$DEVBOX_DATA_DIR/first-slice"; then \
-	    python3 experiments/first-slice/run.py; \
-	else \
-	    python3 experiments/torchlean/run.py; \
-	fi
 
 .PHONY: maintenance-help
 help: maintenance-help

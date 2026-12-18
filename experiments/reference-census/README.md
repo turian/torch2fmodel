@@ -1,6 +1,6 @@
 # Which frames do the 14 SASSEC references contribute?
 
-Each of the 182 published reference/test pairs uses one of 14 reference waveforms. A reference takes the same path through the default historical boundary detector for every test file. We check all 14 waveforms once against the original McGill v1r0 driver and the public CPU PyTorch frame selector. A separately named reading uses complete file-origin frames and the enabled publication-overlap interpretation. [Preregistered predictions and controls](https://github.com/turian-2027/2f-model/issues/104#issuecomment-7699635725) · [Frozen publication reading](../../research/publications-only/PaperFramePolicy.lean)
+Each of the 182 published reference/test pairs uses one of 14 reference waveforms. A reference takes the same path through the default historical boundary detector for every test file. We check all 14 waveforms once against the original McGill v1r0 driver and the public CPU PyTorch frame selector. A separately named reading uses complete file-origin frames and the enabled publication-overlap interpretation. [Preregistered predictions and controls](https://github.com/turian-2027/2f-model/issues/104#issuecomment-7699635725) · [Archived frozen publication reading](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/research/publications-only/PaperFramePolicy.lean)
 
 ## Measured results
 

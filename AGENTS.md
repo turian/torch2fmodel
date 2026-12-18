@@ -10,7 +10,7 @@
 | Task | Where to start |
 | --- | --- |
 | Change a scoring stage or a numerical comparison | [Stage evidence](README.md#implementation-status) and [the port plan](research/next-port-and-fuzzing.md) |
-| Interpret the publications or change a formal claim | [Publication-derived specification](research/publications-only/spec.md) and [Rust extraction and proof scope](experiments/first-slice/aeneas/README.md) |
+| Interpret the publications or change a formal claim | [Publication-derived specification](research/publications-only/spec.md) and [verify2fmodel](https://github.com/turian/verify2fmodel) |
 
 ## Development and review
 

@@ -1,6 +1,6 @@
 # Optional boundary rejection and signed frame starts
 
-This post-review repair covers two cases in the frozen English reading that `PaperBounds.lean` could not express directly. Its `keep` function takes a natural-number frame start and always applies the boundary gate. The companion adds a Boolean switch and signed physical frame starts. The source is the existing reading of ITU-R BS.1387-1, Annex 2 §5.2.4.4, and Kabal §6.8. [Frozen reading, clauses 3–5](spec.md#reference-samples-and-frame-coordinates) · [Lean companion](PaperFramePolicy.lean)
+This post-review repair covers two cases in the frozen English reading that `PaperBounds.lean` could not express directly. Its `keep` function takes a natural-number frame start and always applies the boundary gate. The companion adds a Boolean switch and signed physical frame starts. The source is the existing reading of ITU-R BS.1387-1, Annex 2 §5.2.4.4, and Kabal §6.8. [Frozen reading, clauses 3–5](spec.md#reference-samples-and-frame-coordinates) · [Archived Lean companion](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/research/publications-only/PaperFramePolicy.lean)
 
 | Case | Acceptance criterion |
 | --- | --- |
