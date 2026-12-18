@@ -17,6 +17,8 @@ import sys
 import torch
 
 import torch2fmodel as twof
+from torch2fmodel.batch import features_batch
+from torch2fmodel.score import score_from_features
 
 
 def target(samples=48000, seed=0, peak=0.25):
@@ -54,8 +56,8 @@ def evaluate(ref, preds, what="raw", grad=True):
     """Value of raw, clipped, mod (AvgModDiff1B) or adb (ADBB) and its gradient in normalized units."""
     x = preds.detach().clone().requires_grad_(grad)
     pcm = (ref * 32768).round().clamp_max(32767).short()[None, None]
-    features = twof.features_batch(pcm, (x[None, None] * 32768).clamp_max(32767))
-    scores = twof.score_from_features(*features)
+    features = features_batch(pcm, (x[None, None] * 32768).clamp_max(32767))
+    scores = score_from_features(*features)
     value = {"raw": scores.raw, "clipped": scores.clipped,
              "mod": features.avg_mod_diff_1b, "adb": features.adb_b}[what][0]
     if not grad:

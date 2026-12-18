@@ -92,7 +92,8 @@ def reject_changed_score(path, cases):
 
 def main():
     import torch
-    from torch2fmodel import features, score_from_features
+    from torch2fmodel.score import score_from_features
+    from torch2fmodel.waveform import features
 
     start = time.monotonic()
     torch.set_num_threads(1)

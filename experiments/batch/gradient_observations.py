@@ -6,6 +6,7 @@ import torch
 
 import torch2fmodel as twof
 from torch2fmodel import batch, waveform
+from torch2fmodel.read_plan import mcgill_read_plan
 
 
 def finite(name, x):
@@ -25,7 +26,7 @@ def observed(reference, test, *, batched, active, backward):
     ref, tgt = inputs
     tgt = finite("test PCM", tgt).detach().requires_grad_(backward)
     prefix = 0
-    stops = ([p.retained.stop if p.retained else 0 for p in (twof.mcgill_read_plan(r) for r in ref.cpu())]
+    stops = ([p.retained.stop if p.retained else 0 for p in (mcgill_read_plan(r) for r in ref.cpu())]
              if batched else None)
     chunk_pos = 0
     lane_pos = active
@@ -172,7 +173,7 @@ def observed(reference, test, *, batched, active, backward):
             ("score_from_features", "score_from_features", calibrate),
         ):
             bind(stack, batch_name if batched else name, observer)
-        head = (twof.score_batch if batched else twof.score)(ref, tgt)
+        head = (batch.score_batch if batched else waveform.score)(ref, tgt)
     features["raw"] = finite("raw", head.raw)
     finite("clipped", head.clipped)
     row = active if batched else 0

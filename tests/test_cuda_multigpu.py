@@ -435,12 +435,12 @@ class MultiGpuNonCurrentDeviceTests(unittest.TestCase):
                 tst = tst_cpu.to(dev).requires_grad_(True)
                 tan = tan_cpu.to(dev)
 
-                feats = twof.features_batch(ref, tst, chunk_frames=7)
+                feats = batch.features_batch(ref, tst, chunk_frames=7)
                 self.assertEqual(torch.cuda.current_device(), 0)
                 self.assertEqual(feats.avg_mod_diff_1b.device, dev)
                 self.assertEqual(feats.adb_b.device, dev)
 
-                scored = twof.score_batch(ref, tst, chunk_frames=7)
+                scored = batch.score_batch(ref, tst, chunk_frames=7)
                 self.assertEqual(torch.cuda.current_device(), 0)
                 self.assertEqual(scored.raw.device, dev)
                 self.assertEqual(scored.clipped.device, dev)
@@ -595,9 +595,9 @@ class MultiGpuNonCurrentDeviceTests(unittest.TestCase):
         p1 = torch.tensor([0.9, 0.8], dtype=torch.float64, device=self.dev1)
         q1 = torch.tensor([1.0, 2.0], dtype=torch.float64, device=self.dev1)
         with self.assertRaises(ValueError):
-            twof.adb_b(p1, q1)
+            reducers.adb_b(p1, q1)
         with self.assertRaises(ValueError):
-            twof.avg_mod_diff_1b(p1.unsqueeze(0), q1.unsqueeze(0), warmup_frames=0)
+            reducers.avg_mod_diff_1b(p1.unsqueeze(0), q1.unsqueeze(0), warmup_frames=0)
         es1 = torch.ones((2, 1, 109), dtype=torch.float64, device=self.dev1)
         with self.assertRaises(ValueError):
             modulation.mcgill_modulation(es1)
@@ -608,13 +608,13 @@ class MultiGpuNonCurrentDeviceTests(unittest.TestCase):
         torch.cuda.set_device(0)
         ref0 = ref_cpu.to(self.dev0)
         tst0_base = tst_cpu.to(self.dev0).requires_grad_(True)
-        out_base = twof.score_batch(ref0, tst0_base, chunk_frames=7)
+        out_base = batch.score_batch(ref0, tst0_base, chunk_frames=7)
         g_base, = torch.autograd.grad(out_base.raw.sum(), tst0_base)
 
         torch.cuda.set_device(1)
         self.assertEqual(torch.cuda.current_device(), 1)
         tst0 = tst_cpu.to(self.dev0).requires_grad_(True)
-        out = twof.score_batch(ref0, tst0, chunk_frames=7)
+        out = batch.score_batch(ref0, tst0, chunk_frames=7)
         g, = torch.autograd.grad(out.raw.sum(), tst0)
         torch.cuda.synchronize(self.dev0)
         self.assertEqual(torch.cuda.current_device(), 1)

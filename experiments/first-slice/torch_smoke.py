@@ -16,7 +16,7 @@ from mcgill.replay_frames import frozen_probes
 from temporal.replay import replay_temporal
 from power.replay import replay_power
 from read_plan_replay import replay_read_plan
-from torch2fmodel import score_from_features
+from torch2fmodel.score import score_from_features
 
 
 def exact_raw_score(modulation, adb):

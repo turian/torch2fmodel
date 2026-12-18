@@ -5,7 +5,7 @@ import unittest
 import torch
 
 import torch2fmodel as twof
-from torch2fmodel import batch, detection
+from torch2fmodel import batch, detection, frames, waveform
 
 N = 5 * 1024 + 77
 
@@ -101,7 +101,7 @@ class Totality(unittest.TestCase):
         # A clipped prediction sits at both endpoints; only +1 saturates.
         clipped = pcm_exact(families()["clipped"])
         reference = (target * 32768).short()[None, None]
-        expected = twof.score_batch(reference, (clipped * 32768).clamp_max(32767)[None, None]).clipped
+        expected = batch.score_batch(reference, (clipped * 32768).clamp_max(32767)[None, None]).clipped
         self.assertEqual(score(clipped), expected.item())
         self.assertTrue(0 < expected.item() < 100)
         # Half counts round to even, and 32767.5 rounds to 32768 before saturating.
@@ -111,7 +111,7 @@ class Totality(unittest.TestCase):
         halves[200:] += 0.5 * torch.sign(halves[200:])
         reference = torch.tensor([min(round(c), 32767) for c in halves.tolist()], dtype=torch.int16)
         pred = pcm_exact(families()["pink"])
-        expected = twof.score_batch(reference[None, None], pred[None, None] * 32768).clipped
+        expected = batch.score_batch(reference[None, None], pred[None, None] * 32768).clipped
         self.assertEqual(twof.two_f_model(pred, halves / 32768).item(), expected.item())
         self.assertTrue(0 < expected.item() < 100)
         # Float32 and float64 predictions with the same values give the same score.
@@ -165,7 +165,7 @@ class Totality(unittest.TestCase):
                         checked_weights.add(name)
                         self.assertGreater(rows.weights[eligible].min().item(), 1)
                     self.assertTrue((torch.isfinite(rows.steps) & (rows.steps >= 0)).all())
-                    features = twof.features(reference[0], (pred[None] * 32768).clamp_max(32767))
+                    features = waveform.features(reference[0], (pred[None] * 32768).clamp_max(32767))
                     self.assertTrue(all(torch.isfinite(f) for f in features))
         # Back the weight bound with at least two distinct families that retain eligible frames.
         self.assertGreaterEqual(len(checked_weights), 2)
@@ -193,4 +193,4 @@ class Totality(unittest.TestCase):
                     low = 0 if length < 5 else max(0, min(p - 4, length - 5))
                     high = length - 1 if length < 5 else min(p + 4, length - 1)
                     with self.subTest(length=length, position=p, channel=channel):
-                        self.assertEqual(twof.mcgill_frames(ref).bounds, (low, high))
+                        self.assertEqual(frames.mcgill_frames(ref).bounds, (low, high))

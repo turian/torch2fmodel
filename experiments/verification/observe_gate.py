@@ -10,6 +10,8 @@ import zipfile
 
 import torch
 import torch2fmodel as product
+from torch2fmodel.frames import mcgill_frames
+from torch2fmodel.score import score_from_features
 
 
 def portable(wheel):
@@ -21,7 +23,7 @@ def portable(wheel):
         if case["stage"] == "calibration":
             mod, adb = [torch.tensor(recipe[k], dtype=torch.float64) for k in ("AvgModDiff1B", "ADBB")]
             data = struct.pack("<dd", mod.item(), adb.item())
-            result = product.score_from_features(mod, adb)
+            result = score_from_features(mod, adb)
             case.update(raw=result.raw.item(), clipped=result.clipped.item())
         elif case["stage"] == "boundary":
             pcm = torch.zeros((2, recipe["samples"]), dtype=torch.int16)
@@ -29,7 +31,7 @@ def portable(wheel):
                 for start, stop, level in recipe[key]:
                     pcm[channel, start:stop] = level
             data = bytes(pcm.T.contiguous().untyped_storage())
-            result = product.mcgill_frames(pcm)
+            result = mcgill_frames(pcm)
             case.update(start=result.bounds[0], end=result.bounds[1], retained=result.frames.tolist())
         else:
             raise ValueError("Unsupported portable stage")
@@ -42,10 +44,10 @@ def main():
 
     wheel = Path(sys.argv[1])
     owned = check_installation(wheel)
-    module = Path(inspect.getfile(product.mcgill_frames)).resolve()
+    module = Path(inspect.getfile(mcgill_frames)).resolve()
     with zipfile.ZipFile(wheel) as archive:
         for source in [Path(product.__file__).resolve(), module,
-                       Path(inspect.getfile(product.score_from_features)).resolve()]:
+                       Path(inspect.getfile(score_from_features)).resolve()]:
             name = f"torch2fmodel/{source.name}"
             if (source not in owned or not source.is_relative_to(Path(sys.prefix).resolve())
                     or source.read_bytes() != archive.read(name)):
@@ -57,7 +59,7 @@ def main():
     while pcm := sys.stdin.buffer.read(10):
         reference = torch.frombuffer(bytearray(pcm), dtype=torch.int16).view(1, 5)
         digest = sha256(bytes(reference.untyped_storage())).hexdigest()
-        result = product.mcgill_frames(reference)
+        result = mcgill_frames(reference)
         rows.append(dict(pcm_sha256=digest, bounds=result.bounds, frames=result.frames.tolist()))
     print(json.dumps(dict(wheel_sha256=sha256(wheel.read_bytes()).hexdigest(), rows=rows,
                           module=str(module), module_sha256=sha256(module.read_bytes()).hexdigest(),

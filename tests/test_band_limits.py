@@ -10,6 +10,7 @@ import unittest
 
 import torch
 import torch2fmodel as twof
+from torch2fmodel.batch import score_batch
 from torch2fmodel.functional import two_f_model
 
 try:
@@ -43,7 +44,7 @@ def tone(hz, level):
 
 def raw(preds, target):
     counts = (target * 32768).round().clamp_max(32767).short()[:, None]
-    return twof.score_batch(counts, (preds * 32768).clamp_max(32767)[:, None]).raw
+    return score_batch(counts, (preds * 32768).clamp_max(32767)[:, None]).raw
 
 
 class BandLimits(unittest.TestCase):

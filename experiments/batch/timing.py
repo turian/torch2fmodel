@@ -16,7 +16,8 @@ import torch
 import torch2fmodel
 
 from waveform.gradient import load_pair
-from torch2fmodel import score, score_batch
+from torch2fmodel.batch import score_batch
+from torch2fmodel.waveform import score
 
 
 def cpu_model():

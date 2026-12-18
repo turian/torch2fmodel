@@ -100,9 +100,9 @@ def observe(ref, pred):
     with patch.object(waveform, "mcgill_frame_power", tap):
         p = waveform._precursors(ref, pred)
     b = batch._batch_precursors(ref[None], pred[None], chunk_frames=16)
-    scalar = torch.stack((*model.features(ref, pred), *model.score(ref, pred)))
-    tiled = torch.stack((*model.features_batch(ref[None], pred[None]),
-                         *model.score_batch(ref[None], pred[None]))).flatten()
+    scalar = torch.stack((*waveform.features(ref, pred), *waveform.score(ref, pred)))
+    tiled = torch.stack((*batch.features_batch(ref[None], pred[None]),
+                         *batch.score_batch(ref[None], pred[None]))).flatten()
     torch.testing.assert_close(scalar, tiled, atol=TOL, rtol=0)
     print("TORCH features/raw/clipped", scalar.tolist(), tiled.tolist(),
           p.plan.bounds, p.plan.retained, int(b.eligible_mask.sum()))

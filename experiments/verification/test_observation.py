@@ -81,9 +81,9 @@ def interrupted(observer, args, request):
         with observer.instrument(*args, trace):
             for lane in request["calls"]:
                 if lane is None:
-                    tool.twof.features_batch(refs, tests)
+                    batch.features_batch(refs, tests)
                 else:
-                    tool.twof.features(refs[lane], tests[lane])
+                    waveform.features(refs[lane], tests[lane])
             raise StopProbe
     except StopProbe:
         return trace

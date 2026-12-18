@@ -14,6 +14,7 @@ import torch
 
 import torch2fmodel as twof
 from torch2fmodel import batch, modulation
+from torch2fmodel.read_plan import mcgill_read_plan
 from torch2fmodel.modulation import ModulationState
 from torch2fmodel.reducers import MODULATION_DELAY_FRAMES
 
@@ -91,7 +92,7 @@ def _stacked_reference_precursors(reference, test, *, sample_rate=48000, chunk_f
     both streams in autograd, nearly doubling saved-for-backward storage while
     producing the same scores.
     """
-    plans = tuple(twof.mcgill_read_plan(clip) for clip in reference.cpu())
+    plans = tuple(mcgill_read_plan(clip) for clip in reference.cpu())
     stop = max((p.retained.stop for p in plans if p.retained), default=0)
     device = test.device
     frame = torch.arange(stop, device=device)
@@ -155,7 +156,7 @@ class SavedBackwardStorageBudget(unittest.TestCase):
 
     def test_saved_backward_storage_within_budget_and_negative_control(self):
         ref_pcm = (self.target * 32768).round().clamp_max(32767).short()
-        plans = [twof.mcgill_read_plan(r) for r in ref_pcm]
+        plans = [mcgill_read_plan(r) for r in ref_pcm]
         retained_frames = [len(p.retained) for p in plans]
         self.assertTrue(
             all(n > 4 * CHUNK_FRAMES for n in retained_frames),

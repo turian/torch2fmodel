@@ -9,6 +9,7 @@ import torch
 
 import torch2fmodel as twof
 from torch2fmodel import batch, temporal, waveform
+from torch2fmodel.read_plan import mcgill_read_plan
 
 # 26 hops plus a partial one: frames 0-25 are retained for an active
 # reference and frames 24 and 25 are eligible for AvgModDiff1B.
@@ -51,11 +52,11 @@ class GradientPaths(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.reference, cls.test = _fixture()
-        cls.plans = [twof.mcgill_read_plan(r) for r in cls.reference]
+        cls.plans = [mcgill_read_plan(r) for r in cls.reference]
         cls.single = []
         for r, t in zip(cls.reference, cls.test):
             x = t[None].clone().requires_grad_()
-            value = twof.score_batch(r[None], x).raw[0]
+            value = batch.score_batch(r[None], x).raw[0]
             cls.single.append((value.detach(), torch.autograd.grad(value, x)[0][0]))
 
     def test_fixture_reads_unequal_plans(self):
@@ -68,7 +69,7 @@ class GradientPaths(unittest.TestCase):
     def test_batch_jacobian_is_block_diagonal(self):
         x = self.test.clone().requires_grad_()
         with torch.autograd.set_detect_anomaly(True):
-            raw = twof.score_batch(self.reference, x, chunk_frames=3).raw
+            raw = batch.score_batch(self.reference, x, chunk_frames=3).raw
             for i, (value, expected) in enumerate(self.single):
                 with self.subTest(row=i):
                     gradient, = torch.autograd.grad(raw[i], x, retain_graph=True)
@@ -93,7 +94,7 @@ class GradientPaths(unittest.TestCase):
 
         x = self.test[:2].clone().requires_grad_()
         with patch.object(batch, "_temporal_spread", leaky):
-            raw = twof.score_batch(self.reference[:2], x).raw
+            raw = batch.score_batch(self.reference[:2], x).raw
         gradient, = torch.autograd.grad(raw[1], x)
         self.assertGreater(gradient[0].count_nonzero().item(), 0)
 
@@ -103,7 +104,7 @@ class GradientPaths(unittest.TestCase):
         for chunk, rows in ((1, (0, 1, 2, 3)), (2, (1,)), (16, (3, 2, 1, 0)), (64, (0, 0))):
             with self.subTest(chunk=chunk, rows=rows):
                 x = self.test[list(rows)].clone().requires_grad_()
-                raw = twof.score_batch(self.reference[list(rows)], x, chunk_frames=chunk).raw
+                raw = batch.score_batch(self.reference[list(rows)], x, chunk_frames=chunk).raw
                 raw.sum().backward()
                 for j, i in enumerate(rows):
                     value, expected = self.single[i]
@@ -116,7 +117,7 @@ class GradientPaths(unittest.TestCase):
             with self.subTest(row=i):
                 value, expected = self.single[i]
                 x = self.test[i].clone().requires_grad_()
-                raw = twof.score(self.reference[i], x).raw
+                raw = waveform.score(self.reference[i], x).raw
                 self.assertAlmostEqual(raw.item(), value.item(), delta=4e-8)
                 gradient, = torch.autograd.grad(raw, x)
                 torch.testing.assert_close(gradient, expected, rtol=0, atol=RELATIVE * _scale(expected))
@@ -126,14 +127,14 @@ class GradientPaths(unittest.TestCase):
         # unchanged and must fail the gradient comparison in both paths.
         i = 0
         value, expected = self.single[i]
-        scalar_value = twof.score(self.reference[i], self.test[i]).raw
+        scalar_value = waveform.score(self.reference[i], self.test[i]).raw
         x = self.test[i].clone().requires_grad_()
         with patch.object(waveform, "temporal_spread", _detached_state):
-            raw = twof.score(self.reference[i], x).raw
+            raw = waveform.score(self.reference[i], x).raw
         scalar, = torch.autograd.grad(raw, x)
         xb = self.test[i:i + 1].clone().requires_grad_()
         with patch.object(batch, "_temporal_spread", _detached_state):
-            raw_batch = twof.score_batch(self.reference[i:i + 1], xb).raw[0]
+            raw_batch = batch.score_batch(self.reference[i:i + 1], xb).raw[0]
         tiled, = torch.autograd.grad(raw_batch, xb)
         # Structural: .detach() runs identical float64 forward operations on each path.
         self.assertEqual(raw.item(), scalar_value.item())

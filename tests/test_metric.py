@@ -11,6 +11,7 @@ import warnings
 
 import torch
 import torch2fmodel as twof
+from torch2fmodel.batch import score_batch
 from torch2fmodel.functional import two_f_model
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
@@ -68,7 +69,7 @@ class AudioMetric(unittest.TestCase):
         # Compare with the public PCM path in count units, then apply the chain rule.
         counts = (preds.detach().double() * 32768).requires_grad_()
         reference = (target.detach() * 32768).short()
-        reported = twof.score_batch(reference[None], counts[None], chunk_frames=7).clipped
+        reported = score_batch(reference[None], counts[None], chunk_frames=7).clipped
         count_gradient, = torch.autograd.grad(reported.sum(), counts)
         torch.testing.assert_close(preds.grad, (32768 * count_gradient).to(preds.dtype),
                                    rtol=0, atol=0)
@@ -79,7 +80,7 @@ class AudioMetric(unittest.TestCase):
         metric = twof.TwoFModel(channel_dim=-2)
         batch = torch.stack((preds, target))
         refs = target.expand_as(batch)
-        expected = twof.score_batch((refs * 32768).short(), batch.double() * 32768).clipped
+        expected = score_batch((refs * 32768).short(), batch.double() * 32768).clipped
         values = two_f_model(batch.movedim(1, 0), refs.movedim(1, 0), channel_dim=0)
         torch.testing.assert_close(values, expected)
         torch.testing.assert_close(metric(batch, refs), expected.mean())
@@ -151,7 +152,7 @@ class AudioMetric(unittest.TestCase):
         ref[0, 4096:4100] = torch.tensor([-32768, 32767, 6000, 6002])
         test = preds * 32768
         test[0, 1] = 32767
-        expected = twof.score_batch(ref[None], test[None]).clipped[0]
+        expected = score_batch(ref[None], test[None]).clipped[0]
         torch.testing.assert_close(two_f_model(preds, target, channel_dim=0), expected, rtol=0, atol=0)
         self.assertEqual(preds[0, 1].item(), 1)
 

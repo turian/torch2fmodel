@@ -10,6 +10,7 @@ import torch.utils.checkpoint as ckpt
 
 import torch2fmodel as twof
 from torch2fmodel import batch, reducers, waveform
+from torch2fmodel.read_plan import mcgill_read_plan
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 
@@ -30,25 +31,25 @@ class EmptyRetainedFraming(unittest.TestCase):
     def test_late_click_empty_retained_skips_preroll_reads_and_work(self):
         ref = torch.zeros((1, 480_000), dtype=torch.int16)
         ref[0, 479_500] = 201
-        plan = twof.mcgill_read_plan(ref)
+        plan = mcgill_read_plan(ref)
         self.assertEqual(len(plan.retained), 0)
         self.assertGreater(plan.retained.stop, 0)
         # McGillReadPlan.reads preserves historical preroll reads up to retained.stop,
         # while waveform/batch scorers short-circuit empty retained ranges with zero FFTs.
         short_empty = torch.zeros((1, 2500), dtype=torch.int16)
         short_empty[0, 2300] = 400
-        short_rows = list(twof.mcgill_read_plan(short_empty).reads(short_empty))
+        short_rows = list(mcgill_read_plan(short_empty).reads(short_empty))
         self.assertEqual([r.retained_relative for r in short_rows], [-2, -1])
 
         with patch.object(waveform, "mcgill_frame_power", wraps=waveform.mcgill_frame_power) as spy:
-            scalar_score = twof.score(ref, ref)
+            scalar_score = waveform.score(ref, ref)
         self.assertEqual(spy.call_count, 0)
         self.assertEqual(scalar_score.clipped.item(), 100.0)
 
         test_grad = ref[None].double().requires_grad_()
         with patch.object(batch, "_frame_power", wraps=batch._frame_power) as spy:
             rows = batch._batch_precursors(ref[None], test_grad)
-            batch_score = twof.score_batch(ref[None], test_grad)
+            batch_score = batch.score_batch(ref[None], test_grad)
         self.assertEqual(spy.call_count, 0)
         self.assertEqual(rows.retained_mask.shape, (1, 0))
         self.assertEqual(batch_score.clipped.item(), 100.0)
@@ -63,10 +64,10 @@ class EmptyRetainedFraming(unittest.TestCase):
         early_empty = torch.zeros((1, 480_000), dtype=torch.int16)
         early_empty[0, 2300] = 201
 
-        active_plan = twof.mcgill_read_plan(short_active)
+        active_plan = mcgill_read_plan(short_active)
         self.assertEqual(active_plan.retained, range(0, 4))
-        self.assertEqual(len(twof.mcgill_read_plan(late_empty).retained), 0)
-        self.assertEqual(len(twof.mcgill_read_plan(early_empty).retained), 0)
+        self.assertEqual(len(mcgill_read_plan(late_empty).retained), 0)
+        self.assertEqual(len(mcgill_read_plan(early_empty).retained), 0)
 
         refs = torch.stack([short_active, late_empty, early_empty])
         tests = refs.double()
@@ -77,8 +78,8 @@ class EmptyRetainedFraming(unittest.TestCase):
         self.assertFalse(rows.retained_mask[1].any().item())
         self.assertFalse(rows.retained_mask[2].any().item())
 
-        scores = twof.score_batch(refs, tests)
-        expected0 = twof.score(short_active, tests[0])
+        scores = batch.score_batch(refs, tests)
+        expected0 = waveform.score(short_active, tests[0])
         torch.testing.assert_close(scores.raw[0], expected0.raw, rtol=0, atol=4e-8)
         self.assertEqual(scores.clipped[1].item(), 100.0)
         self.assertEqual(scores.clipped[2].item(), 100.0)
@@ -99,7 +100,7 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
             return orig_power(samples, window)
 
         with patch.object(batch, "_frame_power", spy_power):
-            twof.score_batch(ref, test_i16)
+            batch.score_batch(ref, test_i16)
         self.assertTrue(seen_nbytes)
         # Single-stream storage must reflect `needed` (5120), not 200_000.
         self.assertLessEqual(max(seen_nbytes), needed * 8)
@@ -109,8 +110,8 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
         test_f64[0, 0, :4096] = 1500.0
         full_test = test_f64.clone().requires_grad_()
         short_test = test_f64[..., :needed].clone().requires_grad_()
-        full_score = twof.score_batch(ref, full_test).raw.sum()
-        short_score = twof.score_batch(ref[..., :needed], short_test).raw.sum()
+        full_score = batch.score_batch(ref, full_test).raw.sum()
+        short_score = batch.score_batch(ref[..., :needed], short_test).raw.sum()
         full_grad, = torch.autograd.grad(full_score, full_test)
         short_grad, = torch.autograd.grad(short_score, short_test)
         torch.testing.assert_close(full_score, short_score, rtol=0, atol=0)
@@ -129,7 +130,7 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
 
         with torch.no_grad():
             expected_rows = batch._batch_precursors(refs, tests_nograd, chunk_frames=7)
-            expected_score = twof.score_batch(refs, tests_nograd, chunk_frames=7)
+            expected_score = batch.score_batch(refs, tests_nograd, chunk_frames=7)
 
         rows = batch._batch_precursors(refs, tests_grad, chunk_frames=7)
         self.assertFalse(rows.weights.requires_grad)
@@ -140,7 +141,7 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
         self.assertTrue(torch.equal(rows.probability.detach(), expected_rows.probability))
         self.assertTrue(torch.equal(rows.steps.detach(), expected_rows.steps))
 
-        actual_score = twof.score_batch(refs, tests_grad, chunk_frames=7)
+        actual_score = batch.score_batch(refs, tests_grad, chunk_frames=7)
         self.assertTrue(torch.equal(actual_score.raw.detach(), expected_score.raw))
         self.assertTrue(torch.equal(actual_score.clipped.detach(), expected_score.clipped))
         batch_grad, = torch.autograd.grad(actual_score.raw[1], tests_grad)
@@ -155,7 +156,7 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
             lambda t: (saved_shapes.append(tuple(t.shape)), t)[1],
             lambda t: t,
         ):
-            twof.score_batch(refs, tests_hook, chunk_frames=7).raw.sum().backward()
+            batch.score_batch(refs, tests_hook, chunk_frames=7).raw.sum().backward()
         self.assertTrue(saved_shapes)
         self.assertLessEqual(max(len(sh) for sh in saved_shapes), 5)
 
@@ -164,7 +165,7 @@ class MemoryAndReferenceAutograd(unittest.TestCase):
         scalar_rows = waveform._precursors(ref, scalar_test)
         self.assertFalse(scalar_rows.weights.requires_grad)
         self.assertTrue(scalar_rows.modulation.requires_grad)
-        scalar_score = twof.score(ref, scalar_test)
+        scalar_score = waveform.score(ref, scalar_test)
         scalar_grad, = torch.autograd.grad(scalar_score.raw, scalar_test)
         self.assertTrue(torch.isfinite(scalar_grad).all())
         torch.testing.assert_close(scalar_score.raw, actual_score.raw[1], rtol=0, atol=4e-8)
@@ -183,7 +184,7 @@ class BatchReducerStability(unittest.TestCase):
         supplied = batch._BatchPrecursors((), retained, eligible, mod, weights, prob, steps)
         ref = torch.zeros((b, 1, 1), dtype=torch.int16)
         with patch.object(batch, "_batch_precursors", return_value=supplied):
-            return twof.features_batch(ref, ref)
+            return batch.features_batch(ref, ref)
 
     def test_adb_normal_tiny_steps_finite_gradient(self):
         n = 100
@@ -342,9 +343,9 @@ class EagerValidationAndAutocast(unittest.TestCase):
         for bad_i in (sparse_i, nested_i):
             with self.subTest(api="read_plan", layout=bad_i.layout, nested=bad_i.is_nested):
                 with self.assertRaisesRegex(TypeError, "dense"):
-                    twof.mcgill_read_plan(bad_i)
+                    mcgill_read_plan(bad_i)
 
-        plan = twof.mcgill_read_plan(dense_i)
+        plan = mcgill_read_plan(dense_i)
         for bad in (sparse_i, sparse_f, sparse_csr_f, nested_i, nested_f, jagged_f):
             with self.subTest(api="reads", layout=bad.layout, nested=bad.is_nested):
                 with self.assertRaisesRegex(TypeError, "dense"):
@@ -353,7 +354,7 @@ class EagerValidationAndAutocast(unittest.TestCase):
         for bad in (sparse_f, sparse_csr_f, nested_f, jagged_f):
             with self.subTest(api="score", layout=bad.layout, nested=bad.is_nested):
                 with self.assertRaisesRegex(TypeError, "dense"):
-                    twof.score(dense_i, bad)
+                    waveform.score(dense_i, bad)
 
         dense_b_i = dense_i[None]
         dense_b_f = dense_f[None]
@@ -367,7 +368,7 @@ class EagerValidationAndAutocast(unittest.TestCase):
         ):
             with self.subTest(api="score_batch", ref_sparse=ref_arg.is_sparse, test_sparse=test_arg.is_sparse):
                 with self.assertRaisesRegex(TypeError, "dense"):
-                    twof.score_batch(ref_arg, test_arg)
+                    batch.score_batch(ref_arg, test_arg)
 
     def test_autocast_disabled_inside_two_f_model(self):
         i = torch.arange(8192)
@@ -399,24 +400,24 @@ class EagerValidationAndAutocast(unittest.TestCase):
         for bad_type in (48000.0, 48000 + 0j, True, False, "48000"):
             with self.subTest(sample_rate=bad_type):
                 with self.assertRaises(TypeError):
-                    twof.mcgill_read_plan(ref, sample_rate=bad_type)
+                    mcgill_read_plan(ref, sample_rate=bad_type)
                 with self.assertRaises(TypeError):
-                    twof.score(ref, ref, sample_rate=bad_type)
+                    waveform.score(ref, ref, sample_rate=bad_type)
                 with self.assertRaises(TypeError):
-                    twof.score_batch(ref[None], ref[None], sample_rate=bad_type)
+                    batch.score_batch(ref[None], ref[None], sample_rate=bad_type)
                 with self.assertRaises(TypeError):
-                    twof.features_batch(ref[None], ref[None], sample_rate=bad_type)
+                    batch.features_batch(ref[None], ref[None], sample_rate=bad_type)
         with self.assertRaises(ValueError):
-            twof.mcgill_read_plan(ref, sample_rate=44100)
+            mcgill_read_plan(ref, sample_rate=44100)
         with self.assertRaises(ValueError):
-            twof.score_batch(ref[None], ref[None], sample_rate=44100)
+            batch.score_batch(ref[None], ref[None], sample_rate=44100)
 
     def test_read_plan_reads_validates_eagerly_and_checks_float64_bounds(self):
         active = torch.full((1, 4096), 201, dtype=torch.int16)
         empty_ref = torch.zeros((1, 4096), dtype=torch.int16)
 
         for ref in (active, empty_ref):
-            plan = twof.mcgill_read_plan(ref)
+            plan = mcgill_read_plan(ref)
             # Must raise on call WITHOUT calling next() or list()!
             with self.assertRaises(TypeError):
                 plan.reads(ref.float())

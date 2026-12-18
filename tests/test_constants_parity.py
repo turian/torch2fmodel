@@ -172,7 +172,7 @@ class ConstantTablesCPU(unittest.TestCase):
         g = torch.Generator().manual_seed(428)
         ref = torch.randint(-12000, 12001, (1, 1, 4096), generator=g, dtype=torch.int16)
         tst = (ref.double() * 0.5).detach().requires_grad_()
-        raw = twof.score_batch(ref, tst).raw
+        raw = batch.score_batch(ref, tst).raw
         grad, = torch.autograd.grad(raw.sum(), tst)
         self.assertTrue(torch.isfinite(raw).all())
         self.assertTrue(torch.isfinite(grad).all())
@@ -219,7 +219,7 @@ class ConstantTablesCPU(unittest.TestCase):
             patch.object(batch, "_temporal_spread", rec_temporal),
             patch.object(batch, "_modulation", rec_mod),
         ):
-            twof.features_batch(ref, tst)
+            batch.features_batch(ref, tst)
 
         self.assertIs(observed["window"], power._calibrated_window("cpu"))
         self.assertIs(observed["constants"], excitation._excitation_constants("cpu"))
@@ -282,7 +282,7 @@ class ConstantTablesCUDA(unittest.TestCase):
         g = torch.Generator().manual_seed(430)
         ref = torch.randint(-12000, 12001, (1, 1, 4096), generator=g, dtype=torch.int16).to(dev_indexed)
         tst = (ref.double() * 0.5).detach().requires_grad_()
-        raw = twof.score_batch(ref, tst).raw
+        raw = batch.score_batch(ref, tst).raw
         grad, = torch.autograd.grad(raw.sum(), tst)
         self.assertTrue(torch.isfinite(raw).all())
         self.assertTrue(torch.isfinite(grad).all())

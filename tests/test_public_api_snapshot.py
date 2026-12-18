@@ -1,0 +1,344 @@
+"""Lock the unified SemVer 1.0 public API snapshot, signatures, and coverage semantics."""
+
+from __future__ import annotations
+
+from contextlib import redirect_stdout
+from importlib import metadata
+import importlib.util
+import inspect
+from io import StringIO
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+import unittest
+
+import torch
+import torch.distributed as dist
+import torch2fmodel as twof
+
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+EXPECTED_ALL = [
+    "TwoFModel",
+    "TwoFModelDetails",
+    "two_f_model",
+    "two_f_model_details",
+]
+
+EXPECTED_DIR = sorted([*EXPECTED_ALL, "__version__"])
+
+REMOVED_LEGACY_ATTRS = (
+    "FeatureScore",
+    "McGillFrames",
+    "McGillRead",
+    "McGillReadPlan",
+    "TemporalSpread",
+    "WaveformFeatures",
+    "adb_b",
+    "avg_mod_diff_1b",
+    "features",
+    "features_batch",
+    "mcgill_frames",
+    "mcgill_read_plan",
+    "score_batch",
+    "score_from_features",
+    "temporal_spread",
+)
+
+
+def _sig_spec(callable_obj) -> list[tuple[str, inspect._ParameterKind, object]]:
+    return [
+        (param.name, param.kind, param.default)
+        for param in inspect.signature(callable_obj).parameters.values()
+    ]
+
+
+class PublicApiSnapshot(unittest.TestCase):
+    def test_exact_all_dir_and_version(self):
+        self.assertEqual(sorted(twof.__all__), EXPECTED_ALL)
+        self.assertNotIn("__version__", twof.__all__)
+        self.assertEqual(dir(twof), EXPECTED_DIR)
+        self.assertIsInstance(twof.__version__, str)
+        self.assertTrue(twof.__version__)
+        try:
+            installed_version = metadata.version("torch2fmodel")
+        except metadata.PackageNotFoundError:
+            self.assertEqual(twof.__version__, "0+unknown")
+        else:
+            self.assertEqual(twof.__version__, installed_version)
+
+    def test_removed_legacy_exports_absent_from_top_level(self):
+        for name in REMOVED_LEGACY_ATTRS:
+            with self.subTest(removed=name):
+                self.assertNotIn(name, twof.__all__)
+                self.assertNotIn(name, dir(twof))
+                self.assertFalse(hasattr(twof, name))
+                with self.assertRaises(AttributeError):
+                    getattr(twof, name)
+
+        # Internal submodule torch2fmodel.score remains importable as a module,
+        # but the conflicting reference-first callable score() is removed.
+        self.assertNotIn("score", twof.__all__)
+        self.assertNotIn("score", dir(twof))
+        self.assertFalse(callable(getattr(twof, "score", None)))
+        if hasattr(twof, "score"):
+            with self.assertRaises(TypeError):
+                twof.score(torch.zeros(4096), torch.zeros(4096))  # type: ignore[operator]
+
+    def test_exact_public_signatures(self):
+        empty = inspect.Parameter.empty
+        pos_or_kw = inspect.Parameter.POSITIONAL_OR_KEYWORD
+        kw_only = inspect.Parameter.KEYWORD_ONLY
+        var_kw = inspect.Parameter.VAR_KEYWORD
+
+        self.assertEqual(
+            _sig_spec(twof.two_f_model),
+            [
+                ("preds", pos_or_kw, empty),
+                ("target", pos_or_kw, empty),
+                ("fs", pos_or_kw, 48_000),
+                ("channel_dim", kw_only, None),
+                ("chunk_frames", kw_only, 16),
+            ],
+        )
+        self.assertEqual(
+            _sig_spec(twof.two_f_model_details),
+            [
+                ("reference", kw_only, empty),
+                ("degraded", kw_only, empty),
+                ("fs", kw_only, 48_000),
+                ("channel_dim", kw_only, None),
+                ("chunk_frames", kw_only, 16),
+            ],
+        )
+        self.assertEqual(
+            twof.TwoFModelDetails._fields,
+            (
+                "raw",
+                "clipped",
+                "avg_mod_diff_1b",
+                "adb_b",
+                "active_frames",
+                "has_active_reference",
+            ),
+        )
+        self.assertEqual(
+            _sig_spec(twof.TwoFModelDetails),
+            [(name, pos_or_kw, empty) for name in twof.TwoFModelDetails._fields],
+        )
+
+        if HAS_TORCHMETRICS:
+            cls = twof.TwoFModel
+            self.assertIs(cls.higher_is_better, True)
+            self.assertIs(cls.is_differentiable, True)
+            self.assertIs(cls.full_state_update, False)
+            self.assertEqual(
+                _sig_spec(cls.__init__),
+                [
+                    ("self", pos_or_kw, empty),
+                    ("fs", pos_or_kw, 48_000),
+                    ("channel_dim", kw_only, None),
+                    ("chunk_frames", kw_only, 16),
+                    ("kwargs", var_kw, empty),
+                ],
+            )
+            self.assertEqual(
+                _sig_spec(cls.forward),
+                [
+                    ("self", pos_or_kw, empty),
+                    ("preds", pos_or_kw, empty),
+                    ("target", pos_or_kw, empty),
+                ],
+            )
+            self.assertEqual(
+                _sig_spec(cls.update),
+                [
+                    ("self", pos_or_kw, empty),
+                    ("preds", pos_or_kw, empty),
+                    ("target", pos_or_kw, empty),
+                ],
+            )
+            self.assertEqual(
+                _sig_spec(cls.compute),
+                [("self", pos_or_kw, empty)],
+            )
+
+    def test_details_rejects_positional_arguments(self):
+        x = torch.zeros(4096, dtype=torch.float32)
+        with self.assertRaises(TypeError):
+            twof.two_f_model_details(x, x)  # type: ignore[misc]
+        with self.assertRaises(TypeError):
+            twof.two_f_model_details(x, degraded=x)  # type: ignore[misc]
+
+    def test_silent_reference_coverage_and_canonical_parity(self):
+        t = torch.arange(5120, dtype=torch.float32)
+        loud_square = ((t // 24) % 2 * 2 - 1) * 0.25
+        zeros = torch.zeros_like(loud_square)
+
+        details = twof.two_f_model_details(reference=zeros, degraded=loud_square, fs=48_000)
+        self.assertIsInstance(details, twof.TwoFModelDetails)
+        self.assertEqual(details.active_frames.dtype, torch.int64)
+        self.assertEqual(details.has_active_reference.dtype, torch.bool)
+        self.assertEqual(details.active_frames.shape, ())
+        self.assertEqual(details.has_active_reference.shape, ())
+        self.assertEqual(details.active_frames.item(), 0)
+        self.assertFalse(details.has_active_reference.item())
+        self.assertEqual(details.avg_mod_diff_1b.item(), 0.0)
+        self.assertEqual(details.adb_b.item(), 0.0)
+        self.assertAlmostEqual(details.raw.item(), 118.530892825, places=8)
+        self.assertEqual(details.clipped.item(), 100.0)
+
+        # Canonical two_f_model preserves exact historical parity.
+        direct = twof.two_f_model(loud_square, zeros, fs=48_000)
+        torch.testing.assert_close(direct, details.clipped, rtol=0, atol=0)
+
+    def test_details_matches_two_f_model_and_enforces_argument_order(self):
+        t = torch.arange(8192, dtype=torch.float64) / 48_000
+        ref = 0.25 * torch.sin(2.0 * torch.pi * 440.0 * t)
+        # Asymmetric low-level distortion so swapping (preds, target) changes the score.
+        deg = (ref + 0.05 * torch.sin(2.0 * torch.pi * 2200.0 * t)).clamp(-1.0, 1.0)
+        silent = torch.zeros_like(ref)
+
+        preds_batch = torch.stack([deg, deg])
+        target_batch = torch.stack([ref, silent])
+
+        direct = twof.two_f_model(preds_batch, target_batch, fs=48_000)
+        details = twof.two_f_model_details(reference=target_batch, degraded=preds_batch, fs=48_000)
+        torch.testing.assert_close(details.clipped, direct, rtol=0, atol=0)
+        self.assertEqual(details.has_active_reference.tolist(), [True, False])
+        self.assertGreater(details.active_frames[0].item(), 0)
+        self.assertEqual(details.active_frames[1].item(), 0)
+
+        # Swapping positional (preds, target) produces a strictly different score.
+        swapped = twof.two_f_model(target_batch, preds_batch, fs=48_000)
+        self.assertNotEqual(swapped[0].item(), direct[0].item())
+        self.assertLess(swapped[1].item(), 50.0)
+        self.assertEqual(direct[1].item(), 100.0)
+
+        # Stereo joint channels with channel_dim=-2 and autograd through raw.
+        stereo_ref = torch.stack([ref, 0.20 * torch.sin(2.0 * torch.pi * 660.0 * t)])
+        stereo_deg = torch.stack([deg, 0.14 * torch.sin(2.0 * torch.pi * 660.0 * t)]).requires_grad_()
+        stereo_ref_grad = stereo_ref.clone().requires_grad_()
+        stereo_details = twof.two_f_model_details(
+            reference=stereo_ref_grad,
+            degraded=stereo_deg,
+            fs=48_000,
+            channel_dim=-2,
+        )
+        stereo_direct = twof.two_f_model(stereo_deg, stereo_ref_grad, fs=48_000, channel_dim=-2)
+        torch.testing.assert_close(stereo_details.clipped, stereo_direct, rtol=0, atol=0)
+        self.assertEqual(stereo_details.active_frames.shape, ())
+        self.assertGreater(stereo_details.active_frames.item(), 0)
+        self.assertTrue(stereo_details.has_active_reference.item())
+        stereo_details.raw.backward()
+        self.assertIsNone(stereo_ref_grad.grad)
+        self.assertIsNotNone(stereo_deg.grad)
+        self.assertTrue(torch.isfinite(stereo_deg.grad).all())
+        self.assertGreater(stereo_deg.grad.abs().max().item(), 0.0)
+
+        # vmap rejection on two_f_model_details.
+        with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*two_f_model_details"):
+            torch.func.vmap(
+                lambda d: twof.two_f_model_details(reference=ref, degraded=d).clipped
+            )(preds_batch)
+
+        # Validation of fs and chunk_frames before input conversion.
+        with self.assertRaisesRegex(ValueError, "fs"):
+            twof.two_f_model_details(reference=None, degraded=None, fs=44_100)  # type: ignore[arg-type]
+        with self.assertRaisesRegex(ValueError, "chunk_frames"):
+            twof.two_f_model_details(reference=None, degraded=None, chunk_frames=0)  # type: ignore[arg-type]
+
+    def test_torch_func_transforms_on_two_f_model_details(self):
+        t = torch.arange(4096, dtype=torch.float64) / 48_000
+        ref = 0.25 * torch.sin(2.0 * torch.pi * 440.0 * t)
+        deg = (ref + 0.05 * torch.sin(2.0 * torch.pi * 2200.0 * t)).clamp(-1.0, 1.0)
+
+        deg_req = deg.clone().requires_grad_()
+        raw_eager = twof.two_f_model_details(reference=ref, degraded=deg_req, fs=48_000).raw
+        raw_eager.backward()
+        expected_grad = deg_req.grad
+        self.assertIsNotNone(expected_grad)
+        self.assertTrue(torch.isfinite(expected_grad).all())
+        self.assertGreater(expected_grad.abs().max().item(), 0.0)
+
+        fn = lambda x: twof.two_f_model_details(reference=ref, degraded=x, fs=48_000).raw
+
+        # torch.func.grad matches .backward() bitwise.
+        func_grad = torch.func.grad(fn)(deg)
+        torch.testing.assert_close(func_grad, expected_grad, rtol=0, atol=0)
+
+        # torch.func.vjp matches eager primal and .backward() bitwise.
+        primal, vjp_fn = torch.func.vjp(fn, deg)
+        torch.testing.assert_close(primal, raw_eager.detach(), rtol=0, atol=0)
+        torch.testing.assert_close(vjp_fn(torch.ones_like(primal))[0], expected_grad, rtol=0, atol=0)
+
+        # torch.func.jacrev over a 2-clip batch matches batched .backward() bitwise and is block diagonal.
+        deg2 = (ref + 0.09 * torch.sin(2.0 * torch.pi * 1760.0 * t)).clamp(-1.0, 1.0)
+        ref_batch = torch.stack([ref, ref])
+        deg_batch = torch.stack([deg, deg2])
+        deg_batch_req = deg_batch.clone().requires_grad_()
+        twof.two_f_model_details(reference=ref_batch, degraded=deg_batch_req, fs=48_000).raw.sum().backward()
+        jac = torch.func.jacrev(
+            lambda x: twof.two_f_model_details(reference=ref_batch, degraded=x, fs=48_000).raw
+        )(deg_batch)
+        self.assertEqual(jac.shape, (2, 2, 4096))
+        torch.testing.assert_close(jac[0, 0], deg_batch_req.grad[0], rtol=0, atol=0)
+        torch.testing.assert_close(jac[1, 1], deg_batch_req.grad[1], rtol=0, atol=0)
+        torch.testing.assert_close(jac[0, 1], torch.zeros_like(deg), rtol=0, atol=0)
+        torch.testing.assert_close(jac[1, 0], torch.zeros_like(deg), rtol=0, atol=0)
+
+        # torch.func.hessian on one retained frame (1024 samples) is finite, nonzero, and symmetric.
+        short_ref, short_deg = ref[:1024], deg[:1024]
+        short_details = twof.two_f_model_details(reference=short_ref, degraded=short_deg, fs=48_000)
+        self.assertEqual(short_details.active_frames.item(), 1)
+        hessian = torch.func.hessian(
+            lambda x: twof.two_f_model_details(reference=short_ref, degraded=x, fs=48_000).raw
+        )(short_deg)
+        self.assertEqual(hessian.shape, (1024, 1024))
+        self.assertTrue(torch.isfinite(hessian).all())
+        self.assertGreater(hessian.abs().max().item(), 0.0)
+        torch.testing.assert_close(hessian, hessian.T, rtol=0, atol=1e-9 * hessian.abs().max().item())
+
+
+class RunnableExamplesSmoke(unittest.TestCase):
+    def test_evaluate_recipe(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            ns = runpy.run_path(str(REPO_ROOT / "examples/evaluate.py"), run_name="__main__")
+        text = out.getvalue()
+        self.assertIn("Eligible 2/3", text)
+        self.assertIn("Has active reference:", text)
+        summary = ns["evaluate_batch"](*ns["make_synthetic_batch"]())
+        self.assertEqual(summary["has_active_reference"], [True, True, False])
+        self.assertEqual(summary["eligible"], 2)
+
+    def test_train_recipe(self):
+        out = StringIO()
+        with redirect_stdout(out):
+            ns = runpy.run_path(str(REPO_ROOT / "examples/train.py"), run_name="__main__")
+        self.assertIn("Initial 2f score:", out.getvalue())
+        res = ns["run_training_demo"](steps=4)
+        self.assertGreater(res["final_score"], res["initial_score"])
+
+    @unittest.skipUnless(
+        HAS_TORCHMETRICS and dist.is_available() and dist.is_gloo_available() and sys.platform != "win32",
+        "requires torch2fmodel[metrics] and POSIX gloo",
+    )
+    def test_distributed_eval_recipe(self):
+        cmd = [sys.executable]
+        if sys.flags.isolated:
+            cmd.append("-I")
+        cmd.append(str(REPO_ROOT / "examples/distributed_eval.py"))
+        result = subprocess.run(cmd, capture_output=True, text=True, timeout=60, check=False)
+        self.assertEqual(
+            result.returncode,
+            0,
+            f"distributed_eval.py failed\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}",
+        )
+        self.assertIn("Distributed active-reference 2f mean (2 ranks):", result.stdout)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -12,7 +12,7 @@ from unittest.mock import patch
 import wave
 
 import torch
-import torch2fmodel as twof
+from torch2fmodel.waveform import score as waveform_score
 
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/score_wav.py"
@@ -315,7 +315,7 @@ class ScoreWavGuard(unittest.TestCase):
                 with self.subTest(witness=name):
                     pcm = _unprotected_wave_read_pcm(path)
                     with torch.no_grad():
-                        result = twof.score(pcm, pcm)
+                        result = waveform_score(pcm, pcm)
                     self.assertEqual(result.clipped.item(), 100.0)
                     with self.assertRaisesRegex(ValueError, pattern):
                         score_wav["read_pcm"](str(path))

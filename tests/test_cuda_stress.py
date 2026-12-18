@@ -19,7 +19,9 @@ from unittest.mock import patch
 import torch
 
 import torch2fmodel as twof
-from torch2fmodel import batch, detection, excitation, modulation, power, temporal
+from torch2fmodel import batch, detection, excitation, modulation, power, temporal, waveform
+from torch2fmodel.read_plan import mcgill_read_plan
+from torch2fmodel.score import score_from_features
 
 DEVICE = os.environ.get("TORCH2FMODEL_STRESS_DEVICE") or ("cuda" if torch.cuda.is_available() else "")
 CUDA = DEVICE.startswith("cuda")
@@ -117,7 +119,7 @@ def pcm(preds, target):
 
 def census(reference, estimate, chunk_frames=16):
     """Batch features and scores, with every detector cell and pooled Pc copied to the CPU."""
-    plans = [twof.mcgill_read_plan(r) for r in reference.cpu()]
+    plans = [mcgill_read_plan(r) for r in reference.cpu()]
     active_lanes = [i for i, plan in enumerate(plans) if plan.retained]
     batch_size = reference.size(0)
     cells, pooled = [], []
@@ -148,7 +150,7 @@ def census(reference, estimate, chunk_frames=16):
         return d
 
     with patch.object(batch, "_detection", observed):
-        features = twof.features_batch(reference, estimate, chunk_frames=chunk_frames)
+        features = batch.features_batch(reference, estimate, chunk_frames=chunk_frames)
     if pooled:
         pc = torch.cat(pooled, 1)
         all_cells = torch.cat(cells, 2)
@@ -158,7 +160,7 @@ def census(reference, estimate, chunk_frames=16):
     retained = torch.zeros(pc.shape, dtype=torch.bool)
     for i, plan in enumerate(plans):
         retained[i, plan.retained.start:plan.retained.stop] = True
-    return features, twof.score_from_features(*features), all_cells, pc, retained
+    return features, score_from_features(*features), all_cells, pc, retained
 
 
 def values_of(features, scores):
@@ -262,9 +264,9 @@ class CudaStress(unittest.TestCase):
             reference, estimate = pcm(preds, target)
             cpu_features, cpu_scores, cpu_cells, cpu_pc, retained = census(reference, estimate)
             features, scores, cells, pc, _ = census(reference.to(DEVICE), estimate.to(DEVICE))
-            scalar = [twof.features(r, e) for r, e in zip(reference, estimate)]
-            scalar = twof.WaveformFeatures(*(torch.stack(f) for f in zip(*scalar)))
-            expected = values_of(scalar, twof.score_from_features(*scalar))
+            scalar = [waveform.features(r, e) for r, e in zip(reference, estimate)]
+            scalar = waveform.WaveformFeatures(*(torch.stack(f) for f in zip(*scalar)))
+            expected = values_of(scalar, score_from_features(*scalar))
             singles = [census(r[None].to(DEVICE), e[None].to(DEVICE))[:2] for r, e in zip(reference, estimate)]
             single = {k: torch.cat([values_of(*s)[k] for s in singles]) for k in BUDGET}
             cell = retained[:, :, None, None].expand(cpu_cells.shape[1:])
@@ -301,7 +303,7 @@ class CudaStress(unittest.TestCase):
             grads = []
             for device in ("cpu", DEVICE):
                 x = estimate.to(device).detach().clone().requires_grad_()
-                raw = twof.score_batch(reference.to(device), x).raw
+                raw = batch.score_batch(reference.to(device), x).raw
                 grads.append(torch.autograd.grad(raw.sum(), x)[0].cpu())
             cpu, dev = grads
             miss = ~torch.isclose(dev, cpu, atol=GRAD_ATOL, rtol=GRAD_RTOL)
@@ -349,10 +351,10 @@ class CudaStress(unittest.TestCase):
             "modulation": (lambda x: torch.cat(modulation._modulation(x, state, m_ret, noise)[:2]), es.clone()),
             "detection steps": (lambda x: detection._detection(ehs, x).steps, quieter),
             "detection probability": (lambda x: detection._detection(x, quieter).probability, ehs.clone()),
-            "raw score": (lambda x: twof.score_from_features(x, x / 20).raw, rand(5, scale=40)),
+            "raw score": (lambda x: score_from_features(x, x / 20).raw, rand(5, scale=40)),
         }
         reference, estimate = pcm(*(x[:1, :1, :3 * 1024] for x in self.families["random"]))
-        whole = (lambda x: twof.score_batch(reference.to(DEVICE), x).raw, estimate.to(DEVICE))
+        whole = (lambda x: batch.score_batch(reference.to(DEVICE), x).raw, estimate.to(DEVICE))
         results = {}
         for name, (f, x) in [*stages.items(), ("whole call", whole)]:
             scale = f(x).detach().abs().max().clamp_min(1e-300)  # unit outputs suit the default tolerances
@@ -368,9 +370,9 @@ class CudaStress(unittest.TestCase):
 
     def test_vmap_refuses_as_on_cpu(self):
         preds, target = self.small_device
-        with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*score_batch"):
+        with self.assertRaisesRegex(RuntimeError, r"torch\.func\.vmap.*two_f_model_details"):
             torch.func.vmap(lambda p: twof.two_f_model(p, target[0], channel_dim=-2))(preds)
-        report("vmap", outcome="torch2fmodel vmap RuntimeError pointing to score_batch, as on CPU (#344)")
+        report("vmap", outcome="torch2fmodel vmap RuntimeError pointing to two_f_model_details, as on CPU (#344)")
 
     def test_repeated_calls_and_deterministic_mode(self):
         preds, target = self.small_device
@@ -508,7 +510,7 @@ class CudaStress(unittest.TestCase):
         results = {k: dict(bitwise=bitwise(a, e), max=(a - e).abs().max().item()) for k, (a, e) in cases.items()}
         reference, estimate = pcm(preds, target)  # raw scores keep a gradient where clipping would not
         x = estimate.clone().requires_grad_()
-        scores = twof.score_batch(reference, x).raw
+        scores = batch.score_batch(reference, x).raw
         leaks, own = [], []
         for i in range(6):
             gradient, = torch.autograd.grad(scores[i], x, retain_graph=True)

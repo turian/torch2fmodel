@@ -8,7 +8,7 @@ import zipfile
 import torch
 
 from mcgill.replay_frames import check, decode_pcm
-from torch2fmodel import mcgill_read_plan
+from torch2fmodel.read_plan import mcgill_read_plan
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent / "six-pairs"))

@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 import torch
 import torch2fmodel as twof
-from torch2fmodel import waveform
+from torch2fmodel import batch, waveform
 
 from inputs import CASES, HERE, SAMPLES, require, verify_inputs
 
@@ -23,8 +23,8 @@ from replay_six import check_scalar, compare_rows, decode, read_pcm
 
 
 def observe(ref, test):
-    features = twof.features(ref, test)
-    clean_score = twof.score(ref, test)
+    features = waveform.features(ref, test)
+    clean_score = waveform.score(ref, test)
     power_values, energy_values = [], {}
     pending_power, pending_energy = [], {}
     captured_rows = []
@@ -167,7 +167,7 @@ def batch_replay(pairs, saved, device):
 
     with patch.object(batch_verify, "branch_fields", detection_branches):
         values, scores, rows, branches = batch_verify.observed_score(refs, tests, 16, reads, CASES)
-    public = twof.features_batch(refs, tests, chunk_frames=16)
+    public = batch.features_batch(refs, tests, chunk_frames=16)
     for value in (*values, *scores, *public):
         require(value.shape == (len(CASES),) and value.device == refs.device
                 and value.dtype == torch.float64, f"Batch result layout: {value.shape}, {value.device}, {value.dtype}")

@@ -19,6 +19,7 @@ from torch.autograd import forward_ad
 import torch.distributed as dist
 from torch.nn.parallel import DistributedDataParallel
 import torch2fmodel as twof
+from torch2fmodel.batch import score_batch
 from torch2fmodel.functional import two_f_model
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
@@ -434,8 +435,8 @@ class ResetStereoAndRoundingFixture(unittest.TestCase):
         ref_away = (target_half_even.sign() * (target_half_even.abs() * 32768.0 + 0.5).floor()).short()
         self.assertEqual(ref_even.abs().max().item(), 40)
         self.assertEqual(ref_away.abs().max().item(), 41)
-        score_even = twof.score_batch(ref_even[None], loud_pred[None] * 32768.0).clipped[0]
-        score_away = twof.score_batch(ref_away[None], loud_pred[None] * 32768.0).clipped[0]
+        score_even = score_batch(ref_even[None], loud_pred[None] * 32768.0).clipped[0]
+        score_away = score_batch(ref_away[None], loud_pred[None] * 32768.0).clipped[0]
         self.assertEqual(score_even.item(), 100.0)
         self.assertLess(score_away.item(), 50.0)
 
@@ -451,8 +452,8 @@ class ResetStereoAndRoundingFixture(unittest.TestCase):
         ref_trunc = (target_three_quarter * 32768.0).short()
         self.assertEqual(ref_round.abs().max().item(), 41)
         self.assertEqual(ref_trunc.abs().max().item(), 40)
-        score_round = twof.score_batch(ref_round[None], loud_pred[None] * 32768.0).clipped[0]
-        score_trunc = twof.score_batch(ref_trunc[None], loud_pred[None] * 32768.0).clipped[0]
+        score_round = score_batch(ref_round[None], loud_pred[None] * 32768.0).clipped[0]
+        score_trunc = score_batch(ref_trunc[None], loud_pred[None] * 32768.0).clipped[0]
         self.assertLess(score_round.item(), 50.0)
         self.assertEqual(score_trunc.item(), 100.0)
 
@@ -472,7 +473,7 @@ class ResetStereoAndRoundingFixture(unittest.TestCase):
         score_frac = two_f_model(frac_pred, base_target, channel_dim=-2)
         score_rounded_pred = two_f_model(rounded_pred, base_target, channel_dim=-2)
         ref_base = (base_target * 32768.0).round().short()
-        expected_frac = twof.score_batch(ref_base[None], frac_pred[None] * 32768.0).clipped[0]
+        expected_frac = score_batch(ref_base[None], frac_pred[None] * 32768.0).clipped[0]
         torch.testing.assert_close(score_frac, expected_frac, rtol=0, atol=0)
         self.assertGreater(score_frac.item(), 0.0)
         self.assertLess(score_frac.item(), 100.0)

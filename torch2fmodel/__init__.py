@@ -1,19 +1,12 @@
-"""Native PyTorch components of the McGill-calibrated two-feature model."""
+"""Native PyTorch implementation of the 2f-model perceptual audio quality score."""
 
-from .batch import features_batch, score_batch
-from .functional import two_f_model
-from .frames import McGillFrames, mcgill_frames
-from .read_plan import McGillRead, McGillReadPlan, mcgill_read_plan
-from .reducers import adb_b, avg_mod_diff_1b
-from .score import FeatureScore, score_from_features
-from .temporal import TemporalSpread, temporal_spread
-from .waveform import WaveformFeatures, features, score
+from .functional import TwoFModelDetails, two_f_model, two_f_model_details
 
 __all__ = [
-    "two_f_model", "TwoFModel",
-    "McGillFrames", "mcgill_frames", "McGillRead", "McGillReadPlan", "mcgill_read_plan",
-    "adb_b", "avg_mod_diff_1b", "FeatureScore", "score_from_features", "TemporalSpread",
-    "temporal_spread", "WaveformFeatures", "features", "score", "features_batch", "score_batch",
+    "two_f_model",
+    "two_f_model_details",
+    "TwoFModelDetails",
+    "TwoFModel",
 ]
 
 
@@ -23,8 +16,17 @@ def __getattr__(name: str):
 
         globals()["TwoFModel"] = TwoFModel
         return TwoFModel
+    if name == "__version__":
+        from importlib import metadata
+
+        try:
+            ver = metadata.version("torch2fmodel")
+        except metadata.PackageNotFoundError:
+            ver = "0+unknown"
+        globals()["__version__"] = ver
+        return ver
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
 def __dir__() -> list[str]:
-    return sorted(set(globals()) | set(__all__))
+    return sorted(set(__all__) | {"__version__"})

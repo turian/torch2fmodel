@@ -15,7 +15,7 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1]))
 sys.path.insert(0, str(HERE.parent / "upstream-paper"))
 from matrix import install_mcgill_observer, observe_mcgill, save_wav
-from torch2fmodel import mcgill_frames
+from torch2fmodel.frames import mcgill_frames
 import torch2fmodel.frames as frames_module
 
 

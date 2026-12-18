@@ -15,7 +15,7 @@ import torch2fmodel as product
 from torch2fmodel import batch as batch_mod
 from torch2fmodel import detection as detection_mod
 from torch2fmodel.modulation import _SafePow03, mcgill_modulation
-from torch2fmodel.reducers import _SafeLog10Mean
+from torch2fmodel.reducers import _SafeLog10Mean, adb_b, avg_mod_diff_1b
 
 
 def encode_f64(value: float) -> dict[str, object]:
@@ -291,7 +291,7 @@ def observe_weighted_channel_mean(case: dict[str, object]) -> dict[str, object]:
     vw = torch.tensor(case["v_weights"], dtype=torch.float64)
     warmup_frames = int(case["warmup_frames"])
 
-    avg_fn = lambda x, y: product.avg_mod_diff_1b(x, y, warmup_frames=warmup_frames)
+    avg_fn = lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=warmup_frames)
     fwd = avg_fn(m, w)
 
     m_req = m.clone().requires_grad_(True)
@@ -337,8 +337,8 @@ def observe_adb_b(case: dict[str, object]) -> dict[str, object]:
     grad_out = float(case["grad_out"])
     tangent = torch.tensor(case["tangent"], dtype=torch.float64)
 
-    adb_fn = lambda s: product.adb_b(prob, s)
-    scaled_fn = lambda s: product.adb_b(prob, s) * grad_out
+    adb_fn = lambda s: adb_b(prob, s)
+    scaled_fn = lambda s: adb_b(prob, s) * grad_out
 
     s_req = steps.clone().requires_grad_(True)
     fwd = adb_fn(s_req)

@@ -12,6 +12,8 @@ from unittest.mock import patch
 
 import torch
 import torch2fmodel as twof
+from torch2fmodel.batch import score_batch
+from torch2fmodel.read_plan import mcgill_read_plan
 
 
 def inputs(stops):
@@ -20,7 +22,7 @@ def inputs(stops):
     detail = 2 * ((t // 13) % 2) - 1
     ref = torch.stack([(wave + 8 * detail) * (t < n * 1024) for n in stops]).short()[:, None]
     pred = torch.stack([wave + (16 + i) * detail for i in range(len(stops))]).double()[:, None]
-    planned = [twof.mcgill_read_plan(row).retained for row in ref]
+    planned = [mcgill_read_plan(row).retained for row in ref]
     if [(p.start, p.stop) for p in planned] != [(0, n) for n in stops]:
         raise AssertionError(f"Expected frame stops {stops} from origin, planned {planned}")
     return ref, pred
@@ -30,7 +32,7 @@ def measure(label, ref, pred, sizes, expected_windows):
     groups = list(zip(ref.split(sizes), pred.split(sizes), strict=True))
 
     def score():
-        rows = [twof.score_batch(r, p, sample_rate=48000, chunk_frames=16) for r, p in groups]
+        rows = [score_batch(r, p, sample_rate=48000, chunk_frames=16) for r, p in groups]
         return torch.stack([torch.cat(field) for field in zip(*rows, strict=True)])
 
     windows = 0

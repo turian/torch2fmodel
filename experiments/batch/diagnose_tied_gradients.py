@@ -75,7 +75,7 @@ def observe(ref, test, *, batched, scalar_operands=None, substitute=(), same_sig
     test = (test if batched else test[0]).detach().requires_grad_()
     hook = patch.object(kernel_owner, "_modulation", observe_frame) if record else nullcontext()
     with hook, patch.object(provider, "score_from_features", wraps=provider.score_from_features) as calibration:
-        result = (twof.score_batch if batched else twof.score)(ref, test)
+        result = (batch.score_batch if batched else waveform.score)(ref, test)
     calibration.assert_called_once()
     features = calibration.call_args.args
     values = torch.stack((*features, *result)).detach().clone()

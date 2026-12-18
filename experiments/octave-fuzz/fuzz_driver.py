@@ -394,9 +394,9 @@ def run_planted_divergence_controls(worker: PersistentOctaveWorker, tmp_dir: Pat
     from hypothesis import strategies as st
     import numpy as np
     import torch
-    import torch2fmodel
     from torch2fmodel.detection import mcgill_detection
     from torch2fmodel.excitation import _cpu_pow
+    from torch2fmodel.waveform import features as waveform_features
 
     # Control 1: +0.05 bias on nonzero ADBB in the waveform differential harness.
     c1_calls = 0
@@ -433,7 +433,7 @@ def run_planted_divergence_controls(worker: PersistentOctaveWorker, tmp_dir: Pat
         test_wav = write_pcm16_wav(tmp_dir / "ctrl1_test.wav", test)
         mcgill = worker.eval_pair(ref_wav, test_wav)
         with torch.inference_mode():
-            feats = torch2fmodel.features(torch.from_numpy(ref), torch.from_numpy(test))
+            feats = waveform_features(torch.from_numpy(ref), torch.from_numpy(test))
         buggy_adb = feats.adb_b.item() + (0.05 if feats.adb_b.item() > 0.0 else 0.0)
         diff = abs(buggy_adb - mcgill.adb)
         if diff > TOL_ADBB:
@@ -541,7 +541,8 @@ def evaluate_both_engines(
     tag: str,
 ) -> dict:
     import torch
-    import torch2fmodel
+    from torch2fmodel.batch import features_batch, score_batch
+    from torch2fmodel.waveform import features as waveform_features, score as waveform_score
 
     ref_wav = write_pcm16_wav(tmp_dir / f"{tag}_ref.wav", ref_i16)
     test_wav = write_pcm16_wav(tmp_dir / f"{tag}_test.wav", test_i16)
@@ -550,10 +551,10 @@ def evaluate_both_engines(
     ref_t = torch.from_numpy(ref_i16)
     test_t = torch.from_numpy(test_i16)
     with torch.inference_mode():
-        s_feat = torch2fmodel.features(ref_t, test_t)
-        s_score = torch2fmodel.score(ref_t, test_t)
-        b_feat = torch2fmodel.features_batch(ref_t[None], test_t[None])
-        b_score = torch2fmodel.score_batch(ref_t[None], test_t[None])
+        s_feat = waveform_features(ref_t, test_t)
+        s_score = waveform_score(ref_t, test_t)
+        b_feat = features_batch(ref_t[None], test_t[None])
+        b_score = score_batch(ref_t[None], test_t[None])
 
     s_mod = s_feat.avg_mod_diff_1b.item()
     s_adb = s_feat.adb_b.item()

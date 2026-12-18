@@ -300,6 +300,7 @@ def check_preflight() -> dict[str, Any]:
 def run_p0_1() -> dict[str, Any]:
     import torch
     import torch2fmodel as twof
+    from torch2fmodel import batch as _twof_batch, score as _twof_score
     from torch2fmodel import modulation, reducers
 
     preflight = check_preflight()
@@ -321,7 +322,7 @@ def run_p0_1() -> dict[str, Any]:
         with torch.cuda.device(0):
             _r0 = ref_cpu[:1, :, :4096].to("cuda:0")
             _t0 = tst_cpu[:1, :, :4096].to("cuda:0").requires_grad_(True)
-            _s0 = twof.score_batch(_r0, _t0)
+            _s0 = _twof_batch.score_batch(_r0, _t0)
             _g0, = torch.autograd.grad(_s0.raw.sum(), _t0, create_graph=True)
             _h0, = torch.autograd.grad(_g0.sum(), _t0)
             torch.cuda.synchronize(0)
@@ -332,7 +333,7 @@ def run_p0_1() -> dict[str, Any]:
 
     for d in (0, 1):
         with torch.cuda.device(d):
-            _ = twof.score_batch(ref_cpu[:1, :, :4096].to(f"cuda:{d}"), tst_cpu[:1, :, :4096].to(f"cuda:{d}"))
+            _ = _twof_batch.score_batch(ref_cpu[:1, :, :4096].to(f"cuda:{d}"), tst_cpu[:1, :, :4096].to(f"cuda:{d}"))
             torch.cuda.synchronize(d)
 
     schedules = [(a, b, c) for a in (0, 1) for b in (0, 1) for c in (0, 1)]
@@ -384,12 +385,12 @@ def run_p0_1() -> dict[str, Any]:
 
         torch.cuda.set_device(c_fwd)
         if api == "score_batch":
-            out = twof.score_batch(ref, tst, chunk_frames=7)
+            out = _twof_batch.score_batch(ref, tst, chunk_frames=7)
             fwd_tensors = (out.raw, out.clipped)
             loss = out.raw.sum()
             inp, tan = (tst,), (tan_tst,)
         elif api == "features_batch":
-            out = twof.features_batch(ref, tst, chunk_frames=7)
+            out = _twof_batch.features_batch(ref, tst, chunk_frames=7)
             fwd_tensors = (out.avg_mod_diff_1b, out.adb_b)
             loss = (out.avg_mod_diff_1b + out.adb_b).sum()
             inp, tan = (tst,), (tan_tst,)
@@ -399,7 +400,7 @@ def run_p0_1() -> dict[str, Any]:
             loss = out.sum()
             inp, tan = (prd,), (tan_prd,)
         elif api == "score_from_features":
-            out = twof.score_from_features(feat_mod, feat_adb)
+            out = _twof_score.score_from_features(feat_mod, feat_adb)
             fwd_tensors = (out.raw, out.clipped)
             # Square raw so both avg_mod_diff_1b and linear adb_b have nonzero 2nd derivatives.
             loss = out.raw.square().sum()
@@ -553,7 +554,7 @@ def run_p0_1() -> dict[str, Any]:
             bad_tst = torch.full((1, 1, 2048), 40000.0, dtype=torch.float64, device=f"cuda:{target_idx}")
             ok_ref = torch.zeros((1, 1, 2048), dtype=torch.int16, device=f"cuda:{target_idx}")
             try:
-                twof.score_batch(ok_ref, bad_tst)
+                _twof_batch.score_batch(ok_ref, bad_tst)
                 raise AssertionError("Expected ValueError on out-of-range score_batch")
             except ValueError:
                 pass
@@ -566,7 +567,7 @@ def run_p0_1() -> dict[str, Any]:
             nan_t = torch.tensor([float("nan")], dtype=torch.float64, device=f"cuda:{target_idx}")
             zero_t = torch.tensor([0.0], dtype=torch.float64, device=f"cuda:{target_idx}")
             try:
-                twof.score_from_features(nan_t, zero_t)
+                _twof_score.score_from_features(nan_t, zero_t)
                 raise AssertionError("Expected ValueError on NaN score_from_features")
             except ValueError:
                 pass
@@ -583,7 +584,7 @@ def run_p0_1() -> dict[str, Any]:
             t = tst_cpu.to("cuda")
             if r.device != torch.device("cuda", d):
                 raise AssertionError(f"D4 setup failed: got {r.device}")
-            sc = twof.score_batch(r, t, chunk_frames=7)
+            sc = _twof_batch.score_batch(r, t, chunk_frames=7)
             if sc.raw.device != torch.device("cuda", d):
                 raise AssertionError(f"D4 output on {sc.raw.device}, expected cuda:{d}")
             d4_outputs.append(sc.raw.detach().clone())
@@ -700,6 +701,7 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
     from torch.profiler import ProfilerActivity, profile
     from torch.utils._python_dispatch import TorchDispatchMode
     import torch2fmodel as twof
+    from torch2fmodel import batch as _twof_batch, score as _twof_score
     from torch2fmodel import modulation, reducers
 
     check_preflight()
@@ -716,7 +718,7 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
     prd_base = preds_cpu.to(dev)
 
     # Warm caches first so census covers steady-state compute ops cleanly, then also capture cold cache.
-    _ = twof.score_batch(ref, tst_base, chunk_frames=7)
+    _ = _twof_batch.score_batch(ref, tst_base, chunk_frames=7)
     torch.cuda.synchronize(0)
 
     l1_ops: dict[str, dict[str, Any]] = {}
@@ -766,14 +768,14 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
     def _run_workloads():
         current_regime[0] = "no_grad"
         with torch.no_grad():
-            _ = twof.score_batch(ref, tst_base, chunk_frames=7)
+            _ = _twof_batch.score_batch(ref, tst_base, chunk_frames=7)
             _ = twof.two_f_model(prd_base, tgt, channel_dim=-2, chunk_frames=7)
         current_regime[0] = "inference_mode"
         with torch.inference_mode():
-            _ = twof.score_batch(ref, tst_base, chunk_frames=7)
+            _ = _twof_batch.score_batch(ref, tst_base, chunk_frames=7)
         current_regime[0] = "vjp"
         tst = tst_base.clone().requires_grad_(True)
-        sc = twof.score_batch(ref, tst, chunk_frames=7)
+        sc = _twof_batch.score_batch(ref, tst, chunk_frames=7)
         g1, = torch.autograd.grad(sc.raw.sum(), tst, create_graph=True)
         current_regime[0] = "hvp"
         _hvp, = torch.autograd.grad((g1 * tan_tst).sum(), tst)
@@ -1418,6 +1420,7 @@ def run_p0_4() -> dict[str, Any]:
     import torch
     from torch.utils._python_dispatch import TorchDispatchMode
     import torch2fmodel as twof
+    from torch2fmodel import batch as _twof_batch, score as _twof_score
 
     check_preflight()
     has_tm = importlib.util.find_spec("torchmetrics") is not None
@@ -1429,8 +1432,8 @@ def run_p0_4() -> dict[str, Any]:
     preds_cpu = (tst_cpu / 32768.0).clamp(-1.0, 1.0)
 
     # Baseline on both GPUs before D5.
-    base0 = twof.score_batch(ref_cpu.to(dev0), tst_cpu.to(dev0)).raw.detach().clone()
-    base1 = twof.score_batch(ref_cpu.to(dev1), tst_cpu.to(dev1)).raw.detach().clone()
+    base0 = _twof_batch.score_batch(ref_cpu.to(dev0), tst_cpu.to(dev0)).raw.detach().clone()
+    base1 = _twof_batch.score_batch(ref_cpu.to(dev1), tst_cpu.to(dev1)).raw.detach().clone()
     torch.cuda.synchronize(0)
     torch.cuda.synchronize(1)
 
@@ -1452,31 +1455,31 @@ def run_p0_4() -> dict[str, Any]:
         raise AssertionError("P0.4 planted negative control: _CudaOpCounter failed to detect CUDA op!")
 
     cases: list[tuple[str, type[Exception], Any]] = [
-        ("features_batch(cuda0,cuda1)", ValueError, lambda: twof.features_batch(ref_cpu.to(dev0), tst_cpu.to(dev1))),
-        ("features_batch(cuda1,cuda0)", ValueError, lambda: twof.features_batch(ref_cpu.to(dev1), tst_cpu.to(dev0))),
-        ("features_batch(cpu,cuda1)", ValueError, lambda: twof.features_batch(ref_cpu, tst_cpu.to(dev1))),
-        ("features_batch(cuda1,cpu)", ValueError, lambda: twof.features_batch(ref_cpu.to(dev1), tst_cpu)),
-        ("score_batch(cuda0,cuda1)", ValueError, lambda: twof.score_batch(ref_cpu.to(dev0), tst_cpu.to(dev1))),
-        ("score_batch(cuda1,cuda0)", ValueError, lambda: twof.score_batch(ref_cpu.to(dev1), tst_cpu.to(dev0))),
-        ("score_batch(cpu,cuda1)", ValueError, lambda: twof.score_batch(ref_cpu, tst_cpu.to(dev1))),
-        ("score_batch(cuda1,cpu)", ValueError, lambda: twof.score_batch(ref_cpu.to(dev1), tst_cpu)),
+        ("features_batch(cuda0,cuda1)", ValueError, lambda: _twof_batch.features_batch(ref_cpu.to(dev0), tst_cpu.to(dev1))),
+        ("features_batch(cuda1,cuda0)", ValueError, lambda: _twof_batch.features_batch(ref_cpu.to(dev1), tst_cpu.to(dev0))),
+        ("features_batch(cpu,cuda1)", ValueError, lambda: _twof_batch.features_batch(ref_cpu, tst_cpu.to(dev1))),
+        ("features_batch(cuda1,cpu)", ValueError, lambda: _twof_batch.features_batch(ref_cpu.to(dev1), tst_cpu)),
+        ("score_batch(cuda0,cuda1)", ValueError, lambda: _twof_batch.score_batch(ref_cpu.to(dev0), tst_cpu.to(dev1))),
+        ("score_batch(cuda1,cuda0)", ValueError, lambda: _twof_batch.score_batch(ref_cpu.to(dev1), tst_cpu.to(dev0))),
+        ("score_batch(cpu,cuda1)", ValueError, lambda: _twof_batch.score_batch(ref_cpu, tst_cpu.to(dev1))),
+        ("score_batch(cuda1,cpu)", ValueError, lambda: _twof_batch.score_batch(ref_cpu.to(dev1), tst_cpu)),
         ("two_f_model(cuda0,cuda1)", ValueError, lambda: twof.two_f_model(preds_cpu.to(dev0), target_cpu.to(dev1), channel_dim=-2)),
         ("two_f_model(cuda1,cuda0)", ValueError, lambda: twof.two_f_model(preds_cpu.to(dev1), target_cpu.to(dev0), channel_dim=-2)),
         ("two_f_model(cpu,cuda1)", ValueError, lambda: twof.two_f_model(preds_cpu, target_cpu.to(dev1), channel_dim=-2)),
         ("two_f_model(cuda1,cpu)", ValueError, lambda: twof.two_f_model(preds_cpu.to(dev1), target_cpu, channel_dim=-2)),
-        ("score_from_features(cuda0,cuda1)", ValueError, lambda: twof.score_from_features(
+        ("score_from_features(cuda0,cuda1)", ValueError, lambda: _twof_score.score_from_features(
             torch.tensor([10.0], dtype=torch.float64, device=dev0),
             torch.tensor([0.2], dtype=torch.float64, device=dev1),
         )),
-        ("score_from_features(cuda1,cuda0)", ValueError, lambda: twof.score_from_features(
+        ("score_from_features(cuda1,cuda0)", ValueError, lambda: _twof_score.score_from_features(
             torch.tensor([10.0], dtype=torch.float64, device=dev1),
             torch.tensor([0.2], dtype=torch.float64, device=dev0),
         )),
-        ("score_from_features(cpu,cuda1)", ValueError, lambda: twof.score_from_features(
+        ("score_from_features(cpu,cuda1)", ValueError, lambda: _twof_score.score_from_features(
             torch.tensor([10.0], dtype=torch.float64),
             torch.tensor([0.2], dtype=torch.float64, device=dev1),
         )),
-        ("score_from_features(cuda1,cpu)", ValueError, lambda: twof.score_from_features(
+        ("score_from_features(cuda1,cpu)", ValueError, lambda: _twof_score.score_from_features(
             torch.tensor([10.0], dtype=torch.float64, device=dev1),
             torch.tensor([0.2], dtype=torch.float64),
         )),
@@ -1505,22 +1508,22 @@ def run_p0_4() -> dict[str, Any]:
     fc = torch.tensor([10.0], dtype=torch.float64)
 
     pre_cases: list[tuple[str, type[Exception], Any]] = [
-        ("features_batch(cuda0,cuda1)", ValueError, lambda: twof.features_batch(ref0, tst1)),
-        ("features_batch(cuda1,cuda0)", ValueError, lambda: twof.features_batch(ref1, tst0)),
-        ("features_batch(cpu,cuda1)", ValueError, lambda: twof.features_batch(ref_cpu, tst1)),
-        ("features_batch(cuda1,cpu)", ValueError, lambda: twof.features_batch(ref1, tst_cpu)),
-        ("score_batch(cuda0,cuda1)", ValueError, lambda: twof.score_batch(ref0, tst1)),
-        ("score_batch(cuda1,cuda0)", ValueError, lambda: twof.score_batch(ref1, tst0)),
-        ("score_batch(cpu,cuda1)", ValueError, lambda: twof.score_batch(ref_cpu, tst1)),
-        ("score_batch(cuda1,cpu)", ValueError, lambda: twof.score_batch(ref1, tst_cpu)),
+        ("features_batch(cuda0,cuda1)", ValueError, lambda: _twof_batch.features_batch(ref0, tst1)),
+        ("features_batch(cuda1,cuda0)", ValueError, lambda: _twof_batch.features_batch(ref1, tst0)),
+        ("features_batch(cpu,cuda1)", ValueError, lambda: _twof_batch.features_batch(ref_cpu, tst1)),
+        ("features_batch(cuda1,cpu)", ValueError, lambda: _twof_batch.features_batch(ref1, tst_cpu)),
+        ("score_batch(cuda0,cuda1)", ValueError, lambda: _twof_batch.score_batch(ref0, tst1)),
+        ("score_batch(cuda1,cuda0)", ValueError, lambda: _twof_batch.score_batch(ref1, tst0)),
+        ("score_batch(cpu,cuda1)", ValueError, lambda: _twof_batch.score_batch(ref_cpu, tst1)),
+        ("score_batch(cuda1,cpu)", ValueError, lambda: _twof_batch.score_batch(ref1, tst_cpu)),
         ("two_f_model(cuda0,cuda1)", ValueError, lambda: twof.two_f_model(prd0, tgt1, channel_dim=-2)),
         ("two_f_model(cuda1,cuda0)", ValueError, lambda: twof.two_f_model(prd1, tgt0, channel_dim=-2)),
         ("two_f_model(cpu,cuda1)", ValueError, lambda: twof.two_f_model(preds_cpu, tgt1, channel_dim=-2)),
         ("two_f_model(cuda1,cpu)", ValueError, lambda: twof.two_f_model(prd1, target_cpu, channel_dim=-2)),
-        ("score_from_features(cuda0,cuda1)", ValueError, lambda: twof.score_from_features(f0, f1)),
-        ("score_from_features(cuda1,cuda0)", ValueError, lambda: twof.score_from_features(f1, f0)),
-        ("score_from_features(cpu,cuda1)", ValueError, lambda: twof.score_from_features(fc, f1)),
-        ("score_from_features(cuda1,cpu)", ValueError, lambda: twof.score_from_features(f1, fc)),
+        ("score_from_features(cuda0,cuda1)", ValueError, lambda: _twof_score.score_from_features(f0, f1)),
+        ("score_from_features(cuda1,cuda0)", ValueError, lambda: _twof_score.score_from_features(f1, f0)),
+        ("score_from_features(cpu,cuda1)", ValueError, lambda: _twof_score.score_from_features(fc, f1)),
+        ("score_from_features(cuda1,cpu)", ValueError, lambda: _twof_score.score_from_features(f1, fc)),
     ]
     if has_tm:
         m0 = twof.TwoFModel(channel_dim=-2, chunk_frames=7).to(dev0)
@@ -1560,8 +1563,8 @@ def run_p0_4() -> dict[str, Any]:
             raise AssertionError("P0.4: TwoFModel state mutated on D5 error!")
 
     # Verify zero CUDA context poisoning on both GPUs.
-    after0 = twof.score_batch(ref0, tst0).raw.detach().clone()
-    after1 = twof.score_batch(ref1, tst1).raw.detach().clone()
+    after0 = _twof_batch.score_batch(ref0, tst0).raw.detach().clone()
+    after1 = _twof_batch.score_batch(ref1, tst1).raw.detach().clone()
     torch.cuda.synchronize(0)
     torch.cuda.synchronize(1)
     _assert_bitwise_equal(base0, after0, "P0.4.post_poison_cuda0")
@@ -1630,6 +1633,7 @@ def _install_nosync_cache_mutant() -> None:
 def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
     import torch
     import torch2fmodel as twof
+    from torch2fmodel import batch as _twof_batch, score as _twof_score
 
     preflight = check_preflight()
     if drop_cache_sync:
@@ -1644,13 +1648,13 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
 
     # Aligned baselines.
     with torch.cuda.device(0):
-        base0 = twof.score_batch(ref_cpu.to(dev0), tst_cpu.to(dev0), chunk_frames=7).raw.detach().clone()
+        base0 = _twof_batch.score_batch(ref_cpu.to(dev0), tst_cpu.to(dev0), chunk_frames=7).raw.detach().clone()
         t0_p = preds_cpu.to(dev0).requires_grad_(True)
         t0_out = twof.two_f_model(t0_p, target_cpu.to(dev0), channel_dim=-2, chunk_frames=7)
         t0_g, = torch.autograd.grad(t0_out.sum(), t0_p)
         torch.cuda.synchronize(0)
     with torch.cuda.device(1):
-        base1 = twof.score_batch(ref_cpu.to(dev1), tst_cpu.to(dev1), chunk_frames=7).raw.detach().clone()
+        base1 = _twof_batch.score_batch(ref_cpu.to(dev1), tst_cpu.to(dev1), chunk_frames=7).raw.detach().clone()
         t1_p = preds_cpu.to(dev1).requires_grad_(True)
         t1_out = twof.two_f_model(t1_p, target_cpu.to(dev1), channel_dim=-2, chunk_frames=7)
         t1_g, = torch.autograd.grad(t1_out.sum(), t1_p)
@@ -1701,7 +1705,7 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
         with torch.cuda.stream(s1), torch.cuda.device(0):
             if torch.cuda.current_device() != 0 or torch.cuda.current_stream(1) != s1:
                 raise AssertionError("P0.5 side-stream setup failed")
-            sc = twof.score_batch(ref1, tst1, chunk_frames=7)
+            sc = _twof_batch.score_batch(ref1, tst1, chunk_frames=7)
             if torch.cuda.current_device() != 0:
                 raise AssertionError(f"P0.5 side-stream ({mode}) leaked current_device")
             if torch.cuda.current_stream(1) != s1:
@@ -1889,6 +1893,7 @@ def _p0_6_worker(rank: int, world_size: int, port: int, out_path: str) -> None:
     import torch
     import torch.distributed as dist
     import torch2fmodel as twof
+    from torch2fmodel import batch as _twof_batch, score as _twof_score
 
     os.environ["MASTER_ADDR"] = "127.0.0.1"
     os.environ["MASTER_PORT"] = str(port)
@@ -1998,6 +2003,7 @@ def run_p0_6() -> dict[str, Any]:
     import torch
     import torch.multiprocessing as mp
     import torch2fmodel as twof
+    from torch2fmodel import batch as _twof_batch, score as _twof_score
 
     check_preflight()
     ex_p, ex_t = _make_distinct_norm_examples(4, length=16_384, seed=4428)

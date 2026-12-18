@@ -209,8 +209,8 @@ class BatchChunkInvariance(unittest.TestCase):
         high[1024] = tuned[1024].nextafter(tuned.new_tensor(1))
 
         scalar_rows = waveform._precursors(pcm[None], tuned[None].double() * 32768)
-        scalar_feat = twof.features(pcm[None], tuned[None].double() * 32768)
-        scalar_score = twof.score(pcm[None], tuned[None].double() * 32768)
+        scalar_feat = waveform.features(pcm[None], tuned[None].double() * 32768)
+        scalar_score = waveform.score(pcm[None], tuned[None].double() * 32768)
 
         self.assertEqual(list(scalar_rows.plan.retained), [0, 1])
         self.assertAlmostEqual(scalar_rows.probability[0].item(), 0.5, delta=1e-12)
@@ -234,8 +234,8 @@ class BatchChunkInvariance(unittest.TestCase):
                     ref = pcm[None, None].expand(len(items), 1, -1)
                     tst = preds[:, None].double() * 32768
                     rows = batch._batch_precursors(ref, tst, chunk_frames=chunk)
-                    feat = twof.features_batch(ref, tst, chunk_frames=chunk)
-                    score = twof.score_batch(ref, tst, chunk_frames=chunk)
+                    feat = batch.features_batch(ref, tst, chunk_frames=chunk)
+                    score = batch.score_batch(ref, tst, chunk_frames=chunk)
                     norm = twof.two_f_model(preds, target.expand_as(preds), chunk_frames=chunk)
 
                     self.assertEqual(rows.retained_mask[pos].tolist(), [True, True])
@@ -260,10 +260,10 @@ class BatchChunkInvariance(unittest.TestCase):
         self.assertLessEqual(0.5 - lo_pc, 1e-13)
         self.assertLessEqual(hi_pc - 0.5, 1e-13)
 
-        scalar_below = twof.score(pcm[None], below)
-        scalar_above = twof.score(pcm[None], above)
-        feat_below = twof.features(pcm[None], below)
-        feat_above = twof.features(pcm[None], above)
+        scalar_below = waveform.score(pcm[None], below)
+        scalar_above = waveform.score(pcm[None], above)
+        feat_below = waveform.features(pcm[None], below)
+        feat_above = waveform.features(pcm[None], above)
         # Strict threshold: crossing 0.5 halves mean steps, shifting ADBB by log10(2).
         self.assertAlmostEqual(feat_below.adb_b.item() - feat_above.adb_b.item(), math.log10(2), delta=1e-9)
         self.assertAlmostEqual(scalar_above.raw.item() - scalar_below.raw.item(),
@@ -287,8 +287,8 @@ class BatchChunkInvariance(unittest.TestCase):
                     ref = pcm[None, None].expand(len(tensors), 1, -1)
                     tst = torch.stack(tensors)
                     rows = batch._batch_precursors(ref, tst, chunk_frames=chunk)
-                    feat = twof.features_batch(ref, tst, chunk_frames=chunk)
-                    score = twof.score_batch(ref, tst, chunk_frames=chunk)
+                    feat = batch.features_batch(ref, tst, chunk_frames=chunk)
+                    score = batch.score_batch(ref, tst, chunk_frames=chunk)
                     for pos, exp_score, exp_feat, exp_detected in expected_indices:
                         self.assertEqual((rows.probability[pos, 0] > 0.5).item(), exp_detected)
                         self.assertEqual(feat.adb_b[pos].item(), exp_feat.adb_b.item())
@@ -304,7 +304,7 @@ class BatchChunkInvariance(unittest.TestCase):
         scalar_raws = []
         for i in range(2):
             x = tst[i].clone().requires_grad_()
-            raw = twof.score(ref[i], x).raw
+            raw = waveform.score(ref[i], x).raw
             scalar_raws.append(raw.item())
             scalar_grads.append(torch.autograd.grad(raw, x)[0])
 
@@ -313,7 +313,7 @@ class BatchChunkInvariance(unittest.TestCase):
                 with self.subTest(chunk=chunk, order=order):
                     idx = list(order)
                     x = tst[idx].clone().requires_grad_()
-                    raw = twof.score_batch(ref[idx], x, chunk_frames=chunk).raw
+                    raw = batch.score_batch(ref[idx], x, chunk_frames=chunk).raw
                     raw.sum().backward()
                     for pos, orig in enumerate(order):
                         self.assertEqual(raw[pos].item(), scalar_raws[orig])

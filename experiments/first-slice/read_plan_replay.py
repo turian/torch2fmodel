@@ -9,7 +9,8 @@ import torch
 from mcgill.replay_frames import check_reads, decode_pcm
 from temporal.fixture import write_signal
 from temporal.replay import load_trace
-from torch2fmodel import mcgill_read_plan, temporal_spread
+from torch2fmodel.read_plan import mcgill_read_plan
+from torch2fmodel.temporal import temporal_spread
 
 
 HERE = Path(__file__).resolve().parent

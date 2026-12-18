@@ -43,11 +43,10 @@ def prepare(preds, target, source_rate):
 @torch.no_grad()
 def report(preds, target):
     """Report a prepared 48 kHz group, including pairs excluded from the mean."""
-    # Match the scorer's nearest-even target conversion. Predictions stay fractional.
-    reference = (target.double() * 32768).round().clamp_max(32767).short().cpu()
-    frames = [len(twof.mcgill_read_plan(clip).retained) for clip in reference]
-    keep = torch.tensor(frames, device=preds.device) > 0
-    scores = twof.two_f_model(preds, target, fs=48000, channel_dim=-2)
+    details = twof.two_f_model_details(reference=target, degraded=preds, fs=48_000, channel_dim=-2)
+    frames = details.active_frames.tolist()
+    keep = details.has_active_reference
+    scores = details.clipped
     # A valid identity and an empty analysis can both score 100. For a running
     # TwoFModel, pass only preds[keep], target[keep] and skip empty updates.
     count = int(keep.sum())

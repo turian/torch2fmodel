@@ -55,12 +55,15 @@ preds = (target * 0.8 + 0.02 * torch.sin(idx * 0.07)).clamp(-0.9, 0.9)
 ref_pcm = (target.double() * 32768).round().clamp_max(32767).short()
 est_pcm = preds.double() * 32768
 
+from torch2fmodel import batch, score as score_mod, waveform
+
 _ = twof.two_f_model(preds, target)
-_ = twof.score(ref_pcm[None, :], est_pcm[None, :])
-_ = twof.features(ref_pcm[None, :], est_pcm[None, :])
-_ = twof.score_batch(ref_pcm[None, None, :], est_pcm[None, None, :])
-_ = twof.features_batch(ref_pcm[None, None, :], est_pcm[None, None, :])
-_ = twof.score_from_features(torch.tensor(1.0, dtype=torch.float64), torch.tensor(0.0, dtype=torch.float64))
+_ = twof.two_f_model_details(reference=target, degraded=preds)
+_ = waveform.score(ref_pcm[None, :], est_pcm[None, :])
+_ = waveform.features(ref_pcm[None, :], est_pcm[None, :])
+_ = batch.score_batch(ref_pcm[None, None, :], est_pcm[None, None, :])
+_ = batch.features_batch(ref_pcm[None, None, :], est_pcm[None, None, :])
+_ = score_mod.score_from_features(torch.tensor(1.0, dtype=torch.float64), torch.tensor(0.0, dtype=torch.float64))
 assert "torch._dynamo" not in sys.modules, "eager functional calls loaded torch._dynamo"
 assert list(warnings.filters) == filters_before, "eager functional calls mutated warnings.filters"
 
@@ -88,6 +91,7 @@ import importlib.util
 import sys
 import torch
 import torch2fmodel as twof
+from torch2fmodel import batch, score as score_mod, waveform
 from torch2fmodel.score import _COMPILE_DISABLE_REASON
 
 assert "torch._dynamo" not in sys.modules, "torch._dynamo loaded before torch.compile"
@@ -119,27 +123,31 @@ assert "torch._dynamo" not in sys.modules
 def run_two_f_model(x, r):
     return twof.two_f_model(outer_preprocess(x), r) * 0.5 + 1.25
 
+def run_two_f_model_details(x, r):
+    return twof.two_f_model_details(reference=r, degraded=outer_preprocess(x)).raw * 0.5 + 1.25
+
 def run_score_batch(x, r):
     est = (x * 0.5).clamp(-28000.0, 28000.0)
-    return twof.score_batch(r, est).raw.sum() * 0.5 + 1.25
+    return batch.score_batch(r, est).raw.sum() * 0.5 + 1.25
 
 def run_features_batch(x, r):
     est = (x * 0.5).clamp(-28000.0, 28000.0)
-    feats = twof.features_batch(r, est)
+    feats = batch.features_batch(r, est)
     return (feats.avg_mod_diff_1b + feats.adb_b).sum() * 0.5
 
 def run_score(x, r):
     est = (x * 0.5).clamp(-28000.0, 28000.0)
-    return twof.score(r, est).raw * 0.5 + 1.25
+    return waveform.score(r, est).raw * 0.5 + 1.25
 
 def run_features(x, r):
     est = (x * 0.5).clamp(-28000.0, 28000.0)
-    feats = twof.features(r, est)
+    feats = waveform.features(r, est)
     return (feats.avg_mod_diff_1b + feats.adb_b) * 0.5
 
-# 1. aot_eager bitwise forward & backward parity for every public waveform scoring entry point
+# 1. aot_eager bitwise forward & backward parity for every waveform scoring entry point
 for name, fn, x_base, r_base in [
     ("two_f_model", run_two_f_model, preds, target),
+    ("two_f_model_details", run_two_f_model_details, preds, target),
     ("score_batch", run_score_batch, est_3d, ref_3d),
     ("features_batch", run_features_batch, est_3d, ref_3d),
     ("score", run_score, est_2d, ref_2d),
@@ -160,7 +168,7 @@ for name, fn, x_base, r_base in [
 
 # 1b. score_from_features matches eager bitwise under aot_eager across a clean graph break
 def run_score_from_features(m, a):
-    return twof.score_from_features(m * 1.1, a * 0.9).clipped * 0.5
+    return score_mod.score_from_features(m * 1.1, a * 0.9).clipped * 0.5
 
 m_e = torch.tensor([12.5, 4.0], dtype=torch.float64, requires_grad=True)
 a_e = torch.tensor([1.0, 2.0], dtype=torch.float64, requires_grad=True)
@@ -197,11 +205,12 @@ mod_f = torch.tensor([12.5, 4.0], dtype=torch.float64)
 adb_f = torch.tensor([0.2, -0.3], dtype=torch.float64)
 for name, expected_fn, fn, a, b in [
     ("two_f_model", "two_f_model", lambda x, r: twof.two_f_model(outer_preprocess(x), r), preds, target),
-    ("score_batch", "score_batch", lambda x, r: twof.score_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_3d, ref_3d),
-    ("features_batch", "features_batch", lambda x, r: twof.features_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_3d, ref_3d),
-    ("score", "score", lambda x, r: twof.score(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_2d, ref_2d),
-    ("features", "features", lambda x, r: twof.features(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_2d, ref_2d),
-    ("score_from_features", "score_from_features", lambda m, a: twof.score_from_features(m * 1.1, a * 0.9).clipped, mod_f, adb_f),
+    ("two_f_model_details", "two_f_model_details", lambda x, r: twof.two_f_model_details(reference=r, degraded=outer_preprocess(x)).clipped, preds, target),
+    ("score_batch", "score_batch", lambda x, r: batch.score_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_3d, ref_3d),
+    ("features_batch", "features_batch", lambda x, r: batch.features_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_3d, ref_3d),
+    ("score", "score", lambda x, r: waveform.score(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_2d, ref_2d),
+    ("features", "features", lambda x, r: waveform.features(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_2d, ref_2d),
+    ("score_from_features", "score_from_features", lambda m, a: score_mod.score_from_features(m * 1.1, a * 0.9).clipped, mod_f, adb_f),
 ]:
     compiled_fg = torch.compile(fn, backend="aot_eager", fullgraph=True)
     try:
@@ -323,15 +332,17 @@ class TestCompileContract(unittest.TestCase):
 
     def test_public_entries_carry_compiler_disable_marker(self):
         import torch2fmodel as twof
+        from torch2fmodel import batch, score as score_mod, waveform
         from torch2fmodel.score import _COMPILE_DISABLE_REASON
 
         entries = [
             twof.two_f_model,
-            twof.score_batch,
-            twof.features_batch,
-            twof.score,
-            twof.features,
-            twof.score_from_features,
+            twof.two_f_model_details,
+            batch.score_batch,
+            batch.features_batch,
+            waveform.score,
+            waveform.features,
+            score_mod.score_from_features,
         ]
         if _HAS_TORCHMETRICS:
             from torch2fmodel import metric as metric_module
@@ -358,7 +369,7 @@ class TestCompileContract(unittest.TestCase):
         # observe_gate verifies inspect.getfile(score_from_features) stays inside torch2fmodel/score.py.
         score_module = sys.modules["torch2fmodel.score"]
         self.assertEqual(
-            Path(inspect.getfile(twof.score_from_features)).resolve(),
+            Path(inspect.getfile(score_mod.score_from_features)).resolve(),
             Path(score_module.__file__).resolve(),
         )
 

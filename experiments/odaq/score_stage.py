@@ -12,6 +12,9 @@ import zipfile
 
 import torch
 import torch2fmodel as twof
+from torch2fmodel.batch import features_batch
+from torch2fmodel.score import score_from_features
+from torch2fmodel.waveform import features as waveform_features
 
 
 READER_SHA256 = "0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3"
@@ -51,7 +54,7 @@ def pcm(reader, stage, pair, role):
 
 
 def values(features):
-    score = twof.score_from_features(*features)
+    score = score_from_features(*features)
     return torch.stack((*features, *score), -1)
 
 
@@ -63,12 +66,12 @@ def compare(reader, stage, pairs, device):
     for batch in reader.batches(pairs):
         refs, tests = (torch.stack([pcm(reader, stage, pair, role) for pair in batch])
                        for role in ("reference", "estimate"))
-        actual = values(twof.features_batch(refs.to(device), tests.to(device)))
+        actual = values(features_batch(refs.to(device), tests.to(device)))
         if actual.device.type != device or actual.shape != (len(batch), 4):
             raise ValueError("expected one joint-stereo result per pair on the requested device")
         actual = actual.cpu()
         for pair, ref, test, observed in zip(batch, refs, tests, actual, strict=True):
-            expected = values(twof.features(ref, test))
+            expected = values(waveform_features(ref, test))
             if not (torch.isfinite(expected).all() and torch.isfinite(observed).all()):
                 raise ValueError(f"{pair['id']}: nonfinite score or feature")
             for name, limit, a, b in zip(LIMITS, LIMITS.values(), expected.tolist(), observed.tolist(), strict=True):
