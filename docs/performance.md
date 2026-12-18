@@ -17,10 +17,12 @@ At this clip and chunk size, batching increased A100 throughput (7.6× from 23.3
 > [!WARNING]
 > **Consumer and inference GPUs throttle `float64`.** Because torch2fmodel
 > executes in `float64` to match McGill’s double-precision reference,
-> datacenter GPUs with 1:2 FP64:FP32 throughput (such as NVIDIA A100, H200 and
-> B200) accelerate batched scoring, whereas consumer and inference GPUs (such
-> as RTX 30xx/40xx/50xx, L4, L40S and T4) throttle FP64 to 1:64 and may be
-> slower than CPU.
+> datacenter GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio (such as
+> NVIDIA A100, H200 and B200; measured on A100 40 GB above) accelerate batched
+> scoring, whereas inference and consumer GPUs have much lower theoretical
+> FP64:FP32 throughput (1:32 on T4; 1:64 on L4, L40S and consumer RTX
+> 30xx/40xx/50xx GPUs) and may be slower than CPU (end-to-end scorer throughput
+> on those throttled GPUs is unmeasured).
 
 ## Why gradients can differ
 

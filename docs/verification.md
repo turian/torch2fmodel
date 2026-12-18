@@ -4,8 +4,8 @@ The historical profile reproduces the two PEAQ Basic features (`AvgModDiff1B`
 and `ADBB`) used by the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 ([Kastner & Herre, WASPAA 2019](https://doi.org/10.1109/WASPAA.2019.8937179);
 [Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content)).
-The reference is McGill `PQevalAudio` Basic v1r0 (Kabal, 2002; derived from
-[ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
+The reference is McGill `PQevalAudio` Basic v1r0 (Kabal, 2002; v2, 2003;
+derived from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 later superseded by [ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.1387-2-202305-we/en))
 running under GNU Octave with a WAV compatibility adapter. Spectral power is
 calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale sine level
@@ -26,7 +26,8 @@ and published the full records in [verify2fmodel v0.9.3](https://github.com/turi
 - **Reference CPU and ODAQ** — In the [0.9.3 CPU record](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/evidence.json)
   (Python 3.12.12, Torch 2.13.0+cpu, one Torch thread), scalar and batch calls
   matched all 182 published SASSEC calibration scores to three decimals
-  (max abs 2.14 × 10⁻¹⁴ vs McGill), and **full sustained and asymmetric CPU
+  (with raw and clipped scores within 2.14 × 10⁻¹⁴ of unrounded McGill scores),
+  and **full sustained and asymmetric CPU
   gradients passed with 0 failed coordinates and 0 branch changes**. On
   [210 ODAQ trials](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/odaq.json)
   (194 distinct decoded pairs, 121,191 retained frames, all fresh McGill Octave
@@ -35,7 +36,8 @@ and published the full records in [verify2fmodel v0.9.3](https://github.com/turi
 - **Eight-GPU CUDA sweep** — In the [0.9.3 CUDA record](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/cuda.json)
   (`T4`, `A10`, `A100-40GB`, `L40S`, `H200` on Torch 2.13.0+cu126; `B200`,
   `RTX-PRO-6000` and advisory `B300` on Torch 2.14.1+cu130), all eight GPUs
-  matched all 182 SASSEC calibration scores (max abs 2.85 × 10⁻¹⁴), all six
+  matched all 182 published SASSEC calibration scores to three decimals (raw
+  and clipped scores within 2.85 × 10⁻¹⁴ of unrounded McGill scores), all six
   native traces (2,748 rows) and both asymmetric gradient trials (0 failed
   coordinates). On the tie-sensitive sustained fixture, samplewise CUDA
   gradients still differed from scalar gradients at 41,954 of 131,072

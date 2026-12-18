@@ -3,7 +3,7 @@
 Score aligned 48 kHz audio in PyTorch using the
 [April 2020 AudioLabs 2f-model recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 for [McGill `PQevalAudio` Basic v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf)
-(Kabal, 2002; derived from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
+(Kabal, 2002; v2, 2003; derived from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 later superseded by [ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.1387-2-202305-we/en)),
 documented in [Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179)
 and [Kastner (2024 PhD thesis, §§7.8.1–7.8.3)](https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content).
@@ -118,10 +118,12 @@ change the historical end-of-file boundary and frame schedule. Use
 `twof.score_from_features` for calibration alone.
 
 **GPU `float64` throttling.** Because torch2fmodel computes in `float64`,
-datacenter GPUs with 1:2 FP64:FP32 throughput (such as NVIDIA A100, H200 and
-B200) accelerate batched scoring, whereas consumer and inference GPUs (such as
-RTX 30xx/40xx/50xx, L4, L40S and T4) throttle FP64 to 1:64 and may be slower
-than CPU.
+datacenter GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio (such as
+NVIDIA A100, H200 and B200; measured on A100 40 GB) accelerate batched
+scoring, whereas inference and consumer GPUs have much lower theoretical
+FP64:FP32 throughput (1:32 on T4; 1:64 on L4, L40S and consumer RTX
+30xx/40xx/50xx GPUs) and may be slower than CPU (end-to-end scorer throughput
+on those throttled GPUs is unmeasured).
 
 **Experimental, branch-conditioned waveform gradients.** Autograd computes
 local derivatives with discrete decisions (frame selection, truncation, maxima
@@ -140,8 +142,8 @@ instead.
 
 We implement the [April 2020 AudioLabs 2f-model recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 for the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
-derived from ITU-R BS.1387-1, superseded by ITU-R BS.1387-2 in 2023) in native
-PyTorch `float64`. We combine `AvgModDiff1B` and `ADBB` using
+v2, 2003; derived from ITU-R BS.1387-1, superseded by ITU-R BS.1387-2 in 2023)
+in native PyTorch `float64`. We combine `AvgModDiff1B` and `ADBB` using
 [five fitted coefficients](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content);
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).

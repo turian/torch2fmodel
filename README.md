@@ -3,7 +3,7 @@
 **torch2fmodel implements the 2f-model perceptual quality score in native PyTorch**—specifically
 the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 for [McGill `PQevalAudio` Basic v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf)
-(Kabal, 2002; derived from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
+(Kabal, 2002; v2, 2003; derived from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 later superseded by [ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.1387-2-202305-we/en)).
 It supports `float64` GPU-accelerated batch scoring and experimental,
 branch-conditioned [waveform gradients](#waveform-gradients),
@@ -16,7 +16,7 @@ The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 [Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content))
 estimates perceptual audio quality relative to an aligned reference recording
 using the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
-fitted to McGill `PQevalAudio` Basic v1r0 (Kabal, 2002), derived from
+fitted to McGill `PQevalAudio` Basic v1r0 (Kabal, 2002; v2, 2003), derived from
 ITU-R BS.1387-1 (superseded by ITU-R BS.1387-2 in 2023). The published SASSEC
 scores come from that calibration table, so reproducing them verifies numerical
 parity rather than unseen perceptual generalization.
@@ -98,10 +98,12 @@ any audio was compared).
   disagreed with CPU at 141 detector positions (both devices assigned zero
   detection probability at every affected position).
 - **Consumer and inference GPUs throttle `float64`.** Because torch2fmodel
-  computes in `float64`, datacenter GPUs with 1:2 FP64:FP32 throughput
-  (such as NVIDIA A100, H200 and B200) accelerate batched scoring, whereas
-  consumer and inference GPUs (such as RTX 30xx/40xx/50xx, L4, L40S and T4)
-  throttle FP64 to 1:64 and may be slower than CPU.
+  computes in `float64`, datacenter GPUs with a 1:2 theoretical FP64:FP32
+  arithmetic ratio (such as NVIDIA A100, H200 and B200; measured on
+  A100 40 GB) accelerate batched scoring, whereas inference and consumer GPUs
+  have much lower theoretical FP64:FP32 throughput (1:32 on T4; 1:64 on L4,
+  L40S and consumer RTX 30xx/40xx/50xx GPUs) and may be slower than CPU
+  (end-to-end scorer throughput on those throttled GPUs is unmeasured).
 - **Batching can slow CPU scoring.** In a [single-thread benchmark](docs/performance.md),
   we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
   per second with individual calls to 26.6 with one batch.
@@ -377,10 +379,12 @@ We plan reads on CPU and run float64 scoring on the input device.
 
 > [!WARNING]
 > **Consumer and inference GPUs throttle `float64`.** Because torch2fmodel
-> executes in `float64`, datacenter GPUs with 1:2 FP64:FP32 throughput (such
-> as NVIDIA A100, H200 and B200) accelerate batched scoring, whereas consumer
-> and inference GPUs (such as RTX 30xx/40xx/50xx, L4, L40S and T4) throttle
-> FP64 to 1:64 and may be slower than CPU.
+> executes in `float64`, datacenter GPUs with a 1:2 theoretical FP64:FP32
+> arithmetic ratio (such as NVIDIA A100, H200 and B200; measured on
+> A100 40 GB) accelerate batched scoring, whereas inference and consumer GPUs
+> have much lower theoretical FP64:FP32 throughput (1:32 on T4; 1:64 on L4,
+> L40S and consumer RTX 30xx/40xx/50xx GPUs) and may be slower than CPU
+> (end-to-end scorer throughput on those throttled GPUs is unmeasured).
 
 ```pycon
 >>> import torch
@@ -470,17 +474,21 @@ True
 
 We implement the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 with the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
-derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in 2023).
+v2, 2003; derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in
+2023).
 We publish the [0.9.3 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3)
 alongside earlier [verify2fmodel releases](https://github.com/turian/verify2fmodel/releases),
 including the [0.9.2 report](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2),
 the [0.9.1 report](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1)
 and the [historical 0.9.0 report](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0),
 each identifying the exact wheel, reference programs, inputs and numerical limits.
-We [downloaded the published 0.9.3 wheel](https://github.com/turian/torch2fmodel/actions/runs/50231672436)
-and verified all 37 quickstart examples across the six-environment
-[0.9.3 CPU compatibility matrix](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/matrix.json)
-outside the checkout.
+During qualification, all 37 quickstart examples passed outside the checkout
+across the six-environment
+[0.9.3 CPU compatibility matrix](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/matrix.json);
+after publication, the [post-publish reinstall check](https://github.com/turian/torch2fmodel/actions/runs/50231672436)
+downloaded the served 0.9.3 archives, matched both SHA-256 digests and re-ran
+those 37 quickstart examples outside the checkout in the single reference
+environment (Python 3.12.12, Torch 2.13.0+cpu).
 
 We tested on Linux x86-64. The 0.9.3 full SASSEC CPU run used Python 3.12.12,
 Torch 2.13.0+cpu and one Torch thread. The 0.9.3 eight-GPU CUDA sweep tested
@@ -492,9 +500,9 @@ do not establish compatibility with every Python and Torch version.
 
 | Test on the released 0.9.3 wheel | Result |
 | --- | --- |
-| CPU, individual and batched | All 182 published SASSEC calibration scores matched to three decimals across 14 references (max abs 2.14 × 10⁻¹⁴ vs McGill; verifies numerical parity, not unseen generalization). |
+| CPU, individual and batched | All 182 published SASSEC calibration scores matched to three decimals across 14 references, with raw and clipped scores within 2.14 × 10⁻¹⁴ of unrounded McGill scores (verifies numerical parity, not unseen generalization). |
 | CPU, ODAQ | Across 210 trials and 194 distinct decoded pairs (121,191 retained frames), raw and clipped scores differed from McGill by at most 2.14 × 10⁻¹⁴ points. |
-| CUDA, 8-GPU sweep (batched) | All 8 GPUs matched all 182 published SASSEC scores (max abs 2.85 × 10⁻¹⁴) and all 6 native traces. |
+| CUDA, 8-GPU sweep (batched) | All 8 GPUs matched all 182 published SASSEC calibration scores to three decimals (raw and clipped scores within 2.85 × 10⁻¹⁴ of unrounded McGill scores) and all 6 native traces. |
 | [CUDA, five separate frozen cases](docs/verification.md#a100-comparisons) | Cases D and E passed on all 8 GPUs; cases A–C failed strict `signed_dB` sign comparison at frame 85 (band 101) identically across all 8 GPUs (historically in 0.9.0, A100 showed 189 sign differences and 141 detector changes). |
 | [Gradients](#waveform-gradients) | Fixed-branch checks and full sustained CPU gradients passed with 0 failed coordinates. On the sustained signal, samplewise CUDA gradients differed from scalar gradients at 41,954–46,720 of 131,072 coordinates across 8 GPUs (historically in 0.9.0, both CPU at 29,165 and A100 at 59,804 failed tolerance). |
 
