@@ -21,6 +21,33 @@ def _cuda_device_guard(device: torch.device):
     return nullcontext()
 
 
+def _autocast_disabled(device: torch.device):
+    """Disable autocast for CPU/CUDA without touching unsupported device types like meta."""
+    if device.type in ("cpu", "cuda"):
+        return torch.amp.autocast(device_type=device.type, enabled=False)
+    return nullcontext()
+
+
+def _check_supported_device(device: torch.device, *, cpu_only: bool = False) -> None:
+    """Raise an actionable ValueError when a tensor resides on an unsupported device."""
+    if device.type == "mps":
+        raise ValueError(
+            "torch2fmodel requires float64 on CPU or CUDA (MPS does not support float64); "
+            "move inputs to CPU with .cpu() before scoring"
+        )
+    allowed = ("cpu",) if cpu_only else ("cpu", "cuda")
+    if device.type not in allowed:
+        if cpu_only:
+            raise ValueError(
+                f"torch2fmodel requires float64 on CPU (got unsupported device {device!s}); "
+                "move inputs to CPU with .cpu() before scoring"
+            )
+        raise ValueError(
+            f"torch2fmodel requires float64 on CPU or CUDA (got unsupported device {device!s}); "
+            "move inputs to CPU with .cpu() before scoring"
+        )
+
+
 class _CudaCacheInfo(NamedTuple):
     hits: int
     misses: int
@@ -96,16 +123,30 @@ class _CudaTableCache:
             return gpu_val
 
     def transfer_capturing(self, *args: Any) -> Any:
-        """Copy into graph-pool memory on a cold-cache miss during CUDA graph capture."""
+        """Copy into graph-pool memory on a cold-cache miss during CUDA graph capture.
+
+        Requires a prior non-capturing CUDA call in this process so a pinned CPU
+        copy is already staged; first-ever use during capture raises an explicit
+        RuntimeError instructing callers to warm up on CUDA before capture.
+        """
         device = args[-1]
         cpu_args = args[:-1]
         with self._lock:
             pinned = self._pinned.get(cpu_args)
         if pinned is not None:
             return _to_device_tree(pinned, device, non_blocking=True)
-        return _to_device_tree(self._cpu_fn(*cpu_args), device)
+        raise RuntimeError(
+            "torch2fmodel CUDA constant tables cannot be staged for the first time during "
+            "CUDA graph capture; run one eager warmup call on CUDA before capturing a graph"
+        )
 
     def cache_clear(self) -> None:
+        """Clear resident GPU entries while retaining staged pinned CPU copies.
+
+        A cached constant table returned via peek() must outlive any captured CUDA
+        graph referencing it; avoid clearing the cache while captured graphs remain
+        live for replay.
+        """
         with self._lock:
             self._cache.clear()
             self._hits = 0
@@ -578,23 +619,24 @@ def avg_mod_diff_1b(modulation: torch.Tensor, weights: torch.Tensor, *,
         raise ValueError("Expected matching mono or stereo channel-by-frame tensors")
     if type(warmup_frames) is not int or warmup_frames < 0:
         raise ValueError("warmup_frames must be a nonnegative integer")
-    delay = max(0, MODULATION_DELAY_FRAMES - warmup_frames)
-    x = modulation[:, delay:]
-    w = weights[:, delay:]
-    if x.size(1) == 0:
-        return (x * w).sum()
-    # The terms are nonnegative, so a product or prefix overflow persists
-    # in its final sum. Check both totals before they can hide one another.
-    with torch.no_grad():
-        weighted_totals = (x * w).cumsum(1)[:, -1]
-        weight_totals = w.cumsum(1)[:, -1]
-    if not (torch.isfinite(weighted_totals) & torch.isfinite(weight_totals)).all():
-        raise ValueError("Weighted modulation or accumulated weight exceeds the float64 range")
-    channel_means = _WeightedChannelMean.apply(x, w)
-    average = channel_means.mean()
-    if channel_means.isinf().any() or average.isinf():
-        raise ValueError("Modulation mean exceeds the float64 range")
-    return average
+    with torch.amp.autocast(device_type="cpu", enabled=False):
+        delay = max(0, MODULATION_DELAY_FRAMES - warmup_frames)
+        x = modulation[:, delay:]
+        w = weights[:, delay:]
+        if x.size(1) == 0:
+            return (x * w).sum()
+        # The terms are nonnegative, so a product or prefix overflow persists
+        # in its final sum. Check both totals before they can hide one another.
+        with torch.no_grad():
+            weighted_totals = (x * w).cumsum(1)[:, -1]
+            weight_totals = w.cumsum(1)[:, -1]
+        if not (torch.isfinite(weighted_totals) & torch.isfinite(weight_totals)).all():
+            raise ValueError("Weighted modulation or accumulated weight exceeds the float64 range")
+        channel_means = _WeightedChannelMean.apply(x, w)
+        average = channel_means.mean()
+        if channel_means.isinf().any() or average.isinf():
+            raise ValueError("Modulation mean exceeds the float64 range")
+        return average
 
 
 def _frexp_exp(x: torch.Tensor) -> torch.Tensor:
@@ -782,16 +824,17 @@ def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
     _check(steps, "steps", 1)
     if probability.shape != steps.shape or (probability > 1).any():
         raise ValueError("Expected aligned frame vectors and probabilities in [0, 1]")
-    detected_steps = steps[probability > 0.5]
-    if detected_steps.numel() == 0:
-        return detected_steps.sum()
-    total = detected_steps.cumsum(0)[-1]
-    if not total.isfinite():
-        raise ValueError("Accumulated detected steps exceed the float64 range")
-    if total == 0:
-        return total * 0.0 - 0.5
-    count = detected_steps.numel()
-    mean = total.detach() / count
-    if mean == 0:
-        raise ValueError("Positive mean of detected steps underflows float64")
-    return _SafeLog10Mean.apply(total, mean)
+    with torch.amp.autocast(device_type="cpu", enabled=False):
+        detected_steps = steps[probability > 0.5]
+        if detected_steps.numel() == 0:
+            return detected_steps.sum()
+        total = detected_steps.cumsum(0)[-1]
+        if not total.isfinite():
+            raise ValueError("Accumulated detected steps exceed the float64 range")
+        if total == 0:
+            return total * 0.0 - 0.5
+        count = detected_steps.numel()
+        mean = total.detach() / count
+        if mean == 0:
+            raise ValueError("Positive mean of detected steps underflows float64")
+        return _SafeLog10Mean.apply(total, mean)
