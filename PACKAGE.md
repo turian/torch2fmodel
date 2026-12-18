@@ -12,7 +12,7 @@ When frames are retained, higher scores indicate better predicted quality on a
 experimental, branch-conditioned local waveform gradients with respect to the
 estimate.
 
-We require Python 3.11+ and PyTorch 2.13+ for the base scorer. For CUDA,
+We require Python 3.11+ and PyTorch 2.8+ for the base scorer. For CUDA,
 install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
 first.
 

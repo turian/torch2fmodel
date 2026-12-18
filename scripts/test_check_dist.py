@@ -92,22 +92,22 @@ class ArchiveTests(unittest.TestCase):
                     self.assertEqual(
                         metadata.requires_dist,
                         [
-                            Requirement("torch>=2.13"),
-                            Requirement('torchmetrics>=1.9; extra == "metrics"'),
+                            Requirement("torch>=2.8"),
+                            Requirement('torchmetrics>=1.7; extra == "metrics"'),
                         ],
                     )
                     self.assertEqual(metadata.requires_python, SpecifierSet(">=3.11"))
                     torch_spec = metadata.requires_dist[0].specifier
                     self.assertIsNone(metadata.requires_dist[0].marker)
-                    self.assertNotIn("2.12.99", torch_spec)
-                    for version in ("2.13.0+cpu", "2.15.0+cpu", "3.0.0"):
+                    self.assertNotIn("2.7.99", torch_spec)
+                    for version in ("2.8.0+cpu", "2.13.0+cpu", "2.15.0+cpu", "3.0.0"):
                         self.assertIn(version, torch_spec)
                     tm_req = metadata.requires_dist[1]
                     self.assertIsNotNone(tm_req.marker)
                     self.assertFalse(tm_req.marker.evaluate({"extra": ""}))
                     self.assertTrue(tm_req.marker.evaluate({"extra": "metrics"}))
-                    self.assertNotIn("1.8.99", tm_req.specifier)
-                    for version in ("1.9.0", "2.0.0"):
+                    self.assertNotIn("1.6.99", tm_req.specifier)
+                    for version in ("1.7.0", "1.9.0", "2.0.0"):
                         self.assertIn(version, tm_req.specifier)
                     self.assertNotIn("3.10.99", metadata.requires_python)
                     self.assertIn("3.11", metadata.requires_python)
@@ -126,9 +126,9 @@ class ArchiveTests(unittest.TestCase):
         for old, new, message in (
             (b"Classifier: Topic :: Multimedia :: Sound/Audio :: Analysis",
              b"Classifier: Topic :: Utilities", "Classifier metadata"),
-            (b"Requires-Dist: torch>=2.13", b"Requires-Dist: torch>=2.12", "Requires-Dist metadata"),
-            (b"Requires-Dist: torchmetrics>=1.9 ; extra == 'metrics'",
-             b"Requires-Dist: torchmetrics>=1.9", "Requires-Dist metadata"),
+            (b"Requires-Dist: torch>=2.8", b"Requires-Dist: torch>=2.7", "Requires-Dist metadata"),
+            (b"Requires-Dist: torchmetrics>=1.7 ; extra == 'metrics'",
+             b"Requires-Dist: torchmetrics>=1.7", "Requires-Dist metadata"),
             (b"Summary: ", b"Provides-Extra: unexpected\nSummary: ", "Provides-Extra metadata"),
             (b"Summary: ", b"Home-Page: https://example.com\nSummary: ", "Unexpected metadata fields"),
         ):
