@@ -41,7 +41,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@9fcf88afb2f29c078e3ee48acfb4229c23eed460
+    uses: &verifier turian/verify2fmodel/.github/workflows/verify-candidate.yml@7203f19ed245f73e13342d222744a7abdb26c145
     with:
       source_sha: ${{ github.sha }}
       run_id: ${{ format('{0}', github.run_id) }}
@@ -59,7 +59,7 @@ jobs:
     permissions:
       contents: read
       actions: read
-    uses: turian/verify2fmodel/.github/workflows/odaq.yml@9fcf88afb2f29c078e3ee48acfb4229c23eed460
+    uses: turian/verify2fmodel/.github/workflows/odaq.yml@7203f19ed245f73e13342d222744a7abdb26c145
     with:
       noncommercial_research: true
       source_sha: ${{ github.sha }}

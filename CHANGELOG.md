@@ -1,5 +1,58 @@
 # Changelog
 
+## 0.9.4 (2026-12-18)
+
+- We widen the declared installation floors from `torch>=2.13` to `torch>=2.8`
+  and from `torchmetrics>=1.9` to `torchmetrics>=1.7` (keeping
+  `requires-python>=3.11`), and add a `lowest-floor` CI job in
+  `.github/workflows/platform-smoke.yml` that installs the built wheel on
+  Python 3.11.14, Torch 2.8.0+cpu and TorchMetrics 1.7.0
+  ([#460](https://github.com/turian/torch2fmodel/pull/460),
+  [#462](https://github.com/turian/torch2fmodel/pull/462)).
+- We replace eager `@torch.compiler.disable` registration with a lazy
+  `_compiler_disable` wrapper in `torch2fmodel/score.py` so `import torch2fmodel`
+  and eager calls no longer import `torch._dynamo` or modify `warnings.filters`,
+  reducing median warm `import torch2fmodel` latency (after `import torch`)
+  from ~852 ms to ~5.8 ms on Torch `2.13.0+cpu` (~957 ms to ~6.9 ms on
+  `2.15.0+cpu`). We also wrap `score_from_features` with `_compiler_disable`,
+  avoiding a TorchDynamo internal `AssertionError` while keeping the
+  `fullgraph=False` graph break and `fullgraph=True`
+  `torch._dynamo.exc.Unsupported` contract across all public entry points, and
+  add the `Typing :: Typed` classifier to `pyproject.toml`
+  ([#458](https://github.com/turian/torch2fmodel/pull/458)).
+- We close the remaining `torch.amp.autocast` `float64`-preservation gaps in
+  `features()`, standalone `avg_mod_diff_1b()` / `adb_b()` and `TwoFModel`
+  (`forward`, `update`, `compute`), so all seven public entry points preserve
+  exact `float64` execution under active CPU `bfloat16` and CUDA
+  `float16`/`bfloat16` autocast
+  ([#459](https://github.com/turian/torch2fmodel/pull/459)).
+- We reject Apple Silicon MPS and other unsupported devices with an actionable
+  `ValueError` instructing callers to move inputs with `.cpu()` across all
+  public entry points and `TwoFModel.to("mps")` (checking device before
+  `float64` dtype on dense tensors so MPS inputs raise `ValueError` instead of
+  `TypeError`), and raise an explicit `RuntimeError` in
+  `torch2fmodel/reducers.py` (`_CudaTableCache.transfer_capturing`) when a
+  first-use-in-process CUDA graph capture runs before an eager CUDA warmup call
+  ([#459](https://github.com/turian/torch2fmodel/pull/459)).
+- We add regression tests for strict `[-1, 1]` / `NaN` / `±Inf` / `1 + 1 ULP` /
+  subnormal / `+1.0 -> +32767` saturation boundaries and uneven multi-rank CPU
+  `gloo` DDP `TwoFModel` reduction, update
+  `tests/test_ambient.py::test_thread_pool_matches_serial` to enforce the
+  `4e-8` score budget without flaking on cold-wave sub-`1e-11` drift
+  ([#360](https://github.com/turian/torch2fmodel/issues/360)), and add
+  `.github/workflows/platform-smoke.yml` to smoke-test the installed wheel on
+  macOS arm64, Windows x86-64 and Linux arm64
+  ([#459](https://github.com/turian/torch2fmodel/pull/459),
+  [#462](https://github.com/turian/torch2fmodel/pull/462)).
+- We refresh `README.md`, `PACKAGE.md`, `docs/performance.md` and
+  `docs/verification.md` with 2f-model/PEAQ provenance, practitioner warnings,
+  measured NVIDIA L4 and CPU throughput/memory frontiers, and the 69-probe
+  psychoacoustic blind-spot and cross-corpus summary
+  ([#457](https://github.com/turian/torch2fmodel/pull/457),
+  [#462](https://github.com/turian/torch2fmodel/pull/462)), and update the
+  pinned release qualification and publish workflows to
+  `verify2fmodel@7203f19e`.
+
 ## 0.9.3 (2026-12-18)
 
 - We fix wrong scores, features and gradients, or a crash, when inputs are on a
