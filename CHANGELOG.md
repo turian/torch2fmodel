@@ -1,5 +1,41 @@
 # Changelog
 
+## 0.9.3 (2026-12-18)
+
+- We construct all 23 `float64` constant tables on CPU and cache them per
+  device so CUDA and CPU tables match to 0 ULP
+  ([#429](https://github.com/turian/torch2fmodel/pull/429)), harden `TwoFModel`
+  CUDA device synchronization and dtype casts with a dedicated CUDA lifecycle
+  and audit harness (`experiments/cuda/cuda_audit.py`;
+  [#430](https://github.com/turian/torch2fmodel/pull/430)), guard the active
+  CUDA device around `torch.ldexp` and batch/cache operations on non-current
+  devices ([#441](https://github.com/turian/torch2fmodel/pull/441)), and add
+  CUDA graph capture and mixed-device guards alongside a multi-GPU CUDA audit
+  harness ([#447](https://github.com/turian/torch2fmodel/pull/447)).
+- We decorate the public waveform scoring functions and `TwoFModel` entry
+  points with `@torch.compiler.disable` while keeping `score_from_features`
+  unwrapped ([#437](https://github.com/turian/torch2fmodel/pull/437)).
+- We fix negative roundoff in detection and double-backward Hessian-vector
+  product NaNs ([#408](https://github.com/turian/torch2fmodel/pull/408)),
+  resolve `ADBB` small-normal HVP NaNs and subnormal derivative scaling
+  ([#422](https://github.com/turian/torch2fmodel/pull/422)), and preserve
+  `float64`/`int64` dtypes while validating loaded state in
+  `TwoFModel._load_from_state_dict`
+  ([#419](https://github.com/turian/torch2fmodel/pull/419)).
+- We harden `examples/score_wav.py` against malformed RIFF/WAVE containers
+  ([#413](https://github.com/turian/torch2fmodel/pull/413)) and reject
+  duplicate `fact` chunks
+  ([#439](https://github.com/turian/torch2fmodel/pull/439)).
+- We add unpackaged verification observers for metric state and autograd edges
+  ([#426](https://github.com/turian/torch2fmodel/pull/426)), add a persistent
+  Octave differential fuzz worker with pinned FFTW threads/planner and OpenBLAS
+  coretype ([#412](https://github.com/turian/torch2fmodel/pull/412),
+  [#431](https://github.com/turian/torch2fmodel/pull/431)), extend the
+  `scripts/publish_candidate.py` served PyPI `/json` retry window past Fastly
+  negative-cache 404s
+  ([#450](https://github.com/turian/torch2fmodel/pull/450)), and update the
+  pinned release qualification workflows to `verify2fmodel@9fcf88af`.
+
 ## 0.9.2 (2026-12-17)
 
 - **Breaking:** `TwoFModel` now subclasses `torchmetrics.Metric` behind the
