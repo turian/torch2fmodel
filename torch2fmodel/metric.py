@@ -121,24 +121,34 @@ def _run_wrapped_update(
 
 
 class TwoFModel(Metric):
-    """Report mean 2f quality for normalized predictions and a fixed target.
+    """Report mean 2f full-reference perceptual quality for ``(preds, target)``.
 
-    We require audio already at 48000 Hz. Every supplied pair contributes,
-    including references with no retained frames. Filter those before calling
-    to exclude their historical score of 100 from both means.
+    Follows the TorchMetrics ``(preds, target)`` argument order (predicted or
+    degraded audio first, clean reference second) with
+    ``higher_is_better = True`` on the ``[0, 100]`` scale.
+
+    We require audio already at 48,000 Hz. Every supplied pair contributes,
+    including references with zero retained frames (which score ``100.0`` under
+    the historical ``mcgill_v1r0_audiolabs2020`` profile). To exclude silent or
+    inactive references before averaging, call
+    ``two_f_model_details(reference=target, degraded=preds, fs=self.fs,
+    channel_dim=self.channel_dim)`` and filter both tensors on
+    ``details.has_active_reference`` (or inspect ``details.active_frames``)
+    before calling ``update`` or ``forward``.
 
     Calling the module returns the differentiable current batch mean and
     accumulates each example once without retaining the computation graph on
-    the metric. Use update for accumulation alone, compute for the
-    example-weighted mean (NaN when no examples have been observed), and reset
-    between runs. Move the metric to the input device before use. Running
-    totals stay in float64 (sum_score) and int64 (total) across module dtype
-    conversions, including casts, .type(...), set_dtype(...), combined
-    device/dtype moves on a parent, and state_dict loads. Distributed
-    synchronization uses TorchMetrics' native sum reductions on sum_score and
-    total. Backward recomputation under activation checkpointing skips
-    persistent state accumulation in forward and update so each example is
-    counted once.
+    the metric. Use ``update`` for accumulation alone, ``compute`` for the
+    example-weighted mean (``NaN`` when no examples have been observed), and
+    ``reset`` between runs. Move the metric to the input device before use.
+    Running totals stay in ``float64`` (``sum_score``) and ``int64``
+    (``total``) across module dtype conversions, including casts,
+    ``.type(...)``, ``set_dtype(...)``, combined device/dtype moves on a
+    parent, and ``state_dict`` loads. Distributed synchronization uses
+    TorchMetrics' native sum reductions on ``sum_score`` and ``total``.
+    Backward recomputation under activation checkpointing skips persistent
+    state accumulation in ``forward`` and ``update`` so each example is counted
+    once.
     """
 
     full_state_update = False

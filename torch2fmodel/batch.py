@@ -222,18 +222,7 @@ def _adb_b_batch(
         return torch.where(positive, ordinary, torch.where(count > 0, -0.5, 0.0).to(total))
 
 
-@_compiler_disable
-def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000,
-                   chunk_frames: int = 16) -> WaveformFeatures:
-    """Return one pair of McGill features per row of aligned [B,C,T] CPU or CUDA waveforms.
-
-    Use int16 reference samples and int16 or float64 test samples in PCM counts,
-    at 48 kHz with one or two channels. chunk_frames bounds the spectral forward
-    work per tile. Gradients through earlier chunks and frames are retained.
-    At ties, rounding in different kernels can select different subgradients.
-    Under torch.compile, scoring executes eagerly across a clean graph break.
-    """
-    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
+def _features_from_precursors(rows: _BatchPrecursors) -> WaveformFeatures:
     device = rows.steps.device
     with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         if rows.steps.size(-1) == 0:
@@ -265,6 +254,37 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
 
         adb = _adb_b_batch(rows.retained_mask, rows.probability, rows.steps)
         return WaveformFeatures(modulation, adb)
+
+
+def _score_details_batch(
+    reference: torch.Tensor,
+    test: torch.Tensor,
+    *,
+    sample_rate: int = 48000,
+    chunk_frames: int = 16,
+) -> tuple[FeatureScore, WaveformFeatures, torch.Tensor]:
+    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
+    device = rows.steps.device
+    with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
+        feats = _features_from_precursors(rows)
+        scores = score_from_features(*feats)
+        active_frames = rows.retained_mask.sum(dim=-1, dtype=torch.int64)
+        return scores, feats, active_frames
+
+
+@_compiler_disable
+def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000,
+                   chunk_frames: int = 16) -> WaveformFeatures:
+    """Return one pair of McGill features per row of aligned [B,C,T] CPU or CUDA waveforms.
+
+    Use int16 reference samples and int16 or float64 test samples in PCM counts,
+    at 48 kHz with one or two channels. chunk_frames bounds the spectral forward
+    work per tile. Gradients through earlier chunks and frames are retained.
+    At ties, rounding in different kernels can select different subgradients.
+    Under torch.compile, scoring executes eagerly across a clean graph break.
+    """
+    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
+    return _features_from_precursors(rows)
 
 
 @_compiler_disable

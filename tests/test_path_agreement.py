@@ -5,7 +5,7 @@ from unittest.mock import patch
 import torch
 
 import torch2fmodel as twof
-from torch2fmodel import batch, waveform
+from torch2fmodel import batch, read_plan, waveform
 
 # The documented absolute budget for scalar and batch raw scores on the same profile.
 RAW_BUDGET = 4e-8
@@ -36,11 +36,11 @@ def planted(n, channels, seed):
 
 def compare(reference, estimate):
     """Return a list of disagreements between the three public paths."""
-    plan = twof.mcgill_read_plan(reference)
-    scalar = twof.score(reference, estimate)
+    plan = read_plan.mcgill_read_plan(reference)
+    scalar = waveform.score(reference, estimate)
     scalar_rows = waveform._precursors(reference, estimate)
     rows = batch._batch_precursors(reference[None], estimate[None])
-    pcm = twof.score_batch(reference[None], estimate[None])
+    pcm = batch.score_batch(reference[None], estimate[None])
     # Powers of two scale exactly, so the normalized call sees the same operands.
     preds, target = estimate / 32768, reference.double() / 32768
     if reference.size(0) == 1:

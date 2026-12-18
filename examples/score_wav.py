@@ -148,13 +148,20 @@ def main():
     parser.add_argument("reference")
     parser.add_argument("estimate")
     args = parser.parse_args()
-    reference, test = read_pcm(args.reference), read_pcm(args.estimate)
-    count = len(twof.mcgill_read_plan(reference).retained)
+    reference_pcm, degraded_pcm = read_pcm(args.reference), read_pcm(args.estimate)
+    reference = reference_pcm.to(torch.float64) / 32768.0
+    degraded = degraded_pcm.to(torch.float64) / 32768.0
     with torch.no_grad():
-        result = twof.score(reference, test)
-    if count == 0:
+        details = twof.two_f_model_details(
+            reference=reference,
+            degraded=degraded,
+            fs=48_000,
+            channel_dim=0,
+        )
+    count = details.active_frames.item()
+    if not details.has_active_reference.item():
         print("Warning: no retained frames. The score cannot indicate quality.", file=sys.stderr)
-    print(f"Retained frames {count}   Raw {result.raw.item():.6f}   Clipped {result.clipped.item():.3f}")
+    print(f"Retained frames {count}   Raw {details.raw.item():.6f}   Clipped {details.clipped.item():.3f}")
 
 
 if __name__ == "__main__":

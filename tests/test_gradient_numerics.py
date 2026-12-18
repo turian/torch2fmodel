@@ -12,7 +12,7 @@ import torch
 from torch.autograd import forward_ad
 
 import torch2fmodel as twof
-from torch2fmodel import batch, detection, excitation, modulation, power, reducers, temporal
+from torch2fmodel import batch, detection, excitation, modulation, power, reducers, temporal, waveform
 
 score_module = importlib.import_module("torch2fmodel.score")
 SAMPLES = 26 * 1024
@@ -27,7 +27,7 @@ def _pair(seed, channels=1):
 
 
 def _raw(reference, test):
-    return twof.score_batch(reference[None], test[None]).raw[0]
+    return batch.score_batch(reference[None], test[None]).raw[0]
 
 
 def _gradient(reference, test):
@@ -204,7 +204,7 @@ class WholeCallDerivatives(unittest.TestCase):
 
     def test_forward_mode_matches_reverse_mode(self):
         reverse = (self.gradient.detach() * self.direction).sum().item()
-        for name, call in (("batch", _raw), ("scalar", lambda r, t: twof.score(r, t).raw)):
+        for name, call in (("batch", _raw), ("scalar", lambda r, t: waveform.score(r, t).raw)):
             with self.subTest(name), forward_ad.dual_level():
                 dual = forward_ad.make_dual(self.test.clone(), self.direction)
                 tangent = forward_ad.unpack_dual(call(self.reference, dual)).tangent.item()
@@ -339,7 +339,7 @@ class GradientContract(unittest.TestCase):
         self.assertTrue(torch.equal(vjp(torch.ones_like(primal))[0], self.gradient))
         jacobian = torch.func.jacrev(self._call)(self.preds)
         self.assertTrue(torch.equal(jacobian[0], self.gradient))
-        vmap_error = r"torch\.func\.vmap.*score_batch"
+        vmap_error = r"torch\.func\.vmap.*two_f_model_details"
         with self.assertRaisesRegex(RuntimeError, vmap_error):
             torch.func.vmap(lambda p: twof.two_f_model(p, self.target[0], channel_dim=-2))(self.preds)
         with self.assertRaisesRegex(RuntimeError, vmap_error):

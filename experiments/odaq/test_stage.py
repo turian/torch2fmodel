@@ -8,7 +8,7 @@ import tempfile
 import unittest
 
 import torch
-import torch2fmodel as twof
+from torch2fmodel.waveform import score as waveform_score
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import score_stage as adapter
@@ -56,7 +56,7 @@ class Stage(unittest.TestCase):
                                 [0] * 1504 + [500] * (n - 1504)], dtype=torch.int16)
             test = ref.clone()
             test[1].zero_()
-            expected = twof.score(ref, test).raw.item()
+            expected = waveform_score(ref, test).raw.item()
             self.assertEqual(rows[i]["scalar"]["raw"], expected)
             self.assertNotEqual(expected, rows[i - 1]["scalar"]["raw"])
         with self.assertRaises(FileExistsError):

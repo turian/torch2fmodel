@@ -4,7 +4,8 @@ from pathlib import Path
 
 import torch
 
-from torch2fmodel import features, score, score_from_features
+from torch2fmodel.score import score_from_features
+from torch2fmodel.waveform import features, score
 from torch2fmodel._basic_bands import BANDS_HZ
 from torch2fmodel.temporal import mcgill_retention
 

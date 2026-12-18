@@ -11,7 +11,7 @@ from pathlib import Path
 
 import torch
 
-from torch2fmodel import temporal_spread
+from torch2fmodel.temporal import temporal_spread
 
 
 def load_trace(path):

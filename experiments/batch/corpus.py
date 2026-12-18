@@ -8,6 +8,7 @@ import torch
 
 import torch2fmodel as twof
 import torch2fmodel.batch as batch
+from torch2fmodel.read_plan import mcgill_read_plan
 
 from replay_six import RESULTS, compare_rows, real_cases
 
@@ -38,7 +39,7 @@ def verify_corpus(directory, device, retained_rows):
         rows = batch._batch_precursors(refs, tests)
         row_count = 0
         for i, (_, ref, _, expected, _) in enumerate(six):
-            actual = retained_rows(rows, i, twof.mcgill_read_plan(ref))
+            actual = retained_rows(rows, i, mcgill_read_plan(ref))
             compare_rows(actual, expected)
             row_count += len(expected["frames"])
         if len(six) != 6 or row_count != 2748:
@@ -54,7 +55,7 @@ def verify_corpus(directory, device, retained_rows):
             test = torch.stack([samples for samples, _ in test_rows]).to(device)
             # Capture both MOVs actually supplied to the public calibration in this call.
             with patch.object(batch, "score_from_features", wraps=batch.score_from_features) as calibrate:
-                scores = twof.score_batch(reference, test)
+                scores = batch.score_batch(reference, test)
             calibrate.assert_called_once()
             modulation, adb = calibrate.call_args.args
             for i, case in enumerate(group):

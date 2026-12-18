@@ -28,7 +28,7 @@ import torch
 import torch.distributed as dist
 
 import torch2fmodel as twof
-from torch2fmodel import reducers, waveform
+from torch2fmodel import batch, frames, reducers, score as score_mod, waveform
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 if HAS_TORCHMETRICS:
@@ -123,18 +123,42 @@ class AutocastSafety(unittest.TestCase):
             torch.testing.assert_close(s_ac, s_base, rtol=0, atol=0)
             torch.testing.assert_close(g_ac, g_base, rtol=0, atol=0)
 
+        # 1b. two_f_model_details (float32 and float64, forward + backward)
+        for label, p_in, t_in in (("f32", preds32, target32), ("f64", preds64, target64)):
+            p_base = p_in.clone().requires_grad_()
+            d_base = twof.two_f_model_details(reference=t_in, degraded=p_base, channel_dim=-2)
+            (gd_base,) = torch.autograd.grad(d_base.raw.sum(), p_base)
+            self.assertGreater(d_base.active_frames.item(), 0)
+            self.assertTrue(d_base.has_active_reference.item())
+
+            p_ac = p_in.clone().requires_grad_()
+            with torch.amp.autocast(device_type=device.type, dtype=autocast_dtype):
+                d_ac = twof.two_f_model_details(reference=t_in, degraded=p_ac, channel_dim=-2)
+                (gd_ac,) = torch.autograd.grad(d_ac.raw.sum(), p_ac)
+            for got, exp in (
+                (d_ac.raw, d_base.raw),
+                (d_ac.clipped, d_base.clipped),
+                (d_ac.avg_mod_diff_1b, d_base.avg_mod_diff_1b),
+                (d_ac.adb_b, d_base.adb_b),
+                (gd_ac, gd_base),
+            ):
+                self.assertEqual(got.dtype, torch.float64, label)
+                torch.testing.assert_close(got, exp, rtol=0, atol=0)
+            self.assertTrue(torch.equal(d_ac.active_frames, d_base.active_frames))
+            self.assertTrue(torch.equal(d_ac.has_active_reference, d_base.has_active_reference))
+
         # 2. features_batch & score_batch (forward + backward)
         est_b = est_pcm.unsqueeze(0).clone().requires_grad_()
-        fb_base = twof.features_batch(ref_pcm.unsqueeze(0), est_b)
+        fb_base = batch.features_batch(ref_pcm.unsqueeze(0), est_b)
         self.assertGreater(fb_base.avg_mod_diff_1b.item(), 0.0)
         self.assertNotEqual(fb_base.adb_b.item(), 0.0)
-        sb_base = twof.score_batch(ref_pcm.unsqueeze(0), est_b)
+        sb_base = batch.score_batch(ref_pcm.unsqueeze(0), est_b)
         (gb_base,) = torch.autograd.grad(sb_base.raw.sum(), est_b)
 
         est_b_ac = est_pcm.unsqueeze(0).clone().requires_grad_()
         with torch.amp.autocast(device_type=device.type, dtype=autocast_dtype):
-            fb_ac = twof.features_batch(ref_pcm.unsqueeze(0), est_b_ac)
-            sb_ac = twof.score_batch(ref_pcm.unsqueeze(0), est_b_ac)
+            fb_ac = batch.features_batch(ref_pcm.unsqueeze(0), est_b_ac)
+            sb_ac = batch.score_batch(ref_pcm.unsqueeze(0), est_b_ac)
             (gb_ac,) = torch.autograd.grad(sb_ac.raw.sum(), est_b_ac)
         for got, exp in (
             (fb_ac.avg_mod_diff_1b, fb_base.avg_mod_diff_1b),
@@ -149,13 +173,13 @@ class AutocastSafety(unittest.TestCase):
         # 3. score_from_features (forward + backward)
         m_base = torch.tensor([12.5, 4.25], dtype=torch.float64, device=device, requires_grad=True)
         a_base = torch.tensor([0.75, -0.25], dtype=torch.float64, device=device, requires_grad=True)
-        sf_base = twof.score_from_features(m_base, a_base)
+        sf_base = score_mod.score_from_features(m_base, a_base)
         gm_base, ga_base = torch.autograd.grad(sf_base.raw.sum(), (m_base, a_base))
 
         m_ac = m_base.detach().clone().requires_grad_()
         a_ac = a_base.detach().clone().requires_grad_()
         with torch.amp.autocast(device_type=device.type, dtype=autocast_dtype):
-            sf_ac = twof.score_from_features(m_ac, a_ac)
+            sf_ac = score_mod.score_from_features(m_ac, a_ac)
             gm_ac, ga_ac = torch.autograd.grad(sf_ac.raw.sum(), (m_ac, a_ac))
         for got, exp in (
             (sf_ac.raw, sf_base.raw),
@@ -169,14 +193,14 @@ class AutocastSafety(unittest.TestCase):
         # 4. CPU-only scalar features() and score()
         if device.type == "cpu":
             est_s = est_pcm.clone().requires_grad_()
-            f_base = twof.features(ref_pcm, est_s)
-            sc_base = twof.score(ref_pcm, est_s)
+            f_base = waveform.features(ref_pcm, est_s)
+            sc_base = waveform.score(ref_pcm, est_s)
             (gs_base,) = torch.autograd.grad(sc_base.raw, est_s)
 
             est_s_ac = est_pcm.clone().requires_grad_()
             with torch.amp.autocast(device_type="cpu", dtype=autocast_dtype):
-                f_ac = twof.features(ref_pcm, est_s_ac)
-                sc_ac = twof.score(ref_pcm, est_s_ac)
+                f_ac = waveform.features(ref_pcm, est_s_ac)
+                sc_ac = waveform.score(ref_pcm, est_s_ac)
                 (gs_ac,) = torch.autograd.grad(sc_ac.raw, est_s_ac)
             for got, exp in (
                 (f_ac.avg_mod_diff_1b, f_base.avg_mod_diff_1b),
@@ -230,8 +254,8 @@ class AutocastSafety(unittest.TestCase):
         with torch.amp.autocast("cpu", dtype=torch.bfloat16):
             self.assertTrue(torch.is_autocast_enabled("cpu"))
             with patch.object(waveform, "adb_b", spy_adb):
-                twof.features(ref_pcm, est_pcm)
-                twof.score(ref_pcm, est_pcm)
+                waveform.features(ref_pcm, est_pcm)
+                waveform.score(ref_pcm, est_pcm)
             self.assertTrue(torch.is_autocast_enabled("cpu"))
         self.assertEqual(seen, [False, False])
 
@@ -374,8 +398,8 @@ class DeviceAndBoundaryContracts(unittest.TestCase):
         ref_pos = torch.where(alt_mask, 32767, -16384).short().view(1, 1, SAMPLES)
         ref_neg = torch.where(alt_mask, -32768, -16384).short().view(1, 1, SAMPLES)
         est_wrapped = (wrapped_wave * 32768.0).unsqueeze(1)
-        score_from_pos = twof.score_batch(ref_pos, est_wrapped).clipped.item()
-        score_from_neg = twof.score_batch(ref_neg, est_wrapped).clipped.item()
+        score_from_pos = batch.score_batch(ref_pos, est_wrapped).clipped.item()
+        score_from_neg = batch.score_batch(ref_neg, est_wrapped).clipped.item()
         self.assertEqual(twof.two_f_model(wrapped_wave, plus_one).item(), score_from_pos)
         self.assertNotEqual(score_from_pos, score_from_neg)
         self.assertEqual(score_from_neg, 100.0)
@@ -384,8 +408,8 @@ class DeviceAndBoundaryContracts(unittest.TestCase):
         self._assert_boundary_contract(torch.device("cpu"))
         # -32768 in int16 never overflows abs() during McGill frame selection.
         neg_full = torch.full((1, SAMPLES), -32768, dtype=torch.int16)
-        frames = twof.mcgill_frames(neg_full)
-        self.assertGreater(frames.frames.numel(), 0)
+        frames_out = frames.mcgill_frames(neg_full)
+        self.assertGreater(frames_out.frames.numel(), 0)
 
     @unittest.skipUnless(HAS_CUDA, "requires CUDA")
     def test_cuda_strict_domain_boundaries_and_saturation(self):
@@ -405,10 +429,11 @@ class DeviceAndBoundaryContracts(unittest.TestCase):
 
         for call in (
             lambda: twof.two_f_model(meta_f32, meta_f32),
-            lambda: twof.score_batch(meta_i16, meta_f64),
-            lambda: twof.features_batch(meta_i16, meta_f64),
-            lambda: twof.score_from_features(meta_feat_f64, meta_feat_f64),
-            lambda: twof.score_from_features(meta_feat_f32, meta_feat_f32),
+            lambda: twof.two_f_model_details(reference=meta_f32, degraded=meta_f32),
+            lambda: batch.score_batch(meta_i16, meta_f64),
+            lambda: batch.features_batch(meta_i16, meta_f64),
+            lambda: score_mod.score_from_features(meta_feat_f64, meta_feat_f64),
+            lambda: score_mod.score_from_features(meta_feat_f32, meta_feat_f32),
         ):
             with self.assertRaisesRegex(ValueError, r"float64.*\.cpu\(\)"):
                 call()
@@ -439,11 +464,12 @@ class DeviceAndBoundaryContracts(unittest.TestCase):
 
         for call in (
             lambda: twof.two_f_model(mps_f32, mps_f32),
-            lambda: twof.score(mps_i16_2d, mps_i16_2d),
-            lambda: twof.features(mps_i16_2d, mps_i16_2d),
-            lambda: twof.score_batch(mps_i16_3d, mps_i16_3d),
-            lambda: twof.features_batch(mps_i16_3d, mps_i16_3d),
-            lambda: twof.score_from_features(mps_feat_f32, mps_feat_f32),
+            lambda: twof.two_f_model_details(reference=mps_f32, degraded=mps_f32),
+            lambda: waveform.score(mps_i16_2d, mps_i16_2d),
+            lambda: waveform.features(mps_i16_2d, mps_i16_2d),
+            lambda: batch.score_batch(mps_i16_3d, mps_i16_3d),
+            lambda: batch.features_batch(mps_i16_3d, mps_i16_3d),
+            lambda: score_mod.score_from_features(mps_feat_f32, mps_feat_f32),
         ):
             with self.assertRaisesRegex(ValueError, r"float64.*MPS.*\.cpu\(\)"):
                 call()
@@ -641,8 +667,8 @@ class CrossPlatformSmoke(unittest.TestCase):
         ref_pcm = (target * 32768).round().clamp_max(32767).short()
         est_pcm = (preds * 32768).clamp_max(32767)
 
-        scalar = twof.score(ref_pcm, est_pcm)
-        batched = twof.score_batch(ref_pcm.unsqueeze(0), est_pcm.unsqueeze(0))
+        scalar = waveform.score(ref_pcm, est_pcm)
+        batched = batch.score_batch(ref_pcm.unsqueeze(0), est_pcm.unsqueeze(0))
         norm = twof.two_f_model(preds, target, channel_dim=-2)
 
         self.assertGreater(scalar.clipped.item(), 0.0)

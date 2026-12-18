@@ -102,10 +102,10 @@ def scores(tool, reader, stage, group):
     # Use the pinned public call sequence and score conversion. Its compare()
     # also applies tolerances, so we return both measurements before that step.
     refs, tests = inputs(tool, reader, stage, group)
-    multi = tool.values(tool.twof.features_batch(refs, tests))
+    multi = tool.values(batch.features_batch(refs, tests))
     rows = []
     for pair, ref, test, lane in zip(group, refs, tests, multi, strict=True):
-        single = tool.values(tool.twof.features(ref, test))
+        single = tool.values(waveform.features(ref, test))
         rows.append(dict(id=pair["id"], reference_sha256=pair["reference_sha256"],
                          estimate_sha256=pair["estimate_sha256"],
                          scalar=dict(zip(tool.LIMITS, single.tolist(), strict=True)),

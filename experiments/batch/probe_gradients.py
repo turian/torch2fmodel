@@ -8,6 +8,7 @@ import torch
 
 import torch2fmodel as twof
 from torch2fmodel import batch
+from torch2fmodel.read_plan import mcgill_read_plan
 from gradient_observations import branch_changes, finite, observed
 from verify import mixed_fixture
 
@@ -156,7 +157,7 @@ def cross_chunk(reference, test):
     original = batch._temporal_spread
     expected = 46338071.166
     rows = []
-    if 1 not in twof.mcgill_read_plan(reference[0].cpu()).retained:
+    if 1 not in mcgill_read_plan(reference[0].cpu()).retained:
         raise ValueError("Expected physical frame one to be retained")
     for mode in ("connected", "detached", "restored"):
         leaf = test.detach().requires_grad_()
@@ -176,7 +177,7 @@ def cross_chunk(reference, test):
             return out
 
         with patch.object(batch, "_temporal_spread", observe):
-            score = twof.score_batch(reference, leaf, chunk_frames=1)
+            score = batch.score_batch(reference, leaf, chunk_frames=1)
         band, = later
         grad, = torch.autograd.grad(band, leaf)
         finite("cross-chunk gradient", grad)

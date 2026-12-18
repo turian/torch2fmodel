@@ -10,6 +10,8 @@ import unittest
 
 import torch
 import torch2fmodel as twof
+from torch2fmodel.batch import score_batch
+from torch2fmodel.read_plan import mcgill_read_plan
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 
@@ -71,7 +73,7 @@ class NormalizedInputs(unittest.TestCase):
         preds[-1] = target[-1]
         reference = torch.tensor([0, 0, 40, 41, 4096], dtype=torch.int16)
         reference = reference[:, None, None].expand_as(target)
-        pcm = twof.score_batch(reference, preds * 32768)
+        pcm = score_batch(reference, preds * 32768)
         normalized = twof.two_f_model(preds, target, channel_dim=-2)
         torch.testing.assert_close(normalized, pcm.clipped, rtol=0, atol=0)
         self.assertEqual(normalized[:3].tolist(), [100, 100, 100])
@@ -96,7 +98,7 @@ class NormalizedInputs(unittest.TestCase):
             twof.two_f_model(empty, empty, channel_dim=-2)
         impulse = torch.zeros(1, 4800, dtype=torch.int16)
         impulse[0, 256] = 201
-        plan = twof.mcgill_read_plan(impulse)
+        plan = mcgill_read_plan(impulse)
         self.assertEqual(plan.bounds, (252, 260))
         self.assertFalse(plan.retained)
 

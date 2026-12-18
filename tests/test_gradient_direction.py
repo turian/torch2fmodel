@@ -134,7 +134,7 @@ class DeadZones(unittest.TestCase):
         def raw(preds):
             pcm = (target * 32768).round().short()[None, None]
             counts = (preds * 32768)[None, None].requires_grad_()
-            value = twof.score_batch(pcm, counts).raw[0]
+            value = batch.score_batch(pcm, counts).raw[0]
             grad, = torch.autograd.grad(value, counts)
             return value.item(), grad
 
@@ -159,7 +159,7 @@ class DeadZones(unittest.TestCase):
             value, _ = raw(preds)
             self.assertGreater(value, identity + 5)
             with torch.no_grad():
-                self.assertEqual(twof.features_batch(pcm, (preds * 32768)[None, None]).adb_b.item(), -0.5)
+                self.assertEqual(batch.features_batch(pcm, (preds * 32768)[None, None]).adb_b.item(), -0.5)
 
     def test_positive_endpoint_passes_inward_gradient(self):
         # https://github.com/turian/torch2fmodel/issues/336
@@ -185,7 +185,7 @@ class DeadZones(unittest.TestCase):
                 preds = boundary.clone()
                 preds[4000] = value
                 score, _, grad = _gain_slope(preds, target)
-                clamped = twof.score_batch(reference, (preds * 32768).clamp_max(32767)[None, None]).clipped.item()
+                clamped = batch.score_batch(reference, (preds * 32768).clamp_max(32767)[None, None]).clipped.item()
                 self.assertEqual(score, clamped)
                 self.assertEqual(score, boundary_score)
                 self.assertEqual(grad[4000].item(), boundary_grad[4000].item())

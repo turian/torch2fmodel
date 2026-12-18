@@ -7,6 +7,8 @@ import sys
 
 import torch
 import torch2fmodel as product
+from torch2fmodel.read_plan import mcgill_read_plan
+from torch2fmodel.waveform import features as waveform_features, score as waveform_score
 
 
 def signal(samples, normalized):
@@ -28,9 +30,9 @@ def observe(pair):
     if normalized:
         quality = product.two_f_model(test, reference, fs=48000)
         return dict(reference_sha256=ref_hash, estimate_sha256=test_hash, clipped=quality.item())
-    plan = product.mcgill_read_plan(reference)
-    features = product.features(reference, test)
-    score = product.score(reference, test)
+    plan = mcgill_read_plan(reference)
+    features = waveform_features(reference, test)
+    score = waveform_score(reference, test)
     return dict(reference_sha256=ref_hash, estimate_sha256=test_hash,
                 retained=len(plan.retained), avg_mod_diff_1b=features.avg_mod_diff_1b.item(),
                 adb_b=features.adb_b.item(), raw=score.raw.item(), clipped=score.clipped.item())

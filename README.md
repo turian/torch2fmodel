@@ -134,14 +134,17 @@ Scoring requires no model download, MATLAB or Octave.
 
 ## Score normalized model outputs
 
-> [!WARNING]
-> **Argument order differs by interface.** `two_f_model(preds, target)` and
-> `TwoFModel()(preds, target)` take the **prediction first** (TorchMetrics
-> convention), whereas `score(reference, test)`, `score_batch(reference, test)`
-> and `score_wav.py reference.wav estimate.wav` take the **reference first**
-> (McGill convention). Swapping the two arguments silently corrupts scores
-> because PEAQ masking and reference-driven boundary gating are strongly
-> asymmetric.
+> [!IMPORTANT]
+> **Unified PyTorch/TorchMetrics `(preds, target)` convention.** Both
+> `two_f_model(preds, target, fs=48_000)` and `TwoFModel(fs=48_000)(preds, target)`
+> take the **predicted/degraded audio first** and the **clean reference second**
+> (`higher_is_better=True`, full-reference perceptual quality score). For
+> DSP-oriented diagnostics (raw unclipped score, `AvgModDiff1B`, `ADBB`,
+> `active_frames`, and `has_active_reference`), use strictly keyword-only
+> `two_f_model_details(reference=..., degraded=...)`, which rejects positional
+> arguments so the asymmetric inputs cannot be swapped. See
+> [COMPATIBILITY.md](COMPATIBILITY.md) for the SemVer 1.0 contract and
+> `0.9.x → 1.0` migration table.
 
 We compare a 1 kHz square wave with itself and with silence. Each row is a mono
 clip at **48 kHz**. Predictions come first, references second.
@@ -209,9 +212,9 @@ the one-sided inward derivative. Spectral power is calibrated to a hardcoded
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 [`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)), with no gain or
 loudness normalization; digital gain changes therefore directly shift masking
-thresholds and scores. The return value is clipped to 0–100 (with zero gradient
-on the saturation plateau). For raw unclipped scores and gradients, use the
-PCM interface.
+thresholds and scores. The return value is clipped to 0–100 (with zero gradient on the saturation
+plateau). For raw unclipped scores, per-feature values, and reference-activity
+coverage, use `two_f_model_details(reference=target, degraded=preds, fs=48_000)`.
 
 ## Check coverage before averaging
 
@@ -224,36 +227,31 @@ permits excluding inactive reference frames; torch2fmodel retains McGill’s
 active `DataBounds=1` profile for reference parity.
 Filtering out every 100 would discard genuine matches.
 
-For a single CPU PCM16 reference shaped `[channels, samples]`, use
-`len(twof.mcgill_read_plan(reference).retained)` after importing
-`torch2fmodel as twof`. For a normalized batch, convert each target to
-PCM16 as above and check each example with the same channel convention.
-Filter **both** tensors before calling the metric or its `update` method.
-Both calls count every example supplied. Skip batches with no eligible
-pairs. Report the eligible count and total, and check for audible output
-on silent targets separately. If no pairs qualify across the entire group,
-report the mean as unavailable and skip `compute()`.
+Call `twof.two_f_model_details(reference=target, degraded=preds, fs=48_000)` to
+inspect `details.active_frames` (retained McGill frame count per example) and
+`details.has_active_reference` (`active_frames > 0`) alongside canonical
+historical `raw` and `clipped` scores in a single pass. Filter **both** tensors
+on `details.has_active_reference` before calling `TwoFModel` or its `update`
+method; both calls count every example supplied. Skip batches with no eligible
+pairs. Report the eligible count and total, and check for audible output on
+silent targets separately. If no pairs qualify across the entire group, report
+the mean as unavailable and skip `compute()`.
 
-With the 0.9.4 wheel installed, run [`python examples/score_batch.py`](examples/score_batch.py)
-from this checkout. We resample six
-aligned pairs from 44.1 to 48 kHz and report the output peaks separately.
-Only the identity and the wrong tone have usable references (**2/6**).
-The two silent targets and the quiet target have no detected activity.
-The impulse triggers the detector but ends too early to retain a frame.
-Those four pairs alone give **0/4** and no mean. A tensor with no samples
-is an input error.
+Runnable recipes using the unified API:
+- [`examples/evaluate.py`](examples/evaluate.py): stereo/mono batch evaluation with `two_f_model` and `two_f_model_details` coverage filtering.
+- [`examples/train.py`](examples/train.py): experimental waveform optimization through `two_f_model_details(...).raw`.
+- [`examples/distributed_eval.py`](examples/distributed_eval.py): multi-rank `TwoFModel` evaluation with uneven shards and coverage filtering.
+- [`examples/score_batch.py`](examples/score_batch.py): 44.1 → 48 kHz resampling and coverage reporting across six edge cases (2/6 eligible, then 0/4 eligible with no mean).
 
 Only the first pair in our opening example contributes. With the base Torch-only
-package we can filter eligible references and average `two_f_model` directly:
+package we can inspect coverage and average eligible pairs directly:
 
 ```pycon
->>> pcm = (target.double() * 32768).round().clamp_max(32767).short().cpu()
->>> eligible = [bool(twof.mcgill_read_plan(row[None, :]).retained) for row in pcm]
->>> keep = torch.tensor(eligible, device=preds.device)
->>> keep.tolist()
+>>> details = twof.two_f_model_details(reference=target, degraded=preds, fs=48000)
+>>> details.has_active_reference.tolist()
 [True, False]
->>> if keep.any():
-...     print(twof.two_f_model(preds[keep], target[keep]).mean().item())  # one eligible pair out of two
+>>> if details.has_active_reference.any():
+...     print(details.clipped[details.has_active_reference].mean().item())  # one eligible pair out of two
 100.0
 
 ```
@@ -261,11 +259,10 @@ package we can filter eligible references and average `two_f_model` directly:
 ### Mixed precision, distributed evaluation and TorchMetrics
 
 Base torch2fmodel requires PyTorch alone: `import torch2fmodel`, `two_f_model`,
-`score`, `score_batch`, `features`, `features_batch` and `mcgill_read_plan` do
-not import `torchmetrics`. To use the stateful `TwoFModel` metric, install the
-optional extra with `python -m pip install "torch2fmodel[metrics]"`; accessing
-`TwoFModel` without `torchmetrics` raises `ModuleNotFoundError` naming
-`torch2fmodel[metrics]`.
+`two_f_model_details`, and `TwoFModelDetails` do not import `torchmetrics`. To
+use the stateful `TwoFModel` metric, install the optional extra with
+`python -m pip install "torch2fmodel[metrics]"`; accessing `TwoFModel` without
+`torchmetrics` raises `ModuleNotFoundError` naming `torch2fmodel[metrics]`.
 
 `TwoFModel` subclasses `torchmetrics.Metric` (`full_state_update = False`,
 `higher_is_better = True`, `is_differentiable = True`) and works directly
@@ -315,65 +312,52 @@ remains tracked in [issue 189](https://github.com/turian/torch2fmodel/issues/189
 
 | Input | Call | Result |
 | --- | --- | --- |
-| Normalized floating-point tensors | [`two_f_model(preds, target)`](#score-normalized-model-outputs) | Score per example |
-| A stream of batches | [`TwoFModel()`](#check-coverage-before-averaging) | Batch or running mean |
-| Signed PCM16 reference, estimate in PCM counts | [`score(reference, test)`](#score-pcm-tensors) or [`score_batch`](#batch-on-cpu-or-cuda) | Raw and clipped scores |
-| Two WAV files | [WAV example](#score-two-wav-files) | Retained frame count and both scores |
+| Normalized floating-point tensors | [`two_f_model(preds, target, fs=48_000)`](#score-normalized-model-outputs) | Clipped `[0, 100]` score per example |
+| Diagnostics, raw scores, features & coverage | [`two_f_model_details(reference=..., degraded=..., fs=48_000)`](#check-coverage-before-averaging) | `TwoFModelDetails(raw, clipped, avg_mod_diff_1b, adb_b, active_frames, has_active_reference)` |
+| A stream of batches (`torch2fmodel[metrics]`) | [`TwoFModel(fs=48_000)`](#mixed-precision-distributed-evaluation-and-torchmetrics) | Differentiable batch mean and synchronized running mean |
+| Two WAV files | [WAV example](#score-two-wav-files) | Retained frame count, raw score, and clipped score |
 
 ## Score two WAV files
 
-Download [score_wav.py](https://raw.githubusercontent.com/turian/torch2fmodel/v0.9.3/examples/score_wav.py)
-and run it with two aligned 48 kHz PCM16 files of the same length and channel count
-(reference first, estimate second).
+Run [`examples/score_wav.py`](examples/score_wav.py) with two aligned 48 kHz
+PCM16 WAV files of the same length and channel count (`reference.wav` first,
+`estimate.wav` second).
 
 ```sh
-python score_wav.py reference.wav estimate.wav
+python examples/score_wav.py reference.wav estimate.wav
 ```
 
 The [script](examples/score_wav.py) reports the number of retained frames,
 the raw score and the clipped score. It warns when no frames remain.
 
-## Score PCM tensors
+## Inspect features, raw scores, and coverage
 
-Given aligned, channel-first CPU tensors `reference` and `estimate`, we
-pass the reference first and inspect both scores.
+For DSP workflows or unclipped gradients, pass keyword-only `reference=` and
+`degraded=` tensors to `two_f_model_details`:
 
 ```python
 import torch2fmodel as twof
 
-result = twof.score(reference, estimate, sample_rate=48_000)
-print(result.clipped.item())  # Reported quality
-print(result.raw.item())      # Before clipping
+details = twof.two_f_model_details(reference=target, degraded=preds, fs=48_000)
+print(details.clipped.item())             # Reported quality in [0, 100]
+print(details.raw.item())                 # Before clipping
+print(details.avg_mod_diff_1b.item())     # Modulation-difference feature
+print(details.adb_b.item())               # Audible-distortion feature
+print(details.active_frames.item())       # Retained McGill frames
+print(details.has_active_reference.item())  # True when active_frames > 0
 ```
 
-| To score | Input shape at 48 kHz | Device | API |
-| --- | --- | --- | --- |
-| One aligned pair | `[channels, samples]` | CPU | `twof.score` or `twof.features` |
-| Equal-length pairs | `[batch, channels, samples]` | CPU or CUDA | `twof.score_batch` or `twof.features_batch` |
-
-- Use **48 kHz**, one or two channels, and identical shapes and alignment.
-  We apply no resampling, alignment, gain normalization or downmixing.
-  Spectral power assumes a hardcoded **`L_p = 92 dB SPL`** full-scale sine
-  calibration ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
+- Use **48 kHz**, one or two channels (`channel_dim=-2` for `[B, C, T]`), and
+  identical shapes and alignment. We apply no resampling, alignment, gain
+  normalization, or downmixing. Spectral power assumes a hardcoded
+  **`L_p = 92 dB SPL`** full-scale sine calibration
+  ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
   [`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)), so digital gain
   directly changes masking thresholds and scores.
-  Across `mcgill_read_plan`, `score`, `features`, `score_batch` and
-  `features_batch`, pass the Python integer `sample_rate=48000`; floats such
-  as `48000.0`, booleans and NumPy integers raise `TypeError`, and other
-  integers raise `ValueError`.
-- Pass dense strided tensors with the **reference first** as signed
-  `torch.int16`. Sparse, jagged and nested layouts raise `TypeError`. The
-  estimate can be `torch.int16` or `torch.float64` in PCM counts from −32,768
-  to 32,767. We never infer units from amplitude. `McGillReadPlan.reads`
-  validates tensor type, layout, device, shape, finiteness and the
-  `[-32768, 32767]` float64 range eagerly before yielding any window.
-- For normalized model output, use `estimate.to(torch.float64) * 32768`
-  when −1 represents −32,768 counts. The upper limit is 32,767/32,768.
-  Choose an explicit range policy if the model can produce +1.
-
-Use `twof.features` or `twof.features_batch` to inspect `.avg_mod_diff_1b`
-and `.adb_b`. Apply `twof.score_from_features` to those values in that order.
-We support these five PCM and feature functions alongside the normalized API. Intermediate modules expose diagnostic operations that can evolve.
+- If you start from signed `torch.int16` PCM samples, convert with
+  `pcm.to(torch.float64) / 32768.0` (exact in IEEE-754 `float64` with bitwise
+  PCM16 round-trip). See [COMPATIBILITY.md](COMPATIBILITY.md) for the `0.9.x → 1.0`
+  migration table.
 
 ## Batch on CPU or CUDA
 
@@ -401,13 +385,13 @@ We plan reads on CPU and run float64 scoring on the input device.
 >>> samples = torch.arange(32768, device=device, dtype=torch.float64)
 >>> tones = torch.tensor([440., 660.], device=device, dtype=torch.float64)
 >>> phase = 2 * torch.pi * tones[:, None] * samples / 48000
->>> reference = (12000 * phase.sin()).round().to(torch.int16)[:, None, :]
->>> test = (0.7 * reference.double()).requires_grad_()
->>> result = twof.score_batch(reference=reference, test=test, chunk_frames=8)
+>>> reference = (12000 * phase.sin()).round() / 32768
+>>> degraded = (0.7 * reference).requires_grad_()
+>>> result = twof.two_f_model_details(reference=reference, degraded=degraded, fs=48_000, chunk_frames=8)
 >>> [round(value, 3) for value in result.clipped.tolist()]
 [58.28, 57.324]
 >>> result.raw.sum().backward()
->>> test.grad.shape == test.shape and bool(torch.isfinite(test.grad).all() and test.grad.abs().max() > 0)
+>>> degraded.grad.shape == degraded.shape and bool(torch.isfinite(degraded.grad).all() and degraded.grad.abs().max() > 0)
 True
 
 ```
@@ -429,23 +413,21 @@ its running mean (subject to the backward-hook and scope limits
 [noted above](#score-normalized-model-outputs)).
 `two_f_model()` (and `TwoFModel`) returns **clipped `[0, 100]` scores** whose
 gradient is identically zero on the saturation plateau (and Torch-build-dependent
-at the exact `0` and `100` endpoints); use `score_batch(...).raw` (or
-`score(...).raw`) for unclipped local gradients. We have not validated these
-derivatives as a perceptual training objective.
+at the exact `0` and `100` endpoints); use `two_f_model_details(reference=target, degraded=preds).raw`
+for unclipped local gradients. We have not validated these derivatives as a
+perceptual training objective.
 
-On the functional entry point `two_f_model`, we support `torch.func.grad`,
+On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not
 support `torch.func.vmap` because scoring uses data-dependent frame selection
-and detection thresholds; `two_f_model` rejects `vmap` inputs with a
-`RuntimeError`. For per-example gradients, pass a batch directly to
-`two_f_model` or `score_batch` and differentiate `.sum()`, because the batch
-Jacobian is block diagonal. The stateful `TwoFModel` module is not a
-`torch.func` transform target because it updates running buffers in place; use
-`two_f_model` (or `score_batch` for raw PCM-count scores) under `torch.func`
-transforms.
+and detection thresholds; both reject `vmap` inputs with a `RuntimeError`. For
+per-example gradients, pass a batch directly to `two_f_model` or
+`two_f_model_details` and differentiate `.sum()`, because the batch Jacobian is
+block diagonal. The stateful `TwoFModel` module is not a `torch.func` transform
+target because it updates running buffers in place; use `two_f_model` or
+`two_f_model_details` under `torch.func` transforms.
 
-Every public scoring entry point (`two_f_model`, `score_batch`,
-`features_batch`, `score`, `features`, `score_from_features`,
+Every public scoring entry point (`two_f_model`, `two_f_model_details`,
 `TwoFModel.forward`, and the internal update and compute helpers invoked
 through `TwoFModel._wrap_update` and `TwoFModel._wrap_compute`) is decorated
 with `@torch.compiler.disable` (applied lazily so importing torch2fmodel does
@@ -465,13 +447,13 @@ carry its effect into the scored interval.
 >>> i = torch.arange(65_536)
 >>> def pulse(period, amplitude):
 ...     return amplitude * (2 * ((i // period) % 2) - 1)
->>> reference = torch.stack([pulse(37, 6000), pulse(53, 4500)]).to(torch.int16)
->>> reference[:, :1504] = 0
->>> test = reference.to(torch.float64)
->>> test[0, :1024] = pulse(7, 22000)[:1024]
->>> estimate = (test / 32768).requires_grad_()  # stand-in for a normalized model output
->>> test_counts = estimate.to(torch.float64) * 32768
->>> result = twof.score(reference=reference, test=test_counts, sample_rate=48_000)
+>>> ref_pcm = torch.stack([pulse(37, 6000), pulse(53, 4500)]).to(torch.int16)
+>>> ref_pcm[:, :1504] = 0
+>>> test_pcm = ref_pcm.to(torch.float64)
+>>> test_pcm[0, :1024] = pulse(7, 22000)[:1024]
+>>> reference = ref_pcm.to(torch.float64) / 32768
+>>> estimate = (test_pcm / 32768).requires_grad_()  # stand-in for a normalized model output
+>>> result = twof.two_f_model_details(reference=reference, degraded=estimate, fs=48_000, channel_dim=0)
 >>> round(result.clipped.item(), 3)
 57.233
 >>> result.raw.backward()

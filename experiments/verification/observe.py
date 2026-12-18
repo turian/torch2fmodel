@@ -9,6 +9,8 @@ import wave
 
 import torch
 import torch2fmodel as product
+from torch2fmodel.read_plan import mcgill_read_plan
+from torch2fmodel.waveform import features as waveform_features, score as waveform_score
 
 
 def read_stereo():
@@ -45,14 +47,14 @@ def main():
 
     emit("reference_wav_sha256", ref_hash)
     emit("test_wav_sha256", test_hash)
-    plan = product.mcgill_read_plan(reference)
+    plan = mcgill_read_plan(reference)
     emit("bounds", *plan.bounds)
     for left, right in zip(plan.reads(reference), plan.reads(test), strict=True):
         emit("read", left.sample_start, right.sample_start, left.retained_relative)
     for frame in plan.retained:
         emit("retained", frame)
-    features = product.features(reference, test)
-    score = product.score(reference, test)
+    features = waveform_features(reference, test)
+    score = waveform_score(reference, test)
     emit("AvgModDiff1B", features.avg_mod_diff_1b.item())
     emit("ADBB", features.adb_b.item())
     emit("raw", score.raw.item())

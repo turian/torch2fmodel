@@ -5,7 +5,7 @@ import unittest
 
 import torch
 
-from torch2fmodel import score_from_features
+from torch2fmodel.score import score_from_features
 
 
 class Calibration(unittest.TestCase):

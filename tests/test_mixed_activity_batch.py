@@ -8,6 +8,9 @@ import torch
 from torch.autograd import forward_ad
 
 import torch2fmodel as twof
+from torch2fmodel.batch import features_batch, score_batch
+from torch2fmodel.read_plan import mcgill_read_plan
+from torch2fmodel.score import score_from_features
 
 
 def _mixed_waveforms(stops, *, channels=1):
@@ -30,7 +33,7 @@ def _mixed_waveforms(stops, *, channels=1):
         tests.append(p)
     ref = torch.stack(refs)
     test = torch.stack(tests)
-    planned = [(p.retained.start, p.retained.stop) for p in (twof.mcgill_read_plan(r) for r in ref)]
+    planned = [(p.retained.start, p.retained.stop) for p in (mcgill_read_plan(r) for r in ref)]
     expected = [(0, n) for n in stops]
     if planned != expected:
         raise AssertionError(f"Expected frame spans {expected}, got {planned}")
@@ -78,20 +81,20 @@ class MixedActivityBatch(unittest.TestCase):
         chunk = 4
 
         batch_windows, batch_scores = _count_fft_windows(
-            lambda: twof.score_batch(ref, test, chunk_frames=chunk)
+            lambda: score_batch(ref, test, chunk_frames=chunk)
         )
         grouped_windows, grouped_scores = _count_fft_windows(
             lambda: tuple(
                 torch.cat(field)
                 for field in zip(
-                    *(twof.score_batch(r, t, chunk_frames=chunk)
+                    *(score_batch(r, t, chunk_frames=chunk)
                       for r, t in zip(ref.split((1, 1, 2)), test.split((1, 1, 2)), strict=True)),
                     strict=True,
                 )
             )
         )
         full_windows, _ = _count_fft_windows(
-            lambda: twof.score_batch(full_ref, full_test, chunk_frames=chunk)
+            lambda: score_batch(full_ref, full_test, chunk_frames=chunk)
         )
 
         # 2 streams * (16 + 4) = 40 windows instead of 2 * 4 * 16 = 128.
@@ -104,15 +107,15 @@ class MixedActivityBatch(unittest.TestCase):
         # Saved backward tensor storage must drop alongside FFT work (~3x vs full batch).
         x_batch = test.clone().requires_grad_()
         batch_bytes, graph_batch = _saved_backward_bytes(
-            lambda: twof.score_batch(ref, x_batch, chunk_frames=chunk)
+            lambda: score_batch(ref, x_batch, chunk_frames=chunk)
         )
         x_full = full_test.clone().requires_grad_()
         full_bytes, _ = _saved_backward_bytes(
-            lambda: twof.score_batch(full_ref, x_full, chunk_frames=chunk)
+            lambda: score_batch(full_ref, x_full, chunk_frames=chunk)
         )
         grouped_inputs = [t.clone().requires_grad_() for t in test.split((1, 1, 2))]
         grouped_bytes, _ = _saved_backward_bytes(
-            lambda: [twof.score_batch(r, t, chunk_frames=chunk)
+            lambda: [score_batch(r, t, chunk_frames=chunk)
                      for r, t in zip(ref.split((1, 1, 2)), grouped_inputs, strict=True)]
         )
         self.assertLess(batch_bytes, full_bytes * 0.45)
@@ -125,7 +128,7 @@ class MixedActivityBatch(unittest.TestCase):
             others = torch.cat([grad[j] for j in range(4) if j != i])
             self.assertEqual(others.count_nonzero().item(), 0)
             solo_x = test[i:i + 1].clone().requires_grad_()
-            solo_raw = twof.score_batch(ref[i:i + 1], solo_x, chunk_frames=chunk).raw[0]
+            solo_raw = score_batch(ref[i:i + 1], solo_x, chunk_frames=chunk).raw[0]
             solo_grad, = torch.autograd.grad(solo_raw, solo_x)
             torch.testing.assert_close(grad[i], solo_grad[0], rtol=1e-9, atol=1e-12)
             if i >= 2:
@@ -154,7 +157,7 @@ class MixedActivityBatch(unittest.TestCase):
         noise = 1200 * torch.randn(ref.shape, generator=g, dtype=torch.float64)
         test = (ref.double() + noise).clamp(-32768, 32767)
 
-        plans = [twof.mcgill_read_plan(r) for r in ref]
+        plans = [mcgill_read_plan(r) for r in ref]
         self.assertEqual([(p.retained.start, p.retained.stop) for p in plans],
                          [(0, 0), (0, 6), (10, 28), (2, 2), (0, 14)])
         self.assertFalse(plans[0].retained)
@@ -163,8 +166,8 @@ class MixedActivityBatch(unittest.TestCase):
         solo = []
         for i in range(5):
             x = test[i:i + 1].clone().requires_grad_()
-            feat = twof.features_batch(ref[i:i + 1], x, chunk_frames=4)
-            sc = twof.score_from_features(*feat)
+            feat = features_batch(ref[i:i + 1], x, chunk_frames=4)
+            sc = score_from_features(*feat)
             grad, = torch.autograd.grad(sc.raw[0], x)
             solo.append((feat.avg_mod_diff_1b[0].detach(), feat.adb_b[0].detach(),
                          sc.raw[0].detach(), sc.clipped[0].detach(), grad[0]))
@@ -198,12 +201,12 @@ class MixedActivityBatch(unittest.TestCase):
                     for s in range(0, stop, chunk)
                 )
                 windows, features = _count_fft_windows(
-                    lambda r=r, t=t, chunk=chunk: twof.features_batch(r, t, chunk_frames=chunk)
+                    lambda r=r, t=t, chunk=chunk: features_batch(r, t, chunk_frames=chunk)
                 )
                 self.assertEqual(windows, expected_windows)
 
                 leaf = t.clone().requires_grad_()
-                scores = twof.score_batch(r, leaf, chunk_frames=chunk)
+                scores = score_batch(r, leaf, chunk_frames=chunk)
                 for pos, orig in enumerate(order):
                     exp_mod, exp_adb, exp_raw, exp_clip, exp_grad = solo[orig]
                     torch.testing.assert_close(features.avg_mod_diff_1b[pos], exp_mod, rtol=0, atol=1e-8)
@@ -223,14 +226,14 @@ class MixedActivityBatch(unittest.TestCase):
         ref[2, 0, 2000] = 201
         test = torch.full(ref.shape, 500.0, dtype=torch.float64)
         self.assertEqual([(p.retained.start, p.retained.stop)
-                          for p in (twof.mcgill_read_plan(r) for r in ref)],
+                          for p in (mcgill_read_plan(r) for r in ref)],
                          [(2, 2), (0, 0), (1, 1)])
-        windows, scores = _count_fft_windows(lambda: twof.score_batch(ref, test, chunk_frames=4))
+        windows, scores = _count_fft_windows(lambda: score_batch(ref, test, chunk_frames=4))
         self.assertEqual(windows, 0)
         self.assertEqual(scores.clipped.tolist(), [100.0, 100.0, 100.0])
 
         leaf = test.clone().requires_grad_()
-        raw = twof.score_batch(ref, leaf, chunk_frames=4).raw
+        raw = score_batch(ref, leaf, chunk_frames=4).raw
         for i in range(3):
             grad, = torch.autograd.grad(raw[i], leaf, retain_graph=True)
             self.assertEqual(grad.count_nonzero().item(), 0)
@@ -242,7 +245,7 @@ class MixedActivityBatch(unittest.TestCase):
         chunk = 4
 
         leaf = test.clone().requires_grad_()
-        raw = twof.score_batch(ref, leaf, chunk_frames=chunk).raw
+        raw = score_batch(ref, leaf, chunk_frames=chunk).raw
         grad, = torch.autograd.grad(raw.sum(), leaf, create_graph=True)
         hvp, = torch.autograd.grad((grad * direction).sum(), leaf)
         self.assertTrue(torch.isfinite(hvp).all())
@@ -253,20 +256,20 @@ class MixedActivityBatch(unittest.TestCase):
 
         with forward_ad.dual_level():
             dual = forward_ad.make_dual(test.clone(), direction)
-            tangent = forward_ad.unpack_dual(twof.score_batch(ref, dual, chunk_frames=chunk).raw).tangent
+            tangent = forward_ad.unpack_dual(score_batch(ref, dual, chunk_frames=chunk).raw).tangent
             self.assertEqual(tangent[2].item(), 0.0)
             torch.testing.assert_close(tangent.sum(), (grad.detach() * direction).sum(), rtol=1e-9, atol=1e-12)
 
-        func_grad = torch.func.grad(lambda p: twof.score_batch(ref, p, chunk_frames=chunk).raw.sum())(test)
+        func_grad = torch.func.grad(lambda p: score_batch(ref, p, chunk_frames=chunk).raw.sum())(test)
         torch.testing.assert_close(func_grad, grad.detach(), rtol=0, atol=1e-12)
 
         with torch.inference_mode():
-            inf_scores = twof.score_batch(ref, test, chunk_frames=chunk)
+            inf_scores = score_batch(ref, test, chunk_frames=chunk)
         torch.testing.assert_close(inf_scores.raw, raw.detach(), rtol=0, atol=0)
 
         int_test = test.round().short()
-        int_scores = twof.score_batch(ref, int_test, chunk_frames=chunk)
-        int_solo = torch.cat([twof.score_batch(r[None], t[None], chunk_frames=chunk).raw
+        int_scores = score_batch(ref, int_test, chunk_frames=chunk)
+        int_solo = torch.cat([score_batch(r[None], t[None], chunk_frames=chunk).raw
                               for r, t in zip(ref, int_test, strict=True)])
         torch.testing.assert_close(int_scores.raw, int_solo, rtol=0, atol=4e-8)
 

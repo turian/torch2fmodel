@@ -9,7 +9,8 @@ import zipfile
 
 import torch
 
-from torch2fmodel import mcgill_frames, mcgill_read_plan
+from torch2fmodel.frames import mcgill_frames
+from torch2fmodel.read_plan import mcgill_read_plan
 
 
 HERE = Path(__file__).resolve().parent

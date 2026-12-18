@@ -518,7 +518,7 @@ class TwoFModelCudaLifecycleTests(unittest.TestCase):
         # Direct comparison with score_batch on CUDA
         ref_pcm = (t1_g.double() * 32768.0).round().clamp_max(32767.0).short()
         est_pcm = (p1_g.double() * 32768.0).clamp_max(32767.0)
-        sb_1 = twof.score_batch(ref_pcm, est_pcm, chunk_frames=16).clipped
+        sb_1 = batch.score_batch(ref_pcm, est_pcm, chunk_frames=16).clipped
         torch.testing.assert_close(func_1, sb_1, rtol=0, atol=0)
 
         for chunk in (1, 7, 16, 64):

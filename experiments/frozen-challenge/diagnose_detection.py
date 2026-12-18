@@ -37,7 +37,7 @@ def observe(ref, test, *, batched):
         return original_head(mod, adb)
 
     original_head = provider.score_from_features
-    scorer = twof.score_batch if batched else twof.score
+    scorer = batch.score_batch if batched else waveform.score
     with patch.object(provider, name, detection), patch.object(provider, "score_from_features", score_head):
         scores = scorer(ref, test)
     clean = scorer(ref, test)

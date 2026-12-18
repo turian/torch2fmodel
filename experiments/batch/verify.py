@@ -11,6 +11,8 @@ import torch
 import torch2fmodel as twof
 import torch2fmodel.batch as batch
 from torch2fmodel import waveform
+from torch2fmodel.read_plan import mcgill_read_plan
+from torch2fmodel.score import score_from_features
 from torch2fmodel.detection import _pool_detection
 
 EXPERIMENTS = Path(__file__).resolve().parents[1]
@@ -34,7 +36,7 @@ def observed_score(reference, test, chunk_frames, expected_reads, names):
     last_active = []
     power = batch._frame_power
     detect = batch._detection
-    plans = [twof.mcgill_read_plan(clip) for clip in reference.cpu()]
+    plans = [mcgill_read_plan(clip) for clip in reference.cpu()]
     active_stops = [plan.retained.stop if plan.retained else 0 for plan in plans]
     processed = max(active_stops, default=0)
 
@@ -101,7 +103,7 @@ def observed_score(reference, test, chunk_frames, expected_reads, names):
           patch.object(batch, "_frame_power", observe_power),
           patch.object(batch, "_detection", observe_detection),
           patch.object(batch, "score_from_features", wraps=batch.score_from_features) as head):
-        scores = twof.score_batch(reference, test, chunk_frames=chunk_frames)
+        scores = batch.score_batch(reference, test, chunk_frames=chunk_frames)
     if start != processed:
         raise ValueError(f"Observed {start} FFT reads, expected {processed}")
     head.assert_called_once()
@@ -135,8 +137,8 @@ def standalone(reference, test):
 
     with patch.object(waveform, "mcgill_detection", observe):
         rows = waveform._precursors(reference, test)
-    features = twof.features(reference, test)
-    score = twof.score(reference, test)
+    features = waveform.features(reference, test)
+    score = waveform.score(reference, test)
     decisions = {k: torch.stack([d[k] for d in frames]) for k in frames[0]} if frames else {}
     return rows, features, score, decisions
 
@@ -247,7 +249,7 @@ def verify_mixed(device):
     slopes = []
     for indices, active in (([0, 1], 0), ([1, 0], 1)):
         mixed = test[indices].to(device).requires_grad_()
-        scores = twof.score_batch(ref[indices].to(device), mixed)
+        scores = batch.score_batch(ref[indices].to(device), mixed)
         gradient, = torch.autograd.grad(scores.clipped[active], mixed)
         other = gradient[1 - active]
         torch.testing.assert_close(other, torch.zeros_like(other), rtol=0, atol=0)
@@ -292,10 +294,10 @@ def layout_controls(device):
         ref = torch.empty(shape, dtype=torch.int16, device=device)
         test = torch.empty_like(ref, dtype=torch.float64, requires_grad=True)
         expected = test.new_zeros(shape[0])
-        for actual in twof.features_batch(ref, test):
+        for actual in batch.features_batch(ref, test):
             torch.testing.assert_close(actual, expected, rtol=0, atol=0)
-        result = twof.score_batch(ref, test)
-        torch.testing.assert_close(result, twof.score_from_features(expected, expected), rtol=0, atol=0)
+        result = batch.score_batch(ref, test)
+        torch.testing.assert_close(result, score_from_features(expected, expected), rtol=0, atol=0)
         grad, = torch.autograd.grad(result.raw.sum(), test)
         torch.testing.assert_close(grad, torch.zeros_like(test), rtol=0, atol=0)
 
@@ -306,14 +308,14 @@ def layout_controls(device):
     ref, test = ref[:1, :32768], test[:1, :32768]
     records = ((ref, ref.double()), (ref, test))
     with torch.inference_mode():
-        scalar = [(twof.features(r, t), twof.score(r, t)) for r, t in records]
+        scalar = [(waveform.features(r, t), waveform.score(r, t)) for r, t in records]
         if not (scalar[0][1].clipped == 100 and 0 < scalar[1][1].clipped < 100):
             raise ValueError("Mono fixture lost the identity or interior distortion")
         for channels in (1, 2):
             refs = torch.stack([r.expand(channels, -1) for r, _ in records]).to(device)
             tests = torch.stack([t.expand(channels, -1) for _, t in records]).to(device)
-            features = twof.features_batch(refs, tests)
-            scores = twof.score_batch(refs, tests)
+            features = batch.features_batch(refs, tests)
+            scores = batch.score_batch(refs, tests)
             for i, (expected, expected_score) in enumerate(scalar):
                 check_public(features, scores, expected, expected_score, i)
 

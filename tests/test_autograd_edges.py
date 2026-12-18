@@ -10,7 +10,9 @@ from unittest.mock import patch
 import torch
 from torch.autograd import forward_ad
 
-from torch2fmodel import adb_b, avg_mod_diff_1b, score_from_features, temporal_spread
+from torch2fmodel.reducers import adb_b, avg_mod_diff_1b
+from torch2fmodel.score import score_from_features
+from torch2fmodel.temporal import temporal_spread
 from torch2fmodel import batch as batch_mod
 from torch2fmodel import detection as detection_mod
 from torch2fmodel import modulation as modulation_mod

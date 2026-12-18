@@ -94,12 +94,12 @@ def check_case(name, reference, test, native, published=None):
 
     # Observe the real call. All precursor arithmetic and both public reductions execute unchanged.
     with patch.object(waveform, "_precursors", side_effect=observe):
-        features = twof.features(reference, test, sample_rate=48000)
+        features = waveform.features(reference, test, sample_rate=48000)
     if len(captures) != 1:
         raise RuntimeError(f"Expected one observed waveform extraction, got {len(captures)}")
     adb, modulation = (decode(word) for word in native["feature_bits"])
 
-    score = twof.score(reference, test, sample_rate=48000)
+    score = waveform.score(reference, test, sample_rate=48000)
     actual, clipped = score.raw.item(), score.clipped.item()
     raw = native["raw"]
     expected_clip = min(100., max(0., raw))
@@ -181,7 +181,7 @@ def synthetic(record):
     identity = waveform._precursors(reference, reference)
     if identity.plan != plan:
         raise ValueError("Replacing only test samples changed the frame schedule")
-    variants = twof.score(reference, test)
+    variants = waveform.score(reference, test)
     check_scalar(variants.raw.item(), row["raw"], 4e-8, "Integer-count synthetic raw score")
     return variants.raw.item()
 

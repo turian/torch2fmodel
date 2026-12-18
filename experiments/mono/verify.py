@@ -83,7 +83,7 @@ def checked_path(label, signal, native):
     ref, test = signal
     batched = label == "batch"
     module, name = (batch, "_batch_precursors") if batched else (waveform, "_precursors")
-    public_features, public_score = (model.features_batch, model.score_batch) if batched else (model.features, model.score)
+    public_features, public_score = (batch.features_batch, batch.score_batch) if batched else (waveform.features, waveform.score)
     args = (ref[None], test[None]) if batched else (ref, test)
     called = []
     original = getattr(module, name)

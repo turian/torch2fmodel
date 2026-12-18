@@ -15,6 +15,7 @@ import wave
 import numpy as np
 import torch
 import torch2fmodel
+from torch2fmodel.frames import mcgill_frames
 
 HERE = Path(__file__).resolve().parent
 PROBES = HERE.parent / "wheel-probes"
@@ -139,7 +140,7 @@ def run(args, root):
     channels, samples = rows[0][1].shape
     lanes = []
     for name, ref, pred in rows:
-        bounds, frames = torch2fmodel.mcgill_frames(torch.from_numpy(ref))
+        bounds, frames = mcgill_frames(torch.from_numpy(ref))
         if name and (bounds != (1500, 65535) or frames.tolist() != list(range(1, 64))):
             raise ValueError("Unexpected Torch reference plan")
         lanes.append(dict(case=name, torch_plan_bounds=bounds, torch_plan_frames=len(frames),

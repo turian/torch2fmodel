@@ -9,6 +9,7 @@ import warnings
 import torch
 
 import torch2fmodel as twof
+from torch2fmodel import batch, frames, read_plan, reducers, score as score_mod, temporal, waveform
 
 
 def fixture():
@@ -167,9 +168,9 @@ class TensorKinds(unittest.TestCase):
                 "jagged": torch.nested.nested_tensor([x[0], x[1, :, :3000]], layout=torch.jagged),
             }
 
-        plan = twof.mcgill_read_plan(ref2)
+        plan = read_plan.mcgill_read_plan(ref2)
         for name, bad_ref in variants_2d(ref2).items():
-            for fn in (twof.mcgill_frames, twof.mcgill_read_plan):
+            for fn in (frames.mcgill_frames, read_plan.mcgill_read_plan):
                 with self.subTest(entry=fn.__name__, kind=name), self.assertRaisesRegex(TypeError, "dense"):
                     fn(bad_ref)
         for dtype_name, dense_test in (("int16", test2_i16), ("float64", test2_f64)):
@@ -179,7 +180,7 @@ class TensorKinds(unittest.TestCase):
                 with self.subTest(entry="reads", dtype=dtype_name, kind=name), \
                         self.assertRaisesRegex(TypeError, "dense"):
                     next(plan.reads(bad_tests[name]))
-                for fn in (twof.features, twof.score):
+                for fn in (waveform.features, waveform.score):
                     for pos, pair in (
                         ("reference", (bad_refs[name], dense_test)),
                         ("test", (ref2, bad_tests[name])),
@@ -194,7 +195,7 @@ class TensorKinds(unittest.TestCase):
             bad_refs = variants_3d(ref3)
             bad_tests = variants_3d(dense_test)
             for name in bad_refs:
-                for fn in (twof.features_batch, twof.score_batch):
+                for fn in (batch.features_batch, batch.score_batch):
                     for pos, pair in (
                         ("reference", (bad_refs[name], dense_test)),
                         ("test", (ref3, bad_tests[name])),
@@ -204,7 +205,12 @@ class TensorKinds(unittest.TestCase):
                                 self.assertRaisesRegex(TypeError, "dense"):
                             fn(*pair)
 
-        # Remaining public tensor entry points exported in __all__.
+        # Remaining public and internal tensor entry points.
+        for name, bad in variants_3d(self.preds).items():
+            with self.subTest(entry="two_f_model_details", kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                twof.two_f_model_details(reference=self.target, degraded=bad, channel_dim=1)
+            with self.subTest(entry="two_f_model_details_ref", kind=name), self.assertRaisesRegex(TypeError, "dense"):
+                twof.two_f_model_details(reference=bad, degraded=self.preds, channel_dim=1)
         if importlib.util.find_spec("torchmetrics") is not None:
             metric = twof.TwoFModel(channel_dim=1)
             for name, bad in variants_3d(self.preds).items():
@@ -226,20 +232,20 @@ class TensorKinds(unittest.TestCase):
         for name, bad in bad_2d.items():
             for pair in ((bad, mod), (mod, bad)):
                 with self.subTest(entry="avg_mod_diff_1b", kind=name), self.assertRaisesRegex(TypeError, "dense"):
-                    twof.avg_mod_diff_1b(*pair, warmup_frames=0)
+                    reducers.avg_mod_diff_1b(*pair, warmup_frames=0)
             for pair in ((bad, feat), (feat, bad)):
                 with self.subTest(entry="score_from_features", kind=name), self.assertRaisesRegex(TypeError, "dense"):
-                    twof.score_from_features(*pair)
+                    score_mod.score_from_features(*pair)
             for pair in ((bad, steps), (prob, bad)):
                 with self.subTest(entry="adb_b", kind=name), self.assertRaisesRegex(TypeError, "dense"):
-                    twof.adb_b(*pair)
+                    reducers.adb_b(*pair)
             for args in ((bad, es, ret), (es, bad, ret), (es, es, bad)):
                 with self.subTest(entry="temporal_spread", kind=name), self.assertRaisesRegex(TypeError, "dense"):
-                    twof.temporal_spread(*args)
+                    temporal.temporal_spread(*args)
         for pair in ((bad_1d_sparse, steps), (prob, bad_1d_sparse)):
             with self.subTest(entry="adb_b", kind="1d_sparse_coo"), self.assertRaisesRegex(TypeError, "dense"):
-                twof.adb_b(*pair)
+                reducers.adb_b(*pair)
         for pair in ((bad_1d_sparse, prob), (prob, bad_1d_sparse)):
             with self.subTest(entry="score_from_features", kind="1d_sparse_coo"), \
                     self.assertRaisesRegex(TypeError, "dense"):
-                twof.score_from_features(*pair)
+                score_mod.score_from_features(*pair)

@@ -5,7 +5,7 @@ import unittest
 
 import torch
 
-from torch2fmodel import adb_b, avg_mod_diff_1b
+from torch2fmodel.reducers import adb_b, avg_mod_diff_1b
 from torch2fmodel.detection import pool_detection
 
 
