@@ -647,4 +647,4 @@ from the clean checkout used in the study.
 
 We license original project code under [Apache-2.0](LICENSE). We credit the
 critical-band table and score calibration in the accompanying notices.
-[Third-party notices](THIRD_PARTY_NOTICES.md) · [Changelog](CHANGELOG.md)
+[Third-party notices](THIRD_PARTY_NOTICES.md) · [Releases](https://github.com/turian/torch2fmodel/releases)

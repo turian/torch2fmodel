@@ -48,11 +48,12 @@ and [its verifier](https://github.com/turian/verify2fmodel/issues/142), scheduli
 hosted tests and approved CPU and GPU capacity before the one-day artifact window.
 
 1. **Review the documentation on the combined tree** using the [paired review](https://github.com/turian/torch2fmodel/issues/274#issuecomment-7749923086).
-   Check [README](../README.md), [PACKAGE.md](../PACKAGE.md), [changelog](../CHANGELOG.md)
+   Check [README](../README.md), [PACKAGE.md](../PACKAGE.md), and
+   [GitHub Releases](https://github.com/turian/torch2fmodel/releases),
    and draft thematic GitHub Release notes (no repetitive install boilerplate),
    a small call, metric device placement, aligned external resampling to 48 kHz
    and invalid `fs` on the function and metric. Cover both public APIs and
-   stricter type rejection in the changelog.
+   stricter type rejection in the release notes.
    Test [normalized batches](https://github.com/turian/torch2fmodel/issues/265#issuecomment-7750804261)
    with a valid 100 and an empty-analysis 100, including silent and tiny references.
    Check eligibility before accumulation, count eligible rows, preserve leakage

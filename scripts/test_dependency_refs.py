@@ -65,6 +65,52 @@ class DependencyRefs(unittest.TestCase):
             (digest_a,),
         )
 
+        # GitHub Actions merges a disjoint include row into every existing matrix
+        # combination, preserving the top-level uv_checksum.
+        disjoint_augment_job = {
+            "strategy": {
+                "matrix": {
+                    "uv_checksum": [digest_a],
+                    "include": [{"os": "macos-latest"}],
+                }
+            }
+        }
+        self.assertEqual(
+            require_setup_uv_checksum(matrix_step, disjoint_augment_job, "ci.yml"),
+            (digest_a,),
+        )
+
+        # Top-level axis combinations covered by matrix.include (with or without exclude).
+        axis_covered_job = {
+            "strategy": {
+                "matrix": {
+                    "os": ["ubuntu-24.04", "macos-latest"],
+                    "include": [
+                        {"os": "ubuntu-24.04", "uv_checksum": digest_a},
+                        {"os": "macos-latest", "uv_checksum": digest_b},
+                    ],
+                }
+            }
+        }
+        self.assertEqual(
+            require_setup_uv_checksum(matrix_step, axis_covered_job, "matrix.yml"),
+            (digest_a, digest_b),
+        )
+
+        axis_exclude_covered_job = {
+            "strategy": {
+                "matrix": {
+                    "os": ["ubuntu-24.04", "macos-latest"],
+                    "exclude": [{"os": "macos-latest"}],
+                    "include": [{"os": "ubuntu-24.04", "uv_checksum": digest_a}],
+                }
+            }
+        }
+        self.assertEqual(
+            require_setup_uv_checksum(matrix_step, axis_exclude_covered_job, "matrix.yml"),
+            (digest_a,),
+        )
+
     def test_setup_uv_checksum_rejects_missing_and_malformed_controls(self):
         valid = "0123456789abcdef" * 4
         bad_cases = [
@@ -72,6 +118,7 @@ class DependencyRefs(unittest.TestCase):
             ("missing-with", {}, {}),
             ("empty-checksum", {"with": {"version": "0.13.10", "checksum": ""}}, {}),
             ("whitespace-checksum", {"with": {"version": "0.13.10", "checksum": "   "}}, {}),
+            ("padded-hex", {"with": {"version": "0.13.10", "checksum": f" {valid} "}}, {}),
             ("uppercase-hex", {"with": {"version": "0.13.10", "checksum": valid.upper()}}, {}),
             ("short-hex", {"with": {"version": "0.13.10", "checksum": valid[:-1]}}, {}),
             ("long-hex", {"with": {"version": "0.13.10", "checksum": valid + "0"}}, {}),
@@ -79,9 +126,26 @@ class DependencyRefs(unittest.TestCase):
             ("non-matrix-expr", {"with": {"version": "0.13.10", "checksum": "${{ vars.UV_CHECKSUM }}"}}, {}),
             ("matrix-missing-strategy", {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}}, {}),
             (
+                "matrix-dynamic-expression",
+                {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
+                {"strategy": {"matrix": "${{ fromJSON(vars.MATRIX) }}"}},
+            ),
+            (
                 "matrix-include-missing-entry",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {"strategy": {"matrix": {"include": [{"os": "macos-latest", "uv_checksum": valid}, {"os": "windows-latest"}]}}},
+            ),
+            (
+                "matrix-axis-partial-include-uncovered-job",
+                {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
+                {
+                    "strategy": {
+                        "matrix": {
+                            "os": ["ubuntu-24.04", "macos-latest"],
+                            "include": [{"os": "ubuntu-24.04", "uv_checksum": valid}],
+                        }
+                    }
+                },
             ),
             (
                 "matrix-top-level-plus-new-include-missing-checksum",
@@ -97,13 +161,53 @@ class DependencyRefs(unittest.TestCase):
                 },
             ),
             (
-                "matrix-top-level-plus-disjoint-include-missing-checksum",
+                "matrix-all-excluded-empty",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {
                     "strategy": {
                         "matrix": {
+                            "os": ["ubuntu-24.04"],
                             "uv_checksum": [valid],
+                            "exclude": [{"os": "ubuntu-24.04"}],
+                        }
+                    }
+                },
+            ),
+            (
+                "matrix-all-excluded-plus-uncovered-include",
+                {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
+                {
+                    "strategy": {
+                        "matrix": {
+                            "os": ["ubuntu-24.04"],
+                            "uv_checksum": [valid],
+                            "exclude": [{"os": "ubuntu-24.04"}],
                             "include": [{"os": "macos-latest"}],
+                        }
+                    }
+                },
+            ),
+            (
+                "matrix-empty-exclude-item",
+                {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
+                {
+                    "strategy": {
+                        "matrix": {
+                            "os": ["ubuntu-24.04"],
+                            "uv_checksum": [valid],
+                            "exclude": [{}],
+                        }
+                    }
+                },
+            ),
+            (
+                "matrix-non-list-axis",
+                {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
+                {
+                    "strategy": {
+                        "matrix": {
+                            "os": "ubuntu-24.04",
+                            "uv_checksum": [valid],
                         }
                     }
                 },
@@ -112,6 +216,21 @@ class DependencyRefs(unittest.TestCase):
                 "matrix-include-bad-hex",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {"strategy": {"matrix": {"include": [{"os": "macos-latest", "uv_checksum": valid.upper()}]}}},
+            ),
+            (
+                "matrix-include-masked-bad-hex",
+                {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
+                {
+                    "strategy": {
+                        "matrix": {
+                            "os": ["ubuntu-24.04"],
+                            "include": [
+                                {"os": "ubuntu-24.04", "uv_checksum": valid.upper()},
+                                {"os": "ubuntu-24.04", "uv_checksum": valid},
+                            ],
+                        }
+                    }
+                },
             ),
             (
                 "matrix-empty-include",
@@ -185,7 +304,29 @@ class DependencyRefs(unittest.TestCase):
                 workflow_path.write_text(json.dumps(valid_workflow))
                 packages, actions = inventory(root)
                 self.assertIn(("PyPI", "uv", "0.13.10"), packages)
-                self.assertIn(("Astral-Sh/Setup-Uv", sha), actions)
+                self.assertIn(("astral-sh/setup-uv", sha), actions)
+
+                # Planted mixed-case pin mismatch negative control through inventory().
+                other_sha = "34" * 20
+                misaligned_workflow = {
+                    "jobs": {
+                        "ci": {
+                            "steps": [
+                                {
+                                    "uses": f"Astral-Sh/Setup-Uv@{sha}",
+                                    "with": {"version": "0.13.10", "checksum": valid_checksum},
+                                },
+                                {
+                                    "uses": f"astral-sh/setup-uv@{other_sha}",
+                                    "with": {"version": "0.13.10", "checksum": valid_checksum},
+                                },
+                            ]
+                        }
+                    }
+                }
+                workflow_path.write_text(json.dumps(misaligned_workflow))
+                with self.assertRaisesRegex(SystemExit, "Align action pins across workflows"):
+                    inventory(root)
 
 
 if __name__ == "__main__":
