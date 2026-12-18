@@ -23,8 +23,9 @@ At this clip and chunk size, batching increased A100 throughput (7.6× from 23.3
 > FP64:FP32 throughput (1:32 on T4; 1:64 on L4, L40S and consumer RTX
 > 30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64` FP64) below,
 > unbatched `B = 1` (`17.0x–17.6x` RTF) trails `8`-thread CPU (`22.8x–23.9x`
-> RTF), while large batches (`B = 64 × 10 s`) reach `656.5x` RTF; T4, L40S and
-> consumer RTX throughput remain `UNMEASURED`.
+> RTF; this gap does not isolate FP64 throttling), while large batches
+> (`B = 64 × 10 s`) reach `656.5x` RTF; T4, L40S and consumer RTX throughput
+> remain `UNMEASURED`.
 
 ## Modal L4 and CPU frontier vs. McGill Octave
 
@@ -45,8 +46,11 @@ Each cell reports measured wall-clock latency, real-time factor
 | Forward+backward (torch2fmodel L4 CUDA) | — | `631.2 ms` (`7.92x`, `120.6 MiB`) | — | **`633.8 ms` (`63.1x`, `979.1 MiB`)** | — | — | — | — |
 
 In a separate shorter autograd cell matching torchzimtohrli's maximum
-differentiable window (`B = 1`, `16,384` samples = `0.341 s`), forward+backward
-on L4 CUDA took `51.8 ms` (`6.59x` RTF, `11.7 MiB` GPU memory). Relative to
+differentiable window (`B = 1`, `16,384` samples = `0.341 s`; paired report in
+[verifyzimtohrli#370](https://github.com/turian/verifyzimtohrli/issues/370#issuecomment-7838735948)
+alongside
+[verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621)),
+forward+backward on L4 CUDA took `51.8 ms` (`6.59x` RTF, `11.7 MiB` GPU memory). Relative to
 persistent single-thread Octave `PQevalAudio-v1r0` (`0.12x–0.13x` RTF),
 torch2fmodel is `103×–116×` faster on `1`-thread CPU (`13.0x–14.1x` RTF),
 `~626×–730×` faster on batched `8`-thread CPU (`76.5x–91.6x` RTF across

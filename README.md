@@ -104,9 +104,10 @@ any audio was compared).
   have much lower theoretical FP64:FP32 throughput (1:32 on T4; 1:64 on L4,
   L40S and consumer RTX 30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64`
   FP64), unbatched `B = 1` scoring (`17.0x–17.6x` RTF) trails `8`-thread CPU
-  (`22.8x–23.9x` RTF), whereas large batches (`B = 64 × 10 s`) still reach
-  `656.5x` RTF ([docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave)); T4, L40S and consumer RTX throughput
-  remain `UNMEASURED`.
+  (`22.8x–23.9x` RTF; this gap does not isolate FP64 throttling), whereas large
+  batches (`B = 64 × 10 s`) still reach `656.5x` RTF
+  ([docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave));
+  T4, L40S and consumer RTX throughput remain `UNMEASURED`.
 - **Batching can slow CPU scoring.** In a [single-thread benchmark](docs/performance.md),
   we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
   per second with individual calls to 26.6 with one batch.
@@ -388,7 +389,8 @@ We plan reads on CPU and run float64 scoring on the input device.
 > have much lower theoretical FP64:FP32 throughput (1:32 on T4; 1:64 on L4,
 > L40S and consumer RTX 30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64`
 > FP64), unbatched `B = 1` (`17.0x–17.6x` RTF) trails `8`-thread CPU
-> (`22.8x–23.9x` RTF), while large batches (`B = 64 × 10 s`) reach `656.5x` RTF
+> (`22.8x–23.9x` RTF; this gap does not isolate FP64 throttling), while large
+> batches (`B = 64 × 10 s`) reach `656.5x` RTF
 > ([speed and memory frontier](#speed-and-memory-frontier)); T4, L40S and
 > consumer RTX throughput remain `UNMEASURED`.
 
@@ -500,11 +502,13 @@ full table in [docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontie
   memory), with zero batch-extent rejections across all tested `B ≤ 64,
   D ≤ 10 s` cells.
 - **8-thread CPU beats L4 at `B = 1`:** `8`-thread CPU (`22.8x–23.9x` RTF) is
-  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF) because L4's `1:64` FP64
-  rate dominates small batches, and reaches `76.5x–91.6x` RTF when batched
-  (`~626×–730×` faster than persistent Octave across `B = 8..64`). Single-thread
-  CPU (`13.0x–14.1x` RTF) trails L4 CUDA slightly at `B = 1` while still running
-  `103×–116×` faster than persistent Octave (`0.12x–0.13x` RTF).
+  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF) — near-flat L4 latency from
+  `B = 1` to `B = 64` (`569.7 ms` → `974.8 ms` at `10 s`) suggests unbatched L4
+  is latency-bound rather than FP64-throughput-bound; we have not isolated the
+  cause — and reaches `76.5x–91.6x` RTF when batched (`~626×–730×` faster than
+  persistent Octave across `B = 8..64`). Single-thread CPU (`13.0x–14.1x` RTF)
+  trails L4 CUDA by `1.23×–1.31×` at `B = 1` while still running `103×–116×`
+  faster than persistent Octave (`0.12x–0.13x` RTF).
 - **Differentiable forward+backward on L4 CUDA (`MEASURED`):** `B = 1 × 5 s`
   takes `631.2 ms` (`7.92x` RTF, `120.6 MiB` GPU memory) and `B = 8 × 5 s`
   takes `633.8 ms` (`63.1x` RTF, `979.1 MiB` GPU memory).
@@ -551,9 +555,9 @@ On open human-listening corpora (`MEASURED` in
 [verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621)):
 
 - **Time-aligned speech codecs (`mcernak/EARS-EMO-OpenACE`, `N = 144`, strictly held-out):**
-  ties torchzimtohrli in global `|ρ|` (`0.7437` vs. `0.7437`, `95% CI
-  [0.698, 0.791]`), with P.1401 `r = 0.7929` (vs. `0.7949` for torchzimtohrli),
-  and leads within-trial (`|ρ| = 0.7889` vs. `0.7000`).
+  ties torchzimtohrli in global `|ρ|` (`0.7437` vs. `0.7437`; torch2fmodel
+  `95% CI [0.698, 0.791]`), with P.1401 `r = 0.7929` (vs. `0.7949` for
+  torchzimtohrli), and leads within-trial (`|ρ| = 0.7889` vs. `0.7000`).
 - **Simulated VoIP and packet-loss speech (`NISQA_TEST_FOR` & `NISQA_TEST_P501`, `N = 240` each, strictly held-out):**
   global `|ρ| = 0.3328` (`80/240` length-mismatched pairs) and `0.3896`
   (`96/240` length-mismatched pairs), trailing torchzimtohrli by `-0.306` and
