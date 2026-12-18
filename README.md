@@ -436,10 +436,12 @@ Jacobian is block diagonal. The stateful `TwoFModel` module is not a
 `two_f_model` (or `score_batch` for raw PCM-count scores) under `torch.func`
 transforms.
 
-Every public waveform scoring entry point (`two_f_model`, `score_batch`,
-`features_batch`, `score`, `features`, `TwoFModel.forward`, and the internal
-update and compute helpers invoked through `TwoFModel._wrap_update` and
-`TwoFModel._wrap_compute`) is decorated with `@torch.compiler.disable`. Under `torch.compile(..., fullgraph=False)` (the
+Every public scoring entry point (`two_f_model`, `score_batch`,
+`features_batch`, `score`, `features`, `score_from_features`,
+`TwoFModel.forward`, and the internal update and compute helpers invoked
+through `TwoFModel._wrap_update` and `TwoFModel._wrap_compute`) is decorated
+with `@torch.compiler.disable` (applied lazily so importing torch2fmodel does
+not load `torch._dynamo`). Under `torch.compile(..., fullgraph=False)` (the
 default), surrounding user model and loss operations compile cleanly across a
 graph break while torch2fmodel executes eagerly with bitwise forward and
 backward parity on both CPU and CUDA. Under `torch.compile(..., fullgraph=True)`,

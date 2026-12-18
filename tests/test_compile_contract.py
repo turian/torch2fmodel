@@ -1,7 +1,9 @@
 """Verify the @torch.compiler.disable contract across public torch2fmodel entry points."""
 
 import importlib.util
+import inspect
 import os
+from pathlib import Path
 import subprocess
 import sys
 import unittest
@@ -28,11 +30,67 @@ def _run_compile_subprocess(code: str) -> None:
         )
 
 
+_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT = r"""
+import importlib.util
+import sys
+import time
+import warnings
+
+import torch
+
+assert "torch._dynamo" not in sys.modules, "expected torch._dynamo absent after import torch"
+filters_before = list(warnings.filters)
+
+t0 = time.perf_counter()
+import torch2fmodel as twof
+elapsed_s = time.perf_counter() - t0
+
+assert "torch._dynamo" not in sys.modules, "import torch2fmodel eagerly loaded torch._dynamo"
+assert list(warnings.filters) == filters_before, "import torch2fmodel mutated warnings.filters"
+assert elapsed_s < 0.1, f"warm import torch2fmodel took {elapsed_s * 1000:.1f} ms (limit 100 ms)"
+
+idx = torch.arange(5120, dtype=torch.float32)
+target = ((idx // 24) % 2 * 2 - 1) * 0.25
+preds = (target * 0.8 + 0.02 * torch.sin(idx * 0.07)).clamp(-0.9, 0.9)
+ref_pcm = (target.double() * 32768).round().clamp_max(32767).short()
+est_pcm = preds.double() * 32768
+
+_ = twof.two_f_model(preds, target)
+_ = twof.score(ref_pcm[None, :], est_pcm[None, :])
+_ = twof.features(ref_pcm[None, :], est_pcm[None, :])
+_ = twof.score_batch(ref_pcm[None, None, :], est_pcm[None, None, :])
+_ = twof.features_batch(ref_pcm[None, None, :], est_pcm[None, None, :])
+_ = twof.score_from_features(torch.tensor(1.0, dtype=torch.float64), torch.tensor(0.0, dtype=torch.float64))
+assert "torch._dynamo" not in sys.modules, "eager functional calls loaded torch._dynamo"
+assert list(warnings.filters) == filters_before, "eager functional calls mutated warnings.filters"
+
+if importlib.util.find_spec("torchmetrics") is not None:
+    metric = twof.TwoFModel()
+    _ = metric(preds, target)
+    metric.update(preds, target)
+    _ = metric.compute()
+    assert "torch._dynamo" not in sys.modules, "eager TwoFModel calls loaded torch._dynamo"
+    assert list(warnings.filters) == filters_before, "eager TwoFModel calls mutated warnings.filters"
+
+if sys.version_info < (3, 15):
+    import torch._dynamo  # noqa: F401
+
+    filters_after_dynamo = list(warnings.filters)
+    _ = twof.two_f_model(preds, target)
+    assert list(warnings.filters) == filters_after_dynamo, (
+        "calling two_f_model after torch._dynamo import mutated warnings.filters"
+    )
+"""
+
+
 _AOT_EAGER_AND_FULLGRAPH_SCRIPT = r"""
 import importlib.util
+import sys
 import torch
 import torch2fmodel as twof
 from torch2fmodel.score import _COMPILE_DISABLE_REASON
+
+assert "torch._dynamo" not in sys.modules, "torch._dynamo loaded before torch.compile"
 
 def normalized_pair(samples=5120, device="cpu"):
     idx = torch.arange(samples, device=device, dtype=torch.float32)
@@ -53,6 +111,10 @@ preds, target = normalized_pair(5120)
 ref_pcm, est_pcm = pcm_pair(5120)
 ref_2d, est_2d = ref_pcm[None, :], est_pcm[None, :]
 ref_3d, est_3d = ref_pcm[None, None, :], est_pcm[None, None, :]
+
+# Warm eager call before any compile must not load torch._dynamo.
+_ = twof.two_f_model(preds, target)
+assert "torch._dynamo" not in sys.modules
 
 def run_two_f_model(x, r):
     return twof.two_f_model(outer_preprocess(x), r) * 0.5 + 1.25
@@ -96,6 +158,33 @@ for name, fn, x_base, r_base in [
     assert torch.equal(g_e, g_c), f"{name}: backward mismatch vs eager"
     assert bool(torch.isfinite(y_c).all() and torch.isfinite(g_c).all())
 
+# 1b. score_from_features matches eager bitwise under aot_eager across a clean graph break
+def run_score_from_features(m, a):
+    return twof.score_from_features(m * 1.1, a * 0.9).clipped * 0.5
+
+m_e = torch.tensor([12.5, 4.0], dtype=torch.float64, requires_grad=True)
+a_e = torch.tensor([1.0, 2.0], dtype=torch.float64, requires_grad=True)
+ys_e = run_score_from_features(m_e, a_e)
+gm_e, ga_e = torch.autograd.grad(ys_e.sum(), (m_e, a_e))
+
+m_c = m_e.detach().clone().requires_grad_(True)
+a_c = a_e.detach().clone().requires_grad_(True)
+ys_c = torch.compile(run_score_from_features, backend="aot_eager")(m_c, a_c)
+gm_c, ga_c = torch.autograd.grad(ys_c.sum(), (m_c, a_c))
+assert torch.equal(ys_e, ys_c), "score_from_features: elementwise forward mismatch vs eager"
+assert bool(((ys_c > 0.0) & (ys_c < 50.0)).all()), f"expected interior scaled scores, got {ys_c}"
+assert torch.equal(gm_e, gm_c) and torch.equal(ga_e, ga_c), "score_from_features: backward mismatch vs eager"
+assert bool((gm_c != 0).all() and (ga_c != 0).all()), f"expected nonzero gradients, got {gm_c}, {ga_c}"
+assert bool(torch.isfinite(ys_c).all() and torch.isfinite(gm_c).all() and torch.isfinite(ga_c).all())
+
+# 1c. Exactly one clean graph break across reset()
+for _ in range(2):
+    torch.compiler.reset()
+    exp = torch._dynamo.explain(run_two_f_model)(preds, target)
+    assert exp.graph_count == 2 and exp.graph_break_count == 1, (
+        f"expected 2 graphs and 1 graph break, got {exp.graph_count} / {exp.graph_break_count}"
+    )
+
 # 2. Planted negative control: an unguarded traceable function compiles with fullgraph=True
 def unguarded_control(x, r):
     return (torch.tanh(x * 0.9) - r).square().mean()
@@ -103,26 +192,31 @@ def unguarded_control(x, r):
 ctrl_compiled = torch.compile(unguarded_control, backend="aot_eager", fullgraph=True)
 assert torch.equal(ctrl_compiled(preds, target), unguarded_control(preds, target))
 
-# 3. fullgraph=True rejects every disabled entry point with a clear graph-break error
-for name, fn, a, b in [
-    ("two_f_model", lambda x, r: twof.two_f_model(outer_preprocess(x), r), preds, target),
-    ("score_batch", lambda x, r: twof.score_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_3d, ref_3d),
-    ("features_batch", lambda x, r: twof.features_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_3d, ref_3d),
-    ("score", lambda x, r: twof.score(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_2d, ref_2d),
-    ("features", lambda x, r: twof.features(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_2d, ref_2d),
+# 3. fullgraph=True rejects every disabled entry point naming its own boundary
+mod_f = torch.tensor([12.5, 4.0], dtype=torch.float64)
+adb_f = torch.tensor([0.2, -0.3], dtype=torch.float64)
+for name, expected_fn, fn, a, b in [
+    ("two_f_model", "two_f_model", lambda x, r: twof.two_f_model(outer_preprocess(x), r), preds, target),
+    ("score_batch", "score_batch", lambda x, r: twof.score_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_3d, ref_3d),
+    ("features_batch", "features_batch", lambda x, r: twof.features_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_3d, ref_3d),
+    ("score", "score", lambda x, r: twof.score(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_2d, ref_2d),
+    ("features", "features", lambda x, r: twof.features(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_2d, ref_2d),
+    ("score_from_features", "score_from_features", lambda m, a: twof.score_from_features(m * 1.1, a * 0.9).clipped, mod_f, adb_f),
 ]:
     compiled_fg = torch.compile(fn, backend="aot_eager", fullgraph=True)
     try:
         compiled_fg(a, b)
     except torch._dynamo.exc.Unsupported as exc:
         msg = str(exc)
-        assert "torch.compiler.disable" in msg and _COMPILE_DISABLE_REASON in msg, (
-            f"{name}: expected torch.compiler.disable graph-break reason, got {exc!r}"
-        )
+        assert (
+            "torch.compiler.disable" in msg
+            and _COMPILE_DISABLE_REASON in msg
+            and f"<function {expected_fn} at" in msg
+        ), f"{name}: expected torch.compiler.disable graph-break naming {expected_fn}, got {exc!r}"
     else:
         raise AssertionError(f"{name}: expected Unsupported under fullgraph=True")
 
-# 4. TwoFModel inherits the @torch.compiler.disable boundary via two_f_model without touching metric.py
+# 4. TwoFModel decorates forward, _run_wrapped_update, and _run_wrapped_compute directly in metric.py
 if importlib.util.find_spec("torchmetrics") is not None:
     m_eager = twof.TwoFModel()
     m_comp = twof.TwoFModel()
@@ -148,19 +242,21 @@ if importlib.util.find_spec("torchmetrics") is not None:
 
     m_fg = twof.TwoFModel()
     m_fg.update(preds, target)
-    for label, fn in [
-        ("forward", lambda x, r: m_fg(outer_preprocess(x), r)),
-        ("update", lambda x, r: (m_fg.update(outer_preprocess(x), r), x.sum())[1]),
-        ("compute", lambda x, r: m_fg.compute() + x.sum()),
+    for label, expected_fn, fn in [
+        ("forward", "TwoFModel.forward", lambda x, r: m_fg(outer_preprocess(x), r)),
+        ("update", "_run_wrapped_update", lambda x, r: (m_fg.update(outer_preprocess(x), r), x.sum())[1]),
+        ("compute", "_run_wrapped_compute", lambda x, r: m_fg.compute() + x.sum()),
     ]:
         compiled_fg = torch.compile(fn, backend="aot_eager", fullgraph=True)
         try:
             compiled_fg(preds, target)
         except torch._dynamo.exc.Unsupported as exc:
             msg = str(exc)
-            assert "torch.compiler.disable" in msg and _COMPILE_DISABLE_REASON in msg, (
-                f"TwoFModel.{label}: expected torch.compiler.disable graph-break reason, got {exc!r}"
-            )
+            assert (
+                "torch.compiler.disable" in msg
+                and _COMPILE_DISABLE_REASON in msg
+                and f"<function {expected_fn} at" in msg
+            ), f"TwoFModel.{label}: expected graph-break naming {expected_fn}, got {exc!r}"
         else:
             raise AssertionError(f"TwoFModel.{label}: expected Unsupported under fullgraph=True")
 """
@@ -222,32 +318,49 @@ for dev in devices:
 
 
 class TestCompileContract(unittest.TestCase):
+    def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
+        _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
+
     def test_public_entries_carry_compiler_disable_marker(self):
         import torch2fmodel as twof
+        from torch2fmodel.score import _COMPILE_DISABLE_REASON
 
-        for fn in (
+        entries = [
             twof.two_f_model,
             twof.score_batch,
             twof.features_batch,
             twof.score,
             twof.features,
-        ):
+            twof.score_from_features,
+        ]
+        if _HAS_TORCHMETRICS:
+            from torch2fmodel import metric as metric_module
+
+            entries.extend(
+                [
+                    metric_module.TwoFModel.forward,
+                    metric_module._run_wrapped_update,
+                    metric_module._run_wrapped_compute,
+                ]
+            )
+        for fn in entries:
             self.assertTrue(
                 getattr(fn, "_torchdynamo_disable", False),
                 f"{fn!r} missing @torch.compiler.disable marker",
             )
-        if _HAS_TORCHMETRICS:
-            from torch2fmodel import metric as metric_module
-
-            for fn in (
-                metric_module.TwoFModel.forward,
-                metric_module._run_wrapped_update,
-                metric_module._run_wrapped_compute,
-            ):
-                self.assertTrue(
-                    getattr(fn, "_torchdynamo_disable", False),
-                    f"{fn!r} missing @torch.compiler.disable marker",
-                )
+            self.assertEqual(
+                getattr(fn, "_torchdynamo_disable_msg", None),
+                _COMPILE_DISABLE_REASON,
+            )
+            self.assertTrue(getattr(fn, "_torchdynamo_disable_recursive", False))
+            orig = getattr(fn, "_torchdynamo_orig_callable", None)
+            self.assertTrue(callable(orig) and orig is not fn)
+        # observe_gate verifies inspect.getfile(score_from_features) stays inside torch2fmodel/score.py.
+        score_module = sys.modules["torch2fmodel.score"]
+        self.assertEqual(
+            Path(inspect.getfile(twof.score_from_features)).resolve(),
+            Path(score_module.__file__).resolve(),
+        )
 
     @unittest.skipIf(
         sys.version_info >= (3, 15),
