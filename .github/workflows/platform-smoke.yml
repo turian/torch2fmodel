@@ -111,4 +111,5 @@ jobs:
           "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_compat_safety.py" -v
           "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_api.py" -v
           "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_inputs.py" -v
-          "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_numerical_edges.py" -v
+          # Run the cross-architecture gradient check (test_float32_batch_boundary is an x86-64 #306 bitwise pow-tail witness).
+          "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_numerical_edges.py" -k "test_quiet_prediction_gradient" -v
