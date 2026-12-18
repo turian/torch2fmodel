@@ -5,6 +5,8 @@ import math
 
 import torch
 
+from .reducers import _CudaTableCache
+
 
 def _normalize_device(device) -> torch.device:
     target = torch.get_default_device() if device is None else torch.device(device)
@@ -55,15 +57,7 @@ def _calibrated_window_cpu() -> torch.Tensor:
         return torch.hann_window(2048, periodic=False, dtype=torch.float64, device="cpu") * _calibration_gain()
 
 
-@lru_cache(maxsize=16)
-def _calibrated_window_cuda(device: torch.device) -> torch.Tensor:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.cuda.device(device):
-        stream = torch.cuda.default_stream(device)
-        with torch.cuda.stream(stream):
-            window = _calibrated_window_cpu().to(device=device)
-        stream.synchronize()
-        return window
+_calibrated_window_cuda = _CudaTableCache(_calibrated_window_cpu, maxsize=16)
 
 
 def _calibrated_window(device):
@@ -71,10 +65,13 @@ def _calibrated_window(device):
     if target.type == "cpu":
         return _calibrated_window_cpu()
     if target.type == "cuda":
+        cached = _calibrated_window_cuda.peek(target)
+        if cached is not None:
+            return cached
         with torch.cuda.device(target):
             if not torch.cuda.is_current_stream_capturing():
                 return _calibrated_window_cuda(target)
-            return _calibrated_window_cpu().to(device=target)
+            return _calibrated_window_cuda.transfer_capturing(target)
     return _calibrated_window_cpu().to(device=target)
 
 

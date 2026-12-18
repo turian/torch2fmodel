@@ -7,6 +7,7 @@ from typing import NamedTuple
 import torch
 
 from ._basic_bands import BANDS_HZ
+from .reducers import _CudaTableCache, _cuda_device_guard
 
 
 class TemporalSpread(NamedTuple):
@@ -41,15 +42,7 @@ def _basic_retention_cpu(tau_100: float) -> torch.Tensor:
         return _mcgill_retention_eval(center, tau_100)
 
 
-@lru_cache(maxsize=32)
-def _basic_retention_cuda(tau_100: float, device: torch.device) -> torch.Tensor:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.cuda.device(device):
-        stream = torch.cuda.default_stream(device)
-        with torch.cuda.stream(stream):
-            retention = _basic_retention_cpu(tau_100).to(device=device)
-        stream.synchronize()
-        return retention
+_basic_retention_cuda = _CudaTableCache(_basic_retention_cpu, maxsize=32)
 
 
 def _basic_retention(tau_100: float, device) -> torch.Tensor:
@@ -58,10 +51,13 @@ def _basic_retention(tau_100: float, device) -> torch.Tensor:
     if target.type == "cpu":
         return _basic_retention_cpu(key)
     if target.type == "cuda":
+        cached = _basic_retention_cuda.peek(key, target)
+        if cached is not None:
+            return cached
         with torch.cuda.device(target):
             if not torch.cuda.is_current_stream_capturing():
                 return _basic_retention_cuda(key, target)
-            return _basic_retention_cpu(key).to(device=target)
+            return _basic_retention_cuda.transfer_capturing(key, target)
     return _basic_retention_cpu(key).to(device=target)
 
 
@@ -77,22 +73,23 @@ def mcgill_retention(center_hz: torch.Tensor, tau_100: float) -> torch.Tensor:
         raise TypeError("center_hz must be a float64 tensor")
     if center_hz.device.type not in ("cpu", "cuda"):
         raise ValueError("center_hz must be on CPU or CUDA")
-    if not (torch.isfinite(center_hz) & (center_hz > 0)).all():
-        raise ValueError("center_hz must be finite and positive")
     if isinstance(tau_100, bool) or not isinstance(tau_100, (int, float)):
         raise TypeError("tau_100 must be a real number")
     if not math.isfinite(tau_100) or tau_100 <= 0:
         raise ValueError("tau_100 must be finite and positive")
-    if (
-        center_hz.device.type == "cuda"
-        and not center_hz.requires_grad
-        and torch.autograd.forward_ad.unpack_dual(center_hz).tangent is None
-        and not torch._C._functorch.is_functorch_wrapped_tensor(center_hz)
-    ):
-        with torch.amp.autocast(device_type="cpu", enabled=False):
-            retention = _mcgill_retention_eval(center_hz.detach().cpu(), tau_100)
-        return retention.to(device=center_hz.device)
-    return _mcgill_retention_eval(center_hz, tau_100)
+    with _cuda_device_guard(center_hz.device):
+        if not (torch.isfinite(center_hz) & (center_hz > 0)).all():
+            raise ValueError("center_hz must be finite and positive")
+        if (
+            center_hz.device.type == "cuda"
+            and not center_hz.requires_grad
+            and torch.autograd.forward_ad.unpack_dual(center_hz).tangent is None
+            and not torch._C._functorch.is_functorch_wrapped_tensor(center_hz)
+        ):
+            with torch.amp.autocast(device_type="cpu", enabled=False):
+                retention = _mcgill_retention_eval(center_hz.detach().cpu(), tau_100)
+            return retention.to(device=center_hz.device)
+        return _mcgill_retention_eval(center_hz, tau_100)
 
 
 def temporal_spread(excitation: torch.Tensor, previous: torch.Tensor,
