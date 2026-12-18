@@ -12,7 +12,7 @@ readme = "PACKAGE.md"
 license = "Apache-2.0"
 license-files = ["LICENSE", "THIRD_PARTY_NOTICES.md"]
 requires-python = ">=3.11"
-dependencies = ["torch>=2.13"]
+dependencies = ["torch>=2.8"]
 keywords = ["2f-model", "pytorch", "PEAQ", "audio-quality", "source-separation"]
 classifiers = [
     "Programming Language :: Python :: 3",
@@ -21,7 +21,7 @@ classifiers = [
 ]
 
 [project.optional-dependencies]
-metrics = ["torchmetrics>=1.9"]
+metrics = ["torchmetrics>=1.7"]
 
 [project.urls]
 Homepage = "https://github.com/turian/torch2fmodel"

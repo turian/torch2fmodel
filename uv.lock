@@ -376,9 +376,9 @@ reducers = [
 
 [package.metadata]
 requires-dist = [
-    { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.13" },
-    { name = "torch", marker = "sys_platform == 'linux'", specifier = ">=2.13", index = "https://download.pytorch.org/whl/cpu" },
-    { name = "torchmetrics", marker = "extra == 'metrics'", specifier = ">=1.9" },
+    { name = "torch", marker = "sys_platform != 'linux'", specifier = ">=2.8" },
+    { name = "torch", marker = "sys_platform == 'linux'", specifier = ">=2.8", index = "https://download.pytorch.org/whl/cpu" },
+    { name = "torchmetrics", marker = "extra == 'metrics'", specifier = ">=1.7" },
 ]
 provides-extras = ["metrics"]
 

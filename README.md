@@ -110,7 +110,7 @@ any audio was compared).
 
 ## Install
 
-We require Python 3.11+ and PyTorch 2.13+ for the base scorer. For CUDA,
+We require Python 3.11+ and PyTorch 2.8+ for the base scorer. For CUDA,
 install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
 first.
 
@@ -120,7 +120,7 @@ python -m pip install torch2fmodel
 
 For the stateful `TwoFModel` class (`torchmetrics.Metric`, `MetricCollection`
 and distributed synchronization), install the optional `metrics` extra
-(`torchmetrics>=1.9`):
+(`torchmetrics>=1.7`):
 
 ```sh
 python -m pip install "torch2fmodel[metrics]"

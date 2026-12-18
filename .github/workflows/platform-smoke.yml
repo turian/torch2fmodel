@@ -7,10 +7,7 @@ on:
       - 'pyproject.toml'
       - 'uv.lock'
       - 'torch2fmodel/**'
-      - 'tests/test_api.py'
-      - 'tests/test_compat_safety.py'
-      - 'tests/test_inputs.py'
-      - 'tests/test_numerical_edges.py'
+      - 'tests/**'
   push:
     branches: [main]
     paths: *inputs
@@ -113,3 +110,74 @@ jobs:
           "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_inputs.py" -v
           # Run the cross-architecture gradient check (test_float32_batch_boundary is an x86-64 #306 bitwise pow-tail witness).
           "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_numerical_edges.py" -k "test_quiet_prediction_gradient" -v
+
+  lowest-floor:
+    name: lowest-floor (Python 3.11.14, Torch 2.8.0+cpu, TorchMetrics 1.7.0)
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      OMP_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist/
+      - name: Install minimum base runtime (Python 3.11.14, Torch 2.8.0+cpu) and built wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          VENV="$RUNNER_TEMP/floor-venv"
+          uv venv --python 3.11.14 "$VENV"
+          PY="$VENV/bin/python"
+          uv --no-config pip install --python "$PY" \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple \
+            --index-strategy unsafe-best-match \
+            "torch==2.8.0+cpu"
+          uv --no-config pip install --python "$PY" --no-index --no-deps dist/*.whl
+          uv --no-config pip check --python "$PY"
+          echo "FLOOR_PYTHON=$PY" >> "$GITHUB_ENV"
+      - name: Exercise Torch-only minimum floor without TorchMetrics
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$FLOOR_PYTHON" -I -c "
+          import importlib.util, platform, torch, torch2fmodel
+          assert importlib.util.find_spec('torchmetrics') is None
+          assert platform.python_version() == '3.11.14', platform.python_version()
+          assert torch.__version__ == '2.8.0+cpu', torch.__version__
+          print('base floor verified:', platform.python_version(), torch.__version__, torch2fmodel.__file__)
+          "
+          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_api.py" -v
+          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_compat_safety.py" -v
+          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_compile_contract.py" -v
+      - name: Install minimum optional metrics extra (TorchMetrics 1.7.0) and run full test suite
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          uv --no-config pip install --python "$FLOOR_PYTHON" \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple \
+            --index-strategy unsafe-best-match \
+            "torch==2.8.0+cpu" "torchmetrics==1.7.0"
+          uv --no-config pip check --python "$FLOOR_PYTHON"
+          "$FLOOR_PYTHON" -I -c "
+          import platform, torch, torchmetrics
+          assert platform.python_version() == '3.11.14', platform.python_version()
+          assert torch.__version__ == '2.8.0+cpu', torch.__version__
+          assert torchmetrics.__version__ == '1.7.0', torchmetrics.__version__
+          print('metrics floor verified:', platform.python_version(), torch.__version__, torchmetrics.__version__)
+          "
+          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v

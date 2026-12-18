@@ -38,7 +38,7 @@ def check_project_metadata(data, project, mode):
         "Author": ["Joseph Turian"],
         "Maintainer": ["Joseph Turian"],
         "Provides-Extra": ["metrics"],
-        "Requires-Dist": ["torch>=2.13", "torchmetrics>=1.9 ; extra == 'metrics'"],
+        "Requires-Dist": ["torch>=2.8", "torchmetrics>=1.7 ; extra == 'metrics'"],
         "Requires-Python": [project["requires-python"]],
         "License-Expression": ["Apache-2.0"],
         "License-File": ["LICENSE", "THIRD_PARTY_NOTICES.md"],
