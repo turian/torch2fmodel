@@ -30,6 +30,52 @@ def remote_ref(ref):
     return repository, bool(workflow), commit
 
 
+HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+
+
+def require_setup_uv_checksum(step, job, filename):
+    with_map = step.get("with")
+    require(isinstance(with_map, dict), f"Missing with mapping for setup-uv in {filename}")
+    raw = with_map.get("checksum")
+    require(isinstance(raw, str) and raw.strip(), f"Missing setup-uv checksum in {filename}")
+    raw = raw.strip()
+    match = re.fullmatch(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}", raw, re.ASCII)
+    if not match:
+        require(HEX64.fullmatch(raw), f"Expected 64-lowercase-hex setup-uv checksum in {filename}: {raw!r}")
+        return (raw,)
+    key = match.group(1)
+    matrix = (job.get("strategy") or {}).get("matrix") if isinstance(job, dict) else None
+    require(isinstance(matrix, dict), f"Missing strategy.matrix for {raw} in {filename}")
+    resolved = []
+    has_top = key in matrix
+    if has_top:
+        values = matrix[key]
+        require(isinstance(values, list) and values, f"Empty matrix.{key} for setup-uv checksum in {filename}")
+        for value in values:
+            require(isinstance(value, str) and HEX64.fullmatch(value),
+                    f"Expected 64-lowercase-hex matrix.{key} in {filename}: {value!r}")
+            resolved.append(value)
+    includes = matrix.get("include")
+    if includes is not None:
+        require(isinstance(includes, list), f"Invalid matrix.include in {filename}")
+        top_keys = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
+        for entry in includes:
+            require(isinstance(entry, dict), f"Invalid matrix.include entry in {filename}")
+            overlapping = [k for k in entry if k in top_keys]
+            augments_existing = (
+                has_top
+                and bool(overlapping)
+                and all(isinstance(top_keys[k], list) and entry[k] in top_keys[k] for k in overlapping)
+            )
+            if key in entry or not augments_existing:
+                value = entry.get(key)
+                require(isinstance(value, str) and HEX64.fullmatch(value),
+                        f"Expected 64-lowercase-hex matrix.include.{key} in {filename}: {value!r}")
+                resolved.append(value)
+    require(resolved, f"No resolved matrix.{key} setup-uv checksums in {filename}")
+    return tuple(resolved)
+
+
 def inventory(root):
     import yaml
 
@@ -70,18 +116,21 @@ def inventory(root):
         elif filename.startswith((".github/workflows/", ".github/actions/")) and path.suffix in (".yaml", ".yml"):
             text = path.read_text()
             workflow = yaml.safe_load(text)
-            jobs = list(workflow.get("jobs", {}).values()) + [workflow.get("runs", {})]
-            for step in [*jobs, *(s for job in jobs for s in job.get("steps", []))]:
-                ref = step.get("uses", "")
-                if not ref or ref.startswith("./"):
-                    continue
-                repository, workflow_call, commit = remote_ref(ref)
-                if workflow_call:
-                    packages.add(("Git commit", repository, commit))
-                    continue
-                actions.add((repository, commit))
-                if ref.startswith("astral-sh/setup-uv@"):
-                    packages.add(("PyPI", "uv", step["with"]["version"]))
+            jobs = [j for j in list(workflow.get("jobs", {}).values()) + [workflow.get("runs", {})]
+                    if isinstance(j, dict)]
+            for job in jobs:
+                for step in [job, *job.get("steps", [])]:
+                    ref = step.get("uses", "")
+                    if not ref or ref.startswith("./"):
+                        continue
+                    repository, workflow_call, commit = remote_ref(ref)
+                    if workflow_call:
+                        packages.add(("Git commit", repository, commit))
+                        continue
+                    actions.add((repository, commit))
+                    if repository.lower() == "astral-sh/setup-uv":
+                        require_setup_uv_checksum(step, job, filename)
+                        packages.add(("PyPI", "uv", step["with"]["version"]))
             packages.update(("PyPI", name.lower(), v) for name, v in re.findall(r"--with ([\w-]+)==([\w.]+)", text))
         elif path.name in ("citation.py", "cuda_audit.py", "dependencies.py"):
             header = path.read_text().split("# /// script\n", 1)[1].split("# ///", 1)[0]

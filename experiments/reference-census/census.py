@@ -178,9 +178,7 @@ def run():
     if known != 5:
         raise ValueError(f"Expected five independently measured development references, found {known}")
     revisions = {str(path): hashlib.sha256((EXPERIMENTS.parent / path).read_bytes()).hexdigest()
-                 for path in ("experiments/paper-replay/replay.py",
-                              "research/publications-only/PaperBounds.lean",
-                              "research/publications-only/PaperFramePolicy.lean")}
+                 for path in ("experiments/paper-replay/replay.py",)}
     return {"profile_source_sha256": revisions, "sassec_archive_sha256": SASSEC, "reference_csv_sha256": REFERENCE_SHA256,
             "mcgill_archive_sha256": ARCHIVES["mcgill"][0], "reference_count": len(rows),
             "ordered_pair_count": len(cases), "baseline_reference_count": known, "references": rows}

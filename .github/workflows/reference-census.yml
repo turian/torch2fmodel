@@ -9,8 +9,6 @@ on:
       - '!experiments/reference-census/replay_wheel.py'
       - 'experiments/paper-replay/replay.py'
       - 'experiments/frame-pilot/corpus.py'
-      - 'research/publications-only/PaperBounds.lean'
-      - 'research/publications-only/PaperFramePolicy.lean'
       - 'experiments/upstream-paper/matrix.py'
       - 'experiments/upstream-paper/predictions.json'
       - 'experiments/six-pairs/*.py'

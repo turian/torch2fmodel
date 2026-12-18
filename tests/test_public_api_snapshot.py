@@ -12,6 +12,7 @@ import runpy
 import subprocess
 import sys
 import unittest
+from unittest.mock import patch
 
 import torch
 import torch.distributed as dist
@@ -68,6 +69,23 @@ class PublicApiSnapshot(unittest.TestCase):
             self.assertEqual(twof.__version__, "0+unknown")
         else:
             self.assertEqual(twof.__version__, installed_version)
+
+    def test_version_fallback_when_distribution_uninstalled(self):
+        had_cached = "__version__" in twof.__dict__
+        cached_version = twof.__dict__.pop("__version__", None)
+        try:
+            with patch.object(
+                metadata,
+                "version",
+                side_effect=metadata.PackageNotFoundError("torch2fmodel"),
+            ) as mocked_version:
+                self.assertEqual(twof.__version__, "0+unknown")
+                mocked_version.assert_called_once_with("torch2fmodel")
+                self.assertEqual(twof.__dict__.get("__version__"), "0+unknown")
+        finally:
+            twof.__dict__.pop("__version__", None)
+            if had_cached:
+                twof.__dict__["__version__"] = cached_version
 
     def test_removed_legacy_exports_absent_from_top_level(self):
         for name in REMOVED_LEGACY_ATTRS:
