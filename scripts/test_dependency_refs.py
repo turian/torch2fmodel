@@ -1,7 +1,14 @@
 """Verify immutable GitHub Actions pins and setup-uv SHA-256 checksum enforcement."""
+import json
+from pathlib import Path
+import sys
+import tempfile
+import types
 import unittest
+from unittest.mock import patch
 
-from dependencies import remote_ref, require_setup_uv_checksum
+import dependencies
+from dependencies import inventory, remote_ref, require_setup_uv_checksum
 
 
 class DependencyRefs(unittest.TestCase):
@@ -43,6 +50,21 @@ class DependencyRefs(unittest.TestCase):
             (digest_a, digest_b),
         )
 
+        # Augmenting an existing matrix combination keeps the top-level checksum.
+        augment_job = {
+            "strategy": {
+                "matrix": {
+                    "os": ["ubuntu-24.04"],
+                    "uv_checksum": [digest_a],
+                    "include": [{"os": "ubuntu-24.04", "extra": "flag"}],
+                }
+            }
+        }
+        self.assertEqual(
+            require_setup_uv_checksum(matrix_step, augment_job, "ci.yml"),
+            (digest_a,),
+        )
+
     def test_setup_uv_checksum_rejects_missing_and_malformed_controls(self):
         valid = "0123456789abcdef" * 4
         bad_cases = [
@@ -62,6 +84,31 @@ class DependencyRefs(unittest.TestCase):
                 {"strategy": {"matrix": {"include": [{"os": "macos-latest", "uv_checksum": valid}, {"os": "windows-latest"}]}}},
             ),
             (
+                "matrix-top-level-plus-new-include-missing-checksum",
+                {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
+                {
+                    "strategy": {
+                        "matrix": {
+                            "os": ["ubuntu-24.04"],
+                            "uv_checksum": [valid],
+                            "include": [{"os": "macos-latest"}],
+                        }
+                    }
+                },
+            ),
+            (
+                "matrix-top-level-plus-disjoint-include-missing-checksum",
+                {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
+                {
+                    "strategy": {
+                        "matrix": {
+                            "uv_checksum": [valid],
+                            "include": [{"os": "macos-latest"}],
+                        }
+                    }
+                },
+            ),
+            (
                 "matrix-include-bad-hex",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {"strategy": {"matrix": {"include": [{"os": "macos-latest", "uv_checksum": valid.upper()}]}}},
@@ -75,6 +122,70 @@ class DependencyRefs(unittest.TestCase):
         for label, step, job in bad_cases:
             with self.subTest(control=label), self.assertRaises(SystemExit):
                 require_setup_uv_checksum(step, job, "planted.yml")
+
+    def test_inventory_enforces_setup_uv_checksum_case_insensitively(self):
+        sha = "12" * 20
+        valid_checksum = "0123456789abcdef" * 4
+        dependabot = {
+            "version": 2,
+            "updates": [
+                {
+                    "package-ecosystem": "github-actions",
+                    "directory": "/",
+                    "schedule": {"interval": "weekly"},
+                    "cooldown": {"default-days": 14},
+                }
+            ],
+        }
+        missing_checksum_workflow = {
+            "jobs": {
+                "ci": {
+                    "steps": [
+                        {
+                            "uses": f"Astral-Sh/Setup-Uv@{sha}",
+                            "with": {"version": "0.13.10"},
+                        }
+                    ]
+                }
+            }
+        }
+        valid_workflow = {
+            "jobs": {
+                "ci": {
+                    "steps": [
+                        {
+                            "uses": f"Astral-Sh/Setup-Uv@{sha}",
+                            "with": {"version": "0.13.10", "checksum": valid_checksum},
+                        }
+                    ]
+                }
+            }
+        }
+
+        def fake_check_output(cmd, **kwargs):
+            if cmd[:2] == ["git", "ls-files"]:
+                return b".github/dependabot.yml\0.github/workflows/ci.yml\0"
+            if cmd[:2] == ["uv", "--version"]:
+                return "uv 0.13.10\n"
+            raise AssertionError(f"Unexpected subprocess command: {cmd}")
+
+        fake_yaml = types.SimpleNamespace(safe_load=lambda raw: json.loads(raw))
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / ".github/workflows").mkdir(parents=True)
+            (root / ".github/dependabot.yml").write_text(json.dumps(dependabot))
+            workflow_path = root / ".github/workflows/ci.yml"
+            workflow_path.write_text(json.dumps(missing_checksum_workflow))
+
+            with patch.dict(sys.modules, {"yaml": fake_yaml}), \
+                    patch.object(dependencies.subprocess, "check_output", side_effect=fake_check_output):
+                with self.assertRaisesRegex(SystemExit, "Missing setup-uv checksum"):
+                    inventory(root)
+
+                workflow_path.write_text(json.dumps(valid_workflow))
+                packages, actions = inventory(root)
+                self.assertIn(("PyPI", "uv", "0.13.10"), packages)
+                self.assertIn(("Astral-Sh/Setup-Uv", sha), actions)
 
 
 if __name__ == "__main__":

@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import tempfile
 import time
 
 HERE = Path(__file__).resolve().parent
@@ -63,7 +64,17 @@ def main():
     if OUT is not None:
         OUT.mkdir(parents=True, exist_ok=True)
         (OUT / "first-slice.jsonl").write_text("")
-    return 0 if run_torch(sys.executable) else 1
+    with tempfile.TemporaryDirectory() as directory:
+        venv = Path(directory) / "torch-venv"
+        sync_env = dict(os.environ, UV_PROJECT_ENVIRONMENT=str(venv))
+        ready = stage(
+            "uv-sync",
+            ["uv", "sync", "--locked", "--no-default-groups", "--no-install-project"],
+            env=sync_env,
+        )
+        if ready:
+            ready = run_torch(venv / "bin/python")
+        return 0 if ready else 1
 
 
 if __name__ == "__main__":

@@ -58,9 +58,16 @@ def require_setup_uv_checksum(step, job, filename):
     includes = matrix.get("include")
     if includes is not None:
         require(isinstance(includes, list), f"Invalid matrix.include in {filename}")
+        top_keys = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
         for entry in includes:
             require(isinstance(entry, dict), f"Invalid matrix.include entry in {filename}")
-            if key in entry or not has_top:
+            overlapping = [k for k in entry if k in top_keys]
+            augments_existing = (
+                has_top
+                and bool(overlapping)
+                and all(isinstance(top_keys[k], list) and entry[k] in top_keys[k] for k in overlapping)
+            )
+            if key in entry or not augments_existing:
                 value = entry.get(key)
                 require(isinstance(value, str) and HEX64.fullmatch(value),
                         f"Expected 64-lowercase-hex matrix.include.{key} in {filename}: {value!r}")
@@ -121,7 +128,7 @@ def inventory(root):
                         packages.add(("Git commit", repository, commit))
                         continue
                     actions.add((repository, commit))
-                    if ref.startswith("astral-sh/setup-uv@"):
+                    if repository.lower() == "astral-sh/setup-uv":
                         require_setup_uv_checksum(step, job, filename)
                         packages.add(("PyPI", "uv", step["with"]["version"]))
             packages.update(("PyPI", name.lower(), v) for name, v in re.findall(r"--with ([\w-]+)==([\w.]+)", text))
