@@ -1,4 +1,6 @@
 """McGill Basic temporal reductions on ordered, retained frame precursors."""
+from contextlib import nullcontext
+
 import torch
 
 
@@ -8,6 +10,25 @@ MODULATION_DELAY_FRAMES = 24  # ceil(0.5 seconds × 48000 Hz / 1024 samples)
 _LN10 = 2.3025850929940455
 _MIN_NORMAL = torch.finfo(torch.float64).tiny
 _SUBNORMAL_GUARD = _MIN_NORMAL * (2.0 ** 53)
+
+
+def _cuda_device_guard(device: torch.device):
+    """Switch to device for CUDA operations without changing ambient current_device."""
+    if device.type == "cuda":
+        return torch.cuda.device(device)
+    return nullcontext()
+
+
+def _safe_ldexp(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
+    """Evaluate torch.ldexp on the operands' CUDA device.
+
+    PyTorch's CUDA ldexp kernel can launch on the ambient current CUDA device
+    instead of the tensor's device, producing zeros or illegal memory accesses
+    when operating on a non-current GPU.
+    """
+    device = x.device if x.device.type == "cuda" else exp.device
+    with _cuda_device_guard(device):
+        return torch.ldexp(x, exp)
 
 
 def _scale_pow2(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
@@ -25,9 +46,9 @@ def _scale_pow2(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
         rem = exp - e1
         e2 = torch.where(split3, torch.div(rem, 2, rounding_mode="trunc"), rem)
         e3 = rem - e2
-        f1 = torch.ldexp(one, e1)
-        f2 = torch.ldexp(one, e2)
-        f3 = torch.ldexp(one, e3)
+        f1 = _safe_ldexp(one, e1)
+        f2 = _safe_ldexp(one, e2)
+        f3 = _safe_ldexp(one, e3)
     return ((x * f1) * f2) * f3
 
 
@@ -44,7 +65,7 @@ def _scale_pow2_safe(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
         factors = []
         for _ in range(6):
             chunk = rem.clamp(-1000, 1000)
-            factors.append(torch.ldexp(one, chunk))
+            factors.append(_safe_ldexp(one, chunk))
             rem = rem - chunk
     y = x
     for factor in factors:
