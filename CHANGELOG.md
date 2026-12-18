@@ -2,25 +2,41 @@
 
 ## 0.9.3 (2026-12-18)
 
-- We construct all 23 `float64` constant tables on CPU and cache them per
-  device so CUDA and CPU tables match to 0 ULP
-  ([#429](https://github.com/turian/torch2fmodel/pull/429)), harden `TwoFModel`
-  CUDA device synchronization and dtype casts with a dedicated CUDA lifecycle
-  and audit harness (`experiments/cuda/cuda_audit.py`;
-  [#430](https://github.com/turian/torch2fmodel/pull/430)), guard the active
-  CUDA device around `torch.ldexp` and batch/cache operations on non-current
-  devices ([#441](https://github.com/turian/torch2fmodel/pull/441)), and add
-  CUDA graph capture and mixed-device guards alongside a multi-GPU CUDA audit
-  harness ([#447](https://github.com/turian/torch2fmodel/pull/447)).
+- We fix wrong scores, features and gradients, or a crash, when inputs are on a
+  CUDA device other than the current one. This affects 0.9.2. We guard the
+  active CUDA device around `torch.ldexp` (upstream
+  [pytorch/pytorch#210150](https://github.com/pytorch/pytorch/issues/210150))
+  and batch/cache operations
+  ([#441](https://github.com/turian/torch2fmodel/pull/441)).
+- We construct 16 `float64` constant tables on CPU and cache them per device so
+  CUDA and CPU tables match to 0 ULP across 23 audited constant items
+  ([#429](https://github.com/turian/torch2fmodel/pull/429),
+  [#430](https://github.com/turian/torch2fmodel/pull/430)); CUDA end-to-end
+  values shift in the last bits (up to ~1e-14) while CPU results remain
+  bit-identical. We also harden `TwoFModel` CUDA device synchronization and
+  dtype casts ([#430](https://github.com/turian/torch2fmodel/pull/430)), and add
+  defensive multi-GPU hardening plus two fixes
+  ([#447](https://github.com/turian/torch2fmodel/pull/447)): CUDA graph capture
+  of warm or cleared constant-table caches (first-use-in-process capture still
+  raises `RuntimeError`, tracked in
+  [#451](https://github.com/turian/torch2fmodel/issues/451)), and checking
+  device and shape before finiteness in `score_from_features` (changing
+  error-message precedence when both fail). Both `tools/cuda_audit.py` and
+  `tools/multigpu_audit.py` stay outside the sdist and wheel.
 - We decorate the public waveform scoring functions and `TwoFModel` entry
   points with `@torch.compiler.disable` while keeping `score_from_features`
-  unwrapped ([#437](https://github.com/turian/torch2fmodel/pull/437)).
+  unwrapped ([#437](https://github.com/turian/torch2fmodel/pull/437)): under
+  `torch.compile`, `fullgraph=False` introduces a graph break and runs eagerly,
+  and `fullgraph=True` raises `torch._dynamo.exc.Unsupported`. Because
+  `@torch.compiler.disable` imports `torch._dynamo`, warm `import torch2fmodel`
+  after `import torch` now takes ~0.8–0.9 s versus ~0.004 s in 0.9.2.
 - We fix negative roundoff in detection and double-backward Hessian-vector
   product NaNs ([#408](https://github.com/turian/torch2fmodel/pull/408)),
   resolve `ADBB` small-normal HVP NaNs and subnormal derivative scaling
-  ([#422](https://github.com/turian/torch2fmodel/pull/422)), and preserve
-  `float64`/`int64` dtypes while validating loaded state in
-  `TwoFModel._load_from_state_dict`
+  ([#422](https://github.com/turian/torch2fmodel/pull/422)), and update
+  `TwoFModel.load_state_dict` (via `_load_from_state_dict`) to reject invalid
+  saved state—non-finite `sum_score`, negative `total` and wrong dtype
+  classes—while widening `float16`/`int32` state to `float64`/`int64`
   ([#419](https://github.com/turian/torch2fmodel/pull/419)).
 - We harden `examples/score_wav.py` against malformed RIFF/WAVE containers
   ([#413](https://github.com/turian/torch2fmodel/pull/413)) and reject
