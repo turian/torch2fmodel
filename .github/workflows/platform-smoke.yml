@@ -83,10 +83,16 @@ jobs:
           else
             PY="$VENV/bin/python"
           fi
+          if [[ "$RUNNER_OS" == "macOS" ]]; then
+            TORCH_SPEC="torch==2.13.0"
+          else
+            TORCH_SPEC="torch==2.13.0+cpu"
+          fi
           uv --no-config pip install --python "$PY" \
             --index-url https://download.pytorch.org/whl/cpu \
             --extra-index-url https://pypi.org/simple \
-            torch==2.13.0 torchmetrics==1.9.0
+            --index-strategy unsafe-best-match \
+            "$TORCH_SPEC" torchmetrics==1.9.0
           uv --no-config pip install --python "$PY" --no-index --no-deps dist/*.whl
           uv --no-config pip check --python "$PY"
           echo "SMOKE_PYTHON=$PY" >> "$GITHUB_ENV"
