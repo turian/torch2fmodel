@@ -12,7 +12,17 @@ predict performance for another device or recording length.
 | Blacksmith 4-vCPU runner, one thread | 28.1 | 26.6 | 8.6 | 6.4 |
 | NVIDIA A100 40 GB | 23.3 | 176.8 | 10.0 | 79.5 |
 
-At this clip and chunk size, batching increased A100 throughput and reduced single-thread CPU throughput. The A100 batch used 198 MiB of peak PyTorch allocations for forward and 824 MiB with backward. The separate host-to-device input transfer took 2.3 ms. [CPU benchmark and chunk-size sweep](https://github.com/turian/torch2fmodel/actions/runs/49408780755) · [A100 timings, memory and environment](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929)
+At this clip and chunk size, batching increased A100 throughput (7.6× from 23.3 to 176.8 clips/s) and reduced single-thread CPU throughput (from 28.1 to 26.6 clips/s). That 7.6× ratio compares batched PyTorch on A100 against sequential batch-1 PyTorch on A100; at batch size one, the A100 (`23.3 clips/s`) was slower than one-thread CPU (`28.1 clips/s`), and no native C or Rust scorer was timed in this benchmark. The A100 batch used 198 MiB of peak PyTorch allocations for forward and 824 MiB with backward. The separate host-to-device input transfer took 2.3 ms. [CPU benchmark and chunk-size sweep](https://github.com/turian/torch2fmodel/actions/runs/49408780755) · [A100 timings, memory and environment](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929)
+
+> [!WARNING]
+> **Consumer and inference GPUs throttle `float64`.** Because torch2fmodel
+> executes in `float64` to match McGill’s double-precision reference,
+> datacenter GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio (such as
+> NVIDIA A100, H200 and B200; measured on A100 40 GB above) accelerate batched
+> scoring, whereas inference and consumer GPUs have much lower theoretical
+> FP64:FP32 throughput (1:32 on T4; 1:64 on L4, L40S and consumer RTX
+> 30xx/40xx/50xx GPUs) and may be slower than CPU (end-to-end scorer throughput
+> on those throttled GPUs is unmeasured).
 
 ## Why gradients can differ
 
@@ -24,11 +34,16 @@ gradient difference of 2.16 × 10⁻⁶ or less. On an asymmetric fixture with
 matching branch decisions, the largest raw-score gradient difference was
 4.75 × 10⁻²⁰ or less. [A100 gradient measurements](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172)
 
-On the [sustained CPU fixture](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731318862),
+Historically in 0.9.0, on the [sustained CPU fixture](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731318862),
 29,165 of 131,072 coordinates exceeded the original tolerance. In a controlled
 backward pass we substituted the scalar signs at two absolute values.
 All coordinates then agreed within tolerance. Restoring native signs brought
-back all 29,165 differences. The forward scores stayed unchanged.
+back all 29,165 differences. The forward scores stayed unchanged. In
+[0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3),
+full sustained CPU gradients passed with 0 failed coordinates and 0 branch
+changes, whereas samplewise CUDA gradients on the sustained fixture still
+differed from scalar gradients at 41,954–46,720 of 131,072 coordinates across
+eight tested GPUs.
 
 For a fresh comparison, enable the optional timing study in the
 [waveform workflow](../.github/workflows/waveform-score.yml).
