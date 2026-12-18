@@ -1,6 +1,7 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
 import importlib.util
 import inspect
+import re
 import signal
 import subprocess
 import sys
@@ -207,12 +208,22 @@ class MetricCheckpointRecomputation(unittest.TestCase):
             # Control: with early_stop=True and no downstream op saving the metric output,
             # PyTorch can stop recomputation before TorchMetrics reduces batch state.
             ("nonreentrant-direct-control", False, {}, False),
+            ("nonreentrant-direct-no-early-stop", False, {"early_stop": False}, False),
         ]
         # early_stop was added to torch.utils.checkpoint.checkpoint in PyTorch 2.9.
-        if "early_stop" in inspect.signature(torch.utils.checkpoint.checkpoint).parameters:
-            cases.append(("nonreentrant-direct-no-early-stop", False, {"early_stop": False}, False))
+        match = re.match(r"^(\d+)\.(\d+)", torch.__version__)
+        self.assertIsNotNone(match, f"cannot parse PyTorch version {torch.__version__!r}")
+        torch_version = (int(match.group(1)), int(match.group(2)))
+        has_early_stop = "early_stop" in inspect.signature(torch.utils.checkpoint.checkpoint).parameters
+        self.assertEqual(
+            has_early_stop,
+            torch_version >= (2, 9),
+            f"torch {torch.__version__}: unexpected checkpoint early_stop support ({has_early_stop})",
+        )
         for label, use_reentrant, ckpt_kwargs, post_square in cases:
             with self.subTest(case=label):
+                if "early_stop" in ckpt_kwargs and not has_early_stop:
+                    self.skipTest(f"torch {torch.__version__} does not support checkpoint early_stop")
                 def apply(metric, x, post_square=post_square):
                     value = metric(x, target)
                     return value.square() if post_square else value
