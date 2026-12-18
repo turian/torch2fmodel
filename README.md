@@ -234,7 +234,7 @@ pairs. Report the eligible count and total, and check for audible output
 on silent targets separately. If no pairs qualify across the entire group,
 report the mean as unavailable and skip `compute()`.
 
-With the 0.9.3 wheel installed, run [`python examples/score_batch.py`](examples/score_batch.py)
+With the 0.9.4 wheel installed, run [`python examples/score_batch.py`](examples/score_batch.py)
 from this checkout. We resample six
 aligned pairs from 44.1 to 48 kHz and report the output peaks separately.
 Only the identity and the wrong tone have usable references (**2/6**).
@@ -581,9 +581,9 @@ We implement the [April 2020 AudioLabs recalibration](https://www.audiolabs-erla
 with the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
 v2, 2003; derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in
 2023).
-We publish the [0.9.3 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3)
-alongside earlier [verify2fmodel releases](https://github.com/turian/verify2fmodel/releases),
-including the [0.9.2 report](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2),
+We publish 0.9.4 qualification records alongside earlier [verify2fmodel releases](https://github.com/turian/verify2fmodel/releases),
+including the [0.9.3 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3),
+the [0.9.2 report](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2),
 the [0.9.1 report](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1)
 and the [historical 0.9.0 report](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0),
 each identifying the exact wheel, reference programs, inputs and numerical limits.
@@ -656,7 +656,7 @@ from the clean checkout used in the study.
 @software{turian_torch2fmodel,
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
-  version = {0.9.3},
+  version = {0.9.4},
   year = {2026},
   url = {https://github.com/turian/torch2fmodel}
 }
