@@ -20,6 +20,7 @@ except ModuleNotFoundError as exc:
 
 from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
+from .reducers import _cuda_device_guard
 from .score import _compiler_disable
 
 
@@ -102,10 +103,11 @@ class _RestoreOnError:
 def _run_wrapped_compute(
     metric: "TwoFModel", synced: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Tensor:
-    if metric._computed is not None or not metric._to_sync:
-        return synced(*args, **kwargs)
-    with metric._restore_on_error():
-        return synced(*args, **kwargs)
+    with _cuda_device_guard(metric.sum_score.device):
+        if metric._computed is not None or not metric._to_sync:
+            return synced(*args, **kwargs)
+        with metric._restore_on_error():
+            return synced(*args, **kwargs)
 
 
 @_compiler_disable
@@ -114,7 +116,7 @@ def _run_wrapped_update(
 ) -> None:
     if not metric._enable_grad and _in_autograd_backward():
         return
-    with metric._restore_on_error():
+    with _cuda_device_guard(metric.sum_score.device), metric._restore_on_error():
         counted(*args, **kwargs)
 
 
@@ -197,16 +199,16 @@ class TwoFModel(Metric):
         return out
 
     def _copy_state_dict(self) -> dict[str, Any]:
-        with _exit_inference():
+        with _exit_inference(), _cuda_device_guard(self.sum_score.device):
             return super()._copy_state_dict()
 
     def _detach_state(self) -> None:
-        with _exit_inference():
+        with _exit_inference(), _cuda_device_guard(self.sum_score.device):
             self.sum_score = self.sum_score.detach().clone()
             self.total = self.total.detach().clone()
 
     def reset(self) -> None:
-        with _exit_inference():
+        with _exit_inference(), _cuda_device_guard(self.sum_score.device):
             super().reset()
 
     def _check_call_inputs(self, preds: Tensor, target: Tensor) -> None:
@@ -230,7 +232,7 @@ class TwoFModel(Metric):
         self._check_call_inputs(preds, target)
         recomputing = _in_autograd_backward()
         guard = _RestoreOnError(self, always_restore=True) if recomputing else self._restore_on_error()
-        with guard:
+        with _cuda_device_guard(self.sum_score.device), guard:
             value = super().forward(preds, target)
             if not recomputing:
                 # Detach the cached batch output and persistent state so dropping the
@@ -402,7 +404,7 @@ class TwoFModel(Metric):
 
         # TorchMetrics adds one state at a time, so a missing state or an
         # interrupt could otherwise leave a partial merge.
-        with self._restore_on_error():
+        with _cuda_device_guard(expected_device), self._restore_on_error():
             self._computed = None
             super().merge_state(merged_input)
             self._detach_state()
@@ -430,31 +432,33 @@ class TwoFModel(Metric):
     def update(self, preds: Tensor, target: Tensor) -> None:
         """Accumulate examples without retaining the individual scores."""
         self._check_call_inputs(preds, target)
-        scores = two_f_model(
-            preds,
-            target,
-            self.fs,
-            channel_dim=self.channel_dim,
-            chunk_frames=self.chunk_frames,
-        )
-        batch_sum = scores.sum(dtype=self.sum_score.dtype)
-        count = scores.numel()
-        if self._enable_grad:
-            # Forward call: preserve reverse/forward AD for batch compute() only.
-            new_sum = (self.sum_score + batch_sum).to(self.sum_score)
-            self.sum_score, self.total = new_sum, self.total + count
-        else:
-            # Strip reverse/forward AD and inference mode from persistent state.
-            # Compute both replacements before changing either running total.
-            # Enter inference_mode(False) only when inference mode is active:
-            # inside TorchMetrics' set_grad_enabled(False) wrapper, an orphaned
-            # _InferenceMode guard's destructor would otherwise restore grad=False
-            # after _RestoreOnError restores the caller's grad=True.
-            with _exit_inference():
-                new_sum = (self.sum_score.detach() + batch_sum.detach()).to(self.sum_score).clone()
-                new_total = (self.total.detach() + count).clone()
-            self.sum_score, self.total = new_sum, new_total
+        with _cuda_device_guard(self.sum_score.device):
+            scores = two_f_model(
+                preds,
+                target,
+                self.fs,
+                channel_dim=self.channel_dim,
+                chunk_frames=self.chunk_frames,
+            )
+            batch_sum = scores.sum(dtype=self.sum_score.dtype)
+            count = scores.numel()
+            if self._enable_grad:
+                # Forward call: preserve reverse/forward AD for batch compute() only.
+                new_sum = (self.sum_score + batch_sum).to(self.sum_score)
+                self.sum_score, self.total = new_sum, self.total + count
+            else:
+                # Strip reverse/forward AD and inference mode from persistent state.
+                # Compute both replacements before changing either running total.
+                # Enter inference_mode(False) only when inference mode is active:
+                # inside TorchMetrics' set_grad_enabled(False) wrapper, an orphaned
+                # _InferenceMode guard's destructor would otherwise restore grad=False
+                # after _RestoreOnError restores the caller's grad=True.
+                with _exit_inference():
+                    new_sum = (self.sum_score.detach() + batch_sum.detach()).to(self.sum_score).clone()
+                    new_total = (self.total.detach() + count).clone()
+                self.sum_score, self.total = new_sum, new_total
 
     def compute(self) -> Tensor:
         """Return the example-weighted mean, or NaN when no examples have been observed."""
-        return self.sum_score / self.total
+        with _cuda_device_guard(self.sum_score.device):
+            return self.sum_score / self.total

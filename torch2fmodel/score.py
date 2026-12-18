@@ -5,6 +5,8 @@ import warnings
 
 import torch
 
+from .reducers import _cuda_device_guard
+
 
 _COMPILE_DISABLE_REASON = (
     "torch2fmodel executes eagerly to preserve its exact float64 reference profile "
@@ -41,16 +43,20 @@ def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> F
             raise TypeError(f"{name} must be a dense float64 tensor")
         if feature.device.type not in ("cpu", "cuda"):
             raise ValueError(f"{name} must be on CPU or CUDA")
-        if not torch.isfinite(feature).all():
-            raise ValueError(f"{name} must be finite")
     if avg_mod_diff_1b.device != adb_b.device:
         raise ValueError("AvgModDiff1B and ADBB must share a device")
     if avg_mod_diff_1b.shape != adb_b.shape:
         raise ValueError("AvgModDiff1B and ADBB must have the same shape")
 
-    modulation = -0.0282 * avg_mod_diff_1b - 0.8628
-    denominator = 1.0 + modulation.square()
-    raw = 56.1345 / denominator - 27.1451 * adb_b + 86.3515
-    if not (torch.isfinite(denominator).all() and torch.isfinite(raw).all()):
-        raise ValueError("Feature values overflow the raw 2f score")
-    return FeatureScore(raw, raw.clamp(0.0, 100.0))
+    device = avg_mod_diff_1b.device
+    with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
+        for name, feature in (("AvgModDiff1B", avg_mod_diff_1b), ("ADBB", adb_b)):
+            if not torch.isfinite(feature).all():
+                raise ValueError(f"{name} must be finite")
+
+        modulation = -0.0282 * avg_mod_diff_1b - 0.8628
+        denominator = 1.0 + modulation.square()
+        raw = 56.1345 / denominator - 27.1451 * adb_b + 86.3515
+        if not (torch.isfinite(denominator).all() and torch.isfinite(raw).all()):
+            raise ValueError("Feature values overflow the raw 2f score")
+        return FeatureScore(raw, raw.clamp(0.0, 100.0))

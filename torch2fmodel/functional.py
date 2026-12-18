@@ -6,6 +6,7 @@ import torch
 
 from .batch import _check_chunk_frames, score_batch
 from .read_plan import _check_sample_rate
+from .reducers import _cuda_device_guard
 from .score import _compiler_disable
 
 
@@ -63,7 +64,8 @@ def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
             raise ValueError("channel_dim must select one or two channels before the time axis")
         preds, target = preds.movedim(channel_dim, -2), target.movedim(channel_dim, -2)
 
-    with torch.amp.autocast(device_type=preds.device.type, enabled=False):
+    device = preds.device
+    with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         if not ((preds.abs() <= 1).all() & (target.abs() <= 1).all()):
             raise ValueError("Normalized samples must be finite and in [-1, 1]")
 

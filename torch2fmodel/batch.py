@@ -11,7 +11,13 @@ from .excitation import _excitation, _excitation_constants
 from .modulation import ModulationState, _modulation_detached as _modulation
 from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
-from .reducers import MODULATION_DELAY_FRAMES, _SafeLog10Mean, _cuda_device_guard, _safe_ldexp
+from .reducers import (
+    MODULATION_DELAY_FRAMES,
+    _CudaTableCache,
+    _SafeLog10Mean,
+    _cuda_device_guard,
+    _safe_ldexp,
+)
 from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import _basic_retention, _temporal_spread, mcgill_retention
 from .waveform import WaveformFeatures
@@ -33,15 +39,7 @@ def _noise_weight_cpu() -> torch.Tensor:
         return 100 * _excitation_constants("cpu").internal_noise.pow(0.3)
 
 
-@lru_cache(maxsize=16)
-def _noise_weight_cuda(device: torch.device) -> torch.Tensor:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.cuda.device(device):
-        stream = torch.cuda.default_stream(device)
-        with torch.cuda.stream(stream):
-            weight = _noise_weight_cpu().to(device=device)
-        stream.synchronize()
-        return weight
+_noise_weight_cuda = _CudaTableCache(_noise_weight_cpu, maxsize=16)
 
 
 def _noise_weight(device) -> torch.Tensor:
@@ -49,10 +47,13 @@ def _noise_weight(device) -> torch.Tensor:
     if target.type == "cpu":
         return _noise_weight_cpu()
     if target.type == "cuda":
+        cached = _noise_weight_cuda.peek(target)
+        if cached is not None:
+            return cached
         with torch.cuda.device(target):
             if not torch.cuda.is_current_stream_capturing():
                 return _noise_weight_cuda(target)
-            return _noise_weight_cpu().to(device=target)
+            return _noise_weight_cuda.transfer_capturing(target)
     return _noise_weight_cpu().to(device=target)
 
 

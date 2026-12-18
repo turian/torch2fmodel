@@ -1,5 +1,7 @@
 """McGill Basic temporal reductions on ordered, retained frame precursors."""
 from contextlib import nullcontext
+import threading
+from typing import Any, NamedTuple
 
 import torch
 
@@ -17,6 +19,101 @@ def _cuda_device_guard(device: torch.device):
     if device.type == "cuda":
         return torch.cuda.device(device)
     return nullcontext()
+
+
+class _CudaCacheInfo(NamedTuple):
+    hits: int
+    misses: int
+    maxsize: int
+    currsize: int
+
+
+def _pin_tree(value: Any) -> Any:
+    if isinstance(value, torch.Tensor):
+        return value.contiguous().pin_memory()
+    if isinstance(value, tuple) and hasattr(value, "_fields"):
+        return type(value)(*(t.contiguous().pin_memory() for t in value))
+    raise TypeError(f"Unsupported constant table type: {type(value).__name__}")
+
+
+def _to_device_tree(value: Any, device: torch.device, *, non_blocking: bool = False) -> Any:
+    if isinstance(value, torch.Tensor):
+        return value.to(device=device, non_blocking=non_blocking)
+    if isinstance(value, tuple) and hasattr(value, "_fields"):
+        return type(value)(*(t.to(device=device, non_blocking=non_blocking) for t in value))
+    raise TypeError(f"Unsupported constant table type: {type(value).__name__}")
+
+
+class _CudaTableCache:
+    """Thread-safe per-device CUDA constant-table cache compatible with CUDA graph capture."""
+
+    def __init__(self, cpu_fn, *, maxsize: int = 16) -> None:
+        self._cpu_fn = cpu_fn
+        self._maxsize = maxsize
+        self._lock = threading.Lock()
+        self._cache: dict[tuple[Any, ...], Any] = {}
+        self._pinned: dict[tuple[Any, ...], Any] = {}
+        self._hits = 0
+        self._misses = 0
+
+    def peek(self, *args: Any) -> Any:
+        with self._lock:
+            val = self._cache.get(args)
+            if val is not None:
+                self._hits += 1
+            return val
+
+    def __call__(self, *args: Any) -> Any:
+        with self._lock:
+            val = self._cache.get(args)
+            if val is not None:
+                self._hits += 1
+                return val
+        device = args[-1]
+        cpu_args = args[:-1]
+        exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+        with exit_inference, torch.no_grad(), torch.cuda.device(device):
+            cpu_val = self._cpu_fn(*cpu_args)
+            with self._lock:
+                pinned = self._pinned.get(cpu_args)
+            if pinned is None:
+                pinned = _pin_tree(cpu_val)
+                with self._lock:
+                    self._pinned.setdefault(cpu_args, pinned)
+            stream = torch.cuda.default_stream(device)
+            with torch.cuda.stream(stream):
+                gpu_val = _to_device_tree(pinned, device, non_blocking=True)
+            stream.synchronize()
+        with self._lock:
+            existing = self._cache.get(args)
+            if existing is not None:
+                self._hits += 1
+                return existing
+            if len(self._cache) >= self._maxsize:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[args] = gpu_val
+            self._misses += 1
+            return gpu_val
+
+    def transfer_capturing(self, *args: Any) -> Any:
+        """Copy into graph-pool memory on a cold-cache miss during CUDA graph capture."""
+        device = args[-1]
+        cpu_args = args[:-1]
+        with self._lock:
+            pinned = self._pinned.get(cpu_args)
+        if pinned is not None:
+            return _to_device_tree(pinned, device, non_blocking=True)
+        return _to_device_tree(self._cpu_fn(*cpu_args), device)
+
+    def cache_clear(self) -> None:
+        with self._lock:
+            self._cache.clear()
+            self._hits = 0
+            self._misses = 0
+
+    def cache_info(self) -> _CudaCacheInfo:
+        with self._lock:
+            return _CudaCacheInfo(self._hits, self._misses, self._maxsize, len(self._cache))
 
 
 def _safe_ldexp(x: torch.Tensor, exp: torch.Tensor) -> torch.Tensor:
@@ -96,71 +193,74 @@ class _WeightedChannelMean(torch.autograd.Function):
 
     @staticmethod
     def forward(x: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
-        weighted = x * w
-        weighted_totals = weighted.cumsum(-1)[..., -1]
-        weight_totals = w.cumsum(-1)[..., -1]
-        amax_w = w.amax(dim=-1, keepdim=True)
-        positive_w = amax_w > 0
-        _, ew = torch.frexp(torch.where(positive_w, amax_w, 1.0))
-        shift_w = torch.where(positive_w, 1 - ew, 0)
+        with _cuda_device_guard(x.device):
+            weighted = x * w
+            weighted_totals = weighted.cumsum(-1)[..., -1]
+            weight_totals = w.cumsum(-1)[..., -1]
+            amax_w = w.amax(dim=-1, keepdim=True)
+            positive_w = amax_w > 0
+            _, ew = torch.frexp(torch.where(positive_w, amax_w, 1.0))
+            shift_w = torch.where(positive_w, 1 - ew, 0)
 
-        means = weighted_totals / weight_totals
-        underflowed = (
-            positive_w.squeeze(-1)
-            & (amax_w.squeeze(-1) < 1.0)
-            & (
-                (weight_totals < _MIN_NORMAL)
-                | (
-                    (weighted_totals < _SUBNORMAL_GUARD)
-                    & ((x > 0) & (w > 0) & (weighted < _MIN_NORMAL)).any(dim=-1)
+            means = weighted_totals / weight_totals
+            underflowed = (
+                positive_w.squeeze(-1)
+                & (amax_w.squeeze(-1) < 1.0)
+                & (
+                    (weight_totals < _MIN_NORMAL)
+                    | (
+                        (weighted_totals < _SUBNORMAL_GUARD)
+                        & ((x > 0) & (w > 0) & (weighted < _MIN_NORMAL)).any(dim=-1)
+                    )
                 )
             )
-        )
-        w_s = _scale_pow2(w, shift_w)
-        w_total_s = w_s.cumsum(-1)[..., -1]
-        x_active = torch.where(w > 0, x, 0.0)
-        amax_x = x_active.amax(dim=-1, keepdim=True)
-        positive_x = amax_x > 0
-        _, ex = torch.frexp(torch.where(positive_x, amax_x, 1.0))
-        shift_x = torch.where(positive_x, -ex, 0)
-        x_s = _scale_pow2(x_active, shift_x)
-        scaled_means = _scale_pow2(
-            (x_s * w_s).cumsum(-1)[..., -1] / w_total_s,
-            -shift_x.squeeze(-1),
-        )
-        scaled_means = torch.where(positive_x.squeeze(-1), scaled_means, 0.0)
-        return torch.where(underflowed, scaled_means, means)
+            w_s = _scale_pow2(w, shift_w)
+            w_total_s = w_s.cumsum(-1)[..., -1]
+            x_active = torch.where(w > 0, x, 0.0)
+            amax_x = x_active.amax(dim=-1, keepdim=True)
+            positive_x = amax_x > 0
+            _, ex = torch.frexp(torch.where(positive_x, amax_x, 1.0))
+            shift_x = torch.where(positive_x, -ex, 0)
+            x_s = _scale_pow2(x_active, shift_x)
+            scaled_means = _scale_pow2(
+                (x_s * w_s).cumsum(-1)[..., -1] / w_total_s,
+                -shift_x.squeeze(-1),
+            )
+            scaled_means = torch.where(positive_x.squeeze(-1), scaled_means, 0.0)
+            return torch.where(underflowed, scaled_means, means)
 
     @staticmethod
     def setup_context(ctx, inputs, output):
         x, w = inputs
-        shift_w = _weight_shift(w)
+        with _cuda_device_guard(w.device):
+            shift_w = _weight_shift(w)
         ctx.save_for_backward(x, w, output, shift_w)
         ctx.save_for_forward(x, w, output, shift_w)
 
     @staticmethod
     def jvp(ctx, dx, dw):
         x, w, means, shift_w = ctx.saved_for_forward
-        w_s = _scale_pow2(w, shift_w)
-        w_total_s = w_s.cumsum(-1)[..., -1:]
-        tangent = None
-        if dx is not None:
-            dx_term = torch.where(
-                (w > 0) | (w_total_s == 0),
-                (w_s / w_total_s) * dx,
-                0.0,
-            ).cumsum(-1)[..., -1]
-            tangent = dx_term
-        if dw is not None:
-            with torch.no_grad():
-                _, eb = torch.frexp(dw)
-            dw_unit = _scale_pow2(dw, -eb)
-            dw_term = _scale_pow2(
-                ((x - means.unsqueeze(-1)) / w_total_s) * dw_unit,
-                shift_w + eb,
-            ).cumsum(-1)[..., -1]
-            tangent = dw_term if tangent is None else tangent + dw_term
-        return torch.zeros_like(means) if tangent is None else tangent
+        with _cuda_device_guard(x.device):
+            w_s = _scale_pow2(w, shift_w)
+            w_total_s = w_s.cumsum(-1)[..., -1:]
+            tangent = None
+            if dx is not None:
+                dx_term = torch.where(
+                    (w > 0) | (w_total_s == 0),
+                    (w_s / w_total_s) * dx,
+                    0.0,
+                ).cumsum(-1)[..., -1]
+                tangent = dx_term
+            if dw is not None:
+                with torch.no_grad():
+                    _, eb = torch.frexp(dw)
+                dw_unit = _scale_pow2(dw, -eb)
+                dw_term = _scale_pow2(
+                    ((x - means.unsqueeze(-1)) / w_total_s) * dw_unit,
+                    shift_w + eb,
+                ).cumsum(-1)[..., -1]
+                tangent = dw_term if tangent is None else tangent + dw_term
+            return torch.zeros_like(means) if tangent is None else tangent
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
@@ -168,14 +268,15 @@ class _WeightedChannelMean(torch.autograd.Function):
         need_x, need_w = ctx.needs_input_grad
         if not need_x and not need_w:
             return None, None
-        if not need_w:
-            w_s = _scale_pow2(w, shift_w)
-            w_total_s = w_s.cumsum(-1)[..., -1:]
-            return grad_out.unsqueeze(-1) * (w_s / w_total_s), None
-        grad_x, grad_w = _WeightedChannelMeanBackward.apply(
-            grad_out, x, w, means.detach(), shift_w, need_x
-        )
-        return grad_x, grad_w
+        with _cuda_device_guard(x.device):
+            if not need_w:
+                w_s = _scale_pow2(w, shift_w)
+                w_total_s = w_s.cumsum(-1)[..., -1:]
+                return grad_out.unsqueeze(-1) * (w_s / w_total_s), None
+            grad_x, grad_w = _WeightedChannelMeanBackward.apply(
+                grad_out, x, w, means.detach(), shift_w, need_x
+            )
+            return grad_x, grad_w
 
 
 def _weighted_mean_bwd_jvp(
@@ -325,9 +426,10 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
         need_x: bool,
         need_w: bool,
     ):
-        return _weighted_mean_bwd_vjp(
-            grad_out, x, w, means, shift_w, gg_x, gg_w, need_g, need_x, need_w
-        )
+        with _cuda_device_guard(x.device):
+            return _weighted_mean_bwd_vjp(
+                grad_out, x, w, means, shift_w, gg_x, gg_w, need_g, need_x, need_w
+            )
 
     @staticmethod
     def setup_context(ctx, inputs, output):
@@ -367,9 +469,10 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
         need_gg_w = ctx.has_gg_w and ctx.needs_input_grad[1]
         if not need_gg_x and not need_gg_w:
             return (None,) * 10
-        d_gg_x, d_gg_w = _weighted_mean_bwd_jvp(
-            grad_out, x, w, means, shift_w, v_g, v_x, v_w, need_x=need_gg_x
-        )
+        with _cuda_device_guard(x.device):
+            d_gg_x, d_gg_w = _weighted_mean_bwd_jvp(
+                grad_out, x, w, means, shift_w, v_g, v_x, v_w, need_x=need_gg_x
+            )
         return (
             d_gg_x if need_gg_x else None,
             d_gg_w if need_gg_w else None,
@@ -400,12 +503,13 @@ class _WeightedChannelMeanBackward(torch.autograd.Function):
         shift_w: torch.Tensor,
         need_x: bool = True,
     ) -> tuple[torch.Tensor | None, torch.Tensor]:
-        w_s = _scale_pow2(w, shift_w)
-        w_total_s = w_s.cumsum(-1)[..., -1:]
-        grad_col = grad_out.unsqueeze(-1)
-        grad_x = grad_col * (w_s / w_total_s) if need_x else None
-        grad_w = _scale_pow2(grad_col * ((x - means.unsqueeze(-1)) / w_total_s), shift_w)
-        return grad_x, grad_w
+        with _cuda_device_guard(x.device):
+            w_s = _scale_pow2(w, shift_w)
+            w_total_s = w_s.cumsum(-1)[..., -1:]
+            grad_col = grad_out.unsqueeze(-1)
+            grad_x = grad_col * (w_s / w_total_s) if need_x else None
+            grad_w = _scale_pow2(grad_col * ((x - means.unsqueeze(-1)) / w_total_s), shift_w)
+            return grad_x, grad_w
 
     @staticmethod
     def setup_context(ctx, inputs, output):
@@ -433,17 +537,19 @@ class _WeightedChannelMeanBackward(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dg, dx, dw, dmeans, dshift, dneed_x):
         grad_out, x, w, means, shift_w = ctx.saved_for_forward
-        return _weighted_mean_bwd_jvp(
-            grad_out, x, w, means, shift_w, dg, dx, dw, need_x=ctx.need_x
-        )
+        with _cuda_device_guard(x.device):
+            return _weighted_mean_bwd_jvp(
+                grad_out, x, w, means, shift_w, dg, dx, dw, need_x=ctx.need_x
+            )
 
     @staticmethod
     def backward(ctx, gg_x: torch.Tensor | None, gg_w: torch.Tensor | None):
         grad_out, x, w, means, shift_w = ctx.saved_tensors
         need_g, need_x, need_w = ctx.needs_input_grad[:3]
-        d_grad_out, d_x, d_w = _WeightedChannelMeanVjp.apply(
-            gg_x, gg_w, grad_out, x, w, means, shift_w, need_g, need_x, need_w
-        )
+        with _cuda_device_guard(x.device):
+            d_grad_out, d_x, d_w = _WeightedChannelMeanVjp.apply(
+                gg_x, gg_w, grad_out, x, w, means, shift_w, need_g, need_x, need_w
+            )
         return d_grad_out, d_x, d_w, None, None, None
 
 
@@ -535,9 +641,10 @@ class _SafeLog10MeanVjp(torch.autograd.Function):
         need_g: bool,
         need_t: bool,
     ) -> tuple[torch.Tensor | None, torch.Tensor | None]:
-        d_grad_out = _scaled_log10_d1(gg_t, total) if need_g else None
-        d_total = _scaled_log10_d2(grad_out, gg_t, total) if need_t else None
-        return d_grad_out, d_total
+        with _cuda_device_guard(total.device):
+            d_grad_out = _scaled_log10_d1(gg_t, total) if need_g else None
+            d_total = _scaled_log10_d2(grad_out, gg_t, total) if need_t else None
+            return d_grad_out, d_total
 
     @staticmethod
     def setup_context(ctx, inputs, output):
@@ -566,15 +673,16 @@ class _SafeLog10MeanVjp(torch.autograd.Function):
         grad_out, total = ctx.saved_tensors
         if not ctx.needs_input_grad[0]:
             return None, None, None, None, None
-        d_gg_t = None
-        if v_g is not None:
-            d_gg_t = _scaled_log10_d1(v_g, total)
-        if v_t is not None:
-            t_term = _scaled_log10_d2(grad_out, v_t, total)
-            d_gg_t = t_term if d_gg_t is None else d_gg_t + t_term
-        if d_gg_t is None:
-            d_gg_t = torch.zeros_like(total)
-        return d_gg_t, None, None, None, None
+        with _cuda_device_guard(total.device):
+            d_gg_t = None
+            if v_g is not None:
+                d_gg_t = _scaled_log10_d1(v_g, total)
+            if v_t is not None:
+                t_term = _scaled_log10_d2(grad_out, v_t, total)
+                d_gg_t = t_term if d_gg_t is None else d_gg_t + t_term
+            if d_gg_t is None:
+                d_gg_t = torch.zeros_like(total)
+            return d_gg_t, None, None, None, None
 
 
 class _SafeLog10MeanBackward(torch.autograd.Function):
@@ -586,7 +694,8 @@ class _SafeLog10MeanBackward(torch.autograd.Function):
 
     @staticmethod
     def forward(grad_out: torch.Tensor, total: torch.Tensor) -> torch.Tensor:
-        return _scaled_log10_d1(grad_out, total)
+        with _cuda_device_guard(total.device):
+            return _scaled_log10_d1(grad_out, total)
 
     @staticmethod
     def setup_context(ctx, inputs, output):
@@ -609,13 +718,14 @@ class _SafeLog10MeanBackward(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dg, dt):
         grad_out, total = ctx.saved_for_forward
-        tangent = None
-        if dg is not None:
-            tangent = _scaled_log10_d1(dg, total)
-        if dt is not None:
-            t_term = _scaled_log10_d2(grad_out, dt, total)
-            tangent = t_term if tangent is None else tangent + t_term
-        return torch.zeros_like(total) if tangent is None else tangent
+        with _cuda_device_guard(total.device):
+            tangent = None
+            if dg is not None:
+                tangent = _scaled_log10_d1(dg, total)
+            if dt is not None:
+                t_term = _scaled_log10_d2(grad_out, dt, total)
+                tangent = t_term if tangent is None else tangent + t_term
+            return torch.zeros_like(total) if tangent is None else tangent
 
     @staticmethod
     def backward(ctx, gg_t: torch.Tensor | None):
@@ -623,7 +733,8 @@ class _SafeLog10MeanBackward(torch.autograd.Function):
         need_g, need_t = ctx.needs_input_grad
         if gg_t is None or (not need_g and not need_t):
             return None, None
-        return _SafeLog10MeanVjp.apply(gg_t, grad_out, total, need_g, need_t)
+        with _cuda_device_guard(total.device):
+            return _SafeLog10MeanVjp.apply(gg_t, grad_out, total, need_g, need_t)
 
 
 class _SafeLog10Mean(torch.autograd.Function):
@@ -633,7 +744,8 @@ class _SafeLog10Mean(torch.autograd.Function):
 
     @staticmethod
     def forward(total: torch.Tensor, mean: torch.Tensor) -> torch.Tensor:
-        return torch.log10(mean)
+        with _cuda_device_guard(mean.device):
+            return torch.log10(mean)
 
     @staticmethod
     def setup_context(ctx, inputs, output):
@@ -644,16 +756,18 @@ class _SafeLog10Mean(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dtotal, dmean):
         (total,) = ctx.saved_for_forward
-        if dtotal is None:
-            return torch.zeros_like(total)
-        return _SafeLog10MeanBackward.apply(dtotal, total)
+        with _cuda_device_guard(total.device):
+            if dtotal is None:
+                return torch.zeros_like(total)
+            return _SafeLog10MeanBackward.apply(dtotal, total)
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
         (total,) = ctx.saved_tensors
         if not ctx.needs_input_grad[0]:
             return None, None
-        return _SafeLog10MeanBackward.apply(grad_out, total), None
+        with _cuda_device_guard(total.device):
+            return _SafeLog10MeanBackward.apply(grad_out, total), None
 
 
 def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:

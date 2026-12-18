@@ -7,6 +7,7 @@ import torch
 from torch.nn.functional import pad
 
 from ._basic_bands import BANDS_HZ
+from .reducers import _CudaTableCache
 
 
 def _normalize_device(device) -> torch.device:
@@ -217,15 +218,7 @@ def _spread_lower_cpu(n: int) -> _SpreadLowerConstants:
         )
 
 
-@lru_cache(maxsize=16)
-def _spread_lower_cuda(n: int, device: torch.device) -> _SpreadLowerConstants:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.cuda.device(device):
-        stream = torch.cuda.default_stream(device)
-        with torch.cuda.stream(stream):
-            tables = _SpreadLowerConstants(*(t.to(device=device) for t in _spread_lower_cpu(n)))
-        stream.synchronize()
-        return tables
+_spread_lower_cuda = _CudaTableCache(_spread_lower_cpu, maxsize=16)
 
 
 def _spread_lower(n: int, device) -> _SpreadLowerConstants:
@@ -233,10 +226,13 @@ def _spread_lower(n: int, device) -> _SpreadLowerConstants:
     if target.type == "cpu":
         return _spread_lower_cpu(n)
     if target.type == "cuda":
+        cached = _spread_lower_cuda.peek(n, target)
+        if cached is not None:
+            return cached
         with torch.cuda.device(target):
             if not torch.cuda.is_current_stream_capturing():
                 return _spread_lower_cuda(n, target)
-            return _SpreadLowerConstants(*(t.to(device=target) for t in _spread_lower_cpu(n)))
+            return _spread_lower_cuda.transfer_capturing(n, target)
     return _SpreadLowerConstants(*(t.to(device=target) for t in _spread_lower_cpu(n)))
 
 
@@ -248,15 +244,7 @@ def _basic_upper_base_cpu() -> torch.Tensor:
         return 10 ** ((-2.4 - 23 / center) / 4)
 
 
-@lru_cache(maxsize=16)
-def _basic_upper_base_cuda(device: torch.device) -> torch.Tensor:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.cuda.device(device):
-        stream = torch.cuda.default_stream(device)
-        with torch.cuda.stream(stream):
-            table = _basic_upper_base_cpu().to(device=device)
-        stream.synchronize()
-        return table
+_basic_upper_base_cuda = _CudaTableCache(_basic_upper_base_cpu, maxsize=16)
 
 
 def _basic_upper_base(device) -> torch.Tensor:
@@ -264,10 +252,13 @@ def _basic_upper_base(device) -> torch.Tensor:
     if target.type == "cpu":
         return _basic_upper_base_cpu()
     if target.type == "cuda":
+        cached = _basic_upper_base_cuda.peek(target)
+        if cached is not None:
+            return cached
         with torch.cuda.device(target):
             if not torch.cuda.is_current_stream_capturing():
                 return _basic_upper_base_cuda(target)
-            return _basic_upper_base_cpu().to(device=target)
+            return _basic_upper_base_cuda.transfer_capturing(target)
     return _basic_upper_base_cpu().to(device=target)
 
 
@@ -397,15 +388,7 @@ def _excitation_constants_cpu() -> _ExcitationConstants:
         )
 
 
-@lru_cache(maxsize=16)
-def _excitation_constants_cuda(device: torch.device) -> _ExcitationConstants:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.cuda.device(device):
-        stream = torch.cuda.default_stream(device)
-        with torch.cuda.stream(stream):
-            constants = _ExcitationConstants(*(t.to(device=device) for t in _excitation_constants_cpu()))
-        stream.synchronize()
-        return constants
+_excitation_constants_cuda = _CudaTableCache(_excitation_constants_cpu, maxsize=16)
 
 
 def _excitation_constants(device) -> _ExcitationConstants:
@@ -413,10 +396,13 @@ def _excitation_constants(device) -> _ExcitationConstants:
     if target.type == "cpu":
         return _excitation_constants_cpu()
     if target.type == "cuda":
+        cached = _excitation_constants_cuda.peek(target)
+        if cached is not None:
+            return cached
         with torch.cuda.device(target):
             if not torch.cuda.is_current_stream_capturing():
                 return _excitation_constants_cuda(target)
-            return _ExcitationConstants(*(t.to(device=target) for t in _excitation_constants_cpu()))
+            return _excitation_constants_cuda.transfer_capturing(target)
     return _ExcitationConstants(*(t.to(device=target) for t in _excitation_constants_cpu()))
 
 
