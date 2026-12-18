@@ -1,5 +1,6 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
 import importlib.util
+import inspect
 import signal
 import subprocess
 import sys
@@ -199,15 +200,17 @@ class MetricCheckpointRecomputation(unittest.TestCase):
         self.assertTrue(((per_example > 0) & (per_example < 100)).all().item())
         self.assertEqual(len({round(v, 2) for v in per_example.tolist()}), 3)
 
-        cases = (
+        cases = [
             ("reentrant-square", True, {}, True),
             ("reentrant-direct", True, {}, False),
             ("nonreentrant-square", False, {}, True),
             # Control: with early_stop=True and no downstream op saving the metric output,
             # PyTorch can stop recomputation before TorchMetrics reduces batch state.
             ("nonreentrant-direct-control", False, {}, False),
-            ("nonreentrant-direct-no-early-stop", False, {"early_stop": False}, False),
-        )
+        ]
+        # early_stop was added to torch.utils.checkpoint.checkpoint in PyTorch 2.9.
+        if "early_stop" in inspect.signature(torch.utils.checkpoint.checkpoint).parameters:
+            cases.append(("nonreentrant-direct-no-early-stop", False, {"early_stop": False}, False))
         for label, use_reentrant, ckpt_kwargs, post_square in cases:
             with self.subTest(case=label):
                 def apply(metric, x, post_square=post_square):
