@@ -6,12 +6,14 @@ import torch
 
 from .batch import _check_chunk_frames, score_batch
 from .read_plan import _check_sample_rate
+from .score import _compiler_disable
 
 
 def _check_fs(fs: int) -> None:
     _check_sample_rate(fs, name="fs")
 
 
+@_compiler_disable
 def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
                 channel_dim: int | None = None, chunk_frames: int = 16) -> torch.Tensor:
     """Return clipped 2f quality per example for aligned normalized audio at 48 kHz.
@@ -29,7 +31,8 @@ def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
     passing the one-sided inward derivative for samples in (32767/32768, 1].
     We support torch.func.grad, vjp, jacrev and hessian, and reject
     torch.func.vmap; pass batched waveforms directly to two_f_model or
-    score_batch instead.
+    score_batch instead. Under torch.compile, scoring executes eagerly across
+    a clean graph break (fullgraph=True raises an unsupported graph-break error).
     """
     _check_fs(fs)
     _check_chunk_frames(chunk_frames)

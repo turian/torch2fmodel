@@ -12,7 +12,7 @@ from .modulation import ModulationState, _modulation_detached as _modulation
 from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
 from .reducers import MODULATION_DELAY_FRAMES, _SafeLog10Mean
-from .score import FeatureScore, score_from_features
+from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import _basic_retention, _temporal_spread, mcgill_retention
 from .waveform import WaveformFeatures
 
@@ -213,6 +213,7 @@ def _adb_b_batch(
     return torch.where(positive, ordinary, torch.where(count > 0, -0.5, 0.0).to(total))
 
 
+@_compiler_disable
 def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000,
                    chunk_frames: int = 16) -> WaveformFeatures:
     """Return one pair of McGill features per row of aligned [B,C,T] CPU or CUDA waveforms.
@@ -221,6 +222,7 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
     at 48 kHz with one or two channels. chunk_frames bounds the spectral forward
     work per tile. Gradients through earlier chunks and frames are retained.
     At ties, rounding in different kernels can select different subgradients.
+    Under torch.compile, scoring executes eagerly across a clean graph break.
     """
     rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
     with torch.amp.autocast(device_type=rows.steps.device.type, enabled=False):
@@ -255,6 +257,7 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
         return WaveformFeatures(modulation, adb)
 
 
+@_compiler_disable
 def score_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000,
                 chunk_frames: int = 16) -> FeatureScore:
     """Score each pair of aligned [B,C,T] CPU or CUDA waveforms in PCM-count units."""

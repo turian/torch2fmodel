@@ -10,7 +10,7 @@ from .modulation import ModulationState, _modulation_detached, mcgill_modulation
 from .power import mcgill_frame_power
 from .read_plan import McGillReadPlan, mcgill_read_plan
 from .reducers import adb_b, avg_mod_diff_1b
-from .score import FeatureScore, score_from_features
+from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import mcgill_retention, temporal_spread
 
 
@@ -78,6 +78,7 @@ def _precursors(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int
                            torch.stack(probability), torch.stack(steps))
 
 
+@_compiler_disable
 def features(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000) -> WaveformFeatures:
     """Compute scalar AvgModDiff1B and ADBB on one aligned, decoded 48 kHz pair.
 
@@ -86,16 +87,19 @@ def features(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 
     The test can also be float64 in PCM-count units within [-32768, 32767],
     preserving continuous amplitude and autograd. Each empty reduction gives
     zero. Eligible modulation rows with zero total weight give historical NaN.
+    Under torch.compile, scoring executes eagerly across a clean graph break.
     """
     rows = _precursors(reference, test, sample_rate=sample_rate)
     modulation = avg_mod_diff_1b(rows.modulation, rows.weights, warmup_frames=rows.plan.warmup_frames)
     return WaveformFeatures(modulation, adb_b(rows.probability, rows.steps))
 
 
+@_compiler_disable
 def score(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000) -> FeatureScore:
     """Return raw and [0, 100]-clipped 2f scores under the waveform features contract.
 
     The calibration accepts finite features. Inspect features() directly for
     an exceptional historical reduction that yields a nonfinite feature.
+    Under torch.compile, scoring executes eagerly across a clean graph break.
     """
     return score_from_features(*features(reference, test, sample_rate=sample_rate))
