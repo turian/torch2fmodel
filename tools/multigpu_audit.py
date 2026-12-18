@@ -1587,11 +1587,53 @@ def run_p0_4() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def run_p0_5_body() -> dict[str, Any]:
+def _install_nosync_cache_mutant() -> None:
+    """Monkeypatch _CudaTableCache.__call__ to omit stream.synchronize() (isolated negative control)."""
+    import torch
+    from torch2fmodel import reducers
+
+    def _call_without_sync(self, *args: Any) -> Any:
+        with self._lock:
+            val = self._cache.get(args)
+            if val is not None:
+                self._hits += 1
+                return val
+        device = args[-1]
+        cpu_args = args[:-1]
+        exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+        with exit_inference, torch.no_grad(), torch.cuda.device(device):
+            cpu_val = self._cpu_fn(*cpu_args)
+            with self._lock:
+                pinned = self._pinned.get(cpu_args)
+            if pinned is None:
+                pinned = reducers._pin_tree(cpu_val)
+                with self._lock:
+                    self._pinned.setdefault(cpu_args, pinned)
+            stream = torch.cuda.default_stream(device)
+            with torch.cuda.stream(stream):
+                gpu_val = reducers._to_device_tree(pinned, device, non_blocking=True)
+            # Deliberately omit stream.synchronize() for negative-control testing.
+        with self._lock:
+            existing = self._cache.get(args)
+            if existing is not None:
+                self._hits += 1
+                return existing
+            if len(self._cache) >= self._maxsize:
+                self._cache.pop(next(iter(self._cache)))
+            self._cache[args] = gpu_val
+            self._misses += 1
+            return gpu_val
+
+    reducers._CudaTableCache.__call__ = _call_without_sync  # type: ignore[method-assign]
+
+
+def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
     import torch
     import torch2fmodel as twof
 
     preflight = check_preflight()
+    if drop_cache_sync:
+        _install_nosync_cache_mutant()
     has_tm = importlib.util.find_spec("torchmetrics") is not None
     dev0 = torch.device("cuda", 0)
     dev1 = torch.device("cuda", 1)
@@ -1615,39 +1657,37 @@ def run_p0_5_body() -> dict[str, Any]:
         torch.cuda.synchronize(1)
 
     # 5A: Side stream s1 on cuda:1 while current_device == 0, with delayed default_stream(1).
+    sleep_cycles = 400_000_000
     s1 = torch.cuda.Stream(device=1)
     with torch.cuda.device(1):
-        delay_a = torch.randn((1024, 1024), dtype=torch.float32, device=dev1)
-        delay_b = torch.randn((1024, 1024), dtype=torch.float32, device=dev1)
         ref1 = ref_cpu.to(dev1)
         tst1 = tst_cpu.to(dev1)
         torch.cuda.synchronize(1)
 
     # Planted unsynchronized H2D negative control on delayed default_stream(1) vs s1:
-    # Fill dst with sentinel 999.0 on s1; enqueue slow matmuls + async H2D of 1.0 on default_stream(1);
+    # Fill dst with sentinel 999.0; enqueue fixed GPU sleep + async H2D of 1.0 on default_stream(1);
     # read dst immediately on s1 without synchronization -> s1 observes 999.0 (stale!).
-    with torch.cuda.device(1):
-        src_pinned = torch.ones((4096,), dtype=torch.float64, pin_memory=True)
-        dst = torch.full((4096,), 999.0, dtype=torch.float64, device=dev1)
-        probe = torch.empty_like(dst)
-        torch.cuda.synchronize(1)
-        def1 = torch.cuda.default_stream(1)
-        with torch.cuda.stream(def1):
-            tmp = delay_a
-            for _ in range(40):
-                tmp = tmp @ delay_b
-            dst.copy_(src_pinned, non_blocking=True)
-        with torch.cuda.stream(s1):
-            probe.copy_(dst)
-        s1.synchronize()
-        def1.synchronize()
-        stale_observed = bool((probe.cpu() == 999.0).all().item())
-        final_copied = bool((dst.cpu() == 1.0).all().item())
-        if not (stale_observed and final_copied):
-            raise AssertionError(
-                f"P0.5 planted side-stream race control did not trigger as expected: "
-                f"stale={stale_observed}, final={final_copied}"
-            )
+    if not drop_cache_sync:
+        with torch.cuda.device(1):
+            src_pinned = torch.ones((4096,), dtype=torch.float64, pin_memory=True)
+            dst = torch.full((4096,), 999.0, dtype=torch.float64, device=dev1)
+            probe = torch.empty_like(dst)
+            torch.cuda.synchronize(1)
+            def1 = torch.cuda.default_stream(1)
+            with torch.cuda.stream(def1):
+                torch.cuda._sleep(sleep_cycles)
+                dst.copy_(src_pinned, non_blocking=True)
+            with torch.cuda.stream(s1):
+                probe.copy_(dst)
+            s1.synchronize()
+            def1.synchronize()
+            stale_observed = bool((probe.cpu() == 999.0).all().item())
+            final_copied = bool((dst.cpu() == 1.0).all().item())
+            if not (stale_observed and final_copied):
+                raise AssertionError(
+                    f"P0.5 planted side-stream race control did not trigger as expected: "
+                    f"stale={stale_observed}, final={final_copied}"
+                )
 
     # Now test real cold & warm cache on side stream s1 with delayed default_stream(1) and current=0.
     for mode in ("cold", "warm"):
@@ -1656,9 +1696,7 @@ def run_p0_5_body() -> dict[str, Any]:
         with torch.cuda.device(1):
             def1 = torch.cuda.default_stream(1)
             with torch.cuda.stream(def1):
-                tmp = delay_a
-                for _ in range(25):
-                    tmp = tmp @ delay_b
+                torch.cuda._sleep(sleep_cycles)
         torch.cuda.set_device(0)
         with torch.cuda.stream(s1), torch.cuda.device(0):
             if torch.cuda.current_device() != 0 or torch.cuda.current_stream(1) != s1:
@@ -1671,6 +1709,8 @@ def run_p0_5_body() -> dict[str, Any]:
         s1.synchronize()
         torch.cuda.synchronize(1)
         _assert_bitwise_equal(base1, sc.raw, f"P0.5.side_stream.{mode}")
+        if drop_cache_sync and mode == "cold":
+            return {"cell": "P0.5_mutant_nosync", "unexpected_pass": True}
 
     # 5B: 8-thread multi-GPU barrier (cold caches, opposite current_device per thread).
     _clear_all_cuda_caches()
@@ -1805,11 +1845,30 @@ def run_p0_5_orchestrated() -> dict[str, Any]:
         raise AssertionError(
             f"CUDA_VISIBLE_DEVICES=1,0 did not swap GPU UUIDs: default={default_res['uuids']}, swapped={swapped_res['uuids']}"
         )
+
+    # Planted mutant negative control: omit stream.synchronize() from _CudaTableCache.__call__
+    # in an isolated subprocess and verify the real cold side-stream check catches the race.
+    mp_res = subprocess.run(
+        [sys.executable, "-u", str(Path(__file__).resolve()), "_cell", "P0.5_mutant_nosync"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    if mp_res.returncode == 0:
+        raise AssertionError(
+            f"P0.5 unsynchronized-cache mutant was NOT caught by the real side-stream check!\n"
+            f"stdout:\n{mp_res.stdout}\nstderr:\n{mp_res.stderr}"
+        )
+    err_tail = (mp_res.stderr or mp_res.stdout).strip().splitlines()[-3:]
+
     summary = {
         "cell": "P0.5",
         "default_order": default_res,
         "swapped_order_1_0": swapped_res,
         "uuids_swapped": True,
+        "unsync_cache_mutant_caught": True,
+        "unsync_cache_mutant_rc": mp_res.returncode,
+        "unsync_cache_mutant_tail": err_tail,
     }
     print("CELL_RESULT " + json.dumps(summary, sort_keys=True), flush=True)
     return summary
@@ -2355,6 +2414,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.name == "P0.5_body":
             run_p0_5_body()
+            return 0
+        if args.name == "P0.5_mutant_nosync":
+            run_p0_5_body(drop_cache_sync=True)
             return 0
         if args.name == "P0.6":
             run_p0_6()

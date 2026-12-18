@@ -381,6 +381,7 @@ class MultiGpuAuditRuntimeTests(unittest.TestCase):
         mod = self._load_audit_module()
         res = mod.run_p0_5_orchestrated()
         self.assertTrue(res["uuids_swapped"])
+        self.assertTrue(res["unsync_cache_mutant_caught"])
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_p0_6_two_rank_nccl_ddp_smoke(self):
