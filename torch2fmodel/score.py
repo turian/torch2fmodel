@@ -23,7 +23,10 @@ def _skip_code_recursively(code) -> None:
     strategy_cls = getattr(eval_frame, "_FrameExecStrategy", None)
     action_cls = getattr(eval_frame, "_FrameAction", None)
     if set_strategy is not None and strategy_cls is not None and action_cls is not None:
-        set_strategy(code, strategy_cls(action_cls.SKIP, action_cls.SKIP))
+        try:
+            set_strategy(code, strategy_cls(action_cls.SKIP, action_cls.SKIP))
+        except (AttributeError, TypeError):
+            pass
 
 
 def _compiler_disable(fn):

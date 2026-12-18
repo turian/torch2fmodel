@@ -163,15 +163,19 @@ def run_score_from_features(m, a):
     return twof.score_from_features(m * 1.1, a * 0.9).clipped * 0.5
 
 m_e = torch.tensor([12.5, 4.0], dtype=torch.float64, requires_grad=True)
-a_e = torch.tensor([0.2, -0.3], dtype=torch.float64, requires_grad=True)
-ys_e = run_score_from_features(m_e, a_e).sum()
-gm_e, ga_e = torch.autograd.grad(ys_e, (m_e, a_e))
+a_e = torch.tensor([1.0, 2.0], dtype=torch.float64, requires_grad=True)
+ys_e = run_score_from_features(m_e, a_e)
+gm_e, ga_e = torch.autograd.grad(ys_e.sum(), (m_e, a_e))
 
 m_c = m_e.detach().clone().requires_grad_(True)
 a_c = a_e.detach().clone().requires_grad_(True)
-ys_c = torch.compile(run_score_from_features, backend="aot_eager")(m_c, a_c).sum()
-gm_c, ga_c = torch.autograd.grad(ys_c, (m_c, a_c))
-assert torch.equal(ys_e, ys_c) and torch.equal(gm_e, gm_c) and torch.equal(ga_e, ga_c)
+ys_c = torch.compile(run_score_from_features, backend="aot_eager")(m_c, a_c)
+gm_c, ga_c = torch.autograd.grad(ys_c.sum(), (m_c, a_c))
+assert torch.equal(ys_e, ys_c), "score_from_features: elementwise forward mismatch vs eager"
+assert bool(((ys_c > 0.0) & (ys_c < 50.0)).all()), f"expected interior scaled scores, got {ys_c}"
+assert torch.equal(gm_e, gm_c) and torch.equal(ga_e, ga_c), "score_from_features: backward mismatch vs eager"
+assert bool((gm_c != 0).all() and (ga_c != 0).all()), f"expected nonzero gradients, got {gm_c}, {ga_c}"
+assert bool(torch.isfinite(ys_c).all() and torch.isfinite(gm_c).all() and torch.isfinite(ga_c).all())
 
 # 1c. Exactly one clean graph break across reset()
 for _ in range(2):
