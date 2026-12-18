@@ -312,14 +312,18 @@ def validate_index(files, hashes):
                 and url.path.rsplit("/", 1)[-1] == name, f"Unexpected PyPI file or digest: {name}")
 
 
+# Allow Fastly negative-cache 404s from the pre-upload probe to expire (>180s window).
+SERVED_POLL_DELAYS = (5, 5, 5, 5, 10, 10, 10, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15)
+
+
 def fetch_served(version, hashes, destination):
-    # Briefly allow the immutable release list to propagate after the registry accepts the upload.
-    for poll in range(6):
+    # Allow the immutable release list to propagate past Fastly's negative-cache 404 TTL.
+    for attempt in range(len(SERVED_POLL_DELAYS) + 1):
         files = pypi_files(version) or []
         print("Visible PyPI files:", [e["filename"] for e in files], flush=True)
-        if len(files) >= len(hashes) or poll == 5:
+        if len(files) >= len(hashes) or attempt == len(SERVED_POLL_DELAYS):
             break
-        time.sleep(5)
+        time.sleep(SERVED_POLL_DELAYS[attempt])
     validate_index(files, hashes)
     destination.mkdir()
     for entry in files:
