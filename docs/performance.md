@@ -28,13 +28,13 @@ At this clip and chunk size, batching increased A100 throughput (7.6× from 23.3
 
 ## Modal L4 and CPU frontier vs. McGill Octave
 
-We measured `torch2fmodel==0.9.3` (`48 kHz` mono, warm medians) alongside
-persistent McGill `PQevalAudio-v1r0` under GNU Octave `8.4.0` (`1` thread) in
-ephemeral Modal containers (`NVIDIA L4 sm_89`, `8` vCPU / `16 GiB` RAM,
-`torch 2.16.0+cu132`, `MEASURED` in
+We measured `torch2fmodel==0.9.3` (`48 kHz` mono) alongside persistent McGill
+`PQevalAudio-v1r0` under GNU Octave `8.4.0` (`1` thread) in ephemeral Modal
+containers (`NVIDIA L4 sm_89`, `8` vCPU / `16 GiB` RAM, `torch 2.16.0+cu132`,
+`MEASURED` in
 [verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621)).
-Throughput is real-time factor (`RTF = B × D / wall_s`) and VRAM is peak
-`torch.cuda.max_memory_allocated()`.
+Each cell reports measured wall-clock latency, real-time factor
+(`RTF = B × D / wall_s`), and GPU memory as recorded in that run.
 
 | Implementation / device | `B=1, 1 s` | `B=1, 5 s` | `B=1, 10 s` | `B=8, 5 s` | `B=32, 5 s` | `B=64, 1 s` | `B=64, 5 s` | `B=64, 10 s` |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -42,14 +42,18 @@ Throughput is real-time factor (`RTF = B × D / wall_s`) and VRAM is peak
 | torch2fmodel CPU (`8` threads) | `43.8 ms` (`22.8x`) | `209.1 ms` (`23.9x`) | `428.9 ms` (`23.3x`) | `489.9 ms` (`81.6x`) | `2,092 ms` (`76.5x`) | **`698.4 ms` (`91.6x`)** | `3,828 ms` (`83.6x`) | `7,703 ms` (`83.1x`) |
 | torch2fmodel CPU (`1` thread) | `77.3 ms` (`13.0x`) | `353.9 ms` (`14.1x`) | `733.0 ms` (`13.6x`) | — | — | — | — | — |
 | McGill `PQevalAudio-v1r0` Octave (`1` thread) | `7,982 ms` (`0.13x`) | `40,934 ms` (`0.12x`) | `80,695 ms` (`0.12x`) | — | — | — | — | — |
-| Forward+backward (torch2fmodel L4 CUDA) | `51.8 ms` (`6.59x`, `11.7 MiB`, `0.34 s`) | `631.2 ms` (`7.92x`, `120.6 MiB`) | — | **`633.8 ms` (`63.1x`, `979.1 MiB`)** | — | — | — | — |
+| Forward+backward (torch2fmodel L4 CUDA) | — | `631.2 ms` (`7.92x`, `120.6 MiB`) | — | **`633.8 ms` (`63.1x`, `979.1 MiB`)** | — | — | — | — |
 
-Relative to persistent single-thread Octave `PQevalAudio-v1r0` (`0.12x–0.13x`
-RTF), torch2fmodel is `103×–116×` faster on `1`-thread CPU (`13.0x–14.1x` RTF),
-`~650×–730×` faster on `8`-thread CPU (`83.1x–91.6x` RTF), and `~5,300×` faster
-on batched L4 CUDA (`656.5x` RTF at `B = 64 × 10 s`). Because Modal containers
-are shared cloud VMs, we treat these numbers as diagnostic cross-engine
-frontier measurements rather than exclusive release baselines.
+In a separate shorter autograd cell matching torchzimtohrli's maximum
+differentiable window (`B = 1`, `16,384` samples = `0.341 s`), forward+backward
+on L4 CUDA took `51.8 ms` (`6.59x` RTF, `11.7 MiB` GPU memory). Relative to
+persistent single-thread Octave `PQevalAudio-v1r0` (`0.12x–0.13x` RTF),
+torch2fmodel is `103×–116×` faster on `1`-thread CPU (`13.0x–14.1x` RTF),
+`~626×–730×` faster on batched `8`-thread CPU (`76.5x–91.6x` RTF across
+`B = 8..64`), and `~5,300×` faster on batched L4 CUDA (`656.5x` RTF at
+`B = 64 × 10 s`). Because Modal containers are shared cloud VMs, we treat these
+numbers as diagnostic cross-engine frontier measurements rather than exclusive
+release baselines.
 
 ## Why gradients can differ
 

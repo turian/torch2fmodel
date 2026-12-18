@@ -480,10 +480,11 @@ True
 
 ## Speed and memory frontier
 
-We measured `torch2fmodel==0.9.3` (`48 kHz` mono, warm medians) alongside
-persistent McGill `PQevalAudio-v1r0` under GNU Octave `8.4.0` (`1` thread) in
-ephemeral Modal containers (`NVIDIA L4 sm_89`, `8` vCPU / `16 GiB` RAM,
-`torch 2.16.0+cu132`, `MEASURED` in
+We measured `torch2fmodel==0.9.3` (`48 kHz` mono) alongside persistent McGill
+`PQevalAudio-v1r0` under GNU Octave `8.4.0` (`1` thread) in ephemeral Modal
+containers (`NVIDIA L4 sm_89`, `8` vCPU / `16 GiB` RAM, `torch 2.16.0+cu132`;
+wall-clock latency, throughput `RTF = B × D / wall_s`, and reported GPU memory
+`MEASURED` in
 [verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621);
 full table in [docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave)):
 
@@ -495,17 +496,18 @@ full table in [docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontie
 | McGill `PQevalAudio-v1r0` Octave (`1` thread) | `7,982 ms` (`0.13x`) | `40,934 ms` (`0.12x`) | `80,695 ms` (`0.12x`) | — | — | — |
 
 - **Batched L4 CUDA reaches `656.5x` RTF (`~5,300×` faster than McGill Octave):**
-  at `B = 64 × 10 s` (`640` audio-seconds in `974.8 ms`, `1,566.6 MiB` peak
-  CUDA VRAM), with zero batch-extent rejections across all tested `B ≤ 64,
+  at `B = 64 × 10 s` (`640` audio-seconds in `974.8 ms`, `1,566.6 MiB` GPU
+  memory), with zero batch-extent rejections across all tested `B ≤ 64,
   D ≤ 10 s` cells.
-- **CPU beats L4 at `B = 1`:** single-thread CPU (`13.0x–14.1x` RTF) is
-  `103×–116×` faster than persistent Octave (`0.12x–0.13x` RTF), and `8`-thread
-  CPU reaches `91.6x` RTF (`B = 64 × 1 s`, `~650×–730×` faster than Octave) and
-  beats unbatched L4 CUDA (`22.8x–23.9x` vs. `17.0x–17.6x` RTF) because L4's
-  `1:64` FP64 rate dominates small batches.
+- **8-thread CPU beats L4 at `B = 1`:** `8`-thread CPU (`22.8x–23.9x` RTF) is
+  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF) because L4's `1:64` FP64
+  rate dominates small batches, and reaches `76.5x–91.6x` RTF when batched
+  (`~626×–730×` faster than persistent Octave across `B = 8..64`). Single-thread
+  CPU (`13.0x–14.1x` RTF) trails L4 CUDA slightly at `B = 1` while still running
+  `103×–116×` faster than persistent Octave (`0.12x–0.13x` RTF).
 - **Differentiable forward+backward on L4 CUDA (`MEASURED`):** `B = 1 × 5 s`
-  takes `631.2 ms` (`7.92x` RTF, `120.6 MiB` VRAM) and `B = 8 × 5 s` takes
-  `633.8 ms` (`63.1x` RTF, `979.1 MiB` VRAM).
+  takes `631.2 ms` (`7.92x` RTF, `120.6 MiB` GPU memory) and `B = 8 × 5 s`
+  takes `633.8 ms` (`63.1x` RTF, `979.1 MiB` GPU memory).
 
 ## Psychoacoustic blind spots and cross-corpus summary
 
@@ -541,28 +543,33 @@ McGill `PQevalAudio-v1r0` / ITU-R BS.1387-1:
   monotonically past `4` samples (`0.08 ms`): `16` samples (`0.33 ms`) →
   `97.40`, `48` samples (`1.0 ms`) → `87.36`, `240` samples (`5.0 ms`) →
   `74.30`, `480` samples (`10.0 ms`) → `60.98`, `4,800` samples (`100 ms`) →
-  `16.26`. Swapping `(ref, deg)` on `lpf_4000Hz` shifts the score by `12.87`
-  points (`42.55` vs. `29.69`).
+  `16.26`. Swapping `(ref, deg)` changes `awgn20` from `23.51` to `24.50` in
+  both McGill Octave and torch2fmodel (and changes `lpf_4000Hz` from `42.55` to
+  `29.69` in torch2fmodel; swapped `lpf_4000Hz` is `UNMEASURED` in Octave).
 
 On open human-listening corpora (`MEASURED` in
 [verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621)):
 
 - **Time-aligned speech codecs (`mcernak/EARS-EMO-OpenACE`, `N = 144`, strictly held-out):**
-  global `|ρ| = 0.7437` (`95% CI [0.698, 0.791]`), P.1401 `r = 0.7929` (tying
-  torchzimtohrli globally), and leading within-trial (`|ρ| = 0.7889` vs.
-  `0.7000`).
+  ties torchzimtohrli in global `|ρ|` (`0.7437` vs. `0.7437`, `95% CI
+  [0.698, 0.791]`), with P.1401 `r = 0.7929` (vs. `0.7949` for torchzimtohrli),
+  and leads within-trial (`|ρ| = 0.7889` vs. `0.7000`).
 - **Simulated VoIP and packet-loss speech (`NISQA_TEST_FOR` & `NISQA_TEST_P501`, `N = 240` each, strictly held-out):**
-  drops to `|ρ| = 0.3328` and `0.3896`, trailing torchzimtohrli by `-0.306` and
-  `-0.311` Spearman because VoIP timing jitter triggers PEAQ's sample-delay
-  collapse (whereas DTW absorbs timing drift).
-- **Source separation (`SEBASS-DB`, global `|ρ|`):** `SASSEC` `0.8999` (exposed
-  calibration corpus per Kastner 2024 §7.8.2), held-out `SiSEC08` `0.8737`,
-  `SiSEC18` `0.7957` (`+0.110` over torchzimtohrli), `SAOC` `0.7838`, and
-  `PEASS-DB` `0.4393`.
+  global `|ρ| = 0.3328` (`80/240` length-mismatched pairs) and `0.3896`
+  (`96/240` length-mismatched pairs), trailing torchzimtohrli by `-0.306` and
+  `-0.311` Spearman. This drop is consistent with the measured sample-delay
+  sensitivity above, though the corpus comparison does not isolate timing
+  jitter from length mismatches or other VoIP degradations.
+- **Source separation (`SEBASS-DB`, global `|ρ|`):** `SASSEC` `0.8999` vs.
+  `0.8797` for torchzimtohrli (exposed calibration corpus for torch2fmodel per
+  Kastner 2024 §7.8.2), held-out `SiSEC08` `0.8737` vs. `0.8414`, and
+  `SiSEC18` `0.7957` vs. `0.6858` (`+0.110`), while trailing torchzimtohrli on
+  `SAOC` (`0.7838` vs. `0.8044`) and `PEASS-DB` (`0.4393` vs. `0.5202`).
 - **`UNMEASURED`:** `WASPAA 2025 Metrics Bake-Off` (Zenodo returned `HTTP 403`
   to Modal cloud egress), full four-cohort `ODAQ-Collection` statistics,
-  Torcoli et al. (2021) `boundary_disabled` comparison, and sharp-onset
-  `2,043`-sample cliff probe.
+  Torcoli et al. (2021) `boundary_disabled` comparison, sharp-onset
+  `2,043`-sample cliff probe, and targeted 1-ULP frame-detection discontinuity
+  audit.
 
 ## Implementation status
 
