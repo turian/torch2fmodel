@@ -1,11 +1,52 @@
 # What the 2f-model checks establish
 
-The historical profile reproduces the two PEAQ Basic features used by the
-April 2020 AudioLabs calibration. The reference is McGill PQevalAudio Basic
-v1r0 running under GNU Octave with a WAV compatibility adapter. The comparison
-covers neither the remaining PEAQ features nor ITU conformance.
+The historical profile reproduces the two PEAQ Basic features (`AvgModDiff1B`
+and `ADBB`) used by the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
+([Kastner & Herre, WASPAA 2019](https://doi.org/10.1109/WASPAA.2019.8937179);
+[Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content)).
+The reference is McGill `PQevalAudio` Basic v1r0 (Kabal, 2002; derived from
+[ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
+later superseded by [ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.1387-2-202305-we/en))
+running under GNU Octave with a WAV compatibility adapter. Spectral power is
+calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale sine level
+([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
+[`torch2fmodel/power.py:26`](../torch2fmodel/power.py#L26)) with no gain or
+loudness normalization, so digital gain directly shifts masking thresholds and
+scores. The SASSEC corpus (182 ordered pairs sharing 14 references) is the
+AudioLabs / Kastner (2024) calibration table; reproducing its published scores
+verifies numerical parity, not unseen perceptual generalization. The comparison
+covers neither the remaining PEAQ features nor ITU-R BS.1387 conformance.
 
-## What passed on 0.9.0?
+## What passed on 0.9.3?
+
+We qualified [scorer commit `151f265`](https://github.com/turian/torch2fmodel/tree/151f26571a025bab0f99623c0cbd24ce830db983)
+in [qualification run `50221080753`](https://github.com/turian/torch2fmodel/actions/runs/50221080753/attempts/1)
+and published the full records in [verify2fmodel v0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3).
+
+- **Reference CPU and ODAQ** — In the [0.9.3 CPU record](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/evidence.json)
+  (Python 3.12.12, Torch 2.13.0+cpu, one Torch thread), scalar and batch calls
+  matched all 182 published SASSEC calibration scores to three decimals
+  (max abs 2.14 × 10⁻¹⁴ vs McGill), and **full sustained and asymmetric CPU
+  gradients passed with 0 failed coordinates and 0 branch changes**. On
+  [210 ODAQ trials](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/odaq.json)
+  (194 distinct decoded pairs, 121,191 retained frames, all fresh McGill Octave
+  runs), raw and clipped scores differed from McGill by at most 2.14 × 10⁻¹⁴
+  points (`AvgModDiff1B` ≤ 2.85 × 10⁻¹⁴, `ADBB` ≤ 4.45 × 10⁻¹⁶).
+- **Eight-GPU CUDA sweep** — In the [0.9.3 CUDA record](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/cuda.json)
+  (`T4`, `A10`, `A100-40GB`, `L40S`, `H200` on Torch 2.13.0+cu126; `B200`,
+  `RTX-PRO-6000` and advisory `B300` on Torch 2.14.1+cu130), all eight GPUs
+  matched all 182 SASSEC calibration scores (max abs 2.85 × 10⁻¹⁴), all six
+  native traces (2,748 rows) and both asymmetric gradient trials (0 failed
+  coordinates). On the tie-sensitive sustained fixture, samplewise CUDA
+  gradients still differed from scalar gradients at 41,954 of 131,072
+  coordinates (max abs 2.22 × 10⁻⁶) on `T4`, `A100-40GB`, `H200`, `B200` and
+  `B300`, and at 46,720 coordinates (max abs 2.63 × 10⁻⁶) on `A10`, `L40S` and
+  `RTX-PRO-6000` (`ADBB` gradients and bilateral finite differences passed on
+  all eight GPUs). On the frozen challenge, cases D and E passed on all eight
+  GPUs while cases A, B and C failed strict `signed_dB` sign comparison at
+  frame 85 (band 101) identically across all eight architectures.
+
+## What passed on 0.9.0? (historical)
 
 We qualified [scorer commit `db8aaf3`](https://github.com/turian/torch2fmodel/tree/db8aaf3b7fcc9f891ed99d7ac1905360dbef516f)
 in [attempt 1](https://github.com/turian/torch2fmodel/actions/runs/49541653586/attempts/1).
@@ -20,8 +61,9 @@ We installed the wheel built from the source distribution (sdist) and ran
 the examples outside the checkout. We did not separately install the
 served sdist in a fresh environment.
 
-On Linux x86-64 we reproduced the 182 published SASSEC scores on CPU and
-A100. The [CPU ODAQ comparison](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/odaq.json)
+On Linux x86-64 we reproduced the 182 published SASSEC calibration scores on
+CPU and A100 (verifying numerical parity with the AudioLabs / Kastner 2024
+reference table, not unseen generalization). The [CPU ODAQ comparison](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/odaq.json)
 used a [separately pinned observer](https://github.com/turian/torch2fmodel/tree/491f4d35d0210c5cdd0daead2003980547bd8a46)
 for 210 trials with 194 distinct decoded pairs. The maximum errors in
 both raw and clipped scores were below 2.85 × 10⁻¹⁴ points.
@@ -56,9 +98,12 @@ Every affected band contributed zero probability and zero disturbance
 steps on both devices. We have not isolated the cause of the different
 counts. We keep both strict failures visible.
 
-On the published wheel, fixed-branch gradient checks passed. For the sustained
-waveform, the scalar and batch raw-score gradients missed the coordinatewise
-tolerance at 29,165 of 131,072 samples on CPU and 59,804 on A100. The
+On the historical 0.9.0 wheel, fixed-branch gradient checks passed, while for
+the sustained waveform, scalar and batch raw-score gradients missed the
+coordinatewise tolerance at 29,165 of 131,072 samples on CPU and 59,804 on
+A100 (as recorded above, 0.9.3 passed sustained CPU gradients with 0 failed
+coordinates while CUDA sustained gradients differed at 41,954–46,720
+coordinates across eight GPUs). The
 asymmetric control passed. The [earlier development study](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172)
 at `0f779b4` also found 59,804 A100 differences, with a maximum absolute
 difference of 2.15231 × 10⁻⁶. Each new wheel needs its own GPU evidence.
