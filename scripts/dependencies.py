@@ -4,6 +4,7 @@
 # ///
 """Check update policy offline, or query OSV for the public versions in this tree."""
 import argparse
+import itertools
 import json
 import os
 from pathlib import Path
@@ -31,48 +32,92 @@ def remote_ref(ref):
 
 
 HEX64 = re.compile(r"[0-9a-f]{64}", re.ASCII)
+_MATRIX_EXPR_RE = re.compile(r"\$\{\{\s*matrix\.([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}", re.ASCII)
+
+
+def _resolve_matrix_rows(job, filename):
+    strategy = job.get("strategy") if isinstance(job, dict) else None
+    require(
+        isinstance(strategy, dict),
+        f"Expected a strategy matrix for setup-uv checksum in {filename}",
+    )
+    matrix = strategy.get("matrix")
+    require(
+        isinstance(matrix, dict) and matrix,
+        f"Expected a static matrix mapping for setup-uv checksum in {filename}",
+    )
+    include = matrix["include"] if "include" in matrix else []
+    exclude = matrix["exclude"] if "exclude" in matrix else []
+    require(
+        isinstance(include, list) and all(isinstance(row, dict) for row in include),
+        f"Expected a list of mappings in matrix.include in {filename}",
+    )
+    require(
+        isinstance(exclude, list) and all(isinstance(row, dict) and row for row in exclude),
+        f"Expected a list of non-empty mappings in matrix.exclude in {filename}",
+    )
+
+    axis_keys = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
+    for axis, values in axis_keys.items():
+        require(
+            isinstance(values, list) and len(values) > 0,
+            f"Expected a non-empty list for matrix.{axis} in {filename}",
+        )
+
+    rows = []
+    if axis_keys:
+        keys = list(axis_keys)
+        for values in itertools.product(*(axis_keys[k] for k in keys)):
+            combo = dict(zip(keys, values, strict=True))
+            if any(all(combo.get(k) == v for k, v in exc.items()) for exc in exclude):
+                continue
+            rows.append(combo)
+
+    extra_rows = []
+    for inc in include:
+        matched = False
+        if axis_keys:
+            for row in rows:
+                if all(row[k] == inc[k] for k in axis_keys if k in inc):
+                    row.update(inc)
+                    matched = True
+        if not matched:
+            extra_rows.append(dict(inc))
+
+    resolved = [*rows, *extra_rows]
+    require(len(resolved) > 0, f"Empty strategy matrix for setup-uv checksum in {filename}")
+    return resolved, include
 
 
 def require_setup_uv_checksum(step, job, filename):
     with_map = step.get("with")
     require(isinstance(with_map, dict), f"Missing with mapping for setup-uv in {filename}")
     raw = with_map.get("checksum")
-    require(isinstance(raw, str) and raw.strip(), f"Missing setup-uv checksum in {filename}")
-    raw = raw.strip()
-    match = re.fullmatch(r"\$\{\{\s*matrix\.([\w-]+)\s*\}\}", raw, re.ASCII)
-    if not match:
-        require(HEX64.fullmatch(raw), f"Expected 64-lowercase-hex setup-uv checksum in {filename}: {raw!r}")
+    require(isinstance(raw, str) and bool(raw), f"Missing setup-uv checksum in {filename}")
+    if HEX64.fullmatch(raw):
         return (raw,)
+    match = _MATRIX_EXPR_RE.fullmatch(raw)
+    require(
+        match,
+        f"Expected 64-lowercase-hex setup-uv checksum in {filename}: {raw!r}",
+    )
     key = match.group(1)
-    matrix = (job.get("strategy") or {}).get("matrix") if isinstance(job, dict) else None
-    require(isinstance(matrix, dict), f"Missing strategy.matrix for {raw} in {filename}")
-    resolved = []
-    has_top = key in matrix
-    if has_top:
-        values = matrix[key]
-        require(isinstance(values, list) and values, f"Empty matrix.{key} for setup-uv checksum in {filename}")
-        for value in values:
-            require(isinstance(value, str) and HEX64.fullmatch(value),
-                    f"Expected 64-lowercase-hex matrix.{key} in {filename}: {value!r}")
-            resolved.append(value)
-    includes = matrix.get("include")
-    if includes is not None:
-        require(isinstance(includes, list), f"Invalid matrix.include in {filename}")
-        top_keys = {k: v for k, v in matrix.items() if k not in ("include", "exclude")}
-        for entry in includes:
-            require(isinstance(entry, dict), f"Invalid matrix.include entry in {filename}")
-            overlapping = [k for k in entry if k in top_keys]
-            augments_existing = (
-                has_top
-                and bool(overlapping)
-                and all(isinstance(top_keys[k], list) and entry[k] in top_keys[k] for k in overlapping)
+    rows, include = _resolve_matrix_rows(job, filename)
+    for inc in include:
+        if key in inc:
+            inc_val = inc[key]
+            require(
+                isinstance(inc_val, str) and bool(HEX64.fullmatch(inc_val)),
+                f"Expected 64-lowercase-hex matrix.{key} value in matrix.include in {filename}: {inc_val!r}",
             )
-            if key in entry or not augments_existing:
-                value = entry.get(key)
-                require(isinstance(value, str) and HEX64.fullmatch(value),
-                        f"Expected 64-lowercase-hex matrix.include.{key} in {filename}: {value!r}")
-                resolved.append(value)
-    require(resolved, f"No resolved matrix.{key} setup-uv checksums in {filename}")
+    resolved = []
+    for row in rows:
+        value = row.get(key)
+        require(
+            isinstance(value, str) and bool(HEX64.fullmatch(value)),
+            f"Expected 64-lowercase-hex matrix.{key} value for every matrix row in {filename}: {value!r}",
+        )
+        resolved.append(value)
     return tuple(resolved)
 
 
@@ -119,7 +164,9 @@ def inventory(root):
             jobs = [j for j in list(workflow.get("jobs", {}).values()) + [workflow.get("runs", {})]
                     if isinstance(j, dict)]
             for job in jobs:
-                for step in [job, *job.get("steps", [])]:
+                for step in [job, *(job.get("steps") or [])]:
+                    if not isinstance(step, dict):
+                        continue
                     ref = step.get("uses", "")
                     if not ref or ref.startswith("./"):
                         continue
@@ -127,8 +174,9 @@ def inventory(root):
                     if workflow_call:
                         packages.add(("Git commit", repository, commit))
                         continue
-                    actions.add((repository, commit))
-                    if repository.lower() == "astral-sh/setup-uv":
+                    repository_lower = repository.lower()
+                    actions.add((repository_lower, commit))
+                    if repository_lower == "astral-sh/setup-uv":
                         require_setup_uv_checksum(step, job, filename)
                         packages.add(("PyPI", "uv", step["with"]["version"]))
             packages.update(("PyPI", name.lower(), v) for name, v in re.findall(r"--with ([\w-]+)==([\w.]+)", text))
