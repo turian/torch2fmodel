@@ -45,6 +45,8 @@ def _active_stereo_pair(
     amplitudes: tuple[int, int] = (7000, 5200),
     disturb_left: tuple[int, int] = (11, 14000),
     disturb_right: tuple[int, int] = (17, 9000),
+    *,
+    full_span: bool = False,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Build an active non-identity stereo pair [2, length] in float64."""
     i = torch.arange(length, dtype=torch.float64)
@@ -52,9 +54,11 @@ def _active_stereo_pair(
     ref_r = amplitudes[1] * (2 * ((i // periods[1]) % 2) - 1)
     target = torch.stack((ref_l, ref_r)) / 32768.0
     preds = target.clone()
-    preds[0, :1536] = (disturb_left[1] * (2 * ((i[:1536] // disturb_left[0]) % 2) - 1)) / 32768.0
-    preds[1, 1024:2560] = (
-        disturb_right[1] * (2 * ((i[1024:2560] // disturb_right[0]) % 2) - 1)
+    left_end = length if full_span else 1536
+    right_end = length if full_span else 2560
+    preds[0, :left_end] = (disturb_left[1] * (2 * ((i[:left_end] // disturb_left[0]) % 2) - 1)) / 32768.0
+    preds[1, 1024:right_end] = (
+        disturb_right[1] * (2 * ((i[1024:right_end] // disturb_right[0]) % 2) - 1)
     ) / 32768.0
     return preds, target
 
@@ -84,7 +88,16 @@ class AutocastSafety(unittest.TestCase):
     def _assert_all_entry_points_zero_drift(
         self, device: torch.device, autocast_dtype: torch.dtype
     ) -> None:
-        preds64, target64 = _active_stereo_pair(6 * 1024 + 300)
+        # Use 27 * 1024 samples (> 24-frame modulation delay) with full-span disturbance
+        # so both AvgModDiff1B and ADBB paths are actively exercised under autocast.
+        preds64, target64 = _active_stereo_pair(
+            27 * 1024,
+            periods=(29, 43),
+            amplitudes=(7000, 5200),
+            disturb_left=(29, 8600),
+            disturb_right=(43, 6400),
+            full_span=True,
+        )
         preds64 = preds64.to(device)
         target64 = target64.to(device)
         preds32 = preds64.float()
@@ -113,6 +126,8 @@ class AutocastSafety(unittest.TestCase):
         # 2. features_batch & score_batch (forward + backward)
         est_b = est_pcm.unsqueeze(0).clone().requires_grad_()
         fb_base = twof.features_batch(ref_pcm.unsqueeze(0), est_b)
+        self.assertGreater(fb_base.avg_mod_diff_1b.item(), 0.0)
+        self.assertNotEqual(fb_base.adb_b.item(), 0.0)
         sb_base = twof.score_batch(ref_pcm.unsqueeze(0), est_b)
         (gb_base,) = torch.autograd.grad(sb_base.raw.sum(), est_b)
 
@@ -250,9 +265,21 @@ class DeviceAndBoundaryContracts(unittest.TestCase):
         base_f64 = torch.zeros(1, SAMPLES, dtype=torch.float64, device=device)
 
         f32_min_subnormal = math.ldexp(1.0, -149)
-        f32_max_subnormal = math.nextafter(torch.finfo(torch.float32).smallest_normal, 0.0)
+        f32_max_subnormal = math.ldexp(1.0, -126) - math.ldexp(1.0, -149)
         f64_min_subnormal = math.ldexp(1.0, -1074)
         f64_max_subnormal = math.nextafter(torch.finfo(torch.float64).smallest_normal, 0.0)
+
+        # Verify each subnormal fixture stays strictly nonzero and subnormal in its target dtype.
+        f32_tiny = torch.finfo(torch.float32).tiny
+        f64_tiny = torch.finfo(torch.float64).tiny
+        for sub in (f32_min_subnormal, f32_max_subnormal):
+            casted = torch.tensor(sub, dtype=torch.float32).item()
+            self.assertGreater(casted, 0.0)
+            self.assertLess(casted, f32_tiny)
+        for sub in (f64_min_subnormal, f64_max_subnormal):
+            casted = torch.tensor(sub, dtype=torch.float64).item()
+            self.assertGreater(casted, 0.0)
+            self.assertLess(casted, f64_tiny)
 
         accepted_f32 = (
             1.0,
@@ -373,13 +400,15 @@ class DeviceAndBoundaryContracts(unittest.TestCase):
         meta_f32 = torch.empty((1, SAMPLES), dtype=torch.float32, device="meta")
         meta_i16 = torch.empty((1, 1, SAMPLES), dtype=torch.int16, device="meta")
         meta_f64 = torch.empty((1, 1, SAMPLES), dtype=torch.float64, device="meta")
-        meta_feat = torch.empty((1,), dtype=torch.float64, device="meta")
+        meta_feat_f64 = torch.empty((1,), dtype=torch.float64, device="meta")
+        meta_feat_f32 = torch.empty((1,), dtype=torch.float32, device="meta")
 
         for call in (
             lambda: twof.two_f_model(meta_f32, meta_f32),
             lambda: twof.score_batch(meta_i16, meta_f64),
             lambda: twof.features_batch(meta_i16, meta_f64),
-            lambda: twof.score_from_features(meta_feat, meta_feat),
+            lambda: twof.score_from_features(meta_feat_f64, meta_feat_f64),
+            lambda: twof.score_from_features(meta_feat_f32, meta_feat_f32),
         ):
             with self.assertRaisesRegex(ValueError, r"float64.*\.cpu\(\)"):
                 call()
@@ -406,6 +435,7 @@ class DeviceAndBoundaryContracts(unittest.TestCase):
         mps_f32 = torch.zeros((1, SAMPLES), dtype=torch.float32, device="mps")
         mps_i16_2d = torch.zeros((1, SAMPLES), dtype=torch.int16, device="mps")
         mps_i16_3d = torch.zeros((1, 1, SAMPLES), dtype=torch.int16, device="mps")
+        mps_feat_f32 = torch.zeros((1,), dtype=torch.float32, device="mps")
 
         for call in (
             lambda: twof.two_f_model(mps_f32, mps_f32),
@@ -413,6 +443,7 @@ class DeviceAndBoundaryContracts(unittest.TestCase):
             lambda: twof.features(mps_i16_2d, mps_i16_2d),
             lambda: twof.score_batch(mps_i16_3d, mps_i16_3d),
             lambda: twof.features_batch(mps_i16_3d, mps_i16_3d),
+            lambda: twof.score_from_features(mps_feat_f32, mps_feat_f32),
         ):
             with self.assertRaisesRegex(ValueError, r"float64.*MPS.*\.cpu\(\)"):
                 call()
@@ -468,8 +499,8 @@ def _run_uneven_ddp_worker(rank: int, store_path: str) -> None:
         preds, target = _uneven_ddp_dataset()
         all_scores = twof.two_f_model(preds, target, channel_dim=-2)
 
-        # Single-process reference metric over full 9-example dataset.
-        single = twof.TwoFModel(channel_dim=-2)
+        # Strictly local single-process reference (sync_on_compute=False so it never all-reduces).
+        single = twof.TwoFModel(channel_dim=-2, sync_on_compute=False)
         single.update(preds, target)
         expected_e1 = single.compute()
         torch.testing.assert_close(expected_e1, all_scores.mean(), rtol=0, atol=1e-12)
@@ -480,6 +511,7 @@ def _run_uneven_ddp_worker(rank: int, store_path: str) -> None:
         r0_mean_e1 = all_scores[:6].mean().item()
         r1_mean_e1 = all_scores[6:].mean().item()
         unweighted_e1 = 0.5 * (r0_mean_e1 + r1_mean_e1)
+        assert abs(expected_e1.item() - r0_mean_e1) > 0.5, (expected_e1.item(), r0_mean_e1)
         assert abs(unweighted_e1 - expected_e1.item()) > 0.5, (unweighted_e1, expected_e1.item())
 
         metric = twof.TwoFModel(channel_dim=-2)
@@ -514,7 +546,9 @@ def _run_uneven_ddp_worker(rank: int, store_path: str) -> None:
         single.reset()
         single.update(preds[e2_all], target[e2_all])
         expected_e2 = single.compute()
+        torch.testing.assert_close(expected_e2, all_scores[e2_all].mean(), rtol=0, atol=1e-12)
         assert abs(expected_e2.item() - expected_e1.item()) > 0.5
+        assert abs(expected_e2.item() - all_scores[e2_r0].mean().item()) > 0.5
         unweighted_e2 = 0.5 * (all_scores[e2_r0].mean().item() + all_scores[e2_r1].mean().item())
         assert abs(unweighted_e2 - expected_e2.item()) > 0.5
 
@@ -537,9 +571,12 @@ def _run_uneven_ddp_worker(rank: int, store_path: str) -> None:
         metric.reset()
         e3_r0 = [8]
         e3_r1 = [0, 2, 3, 7]
+        e3_all = e3_r0 + e3_r1
         single.reset()
-        single.update(preds[e3_r0 + e3_r1], target[e3_r0 + e3_r1])
+        single.update(preds[e3_all], target[e3_all])
         expected_e3 = single.compute()
+        torch.testing.assert_close(expected_e3, all_scores[e3_all].mean(), rtol=0, atol=1e-12)
+        assert abs(expected_e3.item() - all_scores[e3_r0].mean().item()) > 0.5
         if rank == 0:
             metric.update(preds[e3_r0], target[e3_r0])
         else:

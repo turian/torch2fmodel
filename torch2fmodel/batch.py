@@ -75,16 +75,18 @@ def _check_chunk_frames(chunk_frames) -> None:
 
 def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
     _check_sample_rate(sample_rate)
-    if (not isinstance(reference, torch.Tensor) or reference.layout != torch.strided
-            or reference.is_nested or reference.dtype != torch.int16):
+    if not isinstance(reference, torch.Tensor) or reference.layout != torch.strided or reference.is_nested:
         raise TypeError("Batch reference requires dense decoded int16 PCM")
-    if (not isinstance(test, torch.Tensor) or test.layout != torch.strided or test.is_nested
-            or test.dtype not in (torch.int16, torch.float64)):
+    if not isinstance(test, torch.Tensor) or test.layout != torch.strided or test.is_nested:
+        raise TypeError("Batch test requires dense int16 or float64 PCM-count amplitudes")
+    _check_supported_device(reference.device)
+    _check_supported_device(test.device)
+    if reference.dtype != torch.int16:
+        raise TypeError("Batch reference requires dense decoded int16 PCM")
+    if test.dtype not in (torch.int16, torch.float64):
         raise TypeError("Batch test requires dense int16 or float64 PCM-count amplitudes")
     if reference.ndim != 3 or reference.size(1) not in (1, 2) or reference.shape != test.shape:
         raise ValueError("Expected matching [batch, channels, samples] with one or two channels")
-    _check_supported_device(reference.device)
-    _check_supported_device(test.device)
     if reference.device != test.device:
         raise ValueError("Batch reference and test must share a CPU or CUDA device")
     _check_chunk_frames(chunk_frames)

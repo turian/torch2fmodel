@@ -29,11 +29,12 @@ class _Precursors(NamedTuple):
 
 def _precursors(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000) -> _Precursors:
     plan = mcgill_read_plan(reference, sample_rate=sample_rate)
-    if (not isinstance(test, torch.Tensor) or test.layout != torch.strided or test.is_nested
-            or test.dtype not in (torch.int16, torch.float64)):
+    if not isinstance(test, torch.Tensor) or test.layout != torch.strided or test.is_nested:
         raise TypeError("Expected dense test samples as int16 or float64 PCM-count amplitudes")
     if test.device.type != "cpu":
         _check_supported_device(test.device, cpu_only=True)
+    if test.dtype not in (torch.int16, torch.float64):
+        raise TypeError("Expected dense test samples as int16 or float64 PCM-count amplitudes")
     if test.shape != reference.shape:
         raise ValueError("Test waveform must have the same CPU channel and sample layout as reference")
     if test.dtype == torch.float64 and not ((test >= -32768) & (test <= 32767)).all():
