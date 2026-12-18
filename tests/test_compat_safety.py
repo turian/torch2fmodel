@@ -140,10 +140,11 @@ class AutocastSafety(unittest.TestCase):
                 (d_ac.clipped, d_base.clipped),
                 (d_ac.avg_mod_diff_1b, d_base.avg_mod_diff_1b),
                 (d_ac.adb_b, d_base.adb_b),
-                (gd_ac, gd_base),
             ):
                 self.assertEqual(got.dtype, torch.float64, label)
                 torch.testing.assert_close(got, exp, rtol=0, atol=0)
+            self.assertEqual(gd_ac.dtype, p_in.dtype, label)
+            torch.testing.assert_close(gd_ac, gd_base, rtol=0, atol=0)
             self.assertTrue(torch.equal(d_ac.active_frames, d_base.active_frames))
             self.assertTrue(torch.equal(d_ac.has_active_reference, d_base.has_active_reference))
 

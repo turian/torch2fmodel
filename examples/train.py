@@ -14,32 +14,43 @@ import torch2fmodel as twof
 FS = 48_000
 
 
-def run_training_demo(steps: int = 8, samples: int = 8192) -> dict[str, float]:
-    """Optimize a scalar gain parameter toward a clean 48 kHz target tone."""
+def run_training_demo(steps: int = 6, samples: int = 32_768) -> dict[str, float]:
+    """Optimize a residual-interference suppression weight on a 48 kHz tone."""
     t = torch.arange(samples, dtype=torch.float64) / FS
     target = 0.25 * torch.sin(2.0 * torch.pi * 440.0 * t)
-    # Start with an attenuated prediction whose clipped 2f score is strictly interior.
-    gain = torch.nn.Parameter(torch.tensor(0.5, dtype=torch.float64))
-    optimizer = torch.optim.Adam([gain], lr=0.05)
+    interference = 0.25 * torch.sin(2.0 * torch.pi * 2200.0 * t)
+    # Parameterize residual out-of-band interference; reducing alpha toward 0 improves quality.
+    alpha = torch.nn.Parameter(torch.tensor(0.4, dtype=torch.float64))
+    optimizer = torch.optim.Adam([alpha], lr=0.05)
 
-    history: list[float] = []
+    with torch.no_grad():
+        initial_score = twof.two_f_model(
+            (target + alpha * interference).clamp(-1.0, 1.0),
+            target,
+            fs=FS,
+        ).item()
+
     for _ in range(steps):
         optimizer.zero_grad()
-        preds = (gain * target).clamp(-1.0, 1.0)
+        preds = (target + alpha * interference).clamp(-1.0, 1.0)
         details = twof.two_f_model_details(reference=target, degraded=preds, fs=FS)
         loss = -details.raw
         loss.backward()
-        if gain.grad is None or not torch.isfinite(gain.grad).all():
-            raise RuntimeError("Expected finite gradient with respect to gain")
+        if alpha.grad is None or not torch.isfinite(alpha.grad).all():
+            raise RuntimeError("Expected finite gradient with respect to alpha")
         optimizer.step()
-        with torch.no_grad():
-            clipped = twof.two_f_model((gain * target).clamp(-1.0, 1.0), target, fs=FS).item()
-            history.append(clipped)
+
+    with torch.no_grad():
+        final_score = twof.two_f_model(
+            (target + alpha * interference).clamp(-1.0, 1.0),
+            target,
+            fs=FS,
+        ).item()
 
     return {
-        "initial_score": history[0],
-        "final_score": history[-1],
-        "final_gain": gain.detach().item(),
+        "initial_score": initial_score,
+        "final_score": final_score,
+        "final_alpha": alpha.detach().item(),
     }
 
 
@@ -47,7 +58,7 @@ def main() -> None:
     result = run_training_demo()
     print(
         f"Initial 2f score: {result['initial_score']:.3f} -> "
-        f"Final 2f score: {result['final_score']:.3f} (gain={result['final_gain']:.4f})"
+        f"Final 2f score: {result['final_score']:.3f} (alpha={result['final_alpha']:.4f})"
     )
 
 
