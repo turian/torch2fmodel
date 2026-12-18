@@ -70,8 +70,11 @@ def _calibrated_window(device):
     target = _normalize_device(device)
     if target.type == "cpu":
         return _calibrated_window_cpu()
-    if target.type == "cuda" and not torch.cuda.is_current_stream_capturing():
-        return _calibrated_window_cuda(target)
+    if target.type == "cuda":
+        with torch.cuda.device(target):
+            if not torch.cuda.is_current_stream_capturing():
+                return _calibrated_window_cuda(target)
+            return _calibrated_window_cpu().to(device=target)
     return _calibrated_window_cpu().to(device=target)
 
 

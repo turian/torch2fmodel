@@ -11,7 +11,7 @@ from .excitation import _excitation, _excitation_constants
 from .modulation import ModulationState, _modulation_detached as _modulation
 from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
-from .reducers import MODULATION_DELAY_FRAMES, _SafeLog10Mean
+from .reducers import MODULATION_DELAY_FRAMES, _SafeLog10Mean, _cuda_device_guard, _safe_ldexp
 from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import _basic_retention, _temporal_spread, mcgill_retention
 from .waveform import WaveformFeatures
@@ -48,8 +48,11 @@ def _noise_weight(device) -> torch.Tensor:
     target = _normalize_device(device)
     if target.type == "cpu":
         return _noise_weight_cpu()
-    if target.type == "cuda" and not torch.cuda.is_current_stream_capturing():
-        return _noise_weight_cuda(target)
+    if target.type == "cuda":
+        with torch.cuda.device(target):
+            if not torch.cuda.is_current_stream_capturing():
+                return _noise_weight_cuda(target)
+            return _noise_weight_cpu().to(device=target)
     return _noise_weight_cpu().to(device=target)
 
 
@@ -81,11 +84,10 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
     if reference.device != test.device or reference.device.type not in ("cpu", "cuda"):
         raise ValueError("Batch reference and test must share a CPU or CUDA device")
     _check_chunk_frames(chunk_frames)
-    if test.dtype == torch.float64 and not ((test >= -32768) & (test <= 32767)).all():
-        raise ValueError("Test samples must be finite and in the PCM-count range [-32768, 32767]")
-
     device = test.device
-    with torch.amp.autocast(device_type=device.type, enabled=False):
+    with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
+        if test.dtype == torch.float64 and not ((test >= -32768) & (test <= 32767)).all():
+            raise ValueError("Test samples must be finite and in the PCM-count range [-32768, 32767]")
         # One whole-batch transfer preserves the checked integer selector and avoids
         # synchronization at every search block on CUDA.
         plans = tuple(mcgill_read_plan(clip) for clip in reference.cpu())
@@ -195,22 +197,23 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
 def _adb_b_batch(
     retained_mask: torch.Tensor, probability: torch.Tensor, steps: torch.Tensor
 ) -> torch.Tensor:
-    detected = retained_mask & (probability > 0.5)
-    count = detected.sum(-1)
-    total = torch.where(detected, steps, 0.0).cumsum(-1)[..., -1]
-    if not torch.isfinite(total).all():
-        raise ValueError("Accumulated detected steps exceed the float64 range")
-    positive = total > 0
-    safe_count = count.clamp_min(1)
-    safe_total = torch.where(positive, total, 1.0)
-    mean = safe_total.detach() / safe_count
-    if (positive & (mean == 0)).any():
-        raise ValueError("Positive mean of detected steps underflows float64")
-    # Preserve bit-exact log10(total / count) forward values while scaling 1st
-    # and 2nd derivatives in total so small normal and subnormal totals avoid
-    # total^2 underflow and 0 * inf = NaN.
-    ordinary = _SafeLog10Mean.apply(safe_total, mean)
-    return torch.where(positive, ordinary, torch.where(count > 0, -0.5, 0.0).to(total))
+    with _cuda_device_guard(steps.device):
+        detected = retained_mask & (probability > 0.5)
+        count = detected.sum(-1)
+        total = torch.where(detected, steps, 0.0).cumsum(-1)[..., -1]
+        if not torch.isfinite(total).all():
+            raise ValueError("Accumulated detected steps exceed the float64 range")
+        positive = total > 0
+        safe_count = count.clamp_min(1)
+        safe_total = torch.where(positive, total, 1.0)
+        mean = safe_total.detach() / safe_count
+        if (positive & (mean == 0)).any():
+            raise ValueError("Positive mean of detected steps underflows float64")
+        # Preserve bit-exact log10(total / count) forward values while scaling 1st
+        # and 2nd derivatives in total so small normal and subnormal totals avoid
+        # total^2 underflow and 0 * inf = NaN.
+        ordinary = _SafeLog10Mean.apply(safe_total, mean)
+        return torch.where(positive, ordinary, torch.where(count > 0, -0.5, 0.0).to(total))
 
 
 @_compiler_disable
@@ -225,7 +228,8 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
     Under torch.compile, scoring executes eagerly across a clean graph break.
     """
     rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
-    with torch.amp.autocast(device_type=rows.steps.device.type, enabled=False):
+    device = rows.steps.device
+    with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         if rows.steps.size(-1) == 0:
             zero = rows.steps.sum(-1)
             return WaveformFeatures(zero, zero)
@@ -238,7 +242,7 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
         shift = -exp
         half = torch.div(shift, 2, rounding_mode="trunc")
         one = torch.ones_like(w_max)
-        w_scaled = (w_elig * torch.ldexp(one, half)) * torch.ldexp(one, shift - half)
+        w_scaled = (w_elig * _safe_ldexp(one, half)) * _safe_ldexp(one, shift - half)
         weighted = (m_elig * w_scaled).cumsum(-1)[..., -1]
         weights = w_scaled.cumsum(-1)[..., -1]
         any_eligible = rows.eligible_mask.any(-1, keepdim=True)
