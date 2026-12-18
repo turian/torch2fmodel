@@ -6,7 +6,7 @@ from typing import NamedTuple
 
 import torch
 
-from .reducers import _cuda_device_guard
+from .reducers import _check_supported_device, _cuda_device_guard
 
 
 _COMPILE_DISABLE_REASON = (
@@ -76,8 +76,7 @@ def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> F
         if (not isinstance(feature, torch.Tensor) or feature.layout != torch.strided
                 or feature.is_nested or feature.dtype != torch.float64):
             raise TypeError(f"{name} must be a dense float64 tensor")
-        if feature.device.type not in ("cpu", "cuda"):
-            raise ValueError(f"{name} must be on CPU or CUDA")
+        _check_supported_device(feature.device)
     if avg_mod_diff_1b.device != adb_b.device:
         raise ValueError("AvgModDiff1B and ADBB must share a device")
     if avg_mod_diff_1b.shape != adb_b.shape:

@@ -9,7 +9,7 @@ from .excitation import _internal_noise, mcgill_excitation
 from .modulation import ModulationState, _modulation_detached, mcgill_modulation
 from .power import mcgill_frame_power
 from .read_plan import McGillReadPlan, mcgill_read_plan
-from .reducers import adb_b, avg_mod_diff_1b
+from .reducers import _check_supported_device, adb_b, avg_mod_diff_1b
 from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import mcgill_retention, temporal_spread
 
@@ -32,7 +32,9 @@ def _precursors(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int
     if (not isinstance(test, torch.Tensor) or test.layout != torch.strided or test.is_nested
             or test.dtype not in (torch.int16, torch.float64)):
         raise TypeError("Expected dense test samples as int16 or float64 PCM-count amplitudes")
-    if test.device.type != "cpu" or test.shape != reference.shape:
+    if test.device.type != "cpu":
+        _check_supported_device(test.device, cpu_only=True)
+    if test.shape != reference.shape:
         raise ValueError("Test waveform must have the same CPU channel and sample layout as reference")
     if test.dtype == torch.float64 and not ((test >= -32768) & (test <= 32767)).all():
         raise ValueError("Test samples must be finite and in the PCM-count range [-32768, 32767]")
@@ -90,8 +92,9 @@ def features(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 
     Under torch.compile, scoring executes eagerly across a clean graph break.
     """
     rows = _precursors(reference, test, sample_rate=sample_rate)
-    modulation = avg_mod_diff_1b(rows.modulation, rows.weights, warmup_frames=rows.plan.warmup_frames)
-    return WaveformFeatures(modulation, adb_b(rows.probability, rows.steps))
+    with torch.amp.autocast(device_type="cpu", enabled=False):
+        modulation = avg_mod_diff_1b(rows.modulation, rows.weights, warmup_frames=rows.plan.warmup_frames)
+        return WaveformFeatures(modulation, adb_b(rows.probability, rows.steps))
 
 
 @_compiler_disable

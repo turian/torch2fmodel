@@ -6,7 +6,7 @@ import torch
 
 from .batch import _check_chunk_frames, score_batch
 from .read_plan import _check_sample_rate
-from .reducers import _cuda_device_guard
+from .reducers import _check_supported_device, _cuda_device_guard
 from .score import _compiler_disable
 
 
@@ -43,7 +43,9 @@ def two_f_model(preds: torch.Tensor, target: torch.Tensor, fs: int = 48000, *,
             raise TypeError(f"{name} must be a dense float32 or float64 waveform")
     if preds.shape != target.shape or preds.ndim == 0 or preds.numel() == 0:
         raise ValueError("Expected matching nonempty (..., time) waveforms")
-    if preds.device != target.device or preds.device.type not in ("cpu", "cuda"):
+    _check_supported_device(preds.device)
+    _check_supported_device(target.device)
+    if preds.device != target.device:
         raise ValueError("Both inputs must share a CPU or CUDA device")
     for tensor in (preds, target):
         current = tensor

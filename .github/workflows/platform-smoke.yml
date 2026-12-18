@@ -1,0 +1,108 @@
+name: Cross-platform installed wheel smoke test
+on:
+  workflow_dispatch:
+  pull_request:
+    paths: &inputs
+      - '.github/workflows/platform-smoke.yml'
+      - 'pyproject.toml'
+      - 'uv.lock'
+      - 'torch2fmodel/**'
+      - 'tests/test_api.py'
+      - 'tests/test_compat_safety.py'
+      - 'tests/test_inputs.py'
+      - 'tests/test_numerical_edges.py'
+  push:
+    branches: [main]
+    paths: *inputs
+permissions:
+  contents: read
+concurrency:
+  group: platform-smoke-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    outputs:
+      artifact_id: ${{ steps.wheel.outputs.artifact-id }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/locked-python
+      - name: Build pure-Python wheel
+        run: |
+          uv build --no-sources --no-create-gitignore --wheel --out-dir dist
+      - id: wheel
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: platform-smoke-wheel-${{ github.run_attempt }}
+          path: dist/*.whl
+          if-no-files-found: error
+          retention-days: 1
+
+  smoke:
+    name: smoke (${{ matrix.label }})
+    needs: build
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            label: macos-arm64
+          - os: windows-latest
+            label: windows-x86_64
+          - os: ubuntu-24.04-arm
+            label: linux-arm64
+    env:
+      OMP_NUM_THREADS: 1
+      MKL_NUM_THREADS: 1
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          enable-cache: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          merge-multiple: true
+          path: dist/
+      - name: Install pinned runtime and built wheel
+        shell: bash
+        run: |
+          set -euo pipefail
+          VENV="$RUNNER_TEMP/smoke-venv"
+          uv venv --python 3.12.12 "$VENV"
+          if [[ "$RUNNER_OS" == "Windows" ]]; then
+            PY="$VENV/Scripts/python.exe"
+          else
+            PY="$VENV/bin/python"
+          fi
+          uv --no-config pip install --python "$PY" \
+            --index-url https://download.pytorch.org/whl/cpu \
+            --extra-index-url https://pypi.org/simple \
+            torch==2.13.0 torchmetrics==1.9.0
+          uv --no-config pip install --python "$PY" --no-index --no-deps dist/*.whl
+          uv --no-config pip check --python "$PY"
+          echo "SMOKE_PYTHON=$PY" >> "$GITHUB_ENV"
+      - name: Run deterministic parity, contract, and gradient smoke subset
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          "$SMOKE_PYTHON" -I -c "
+          import platform, sys, torch, torch2fmodel
+          print('platform:', platform.platform(), 'machine:', platform.machine())
+          print('python:', sys.version.split()[0], 'torch:', torch.__version__)
+          mps = hasattr(torch.backends, 'mps') and torch.backends.mps.is_available()
+          print('mps_available:', mps, 'torch2fmodel:', torch2fmodel.__file__)
+          "
+          "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_compat_safety.py" -v
+          "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_api.py" -v
+          "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_inputs.py" -v
+          "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_numerical_edges.py" -v

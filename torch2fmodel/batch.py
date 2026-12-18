@@ -15,6 +15,7 @@ from .reducers import (
     MODULATION_DELAY_FRAMES,
     _CudaTableCache,
     _SafeLog10Mean,
+    _check_supported_device,
     _cuda_device_guard,
     _safe_ldexp,
 )
@@ -82,7 +83,9 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
         raise TypeError("Batch test requires dense int16 or float64 PCM-count amplitudes")
     if reference.ndim != 3 or reference.size(1) not in (1, 2) or reference.shape != test.shape:
         raise ValueError("Expected matching [batch, channels, samples] with one or two channels")
-    if reference.device != test.device or reference.device.type not in ("cpu", "cuda"):
+    _check_supported_device(reference.device)
+    _check_supported_device(test.device)
+    if reference.device != test.device:
         raise ValueError("Batch reference and test must share a CPU or CUDA device")
     _check_chunk_frames(chunk_frames)
     device = test.device

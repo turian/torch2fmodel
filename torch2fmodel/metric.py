@@ -20,7 +20,7 @@ except ModuleNotFoundError as exc:
 
 from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
-from .reducers import _cuda_device_guard
+from .reducers import _autocast_disabled, _check_supported_device, _cuda_device_guard
 from .score import _compiler_disable
 
 
@@ -176,7 +176,20 @@ class TwoFModel(Metric):
         # .to(dtype=...), .type(...) and set_dtype(...) casts while honoring
         # device moves and keeping inference-tensor status aligned.
         def convert(tensor: Tensor) -> Tensor:
-            converted = fn(tensor)
+            try:
+                converted = fn(tensor)
+            except TypeError as exc:
+                if "MPS" in str(exc) and "float64" in str(exc):
+                    raise ValueError(
+                        "torch2fmodel requires float64 on CPU or CUDA (MPS does not support float64); "
+                        "keep TwoFModel on CPU and move inputs with .cpu() before scoring"
+                    ) from exc
+                raise
+            if converted.device.type == "mps":
+                raise ValueError(
+                    "torch2fmodel requires float64 on CPU or CUDA (MPS does not support float64); "
+                    "keep TwoFModel on CPU and move inputs with .cpu() before scoring"
+                )
             if converted.dtype != tensor.dtype:
                 return tensor if converted.device == tensor.device else tensor.to(device=converted.device)
             return converted
@@ -214,6 +227,9 @@ class TwoFModel(Metric):
     def _check_call_inputs(self, preds: Tensor, target: Tensor) -> None:
         if _is_functorch_wrapped(preds) or _is_functorch_wrapped(target):
             raise RuntimeError("Use functional two_f_model() inside torch.func transforms")
+        for tensor in (preds, target):
+            if isinstance(tensor, Tensor) and tensor.device.type not in ("cpu", "cuda"):
+                _check_supported_device(tensor.device)
         # Leave non-tensors and mismatched pairs to the functional validator.
         if (
             isinstance(preds, Tensor)
@@ -232,7 +248,7 @@ class TwoFModel(Metric):
         self._check_call_inputs(preds, target)
         recomputing = _in_autograd_backward()
         guard = _RestoreOnError(self, always_restore=True) if recomputing else self._restore_on_error()
-        with _cuda_device_guard(self.sum_score.device), guard:
+        with _cuda_device_guard(self.sum_score.device), _autocast_disabled(self.sum_score.device), guard:
             value = super().forward(preds, target)
             if not recomputing:
                 # Detach the cached batch output and persistent state so dropping the
@@ -432,7 +448,7 @@ class TwoFModel(Metric):
     def update(self, preds: Tensor, target: Tensor) -> None:
         """Accumulate examples without retaining the individual scores."""
         self._check_call_inputs(preds, target)
-        with _cuda_device_guard(self.sum_score.device):
+        with _cuda_device_guard(self.sum_score.device), _autocast_disabled(self.sum_score.device):
             scores = two_f_model(
                 preds,
                 target,
@@ -460,5 +476,5 @@ class TwoFModel(Metric):
 
     def compute(self) -> Tensor:
         """Return the example-weighted mean, or NaN when no examples have been observed."""
-        with _cuda_device_guard(self.sum_score.device):
+        with _cuda_device_guard(self.sum_score.device), _autocast_disabled(self.sum_score.device):
             return self.sum_score / self.total
