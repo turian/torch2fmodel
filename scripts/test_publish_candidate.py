@@ -20,6 +20,7 @@ from publish_candidate import (
     PINNED_VERIFIER_SHA,
     PROJECT,
     REPO,
+    SERVED_POLL_DELAYS,
     WORKFLOW,
     check_run,
     digest,
@@ -629,6 +630,46 @@ class Handoff(unittest.TestCase):
              patch("publish_candidate.urlopen", return_value=BytesIO(b"changed served bytes")):
             with self.assertRaisesRegex(ValueError, "Served bytes differ"):
                 fetch_served(self.version, self.hashes, self.tmp / "download")
+
+    def test_served_retry_window_handles_fastly_negative_cache(self):
+        self.assertGreaterEqual(sum(SERVED_POLL_DELAYS), 180)
+        self.assertTrue(all(step > 0 for step in SERVED_POLL_DELAYS))
+        self.assertEqual(list(SERVED_POLL_DELAYS), sorted(SERVED_POLL_DELAYS))
+        entries = [dict(filename=n, yanked=False, digests={"sha256": h},
+                        url=f"https://files.pythonhosted.org/packages/{n}") for n, h in self.hashes.items()]
+
+        def open_served(url, *, timeout):
+            name = url.rsplit("/", 1)[-1]
+            return BytesIO(self.files[name])
+
+        # Survive negative-cache 404s past the old 30s window and partial visibility before succeeding.
+        delayed = [None] * 8 + [entries[:1], entries]
+        dest = self.tmp / "served-ok"
+        with patch("publish_candidate.pypi_files", side_effect=delayed), \
+             patch("publish_candidate.urlopen", side_effect=open_served), \
+             patch("publish_candidate.time.sleep") as sleeper, \
+             redirect_stdout(StringIO()):
+            fetch_served(self.version, self.hashes, dest)
+        self.assertEqual([call.args[0] for call in sleeper.call_args_list], list(SERVED_POLL_DELAYS[:9]))
+        for name, content in self.files.items():
+            self.assertEqual((dest / name).read_bytes(), content)
+
+        # Exhausting the full window fails closed without sleeping after the final attempt.
+        with patch("publish_candidate.pypi_files", return_value=None) as polled, \
+             patch("publish_candidate.time.sleep") as sleeper, \
+             redirect_stdout(StringIO()):
+            with self.assertRaisesRegex(ValueError, "PyPI serves"):
+                fetch_served(self.version, self.hashes, self.tmp / "served-timeout")
+        self.assertEqual(polled.call_count, len(SERVED_POLL_DELAYS) + 1)
+        self.assertEqual([call.args[0] for call in sleeper.call_args_list], list(SERVED_POLL_DELAYS))
+
+        # Non-404 HTTP errors propagate immediately without retrying.
+        server_error = self.enterContext(HTTPError("", 503, "Unavailable", {}, None))
+        with patch("publish_candidate.pypi_files", side_effect=server_error), \
+             patch("publish_candidate.time.sleep") as sleeper:
+            with self.assertRaises(HTTPError):
+                fetch_served(self.version, self.hashes, self.tmp / "served-503")
+        sleeper.assert_not_called()
 
 
 if __name__ == "__main__":
