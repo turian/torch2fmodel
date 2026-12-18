@@ -20,6 +20,7 @@ except ModuleNotFoundError as exc:
 
 from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
+from .score import _compiler_disable
 
 
 def _exit_inference() -> AbstractContextManager[None]:
@@ -95,6 +96,26 @@ class _RestoreOnError:
         if exc_type is not None or self._always_restore:
             self._metric.__dict__.update(self._previous)
             torch.set_grad_enabled(self._grad_enabled)
+
+
+@_compiler_disable
+def _run_wrapped_compute(
+    metric: "TwoFModel", synced: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> Tensor:
+    if metric._computed is not None or not metric._to_sync:
+        return synced(*args, **kwargs)
+    with metric._restore_on_error():
+        return synced(*args, **kwargs)
+
+
+@_compiler_disable
+def _run_wrapped_update(
+    metric: "TwoFModel", counted: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
+) -> None:
+    if not metric._enable_grad and _in_autograd_backward():
+        return
+    with metric._restore_on_error():
+        counted(*args, **kwargs)
 
 
 class TwoFModel(Metric):
@@ -203,6 +224,7 @@ class TwoFModel(Metric):
                 f"are on {preds.device}. Move TwoFModel with .to(preds.device)"
             )
 
+    @_compiler_disable
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """Return the differentiable current batch mean and accumulate each example once."""
         self._check_call_inputs(preds, target)
@@ -390,10 +412,7 @@ class TwoFModel(Metric):
 
         @wraps(compute)
         def checked(*args: Any, **kwargs: Any) -> Tensor:
-            if self._computed is not None or not self._to_sync:
-                return synced(*args, **kwargs)
-            with self._restore_on_error():
-                return synced(*args, **kwargs)
+            return _run_wrapped_compute(self, synced, args, kwargs)
 
         return checked
 
@@ -404,10 +423,7 @@ class TwoFModel(Metric):
 
         @wraps(update)
         def checked(*args: Any, **kwargs: Any) -> None:
-            if not self._enable_grad and _in_autograd_backward():
-                return
-            with self._restore_on_error():
-                counted(*args, **kwargs)
+            _run_wrapped_update(self, counted, args, kwargs)
 
         return checked
 

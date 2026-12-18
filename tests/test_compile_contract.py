@@ -32,6 +32,7 @@ _AOT_EAGER_AND_FULLGRAPH_SCRIPT = r"""
 import importlib.util
 import torch
 import torch2fmodel as twof
+from torch2fmodel.score import _COMPILE_DISABLE_REASON
 
 def normalized_pair(samples=5120, device="cpu"):
     idx = torch.arange(samples, device=device, dtype=torch.float32)
@@ -114,8 +115,10 @@ for name, fn, a, b in [
     try:
         compiled_fg(a, b)
     except torch._dynamo.exc.Unsupported as exc:
-        msg = str(exc).lower()
-        assert "disable" in msg or "torch2fmodel" in msg, f"{name}: unexpected {exc!r}"
+        msg = str(exc)
+        assert "torch.compiler.disable" in msg and _COMPILE_DISABLE_REASON in msg, (
+            f"{name}: expected torch.compiler.disable graph-break reason, got {exc!r}"
+        )
     else:
         raise AssertionError(f"{name}: expected Unsupported under fullgraph=True")
 
@@ -144,16 +147,22 @@ if importlib.util.find_spec("torchmetrics") is not None:
     assert torch.equal(m_eager.total, m_comp.total)
 
     m_fg = twof.TwoFModel()
-    compiled_fg = torch.compile(
-        lambda x, r: m_fg(outer_preprocess(x), r), backend="aot_eager", fullgraph=True
-    )
-    try:
-        compiled_fg(preds, target)
-    except torch._dynamo.exc.Unsupported as exc:
-        msg = str(exc).lower()
-        assert "disable" in msg or "torch2fmodel" in msg, f"TwoFModel: unexpected {exc!r}"
-    else:
-        raise AssertionError("TwoFModel: expected Unsupported under fullgraph=True")
+    m_fg.update(preds, target)
+    for label, fn in [
+        ("forward", lambda x, r: m_fg(outer_preprocess(x), r)),
+        ("update", lambda x, r: (m_fg.update(outer_preprocess(x), r), x.sum())[1]),
+        ("compute", lambda x, r: m_fg.compute() + x.sum()),
+    ]:
+        compiled_fg = torch.compile(fn, backend="aot_eager", fullgraph=True)
+        try:
+            compiled_fg(preds, target)
+        except torch._dynamo.exc.Unsupported as exc:
+            msg = str(exc)
+            assert "torch.compiler.disable" in msg and _COMPILE_DISABLE_REASON in msg, (
+                f"TwoFModel.{label}: expected torch.compiler.disable graph-break reason, got {exc!r}"
+            )
+        else:
+            raise AssertionError(f"TwoFModel.{label}: expected Unsupported under fullgraph=True")
 """
 
 
@@ -227,6 +236,18 @@ class TestCompileContract(unittest.TestCase):
                 getattr(fn, "_torchdynamo_disable", False),
                 f"{fn!r} missing @torch.compiler.disable marker",
             )
+        if _HAS_TORCHMETRICS:
+            from torch2fmodel import metric as metric_module
+
+            for fn in (
+                metric_module.TwoFModel.forward,
+                metric_module._run_wrapped_update,
+                metric_module._run_wrapped_compute,
+            ):
+                self.assertTrue(
+                    getattr(fn, "_torchdynamo_disable", False),
+                    f"{fn!r} missing @torch.compiler.disable marker",
+                )
 
     @unittest.skipIf(
         sys.version_info >= (3, 15),
