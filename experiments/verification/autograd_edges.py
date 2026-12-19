@@ -292,17 +292,6 @@ def observe_weighted_channel_mean(case: dict[str, object]) -> dict[str, object]:
     warmup_frames = int(case["warmup_frames"])
 
     avg_fn = lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=warmup_frames)
-    fwd = avg_fn(m, w)
-
-    m_req = m.clone().requires_grad_(True)
-    w_req = w.clone().requires_grad_(True)
-    gm, gw = torch.autograd.grad(avg_fn(m_req, w_req), (m_req, w_req), create_graph=True)
-    rev_m, rev_w = torch.autograd.grad((gm * vm).sum() + (gw * vw).sum(), (m_req, w_req))
-
-    _, (hvp_m, hvp_w) = torch.autograd.functional.hvp(avg_fn, (m, w), (vm, vw))
-    _, (vhp_m, vhp_w) = torch.autograd.functional.vhp(avg_fn, (m, w), (vm, vw))
-    _, (for_m, for_w) = torch.func.jvp(torch.func.grad(avg_fn, argnums=(0, 1)), (m, w), (vm, vw))
-
     hess_obs = None
     if case.get("check_hessian", False):
         flat = torch.cat([m.reshape(-1), w.reshape(-1)])
@@ -314,6 +303,29 @@ def observe_weighted_channel_mean(case: dict[str, object]) -> dict[str, object]:
 
         hess = torch.func.hessian(flat_fn)(flat)
         hess_obs = encode_tensor(hess)
+
+    m_req = m.clone().requires_grad_(True)
+    w_req = w.clone().requires_grad_(True)
+    if case["kind"] == "weighted_channel_mean_derivatives":
+        gm, gw = torch.autograd.grad(avg_fn(m_req, w_req), (m_req, w_req))
+        primal, tangent = torch.func.jvp(avg_fn, (m, w), (vm, vw))
+        return {
+            "id": case["id"],
+            "kind": case["kind"],
+            "forward": encode_f64(primal.item()),
+            "grad_m": encode_tensor(gm),
+            "grad_w": encode_tensor(gw),
+            "jvp": encode_f64(tangent.item()),
+            "hessian": hess_obs,
+        }
+
+    fwd = avg_fn(m, w)
+    gm, gw = torch.autograd.grad(avg_fn(m_req, w_req), (m_req, w_req), create_graph=True)
+    rev_m, rev_w = torch.autograd.grad((gm * vm).sum() + (gw * vw).sum(), (m_req, w_req))
+
+    _, (hvp_m, hvp_w) = torch.autograd.functional.hvp(avg_fn, (m, w), (vm, vw))
+    _, (vhp_m, vhp_w) = torch.autograd.functional.vhp(avg_fn, (m, w), (vm, vw))
+    _, (for_m, for_w) = torch.func.jvp(torch.func.grad(avg_fn, argnums=(0, 1)), (m, w), (vm, vw))
 
     return {
         "id": case["id"],
@@ -424,7 +436,7 @@ def observe_case(case: dict[str, object]) -> dict[str, object]:
         return observe_safe_pow03(case)
     if kind == "modulation_hvp":
         return observe_modulation_hvp(case)
-    if kind == "weighted_channel_mean_hvp":
+    if kind in ("weighted_channel_mean_hvp", "weighted_channel_mean_derivatives"):
         return observe_weighted_channel_mean(case)
     if kind == "adb_b_derivatives":
         return observe_adb_b(case)
