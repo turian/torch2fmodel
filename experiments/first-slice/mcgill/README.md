@@ -1,5 +1,11 @@
 # McGill stereo boundary witness
 
+The original McGill v1r0 code under GNU Octave matched all five predicted
+stereo boundary witnesses. On a sustained witness, also admitting the
+already-processed frame zero to the reductions lowered the raw score by 15.94
+points, while every common precursor stayed identical
+([details](#what-changed-when-one-frame-was-admitted)).
+
 Five synthetic stereo PCM16 references exercise the pinned McGill v1r0 boundary helper on GNU Octave. All indices are zero-based. The long files have 32,768 samples per channel at 48 kHz. Each active channel steps from zero to 400 PCM counts. The eight-sample file has a single left impulse at sample 0. The ninth sample appends a right impulse of the same magnitude.
 
 | Fixture | Observed inclusive sample bounds | Observed count of retained frames |

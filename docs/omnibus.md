@@ -1,12 +1,13 @@
 # Guide to the 2f-model
 
-We compare an estimate with an aligned 48 kHz reference using the
-[installed PyTorch scorer](../README.md#install). For the latest
-[published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files),
-we link the [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.4)
-and the [0.9.4 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4).
-See the [versioned qualification matrix](verification.md#release-qualification-matrix)
-for `0.9.0`–`0.9.4` receipts and verifier revisions.
+We score an estimate against an aligned 48 kHz reference with the
+[installed PyTorch scorer](../README.md#install). This guide maps each question
+about that score to the document that answers it. The latest
+[published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files)
+have a [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.4)
+and a [0.9.4 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4).
+The [versioned qualification matrix](verification.md#release-qualification-matrix)
+lists `0.9.0`–`0.9.4` receipts and verifier revisions.
 
 | To understand | Read |
 | --- | --- |
@@ -82,11 +83,10 @@ checks registry entries in uv and Cargo locks, pinned experiment requirements,
 PEP 723 script dependencies, remote `PACKAGES` and `PIP_PACKAGES` lists,
 citation tools and Actions. We normalize local builds such as `+cpu` to the
 base PyPI version. The static check covers the tracked launchers' declared
-Python installs. We audit base image contents and system packages separately.
-A match makes the command fail so we can review
-the affected code. An empty result applies only to the versions we queried
-that day. System packages, toolchain binaries and vendored sources require
-separate checks.
+Python installs. A match makes the command fail so we can review the affected
+code. An empty result applies only to the versions we queried that day. Base
+image contents, system packages, toolchain binaries and vendored sources
+require separate checks.
 
 ## Formal verification and third-party Rust peer comparisons
 

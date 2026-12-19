@@ -1,13 +1,18 @@
 # torch2fmodel
 
-**torch2fmodel implements the 2f-model perceptual quality score in native PyTorch**—specifically
-the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
+**torch2fmodel scores audio quality with the 2f-model in native PyTorch.**
+Give it degraded audio and an aligned 48 kHz reference. It returns one
+score per clip on a scale of 0 to 100. Higher scores predict better quality
+when the reference has active frames. A silent reference can give even a
+loud square wave a score of 100.
+
+The scorer reproduces the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 for [McGill `PQevalAudio` Basic v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf)
-(Kabal, 2002; v2, 2003; derived from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-later superseded by [ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.1387-2-202305-we/en)).
-It supports `float64` GPU-accelerated batch scoring and experimental,
-branch-conditioned [waveform gradients](#waveform-gradients),
-with selected discrete rules of the model formally verified by [verify2fmodel](https://github.com/turian/verify2fmodel).
+(Kabal, 2002; v2, 2003), which derives from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf).
+[ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.1387-2-202305-we/en) later superseded that recommendation.
+Scoring runs in `float64` on CPU or GPU, accepts batches and provides experimental,
+branch-conditioned [waveform gradients](#waveform-gradients).
+[verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies selected discrete rules of the model.
 
 ## Background
 
@@ -18,8 +23,9 @@ estimates perceptual audio quality relative to an aligned reference recording
 using the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 fitted to McGill `PQevalAudio` Basic v1r0 (Kabal, 2002; v2, 2003), derived from
 ITU-R BS.1387-1 (superseded by ITU-R BS.1387-2 in 2023). The published SASSEC
-scores come from that calibration table, so reproducing them verifies numerical
-parity rather than unseen perceptual generalization.
+scores come from that calibration table. Reproducing them therefore verifies
+numerical parity with the table. It does not test perceptual generalization to
+unseen audio.
 
 - When frames qualify for comparison, higher scores on the 0–100 scale
   indicate better predicted quality.
@@ -28,8 +34,8 @@ parity rather than unseen perceptual generalization.
 - In a [study of 14 listening tests](https://arxiv.org/abs/2110.11438),
   **Torcoli, Kastner & Herre (IEEE/ACM TASLP 2021)** found that the
   2f-model ranked first in aggregate correlation with listener ratings
-  in both audio coding and source separation; note that the pooled corpus
-  overlaps with the SEBASS/SASSEC calibration lineage.
+  in both audio coding and source separation. Their pooled corpus overlaps
+  with the SEBASS/SASSEC calibration lineage.
 
 **However,** [McGill’s PQevalAudio](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf),
 [audioeval-rs](https://github.com/valadaptive/audioeval-rs) and
@@ -42,9 +48,9 @@ verification of their specifications or reference code.
 - A loud square wave [scored 100 against a silent reference](https://github.com/turian/verify2fmodel/issues/99#issuecomment-7743702110).
   [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
   previously noted this boundary-detection behavior on silent references and
-  used a boundary-disabled variant for dialogue remixing;
+  used a boundary-disabled variant for dialogue remixing.
   [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67)
-  permits excluding inactive reference frames, and torch2fmodel preserves
+  permits excluding inactive reference frames. torch2fmodel preserves
   McGill’s active `DataBounds=1` profile for reference parity.
 - At the PCM16 rounding boundary of 40.5 counts, increasing the reference
   by one float64 step
@@ -54,21 +60,24 @@ verification of their specifications or reference code.
 
 ## Our contribution
 
-torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
-to three decimal places on CPU and across eight tested CUDA GPUs in 0.9.4
-(and 0.9.2–0.9.3; verifying numerical parity with the AudioLabs reference table,
-not unseen generalization). In a separate A100 benchmark of eight 1.37-second
-stereo pairs, batched PyTorch on A100 (`176.8 clips/s`) delivered [7.6× the
-forward throughput of sequential batch-1 PyTorch on A100 (`23.3 clips/s`)](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
-whereas batch-1 A100 trailed one-thread CPU (`28.1 clips/s`) and no native C
-or Rust scorer was timed in that study.
+In 0.9.4, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
+to three decimal places on CPU and on each of eight tested CUDA GPUs.
+Releases 0.9.2 and 0.9.3 matched them too. This match verifies numerical
+parity with the AudioLabs reference table. It does not test generalization
+to unseen audio.
+
+In a separate A100 benchmark of eight 1.37-second stereo pairs, batched
+PyTorch on A100 scored `176.8 clips/s`. That is [7.6× the
+forward throughput of sequential batch-1 PyTorch on A100 (`23.3 clips/s`)](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md).
+Batch-1 A100 trailed one-thread CPU (`28.1 clips/s`). That study timed no
+native C or Rust scorer.
 
 [Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
-passed with fixed branches. In 0.9.4 (as in 0.9.3), full sustained CPU
-gradients passed with zero failed coordinates, whereas CUDA sustained gradients
-still differed beyond tolerance at 41,954–46,720 of 131,072 coordinates across
-eight GPUs (in 0.9.2, CPU also passed with zero failed coordinates while CUDA
-differed at 46,063–47,412 of 131,072 coordinates).
+passed with fixed branches. In 0.9.3 and 0.9.4, full sustained CPU gradients
+passed with zero failed coordinates. Sustained CUDA gradients still differed
+beyond tolerance at 41,954–46,720 of 131,072 coordinates across eight GPUs.
+In 0.9.2, CPU also passed with zero failed coordinates, and CUDA differed at
+46,063–47,412 of 131,072 coordinates.
 
 In [verify2fmodel](https://github.com/turian/verify2fmodel) we use
 [Lean proofs](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
@@ -83,9 +92,9 @@ any audio was compared).
   interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
   identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
 - **CUDA batching can change gradients on tie-sensitive signals.** In
-  [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4)
-  (as in 0.9.3), full sustained CPU gradients passed with 0 failed coordinates
-  and 0 branch changes, whereas samplewise CUDA gradients differed from scalar
+  [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4),
+  as in 0.9.3, full sustained CPU gradients passed with 0 failed coordinates
+  and 0 branch changes. Samplewise CUDA gradients differed from scalar
   gradients at 41,954–46,720 of 131,072 samples across eight GPUs
   ([0.9.4 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)).
   Historically in 0.9.0,
@@ -93,23 +102,23 @@ any audio was compared).
   at 29,165 samples on CPU and 59,804 on an A100 when compared with
   [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
 - **Detector decisions can differ across devices.** In the
-  [0.9.4 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)
-  (as in 0.9.3), frozen-challenge cases A–C failed strict `signed_dB` sign
-  comparison at frame 85 (band 101) identically across all eight GPUs;
-  historically in 0.9.0,
+  [0.9.4 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json),
+  as in 0.9.3, frozen-challenge cases A–C failed strict `signed_dB` sign
+  comparison at frame 85 (band 101), identically on all eight GPUs.
+  Historically in 0.9.0,
   [five synthetic A100 tests](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333)
-  disagreed with CPU at 141 detector positions (both devices assigned zero
-  detection probability at every affected position).
-- **Consumer and inference GPUs throttle `float64`.** Because torch2fmodel
-  computes in `float64`, datacenter GPUs with a 1:2 theoretical FP64:FP32
-  arithmetic ratio (such as NVIDIA A100, H200 and B200; measured on
-  A100 40 GB) accelerate batched scoring, whereas inference and consumer GPUs
-  have much lower theoretical FP64:FP32 throughput (1:32 on T4; 1:64 on L4,
-  L40S and consumer RTX 30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64`
-  FP64), unbatched `B = 1` scoring (`17.0x–17.6x` RTF) trails `8`-thread CPU
-  (`22.8x–23.9x` RTF; this gap does not isolate FP64 throttling), whereas large
-  batches (`B = 64 × 10 s`) still reach `656.5x` RTF
-  ([docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave));
+  disagreed with CPU at 141 detector positions. Both devices assigned zero
+  detection probability at every affected position.
+- **Consumer and inference GPUs throttle `float64`.** torch2fmodel computes in
+  `float64`. Datacenter GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio
+  (such as NVIDIA A100, H200 and B200, measured on A100 40 GB) accelerate
+  batched scoring. Inference and consumer GPUs have much lower theoretical
+  FP64:FP32 throughput (1:32 on T4, 1:64 on L4, L40S and consumer RTX
+  30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64` FP64), unbatched
+  `B = 1` scoring (`17.0x–17.6x` RTF) trails `8`-thread CPU (`22.8x–23.9x` RTF),
+  although this gap does not isolate FP64 throttling. Large batches
+  (`B = 64 × 10 s`) still reach `656.5x` RTF
+  ([docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave)).
   T4, L40S and consumer RTX throughput remain `UNMEASURED`.
 - **Batching can slow CPU scoring.** In a [single-thread benchmark](docs/performance.md),
   we scored eight 1.37-second stereo pairs. Throughput fell from 28.1 pairs
@@ -140,14 +149,14 @@ Scoring requires no model download, MATLAB or Octave.
 > [!IMPORTANT]
 > **Unified PyTorch/TorchMetrics `(preds, target)` convention.** Both
 > `two_f_model(preds, target, fs=48_000)` and `TwoFModel(fs=48_000)(preds, target)`
-> take the **predicted/degraded audio first** and the **clean reference second**
-> (`higher_is_better=True`, full-reference perceptual quality score). For
-> DSP-oriented diagnostics (raw unclipped score, `AvgModDiff1B`, `ADBB`,
-> `active_frames`, and `has_active_reference`), use strictly keyword-only
-> `two_f_model_details(reference=..., degraded=...)`, which rejects positional
-> arguments so the asymmetric inputs cannot be swapped. See
-> [COMPATIBILITY.md](COMPATIBILITY.md) for the SemVer 1.0 contract and
-> `0.9.x → 1.0` migration table.
+> take the **predicted/degraded audio first** and the **clean reference second**.
+> Both compute a full-reference perceptual quality score with
+> `higher_is_better=True`. For DSP diagnostics (raw unclipped score,
+> `AvgModDiff1B`, `ADBB`, `active_frames` and `has_active_reference`), call
+> `two_f_model_details(reference=..., degraded=...)`. It accepts keyword
+> arguments only and rejects positional ones, so callers cannot swap the
+> asymmetric inputs. [COMPATIBILITY.md](COMPATIBILITY.md) gives the SemVer 1.0
+> contract and the `0.9.x → 1.0` migration table.
 
 We compare a 1 kHz square wave with itself and with silence. Each row is a mono
 clip at **48 kHz**. Predictions come first, references second.
@@ -163,14 +172,14 @@ clip at **48 kHz**. Predictions come first, references second.
 
 ```
 
-The first pair is identical. For the second, the silent reference leaves
-no frames to compare, so the historical score saturates at 100—an
-inactive-reference behavior previously noted by
-[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2),
-who used a boundary-disabled variant for dialogue remixing
-([ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67)
-permits excluding inactive reference frames, and torch2fmodel preserves
-McGill’s active `DataBounds=1` profile for reference parity). Callers
+The first pair is identical. In the second, the silent reference leaves
+no frames to compare, so the historical score saturates at 100.
+[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
+noted this inactive-reference behavior and used a boundary-disabled variant
+for dialogue remixing.
+[ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67)
+permits excluding inactive reference frames. torch2fmodel preserves
+McGill’s active `DataBounds=1` profile for reference parity. Callers
 should [exclude that pair from the mean](#check-coverage-before-averaging)
 and check separately for audible output during silence.
 
@@ -187,59 +196,67 @@ Each leading index in `[..., time]` gets its own score. For joint stereo,
 pass `channel_dim=-2` to the function or constructor. This turns `[B, 2, T]`
 into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips.
 `TwoFModel` validates `fs`, `channel_dim` and `chunk_frames` at construction.
-Under `torch.utils.checkpoint.checkpoint` (both `use_reentrant=True` and
-`use_reentrant=False`, including `early_stop=False`, `dist_sync_on_step=True`,
-downstream operations that save the metric output and direct `update` calls),
-we detect the active backward graph task via
-`torch._C._current_graph_task_id() != -1`: `forward` runs unchanged to preserve
-the exact autograd graph and saved tensors and then restores persistent state
-(`sum_score`, `total`, `update_count`, cached outputs and flags), while direct
-`update` calls return without accumulating. Because PyTorch exposes no public
-checkpoint-recomputation predicate, this check carries three scope limits:
-calls inside a tensor or module backward hook or a custom
-`torch.autograd.Function.backward` also see an active graph task (`forward`
-still returns the batch mean while persistent state updates are skipped and
-`update` is a no-op); only `forward` and `update` are guarded, so
-`merge_state`, `reset` and `load_state_dict` inside a checkpointed region still
-execute again on recomputation (call them outside the checkpointed region); and
-reading a saved tensor of a non-reentrant checkpoint outside backward (for
-example `loss.grad_fn._saved_self`) triggers recomputation outside an active
-backward graph task that this check does not catch.
 
-We multiply by 32,768 in float64, round the target to nearest-even PCM16 and
-cap both signals at 32,767 counts. Predictions keep fractional counts and
-local gradients through the selected branches; on `(32767/32768, 1]`, the
-forward map `min(32768 * x, 32767)` is constant (so its actual local inward
-derivative at `x = 1.0` and interior derivative on `(32767/32768, 1)` are `0`),
-and we clamp forward values to 32,767 counts while passing a straight-through
-surrogate using the `32767/32768` boundary slope (`32,768` counts per unit
-input, verified against local finite differences in
-[`tests/test_gradient_direction.py`](tests/test_gradient_direction.py)). Spectral power is calibrated to a hardcoded
-**`L_p = 92 dB SPL`** full-scale sine level
+`TwoFModel` does not double-count under `torch.utils.checkpoint.checkpoint`.
+This holds for `use_reentrant=True` and `use_reentrant=False`, including
+`early_stop=False`, `dist_sync_on_step=True`, downstream operations that save
+the metric output and direct `update` calls. We detect the active backward
+graph task with `torch._C._current_graph_task_id() != -1`. During that task,
+`forward` runs unchanged, which preserves the exact autograd graph and saved
+tensors, and then restores persistent state (`sum_score`, `total`,
+`update_count`, cached outputs and flags). Direct `update` calls return without
+accumulating. PyTorch exposes no public checkpoint-recomputation predicate, so
+this check has three scope limits.
+
+- Calls inside a tensor or module backward hook, or inside a custom
+  `torch.autograd.Function.backward`, also see an active graph task. `forward`
+  still returns the batch mean, but persistent state updates are skipped and
+  `update` is a no-op.
+- Only `forward` and `update` are guarded. `merge_state`, `reset` and
+  `load_state_dict` inside a checkpointed region execute again on
+  recomputation, so call them outside the checkpointed region.
+- Reading a saved tensor of a non-reentrant checkpoint outside backward (for
+  example `loss.grad_fn._saved_self`) triggers recomputation outside an active
+  backward graph task. This check does not catch it.
+
+We multiply both signals by 32,768 in float64, round the target to
+nearest-even PCM16 and cap both signals at 32,767 counts. Predictions keep
+fractional counts and local gradients through the selected branches. On
+`(32767/32768, 1]`, the forward map `min(32768 * x, 32767)` is constant, so its
+actual local inward derivative at `x = 1.0` and its interior derivative on
+`(32767/32768, 1)` are `0`. We clamp forward values to 32,767 counts and pass a
+straight-through surrogate with the `32767/32768` boundary slope (`32,768`
+counts per unit input).
+[`tests/test_gradient_direction.py`](tests/test_gradient_direction.py) checks
+that slope against local finite differences.
+
+Spectral power is calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale
+sine level
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-[`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)), with no gain or
-loudness normalization; digital gain changes therefore directly shift masking
-thresholds and scores. The return value is clipped to 0–100 (with zero gradient on the saturation
-plateau). For raw unclipped scores, per-feature values, and reference-activity
-coverage, use `two_f_model_details(reference=target, degraded=preds, fs=48_000)`.
+[`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)). We apply no gain or
+loudness normalization, so a digital gain change shifts masking thresholds and
+scores directly. The return value is clipped to 0–100, with zero gradient on
+the saturation plateau. For raw unclipped scores, per-feature values and
+reference-activity coverage, use
+`two_f_model_details(reference=target, degraded=preds, fs=48_000)`.
 
 ## Check coverage before averaging
 
 A very quiet or short reference can also leave zero retained frames and
-saturate the historical score at 100. As noted by
-[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2),
-who disabled boundary rejection for dialogue remixing on silent targets,
+saturate the historical score at 100. Filtering out every 100 would discard
+genuine matches, so check reference coverage instead.
+[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
+disabled boundary rejection for dialogue remixing on silent targets, and
 [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67)
-permits excluding inactive reference frames; torch2fmodel retains McGill’s
+permits excluding inactive reference frames. torch2fmodel retains McGill’s
 active `DataBounds=1` profile for reference parity.
-Filtering out every 100 would discard genuine matches.
 
 Call `twof.two_f_model_details(reference=target, degraded=preds, fs=48_000)` to
 inspect `details.active_frames` (retained McGill frame count per example) and
 `details.has_active_reference` (`active_frames > 0`) alongside canonical
 historical `raw` and `clipped` scores in a single pass. Filter **both** tensors
 on `details.has_active_reference` before calling `TwoFModel` or its `update`
-method; both calls count every example supplied. Skip batches with no eligible
+method, because both calls count every example supplied. Skip batches with no eligible
 pairs. Report the eligible count and total, and check for audible output on
 silent targets separately. If no pairs qualify across the entire group, report
 the mean as unavailable and skip `compute()`.
@@ -292,10 +309,10 @@ package we can inspect coverage and average eligible pairs directly:
 
 ### Mixed precision, distributed evaluation and TorchMetrics
 
-Base torch2fmodel requires PyTorch alone: `import torch2fmodel`, `two_f_model`,
-`two_f_model_details`, and `TwoFModelDetails` do not import `torchmetrics`. To
+Base torch2fmodel requires PyTorch alone. `import torch2fmodel`, `two_f_model`,
+`two_f_model_details` and `TwoFModelDetails` do not import `torchmetrics`. To
 use the stateful `TwoFModel` metric, install the optional extra with
-`python -m pip install "torch2fmodel[metrics]"`; accessing `TwoFModel` without
+`python -m pip install "torch2fmodel[metrics]"`. Accessing `TwoFModel` without
 `torchmetrics` raises `ModuleNotFoundError` naming `torch2fmodel[metrics]`.
 
 `TwoFModel` subclasses `torchmetrics.Metric` (`full_state_update = False`,
@@ -307,37 +324,40 @@ precision across `.half()`, `.bfloat16()`, `.float()`, `.type(...)`,
 casts applied to a parent module, while honoring device placement. Accumulation
 past float16's 65,504 ceiling therefore remains finite in float64 without
 half-precision overflow or narrowing. Calling `compute()` before any update
-returns a `float64` `NaN` scalar tensor; passing aligned inputs on a different
+returns a `float64` `NaN` scalar tensor. Passing aligned inputs on a different
 device than the metric raises `RuntimeError`.
 
 In distributed runs, `metric.compute()` synchronizes `sum_score` and `total`
 across the active `torch.distributed` process group automatically (with
-TorchMetrics' default `sync_on_compute=True`), weighting every example equally
-across ranks with unequal batch sizes or zero-example ranks. Every `compute()`
-call is a collective when distributed sync is active; call it on all ranks every
-time. While distributed synchronization is active, `compute()` bypasses local
-`_computed` caching so every rank enters the collective even after uneven
-per-rank updates without `reset()`, while single-process `compute()` caching
-remains intact. Explicit `metric.sync()` / `metric.unsync()` and
-`metric.merge_state(...)` are also supported: `merge_state()` enforces the same
-scalar, finiteness, non-negativity, zero-count, and checked-overflow state
-contract as `load_state_dict()`, copies incoming canonical `float64`/`int64`
-scalar totals onto the receiving metric's device without mutating the source
-(for example, aggregating GPU worker metrics onto a CPU receiver), and refuses
-dataless `meta` cross-device merges with `RuntimeError`. Accumulation in
-`update()`, `forward()`, and `merge_state()` checks `int64` count addition and
-`float64` sum finiteness before mutating state, raising `OverflowError` on
-overflow and `ValueError` on non-finite or negative batch sums or states while
-leaving prior totals and cached results unchanged. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
-(or pass `broadcast_buffers=False` on DDP-wrapped modules that hold registered
-buffers); while `TwoFModel`'s TorchMetrics states are not registered module
-buffers and are not overwritten by DDP's `broadcast_buffers=True`, keeping
-evaluation metrics outside DDP avoids coupling metric lifecycle to model
-synchronization. When placing `TwoFModel` instances with different `channel_dim`
-semantics in one `MetricCollection`, pass `compute_groups=False` (in addition to
-`TwoFModel`'s configuration-scoped state defaults) so TorchMetrics cannot merge
-mono and joint-stereo instances after an initial single-channel `[B, 1, T]`
-batch:
+TorchMetrics' default `sync_on_compute=True`). Every example carries equal
+weight, even across ranks with unequal batch sizes or no examples. While
+distributed sync is active, every `compute()` call is a collective, so call it
+on all ranks every time. In that mode `compute()` bypasses local `_computed`
+caching, so every rank enters the collective even after uneven per-rank updates
+without `reset()`. Single-process `compute()` caching remains intact.
+
+We also support explicit `metric.sync()` / `metric.unsync()` and
+`metric.merge_state(...)`. `merge_state()` enforces the same scalar,
+finiteness, non-negativity, zero-count and checked-overflow state contract as
+`load_state_dict()`. It copies incoming canonical `float64`/`int64` scalar
+totals onto the receiving metric's device without mutating the source, for
+example to aggregate GPU worker metrics onto a CPU receiver. It refuses
+dataless `meta` cross-device merges with `RuntimeError`. Before mutating state,
+`update()`, `forward()` and `merge_state()` check `int64` count addition and
+`float64` sum finiteness. They raise `OverflowError` on overflow and
+`ValueError` on non-finite or negative batch sums or states, and they leave
+prior totals and cached results unchanged.
+
+Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`, or pass
+`broadcast_buffers=False` on DDP-wrapped modules that hold registered buffers.
+`TwoFModel`'s TorchMetrics states are not registered module buffers, so DDP's
+`broadcast_buffers=True` does not overwrite them. Keeping evaluation metrics
+outside DDP still decouples the metric lifecycle from model synchronization.
+When one `MetricCollection` holds `TwoFModel` instances with different
+`channel_dim` semantics, pass `compute_groups=False` in addition to relying on
+`TwoFModel`'s configuration-scoped state defaults. Otherwise TorchMetrics can
+merge mono and joint-stereo instances after an initial single-channel
+`[B, 1, T]` batch. This collection keeps them separate.
 
 ```python
 from torchmetrics import MetricCollection
@@ -355,15 +375,15 @@ global_means = metrics.compute()  # synchronizes float64 sum_score and int64 tot
 metrics.reset()
 ```
 
-We verified `MetricCollection`, mixed-precision preservation, `merge_state()`,
-two-rank unequal-size synchronization and DDP buffer-broadcast isolation on CPU
-with the `gloo` backend. On CUDA, we verified `TwoFModel` across all 11
-CPU/CUDA lifecycle and dtype-cast unit tests in
+On CPU with the `gloo` backend, we verified `MetricCollection`,
+mixed-precision preservation, `merge_state()`, two-rank unequal-size
+synchronization and DDP buffer-broadcast isolation. On CUDA, `TwoFModel` passed
+all 11 CPU/CUDA lifecycle and dtype-cast unit tests in
 [`tests/test_cuda_metric.py`](tests/test_cuda_metric.py) and all five CUDA
 audit sections on NVIDIA L4 ([docs/cuda.md](docs/cuda.md), closing
-[issue 189](https://github.com/turian/torch2fmodel/issues/189)), and verified
-non-current `cuda:1` `TwoFModel` parity in the exact-wheel `L4:2` multi-GPU
-smoke checks for `0.9.3` and `0.9.4`
+[issue 189](https://github.com/turian/torch2fmodel/issues/189)). The
+exact-wheel `L4:2` multi-GPU smoke checks for `0.9.3` and `0.9.4` also verified
+non-current `cuda:1` `TwoFModel` parity
 ([0.9.4 CUDA record](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)).
 Multi-rank NCCL distributed synchronization of `TwoFModel` remains unmeasured
 here.
@@ -414,10 +434,10 @@ print(details.has_active_reference.item())  # True when active_frames > 0
   ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
   [`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)), so digital gain
   directly changes masking thresholds and scores.
-- When starting from signed `torch.int16` PCM samples, we convert with
-  `pcm.to(torch.float64) / 32768.0` (exact in IEEE-754 `float64` with bitwise
-  PCM16 round-trip). See [COMPATIBILITY.md](COMPATIBILITY.md) for the `0.9.x → 1.0`
-  migration table.
+- To start from signed `torch.int16` PCM samples, convert with
+  `pcm.to(torch.float64) / 32768.0`. The conversion is exact in IEEE-754
+  `float64` and round-trips PCM16 bitwise. See [COMPATIBILITY.md](COMPATIBILITY.md)
+  for the `0.9.x → 1.0` migration table.
 
 ## Batch on CPU or CUDA
 
@@ -426,16 +446,16 @@ historical end-of-file decision. Each example gets its own frame schedule.
 We plan reads on CPU and run float64 scoring on the input device.
 
 > [!WARNING]
-> **Consumer and inference GPUs throttle `float64`.** Because torch2fmodel
-> executes in `float64`, datacenter GPUs with a 1:2 theoretical FP64:FP32
-> arithmetic ratio (such as NVIDIA A100, H200 and B200; measured on
-> A100 40 GB) accelerate batched scoring, whereas inference and consumer GPUs
-> have much lower theoretical FP64:FP32 throughput (1:32 on T4; 1:64 on L4,
-> L40S and consumer RTX 30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64`
-> FP64), unbatched `B = 1` (`17.0x–17.6x` RTF) trails `8`-thread CPU
-> (`22.8x–23.9x` RTF; this gap does not isolate FP64 throttling), while large
-> batches (`B = 64 × 10 s`) reach `656.5x` RTF
-> ([speed and memory frontier](#speed-and-memory-frontier)); T4, L40S and
+> **Consumer and inference GPUs throttle `float64`.** torch2fmodel executes in
+> `float64`. Datacenter GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio
+> (such as NVIDIA A100, H200 and B200, measured on A100 40 GB) accelerate
+> batched scoring. Inference and consumer GPUs have much lower theoretical
+> FP64:FP32 throughput (1:32 on T4, 1:64 on L4, L40S and consumer RTX
+> 30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64` FP64), unbatched
+> `B = 1` (`17.0x–17.6x` RTF) trails `8`-thread CPU (`22.8x–23.9x` RTF),
+> although this gap does not isolate FP64 throttling. Large batches
+> (`B = 64 × 10 s`) reach `656.5x` RTF
+> ([speed and memory frontier](#speed-and-memory-frontier)). T4, L40S and
 > consumer RTX throughput remain `UNMEASURED`.
 
 ```pycon
@@ -457,72 +477,78 @@ True
 ```
 
 `chunk_frames` defaults to 16. It limits the number of frames in each
-spectral calculation. Backward can retain state across chunks.
-[Development measurements of throughput and memory](docs/performance.md)
+spectral calculation. Backward can retain state across chunks. We report
+[development measurements of throughput and memory](docs/performance.md)
+separately.
 
 ## Waveform gradients
 
-torch2fmodel provides **experimental, branch-conditioned waveform gradients**:
-autograd computes local derivatives with the discrete decisions (frame
+torch2fmodel provides **experimental, branch-conditioned waveform gradients**.
+Autograd computes local derivatives with the discrete decisions (frame
 selection, truncation, maxima and absolute-value signs) held fixed.
-We evaluate the fixed reference stream under `torch.no_grad()` so only the
-prediction enters the backward graph, and `TwoFModel` supports activation
+We evaluate the fixed reference stream under `torch.no_grad()`, so only the
+prediction enters the backward graph. `TwoFModel` supports activation
 checkpointing (`torch.utils.checkpoint.checkpoint`, both reentrant and
 non-reentrant, for both `forward` and direct `update`) without double-counting
-its running mean (subject to the backward-hook and scope limits
-[noted above](#score-normalized-model-outputs)).
-`two_f_model()` (and `TwoFModel`) returns **clipped `[0, 100]` scores** whose
-gradient is identically zero on the saturation plateau (and Torch-build-dependent
-at the exact `0` and `100` endpoints); use `two_f_model_details(reference=target, degraded=preds).raw`
-for unclipped local gradients. We have not validated these derivatives as a
-perceptual training objective.
+its running mean, subject to the backward-hook and scope limits
+[noted above](#score-normalized-model-outputs).
+`two_f_model()` and `TwoFModel` return **clipped `[0, 100]` scores**. Their
+gradient is identically zero on the saturation plateau and depends on the Torch
+build at the exact `0` and `100` endpoints. For unclipped local gradients, use
+`two_f_model_details(reference=target, degraded=preds).raw`. We have not
+validated these derivatives as a perceptual training objective.
 
 > [!WARNING]
-> **Local derivative correctness does not imply optimization utility: autograd
-> can actively push predictions away from the reference.** Inside a
+> **A correct local derivative does not make a useful optimization direction.
+> Autograd can push predictions away from the reference.** Inside a
 > `torch.trunc(signed_db)` cell ([`torch2fmodel/detection.py:100-101`](torch2fmodel/detection.py#L100-L101)),
-> `trunc_db` has zero local derivative while the denominator `sensitivity`
+> `trunc_db` has zero local derivative, but the denominator `sensitivity`
 > remains differentiable with respect to prediction level. Raising a quieter
 > prediction toward the reference lowers `sensitivity`, raises
-> `steps = trunc_db.abs() / sensitivity` (and `ADBB`), and therefore lowers the
-> score locally—yielding a sawtooth curve whose true local derivative points
-> opposite to global improvement. In [`tests/test_gradient_direction.py`](tests/test_gradient_direction.py)
-> (`LevelDirection`, tracked in [issue 333](https://github.com/turian/torch2fmodel/issues/333)),
-> on an 8,192-sample noise reference (`< 24` retained frames, `ADBB`-only
-> regime) attenuated by `-1`, `-3`, `-6`, and `-12 dB`, a `+1 dB` gain step
-> toward the reference raises the score by `> 0.5` points while both local
+> `steps = trunc_db.abs() / sensitivity` (and `ADBB`) and therefore lowers the
+> score locally. The score traces a sawtooth whose true local derivative points
+> opposite to global improvement.
+>
+> [`tests/test_gradient_direction.py`](tests/test_gradient_direction.py)
+> (`LevelDirection`, tracked in [issue 333](https://github.com/turian/torch2fmodel/issues/333))
+> shows this on an 8,192-sample noise reference (`< 24` retained frames,
+> `ADBB`-only regime) attenuated by `-1`, `-3`, `-6` and `-12 dB`. A `+1 dB`
+> gain step toward the reference raises the score by `> 0.5` points. Both local
 > centered finite differences (`eps = 1e-6`) and autograd report a negative
-> log-gain slope (`< -1`); running 41 steps of `torch.optim.Adam(lr=3e-5)` to
-> maximize `two_f_model(preds, target)` from `-6 dB` fails to raise the score
-> or reduce error to the reference (whereas a test-only straight-through
-> `torch.trunc` control restores positive slope and convergent ascent). We
-> intentionally preserve the true local derivatives of the historical formula
-> rather than silently substituting a straight-through estimator for
+> log-gain slope (`< -1`). From `-6 dB`, 41 steps of
+> `torch.optim.Adam(lr=3e-5)` that maximize `two_f_model(preds, target)` fail to
+> raise the score or reduce error to the reference. A test-only straight-through
+> `torch.trunc` control restores positive slope and convergent ascent.
+>
+> We intentionally preserve the true local derivatives of the historical
+> formula and do not silently substitute a straight-through estimator for
 > `torch.trunc`. Do not treat standalone torch2fmodel gradients as a drop-in
-> training loss; pair `two_f_model_details(...).raw` with smooth complementary
-> waveform or spectral losses and verify optimization direction on your target
-> task.
+> training loss. Pair `two_f_model_details(...).raw` with smooth complementary
+> waveform or spectral losses, and verify the optimization direction on your
+> target task.
 
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not
-support `torch.func.vmap` because scoring uses data-dependent frame selection
-and detection thresholds; both reject `vmap` inputs with a `RuntimeError`. For
-per-example gradients, pass a batch directly to `two_f_model` or
-`two_f_model_details` and differentiate `.sum()`, because the batch Jacobian is
-block diagonal. The stateful `TwoFModel` module is not a `torch.func` transform
-target because it updates running buffers in place; use `two_f_model` or
-`two_f_model_details` under `torch.func` transforms.
+support `torch.func.vmap`, because scoring uses data-dependent frame selection
+and detection thresholds. Both functions reject `vmap` inputs with a
+`RuntimeError`. For per-example gradients, pass a batch directly to
+`two_f_model` or `two_f_model_details` and differentiate `.sum()`. The batch
+Jacobian is block diagonal, so this yields each example's gradient. The
+stateful `TwoFModel` module updates running buffers in place, so it is not a
+`torch.func` transform target. Use `two_f_model` or `two_f_model_details` under
+`torch.func` transforms.
 
-Every public scoring entry point (`two_f_model`, `two_f_model_details`,
-`TwoFModel.forward`, and the internal update and compute helpers invoked
-through `TwoFModel._wrap_update` and `TwoFModel._wrap_compute`) is decorated
-with `@torch.compiler.disable` (applied lazily so importing torch2fmodel does
-not load `torch._dynamo`). Under `torch.compile(..., fullgraph=False)` (the
-default), surrounding user model and loss operations compile cleanly across a
-graph break while torch2fmodel executes eagerly with bitwise forward and
-backward parity on both CPU and CUDA. Under `torch.compile(..., fullgraph=True)`,
-TorchDynamo raises `torch._dynamo.exc.Unsupported` naming the disabled boundary
-rather than unrolling frame loops or altering floating-point evaluation.
+Every public scoring entry point is decorated with `@torch.compiler.disable`.
+This covers `two_f_model`, `two_f_model_details`, `TwoFModel.forward` and the
+internal update and compute helpers invoked through `TwoFModel._wrap_update`
+and `TwoFModel._wrap_compute`. We apply the decorator lazily, so importing
+torch2fmodel does not load `torch._dynamo`. Under
+`torch.compile(..., fullgraph=False)` (the default), surrounding user model and
+loss operations compile cleanly across a graph break. torch2fmodel then
+executes eagerly with bitwise forward and backward parity on both CPU and CUDA.
+Under `torch.compile(..., fullgraph=True)`, TorchDynamo raises
+`torch._dynamo.exc.Unsupported` naming the disabled boundary. It does not
+unroll frame loops or alter floating-point evaluation.
 
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
@@ -552,11 +578,12 @@ True
 
 We measured `torch2fmodel==0.9.3` (`48 kHz` mono) alongside persistent McGill
 `PQevalAudio-v1r0` under GNU Octave `8.4.0` (`1` thread) in ephemeral Modal
-containers (`NVIDIA L4 sm_89`, `8` vCPU / `16 GiB` RAM, `torch 2.16.0+cu132`;
-wall-clock latency, throughput `RTF = B × D / wall_s`, and reported GPU memory
-`MEASURED` in
-[verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621);
-full table in [docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave)):
+containers (`NVIDIA L4 sm_89`, `8` vCPU / `16 GiB` RAM, `torch 2.16.0+cu132`).
+Wall-clock latency, throughput `RTF = B × D / wall_s` and reported GPU memory
+are `MEASURED` in
+[verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621).
+The full table is in [docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave).
+Each cell gives latency, then RTF and, for CUDA, GPU memory.
 
 | Implementation / device | `B=1, 1 s` | `B=1, 5 s` | `B=1, 10 s` | `B=64, 1 s` | `B=64, 5 s` | `B=64, 10 s` |
 | --- | --- | --- | --- | --- | --- | --- |
@@ -565,44 +592,45 @@ full table in [docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontie
 | torch2fmodel CPU (`1` thread) | `77.3 ms` (`13.0x`) | `353.9 ms` (`14.1x`) | `733.0 ms` (`13.6x`) | — | — | — |
 | McGill `PQevalAudio-v1r0` Octave (`1` thread) | `7,982 ms` (`0.13x`) | `40,934 ms` (`0.12x`) | `80,695 ms` (`0.12x`) | — | — | — |
 
-- **Batched L4 CUDA reaches `656.5x` RTF (`~5,300×` faster than McGill Octave):**
-  at `B = 64 × 10 s` (`640` audio-seconds in `974.8 ms`, `1,566.6 MiB` GPU
-  memory), with zero batch-extent rejections across all tested `B ≤ 64,
-  D ≤ 10 s` cells.
-- **8-thread CPU beats L4 at `B = 1`:** `8`-thread CPU (`22.8x–23.9x` RTF) is
-  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF) — sublinear L4 latency from
-  `B = 1` to `B = 64` (`569.7 ms` → `974.8 ms` at `10 s`) suggests unbatched L4
-  is latency-bound rather than FP64-throughput-bound; we have not isolated the
-  cause — and reaches `76.5x–91.6x` RTF when batched (`~626×–730×` faster than
-  persistent Octave across `B = 8..64`). Single-thread CPU (`13.0x–14.1x` RTF)
-  trails L4 CUDA by `1.22×–1.31×` at `B = 1` while still running `103×–116×`
-  faster than persistent Octave (`0.12x–0.13x` RTF).
-- **Differentiable forward+backward on L4 CUDA (`MEASURED`):** `B = 1 × 5 s`
+- **Batched L4 CUDA reaches `656.5x` RTF, `~5,300×` faster than McGill Octave.**
+  At `B = 64 × 10 s` it scores `640` audio-seconds in `974.8 ms` with
+  `1,566.6 MiB` GPU memory. No tested `B ≤ 64, D ≤ 10 s` cell hit a
+  batch-extent rejection.
+- **8-thread CPU beats L4 at `B = 1`.** `8`-thread CPU (`22.8x–23.9x` RTF) is
+  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF). L4 latency grows
+  sublinearly from `B = 1` to `B = 64` (`569.7 ms` → `974.8 ms` at `10 s`),
+  which suggests that unbatched L4 is bound by latency more than by FP64
+  throughput. We have not isolated the cause. Batched, the 8-thread CPU reaches
+  `76.5x–91.6x` RTF (`~626×–730×` faster than persistent Octave across
+  `B = 8..64`). Single-thread CPU (`13.0x–14.1x` RTF) trails L4 CUDA by
+  `1.22×–1.31×` at `B = 1` and still runs `103×–116×` faster than persistent
+  Octave (`0.12x–0.13x` RTF).
+- **Differentiable forward+backward on L4 CUDA (`MEASURED`).** `B = 1 × 5 s`
   takes `631.2 ms` (`7.92x` RTF, `120.6 MiB` GPU memory) and `B = 8 × 5 s`
   takes `633.8 ms` (`63.1x` RTF, `979.1 MiB` GPU memory).
 
 ## Psychoacoustic blind spots and cross-corpus summary
 
-Across `69` deterministic `48 kHz` psychoacoustic probes (`MEASURED` in
-[verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621);
-reference taxonomy in [verify2fmodel#294](https://github.com/turian/verify2fmodel/issues/294)
-and [verify2fmodel's reference ledger](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md)),
+We ran `69` deterministic `48 kHz` psychoacoustic probes (`MEASURED` in
+[verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621),
+with the reference taxonomy in [verify2fmodel#294](https://github.com/turian/verify2fmodel/issues/294)
+and [verify2fmodel's reference ledger](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md)).
 `torch2fmodel==0.9.3` CPU matches pinned McGill `PQevalAudio-v1r0` Octave to
-`≤ 1.05e-02` on all `39/39` Octave-checked probes (typical `~1e-4`–`3e-3` from
-PCM16 WAV quantization of `preds` in Octave vs. unquantized `float32` `preds`
-in `two_f_model`), and L4 CUDA matches CPU to `≤ 6.39e-13` on all `69/69`
-probes. The scorer is strictly monotonic on AWGN SNR (`60 → 0 dB`), low-pass
-cutoff (`16 → 3.5 kHz`), and hard clipping (`-9 → -18 dBFS`), exhibits strong
-simultaneous masking (`100.0000` in-band `1.05 kHz` vs. `42.58` out-of-band
-`4.0 kHz`), and penalizes trailing noise in a silent tail (`29.51`).
-Practitioners should account for four measured blind spots inherited from
-McGill `PQevalAudio-v1r0` / ITU-R BS.1387-1:
+`≤ 1.05e-02` on all `39/39` Octave-checked probes. Typical differences of
+`~1e-4`–`3e-3` come from PCM16 WAV quantization of `preds` in Octave against
+unquantized `float32` `preds` in `two_f_model`. L4 CUDA matches CPU to
+`≤ 6.39e-13` on all `69/69` probes. The scorer is strictly monotonic on AWGN
+SNR (`60 → 0 dB`), low-pass cutoff (`16 → 3.5 kHz`) and hard clipping
+(`-9 → -18 dBFS`). It shows strong simultaneous masking (`100.0000` in-band
+`1.05 kHz` vs. `42.58` out-of-band `4.0 kHz`) and penalizes trailing noise in a
+silent tail (`29.51`). Practitioners should account for four measured blind
+spots inherited from McGill `PQevalAudio-v1r0` / ITU-R BS.1387-1.
 
-- **Silent-reference ceiling (`100.0`):** `silent_ref (0, x)` scores `100.0000`
+- **Silent-reference ceiling (`100.0`).** `silent_ref (0, x)` scores `100.0000`
   in both McGill and torch2fmodel (`0` active reference frames under
   `DataBounds=1`), whereas `silent_deg (x, 0)` scores `6.6693`. Check reference
   coverage before averaging.
-- **Polarity invariance (mono and single-channel stereo):** `polarity_invert
+- **Polarity invariance (mono and single-channel stereo).** `polarity_invert
   (x, -x)` and `stereo_single_ch_polarity (L, -R)` both score `100.0000` in
   both McGill and torch2fmodel (channel swap `(R, L)` scores `2.94` and mono
   collapse scores `13.02`). In particular, stereo `[x, -x]` against `[x, x]`
@@ -612,38 +640,40 @@ McGill `PQevalAudio-v1r0` / ITU-R BS.1387-1:
   spatial rendering, or source separation, pair torch2fmodel with phase-sensitive
   or interchannel-coherence checks/losses (such as mono-downmix energy or
   mid/side losses) rather than relying on the 2f-model score alone.
-- **Level and SPL dependence below `92 dB SPL`:** jointly scaling a fixed
+- **Level and SPL dependence below `92 dB SPL`.** Jointly scaling a fixed
   `20 dB SNR` degraded pair from `0 dBFS` down to `-48 dBFS` shifts the score
   from `21.12` (`0 dBFS`) → `23.50` (`-12 dBFS`) → `29.92` (`-24 dBFS`) →
   `50.82` (`-36 dBFS`) → `100.0000` (`-48 dBFS`) as quiet audio falls below
   PEAQ's loudness/activity floor.
-- **Severe pure-delay sensitivity (and argument-order asymmetry):** scores drop
+- **Severe pure-delay sensitivity (and argument-order asymmetry).** Scores drop
   monotonically past `4` samples (`0.08 ms`): `16` samples (`0.33 ms`) →
   `97.40`, `48` samples (`1.0 ms`) → `87.36`, `240` samples (`5.0 ms`) →
   `74.30`, `480` samples (`10.0 ms`) → `60.98`, `4,800` samples (`100 ms`) →
   `16.26`. Swapping `(ref, deg)` changes `awgn20` from `23.51` to `24.50` in
-  both McGill Octave and torch2fmodel (and changes `lpf_4000Hz` from `42.55` to
-  `29.69` in torch2fmodel; swapped `lpf_4000Hz` is `UNMEASURED` in Octave).
+  both McGill Octave and torch2fmodel. In torch2fmodel it also changes
+  `lpf_4000Hz` from `42.55` to `29.69`. Swapped `lpf_4000Hz` is `UNMEASURED`
+  in Octave.
 
 On open human-listening corpora (`MEASURED` in
 [verify2fmodel#295](https://github.com/turian/verify2fmodel/issues/295#issuecomment-7838752621)):
 
-- **Time-aligned speech codecs (`mcernak/EARS-EMO-OpenACE`, `N = 144`, strictly held-out):**
-  ties torchzimtohrli in global `|ρ|` (`0.7437` vs. `0.7437`; torch2fmodel
-  `95% CI [0.698, 0.791]`), with P.1401 `r = 0.7929` (vs. `0.7949` for
-  torchzimtohrli), and leads within-trial (`|ρ| = 0.7889` vs. `0.7000`).
-- **Simulated VoIP and packet-loss speech (`NISQA_TEST_FOR` & `NISQA_TEST_P501`, `N = 240` each, strictly held-out):**
-  global `|ρ| = 0.3328` (`80/240` length-mismatched pairs) and `0.3896`
+- **Time-aligned speech codecs (`mcernak/EARS-EMO-OpenACE`, `N = 144`, strictly held-out).**
+  torch2fmodel ties torchzimtohrli in global `|ρ|` (`0.7437` vs. `0.7437`,
+  torch2fmodel `95% CI [0.698, 0.791]`), with P.1401 `r = 0.7929` (vs. `0.7949`
+  for torchzimtohrli). It leads within-trial (`|ρ| = 0.7889` vs. `0.7000`).
+- **Simulated VoIP and packet-loss speech (`NISQA_TEST_FOR` & `NISQA_TEST_P501`, `N = 240` each, strictly held-out).**
+  Global `|ρ|` is `0.3328` (`80/240` length-mismatched pairs) and `0.3896`
   (`96/240` length-mismatched pairs), trailing torchzimtohrli by `-0.306` and
   `-0.311` Spearman. This drop is consistent with the measured sample-delay
-  sensitivity above, though the corpus comparison does not isolate timing
-  jitter from length mismatches or other VoIP degradations.
-- **Source separation (`SEBASS-DB`, global `|ρ|`):** `SASSEC` `0.8999` vs.
-  `0.8797` for torchzimtohrli (exposed calibration corpus for torch2fmodel per
-  Kastner 2024 §7.8.2), held-out `SiSEC08` `0.8737` vs. `0.8414`, and
-  `SiSEC18` `0.7957` vs. `0.6858` (`+0.110`), while trailing torchzimtohrli on
-  `SAOC` (`0.7838` vs. `0.8044`) and `PEASS-DB` (`0.4393` vs. `0.5202`).
-- **`UNMEASURED`:** `WASPAA 2025 Metrics Bake-Off` (Zenodo returned `HTTP 403`
+  sensitivity above. The corpus comparison does not isolate timing jitter from
+  length mismatches or other VoIP degradations.
+- **Source separation (`SEBASS-DB`, global `|ρ|`).** torch2fmodel leads
+  torchzimtohrli on `SASSEC` (`0.8999` vs. `0.8797`), which is an exposed
+  calibration corpus for torch2fmodel per Kastner 2024 §7.8.2. It also leads on
+  held-out `SiSEC08` (`0.8737` vs. `0.8414`) and `SiSEC18` (`0.7957` vs.
+  `0.6858`, `+0.110`). It trails torchzimtohrli on `SAOC` (`0.7838` vs.
+  `0.8044`) and `PEASS-DB` (`0.4393` vs. `0.5202`).
+- **`UNMEASURED`.** `WASPAA 2025 Metrics Bake-Off` (Zenodo returned `HTTP 403`
   to Modal cloud egress), full four-cohort `ODAQ-Collection` statistics,
   Torcoli et al. (2021) `boundary_disabled` comparison, sharp-onset
   `2,043`-sample cliff probe, and targeted 1-ULP frame-detection discontinuity
@@ -655,25 +685,25 @@ We implement the [April 2020 AudioLabs recalibration](https://www.audiolabs-erla
 with the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
 v2, 2003; derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in
 2023).
-We publish per-version qualification records in
-[verify2fmodel releases](https://github.com/turian/verify2fmodel/releases):
-[0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4),
+[verify2fmodel releases](https://github.com/turian/verify2fmodel/releases)
+publish one qualification record per version
+([0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4),
 [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3),
 [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2),
-[0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1),
-and [historical 0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0),
-each identifying the exact wheel, reference programs, inputs and numerical limits.
+[0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1)
+and [historical 0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)).
+Each record identifies the exact wheel, reference programs, inputs and numerical limits.
 For `0.9.4`, all 37 quickstart examples passed outside the checkout across the
 six-environment
-[0.9.4 CPU compatibility matrix](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/matrix.json);
-after publication, the [0.9.4 post-publish reinstall check](https://github.com/turian/torch2fmodel/actions/runs/50325212289)
+[0.9.4 CPU compatibility matrix](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/matrix.json).
+After publication, the [0.9.4 post-publish reinstall check](https://github.com/turian/torch2fmodel/actions/runs/50325212289)
 downloaded the served `0.9.4` archives, matched both SHA-256 digests and re-ran
 those 37 quickstart examples outside the checkout in the single reference
 environment (Python 3.12.12, Torch 2.13.0+cpu).
 
-We tested on Linux x86-64 (plus cross-platform smoke checks on Linux arm64,
-macOS arm64, and Windows x86-64 and the lowest-floor Python 3.11.14 / Torch
-2.8.0+cpu / TorchMetrics 1.7.0 CI leg introduced in `0.9.4`). Each full SASSEC
+We tested on Linux x86-64. Cross-platform smoke checks also ran on Linux arm64,
+macOS arm64 and Windows x86-64, and a CI leg introduced in `0.9.4` tests the
+lowest floor (Python 3.11.14 / Torch 2.8.0+cpu / TorchMetrics 1.7.0). Each full SASSEC
 CPU run used Python 3.12.12, Torch 2.13.0+cpu and one Torch thread. The
 `0.9.2`–`0.9.4` eight-GPU CUDA sweeps tested `T4`, `A10`, `A100-40GB`, `L40S`
 and `H200` on Torch 2.13.0+cu126 and `B200`, `RTX-PRO-6000` and advisory `B300`
@@ -696,9 +726,9 @@ establish compatibility with every Python and Torch version.
 | Custom CUDA C++/NVRTC kernel sanitizer (`memcheck`/`racecheck`) | **NOT APPLICABLE** (pure ATen/cuFFT) | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** |
 
 The SASSEC calibration checks verify numerical parity with the AudioLabs
-reference table, not unseen perceptual generalization. In `0.9.2`–`0.9.4`,
-frozen-challenge cases D and E passed on all eight tested GPUs, and `ADBB`
-gradients and bilateral finite differences passed on all eight tested GPUs. See
+reference table. They do not test perceptual generalization to unseen audio.
+In `0.9.2`–`0.9.4`, frozen-challenge cases D and E, `ADBB` gradients and
+bilateral finite differences all passed on all eight tested GPUs. See
 [docs/verification.md](docs/verification.md#release-qualification-matrix) for
 exact per-version commits, run IDs and receipt links.
 

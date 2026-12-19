@@ -2,19 +2,24 @@
 
 We verify CUDA execution of `torch2fmodel` with an out-of-package audit harness
 at [tools/cuda_audit.py](../tools/cuda_audit.py) and fast unit tests at
-[tests/test_cuda_metric.py](../tests/test_cuda_metric.py). Both files stay
-outside the published source distribution and wheel, verified by
-[scripts/check_dist.py](../scripts/check_dist.py).
+[tests/test_cuda_metric.py](../tests/test_cuda_metric.py).
+[scripts/check_dist.py](../scripts/check_dist.py) verifies that both files stay
+outside the published source distribution and wheel. On NVIDIA L4, all five
+audit sections [passed](#modal-l4-verification-results). On
+[two L4 GPUs](#repeating-the-two-device-audit), the first two aligned
+Hessian-vector products on device 0 differed at 33,118 entries, with a peak
+gap of 32,768 ULPs (about 2.585 × 10⁻²⁶ in absolute value). We have not yet
+isolated the responsible operation.
 
 ## Execution scope
 
 `torch2fmodel` executes on CUDA using pure PyTorch ATen and cuFFT operations
-with zero custom CUDA C++ or NVRTC kernels (`tools/cuda_audit.py` scans
-`torch2fmodel/` programmatically on every run to enforce this invariant).
-Because no custom device kernels exist in the package, custom-kernel
-`compute-sanitizer` tools (`memcheck`, `racecheck`, and `synccheck`) do not
+with zero custom CUDA C++ or NVRTC kernels. `tools/cuda_audit.py` scans
+`torch2fmodel/` programmatically on every run to enforce this invariant.
+Because the package contains no custom device kernels, custom-kernel
+`compute-sanitizer` tools (`memcheck`, `racecheck` and `synccheck`) do not
 apply. Our CUDA audit targets the failure modes that apply to pure ATen/cuFFT
-pipelines and stateful TorchMetrics wrappers:
+pipelines and stateful TorchMetrics wrappers.
 
 1. **Device-independent constants parity (`constants_parity`)** — Walks all 23
    constant tables, cached spreading and retention tables, scalar constants,
@@ -89,11 +94,11 @@ We record Modal GPU spend receipts on
 [torchzimtohrli#229](https://github.com/turian/torchzimtohrli/issues/229).
 An initial run of this harness caught live CPU-vs-CUDA constant-table drift
 across device-constructed float64 lookup tables
-([torch2fmodel#428](https://github.com/turian/torch2fmodel/issues/428), up to
-46 ULP on `power._calibrated_window` and 35 ULP on
-`excitation._excitation_constants.gain`), which
-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) resolved by
-constructing all fixed float64 lookup tables on CPU and caching them per
+([torch2fmodel#428](https://github.com/turian/torch2fmodel/issues/428)). The
+drift reached 46 ULP on `power._calibrated_window` and 35 ULP on
+`excitation._excitation_constants.gain`.
+[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) resolved it
+by constructing all fixed float64 lookup tables on CPU and caching them per
 device.
 
 We tested [commit `0c80e11`](https://github.com/turian/torch2fmodel/commit/0c80e11e6d057191eb5be37137d9bd5f6d57412e)

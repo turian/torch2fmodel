@@ -1,5 +1,11 @@
 # Which branches explain the sustained waveform gradient discrepancy?
 
+In a historical CPU build, two families of absolute-value sign choices in batch
+backward explained the discrepancy. Supplying the scalar signs at both sites
+reduced the raw-gradient coordinates outside budget from 29,165 to 0, and
+either family alone left thousands outside it. The
+[historical result](#historical-cpu-result) gives the details.
+
 For the current CPU wheel we test a different prediction. The [release measurements](../../docs/verification.md#release-qualification-matrix) report zero failed coordinates on the sustained fixture. We run `diagnose_tied_gradients.py --expect-agreement` to require matching signs at all three observed sites and zero gradient failures for each feature and raw score across all six arms. If the native gradient already agrees, we report `both_sites_sufficient` as `null` because there is no discrepancy to explain. Without the option the CLI still requires the historical sign changes and raw-gradient failures.
 
 ## Historical CPU result
@@ -17,7 +23,7 @@ The sustained lane shares the batch with a late-onset identity. Its test and ref
 | Both | 0 | 5.80e−20 | 0 |
 | Restored native batch | 29,165 | 2.15e−6 | 29,331 |
 
-We applied the original criterion to every coordinate: absolute error at most `1e-10 + 1e-6 × abs(scalar gradient)`. For both-site replacement the largest modulation-feature gradient residual was 5.81e−20. The ADBB gradient stayed bitwise identical across arms; its maximum residual against scalar was 2.65e−23 throughout. All six arms had zero gradient in the other batch lane. The same-sign and restored-native controls reproduced the original gradients bitwise. The two MOVs, raw score (57.23275430556345), clipped score and observed absolute-value operands agreed bitwise with the native batch baseline in every instrumented arm. [CI measurement](https://github.com/turian/torch2fmodel/actions/runs/49515256864/job/152440338367)
+We applied the original criterion to every coordinate: absolute error at most `1e-10 + 1e-6 × abs(scalar gradient)`. For both-site replacement the largest modulation-feature gradient residual was 5.81e−20. The ADBB gradient stayed bitwise identical across arms. Its maximum residual against scalar was 2.65e−23 throughout. All six arms had zero gradient in the other batch lane. The same-sign and restored-native controls reproduced the original gradients bitwise. The two MOVs, raw score (57.23275430556345), clipped score and observed absolute-value operands agreed bitwise with the native batch baseline in every instrumented arm. [CI measurement](https://github.com/turian/torch2fmodel/actions/runs/49515256864/job/152440338367)
 
 This result localizes the discrepancy to choices in backward on this waveform and build, conditional on the tested tolerance. The earliest floating-point operation that produced a different modulation operand, gradients on other waveforms and the corresponding CUDA intervention remain open. The production scorer continues to use native PyTorch derivatives.
 

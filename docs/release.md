@@ -1,9 +1,9 @@
 # Release torch2fmodel and verify2fmodel together
 
-We match both tags at `vX.Y.Z`. The commits and hashes identify the tested
-files. We publish Torch on PyPI and [Verify](https://github.com/turian/verify2fmodel/blob/main/docs/release.md)
-on GitHub. [Preparation approval](https://github.com/turian/torch2fmodel/issues/277#issuecomment-7750775908)
-leaves settings, tags, GitHub Releases and uploads separate.
+This runbook releases Torch on PyPI and [Verify](https://github.com/turian/verify2fmodel/blob/main/docs/release.md)
+on GitHub under the same `vX.Y.Z` tag. The commits and hashes identify the
+tested files. [Preparation approval](https://github.com/turian/torch2fmodel/issues/277#issuecomment-7750775908)
+keeps settings, tags, GitHub Releases and uploads as separate steps.
 
 Use a fresh Bash session per version in a clean Torch checkout on a warm
 Linux devbox with Git, authenticated `gh`, `jq`, `unzip`, `sha256sum`, Python
@@ -48,11 +48,11 @@ and [its verifier](https://github.com/turian/verify2fmodel/issues/142), scheduli
 hosted tests and approved CPU and GPU capacity before the one-day artifact window.
 
 1. **Review the documentation on the combined tree** using the [paired review](https://github.com/turian/torch2fmodel/issues/274#issuecomment-7749923086).
-   Check [README](../README.md), [PACKAGE.md](../PACKAGE.md), and
-   [GitHub Releases](https://github.com/turian/torch2fmodel/releases),
-   and draft thematic GitHub Release notes (no repetitive install boilerplate),
-   a small call, metric device placement, aligned external resampling to 48 kHz
-   and invalid `fs` on the function and metric. Cover both public APIs and
+   Check that [README](../README.md), [PACKAGE.md](../PACKAGE.md) and
+   [GitHub Releases](https://github.com/turian/torch2fmodel/releases) cover a
+   small call, metric device placement, aligned external resampling to 48 kHz
+   and invalid `fs` on the function and metric. Draft thematic GitHub Release
+   notes without repetitive install boilerplate. Cover both public APIs and
    stricter type rejection in the release notes.
    Test [normalized batches](https://github.com/turian/torch2fmodel/issues/265#issuecomment-7750804261)
    with a valid 100 and an empty-analysis 100, including silent and tiny references.
@@ -108,15 +108,15 @@ replaced `v0.9.0` with `v0.9.1`). Preserve sole reviewer
 settings changes here. Record the readback before qualification and repeat
 before promotion. Stop on drift, a wildcard, a branch or any extra policy.
 
-Public releases require ODAQ evidence through one of two enforced paths:
+Public releases require ODAQ evidence through one of two enforced paths.
 
 1. **Off-GitHub schema-2 receipt (`make odaq-release`).** We dispatch
    `release-qualification.yml` with `mode=public` and `include_odaq=false`
-   (~19 minutes on GitHub Actions) to build the immutable `qualified-dist`
-   artifact and run the wheel matrix, reference/census checks, and independent
+   (~19 minutes on GitHub Actions). It builds the immutable `qualified-dist`
+   artifact and runs the wheel matrix, reference/census checks and independent
    verifier synthetic replay. We then run `make odaq-release` at pinned
    `verify2fmodel@c394d62ec4112feb7309c3b19aad3f0e08476dd3` on an approved
-   32-vCPU Linux worker (`devbox run -workload octave -size 8xlarge`), copy
+   32-vCPU Linux worker (`devbox run -workload octave -size 8xlarge`). We copy
    the canonical `odaq.json` and `odaq.sha256` into verify2fmodel's
    `results/torch2fmodel/X.Y.Z/` alongside `record.sha256`, and pass
    `odaq_receipt_ref=<verify2fmodel_commit_sha>` to `publish.yml` (and
@@ -186,13 +186,13 @@ qualification, we run `make odaq-release` at pinned
 [verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233) and
 [torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)).
 `make odaq-release` accepts an unpacked `qualified-dist` directory directly
-via `CANDIDATE_DIR` or `DEVBOX_DATA_DIR` (without requiring `identity.json`,
-`GITHUB_*` variables, or `gh api`), defaults to `WORKERS=32` and the pinned
+via `CANDIDATE_DIR` or `DEVBOX_DATA_DIR`. It does not require `identity.json`,
+`GITHUB_*` variables or `gh api`. It defaults to `WORKERS=32` and the pinned
 Hugging Face Hub commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b`
-(`turian/ODAQ-Collection`), observes `verifier_sha`
+(`turian/ODAQ-Collection`). It observes `verifier_sha`
 (`c394d62ec4112feb7309c3b19aad3f0e08476dd3`), `observer_sha`
-(`1be924f9123d69a8c0b8a310e7c750f53eb7ef38`), and `historical_product_sha`
-(`491f4d35d0210c5cdd0daead2003980547bd8a46`) from clean git checkouts, and
+(`1be924f9123d69a8c0b8a310e7c750f53eb7ef38`) and `historical_product_sha`
+(`491f4d35d0210c5cdd0daead2003980547bd8a46`) from clean git checkouts, and it
 writes canonical `schema_version: 2` `odaq.json` and `odaq.sha256` to
 `OUT_DIR` (or `DEVBOX_OUT_DIR`). Neither a prior aggregate nor a
 [temporary cold and warm comparison](https://github.com/turian/verify2fmodel/pull/176)
@@ -221,13 +221,12 @@ The current verifier requires observer `1be924f9` on both receipts.
 The archived 0.9.2 through 0.9.4 receipts used `9d1aa538`, so we need
 a fresh comparison for the first release with the new observer.
 Saved answers bind exact runtime versions (`python`, `torch`, `octave`,
-`ffmpeg`), `runtime.workers` (for example, 24-worker or Octave 8.4.0 answers
-cannot be reused on 32-worker Octave 9.4.0), and pinned verifier/observer
-file digests; any drift fails closed and requires a fresh `make odaq-release`
-run. Note that `qualified-dist` expires after one day, so off-GitHub
-execution, receipt commit/review in verify2fmodel, tagging, and PyPI
-preflight must complete within that window. Report integrity failures
-separately.
+`ffmpeg`), `runtime.workers` and pinned verifier/observer file digests. For
+example, 24-worker or Octave 8.4.0 answers cannot be reused on 32-worker
+Octave 9.4.0. Any drift fails closed and requires a fresh `make odaq-release`
+run. `qualified-dist` expires after one day, so off-GitHub execution, receipt
+commit/review in verify2fmodel, tagging and PyPI preflight must complete
+within that window. Report integrity failures separately.
 
 For **each** dispatch,
 check the input names against the workflow at the selected ref. Save the
@@ -312,11 +311,11 @@ separately outside the checkout. For `public` releases without hosted
 `include_odaq=true`, run `make odaq-release` at pinned
 `verify2fmodel@c394d62ec4112feb7309c3b19aad3f0e08476dd3` against the unpacked
 `$dest` candidate directory on an approved 32-vCPU Linux worker
-(`devbox run -workload octave -size 8xlarge`), verify the emitted `odaq.json`
-and `odaq.sha256` offline with `replay_odaq --verify-receipt`, copy both files
+(`devbox run -workload octave -size 8xlarge`). Verify the emitted `odaq.json`
+and `odaq.sha256` offline with `replay_odaq --verify-receipt`. Copy both files
 into verify2fmodel's `results/torch2fmodel/$version/` alongside
-`record.sha256`, and record the merged verify2fmodel commit SHA as
-`odaq_receipt_ref` before tagging and PyPI upload. Until an end-to-end devbox
+`record.sha256`. Before tagging and PyPI upload, record the merged
+verify2fmodel commit SHA as `odaq_receipt_ref`. Until an end-to-end devbox
 run completes ([devbox#1386](https://github.com/turian-2027/devbox/issues/1386),
 [verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238)), the
 hosted `include_odaq=true` path remains the working fallback.
@@ -415,7 +414,10 @@ Lake import and proof. Keep Verify off PyPI and the workspace off crates.io.
 ### Publish the Torch notes
 
 Link the matching verifier release, PyPI, original qualification and exact
-evidence. Use thematic bullets with merged PR links, a short plain-English Verification summary (including notable release/verification speed highlights, also noted in the annotated tag message), archive SHA-256 hashes, and a Full Changelog compare link; do not repeat install boilerplate. Keep the qualification
+evidence. Use thematic bullets with merged PR links, a short plain-English
+Verification summary, archive SHA-256 hashes and a Full Changelog compare link.
+Include notable release/verification speed highlights in the summary and in
+the annotated tag message. Do not repeat install boilerplate. Keep the qualification
 SHA and any observer pin distinct from the later evidence tag. Use one source
 line per paragraph or list item and preserve code blocks. Confirm Verify's
 release is public and the Torch tag matches before creating missing notes.
@@ -438,9 +440,9 @@ file hashes. Recheck protection, publisher, exact tag, main, unused PyPI
 version and unexpired receipt. Use the qualification ID and **ZIP** digest.
 For `public` mode with off-GitHub ODAQ, pass `-f odaq_receipt_ref="$odaq_receipt_ref"`
 (and `-f prior_fresh_odaq_version="$prior_fresh_odaq_version"` when
-`mcgill.provenance == "reused"`): `publish.yml` `preflight` checks out pinned
+`mcgill.provenance == "reused"`). `publish.yml` `preflight` then checks out pinned
 `verify2fmodel@c394d62ec4112feb7309c3b19aad3f0e08476dd3`, builds `replay_odaq`,
-runs `replay_odaq --verify-receipt`, and verifies all release bindings in
+runs `replay_odaq --verify-receipt` and verifies all release bindings in
 `scripts/publish_candidate.py`. When `odaq_receipt_ref` is omitted in `public`
 mode, `preflight` requires the hosted ODAQ job to have succeeded on the same
 qualification attempt.
