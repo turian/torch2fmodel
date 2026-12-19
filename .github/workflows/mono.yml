@@ -64,6 +64,6 @@ jobs:
       - name: Exercise the persistent GNU Octave worker against the installed wheel
         if: inputs.replay_diagnostics
         run: |
-          uv run --no-sync --no-build --with hypothesis==6.177.1 --with numpy==2.5.5 \
+          uv run --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
             python -I experiments/octave-fuzz/fuzz_driver.py --mode all --examples 200 --seed 20260417 \
             --scorer-commit "$GITHUB_SHA" --mcgill-archive "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz"

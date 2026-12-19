@@ -33,7 +33,7 @@ Before promoting any warning ID to an error in `worker.m`, we probe planted trig
 
 ## Usage
 
-We can replay the installed wheel on a GitHub-hosted Linux runner at a selected branch. The optional step uses the pinned archive from the mono job and runs the 65,536-sample [gradient diagnostic](../batch/diagnose_tied_gradients.py), then all four stages with seed `20260417` and 200 examples. We check the gradient substitutions and restoration separately from McGill equivalence.
+We can replay the installed wheel on a GitHub-hosted Linux runner at a selected branch. The optional step uses the pinned archive from the mono job and runs the 65,536-sample [gradient diagnostic](../batch/diagnose_tied_gradients.py), then all four stages with seed `20260417` and 200 examples. We use Hypothesis 6.170.29 on Actions under the project's 14-day package cutoff. A fixed seed can produce different examples across Hypothesis versions. We check the gradient substitutions and restoration separately from McGill equivalence.
 
 ```sh
 gh workflow run mono.yml --ref main -f replay_diagnostics=true
