@@ -6,6 +6,7 @@ import importlib
 import importlib.util
 import os
 from pathlib import Path
+import pickle
 import subprocess
 import sys
 import tempfile
@@ -163,6 +164,123 @@ class TorchMetricsAndDtypeHardening(unittest.TestCase):
             empty_col = collection.compute()
         self.assertTrue(torch.isnan(empty_col["two_f"]).item())
         self.assertTrue(torch.isnan(empty_col["stereo"]).item())
+
+    def test_metric_collection_mono_then_stereo_prevents_grouping_corruption(self):
+        (p1, t1), (p2, t2) = _joint_stereo_batches()
+        # [B, 1, T] mono batch where TwoFModel() and TwoFModel(channel_dim=-2) match identically,
+        # followed by [B, 2, T] stereo batch where channel_dim=None counts 2*B mono clips while
+        # channel_dim=-2 counts B joint-stereo clips with distinct scores.
+        mono_p = p1[:, :1, :]
+        mono_t = t1[:, :1, :]
+        stereo_p = p2
+        stereo_t = t2
+
+        mono_only_a = two_f_model(mono_p, mono_t)
+        mono_only_b = two_f_model(mono_p, mono_t, channel_dim=-2)
+        torch.testing.assert_close(mono_only_a.reshape(-1), mono_only_b.reshape(-1), rtol=0, atol=0)
+
+        ref_mono = twof.TwoFModel()
+        ref_stereo = twof.TwoFModel(channel_dim=-2)
+        for p, t in ((mono_p, mono_t), (stereo_p, stereo_t)):
+            ref_mono.update(p, t)
+            ref_stereo.update(p, t)
+        expected_mono = ref_mono.compute()
+        expected_stereo = ref_stereo.compute()
+        self.assertEqual(ref_mono.total.item(), 8)
+        self.assertEqual(ref_stereo.total.item(), 5)
+        self.assertGreater(abs(expected_mono.item() - expected_stereo.item()), 0.1)
+
+        # Both default compute_groups=True (protected by _ScopedDefaults) and explicit
+        # compute_groups=False keep mono and joint-stereo metrics completely isolated.
+        for compute_groups in (True, False):
+            with self.subTest(compute_groups=compute_groups):
+                collection = MetricCollection(
+                    {
+                        "two_f_mono": twof.TwoFModel(),
+                        "two_f_stereo": twof.TwoFModel(channel_dim=-2),
+                    },
+                    compute_groups=compute_groups,
+                )
+                collection.update(mono_p, mono_t)
+                self.assertEqual(collection["two_f_mono"].total.item(), 2)
+                self.assertEqual(collection["two_f_stereo"].total.item(), 2)
+                torch.testing.assert_close(
+                    collection["two_f_mono"].sum_score,
+                    collection["two_f_stereo"].sum_score,
+                    rtol=0,
+                    atol=0,
+                )
+                if compute_groups:
+                    self.assertEqual(len(collection.compute_groups), 2)
+
+                collection.update(stereo_p, stereo_t)
+                out = collection.compute()
+                self.assertEqual(collection["two_f_mono"].total.item(), 8)
+                self.assertEqual(collection["two_f_stereo"].total.item(), 5)
+                torch.testing.assert_close(out["two_f_mono"], expected_mono, rtol=0, atol=0)
+                torch.testing.assert_close(out["two_f_stereo"], expected_stereo, rtol=0, atol=0)
+
+                # Post-reset stereo update remains isolated.
+                collection.reset()
+                collection.update(stereo_p, stereo_t)
+                out_after_reset = collection.compute()
+                self.assertEqual(collection["two_f_mono"].total.item(), 6)
+                self.assertEqual(collection["two_f_stereo"].total.item(), 3)
+                torch.testing.assert_close(
+                    out_after_reset["two_f_mono"], two_f_model(stereo_p, stereo_t).mean(), rtol=0, atol=0
+                )
+                torch.testing.assert_close(
+                    out_after_reset["two_f_stereo"],
+                    two_f_model(stereo_p, stereo_t, channel_dim=-2).mean(),
+                    rtol=0,
+                    atol=0,
+                )
+
+        # Deepcopy, clone, and pickle preserve configuration-scoped defaults.
+        for transform_name, transform in (
+            ("deepcopy", copy.deepcopy),
+            ("clone", lambda m: m.clone()),
+            ("pickle", lambda m: pickle.loads(pickle.dumps(m))),
+        ):
+            with self.subTest(transform=transform_name):
+                col_copy = MetricCollection(
+                    {
+                        "two_f_mono": transform(twof.TwoFModel()),
+                        "two_f_stereo": transform(twof.TwoFModel(channel_dim=-2)),
+                    },
+                    compute_groups=True,
+                )
+                col_copy.update(mono_p, mono_t)
+                self.assertEqual(len(col_copy.compute_groups), 2)
+                col_copy.update(stereo_p, stereo_t)
+                out_copy = col_copy.compute()
+                self.assertEqual(col_copy["two_f_mono"].total.item(), 8)
+                self.assertEqual(col_copy["two_f_stereo"].total.item(), 5)
+                torch.testing.assert_close(out_copy["two_f_mono"], expected_mono, rtol=0, atol=0)
+                torch.testing.assert_close(out_copy["two_f_stereo"], expected_stereo, rtol=0, atol=0)
+
+        # Planted-mistake negative control: without scoped defaults (plain dict _defaults),
+        # TorchMetrics' default compute_groups=True merges mono and stereo after [B, 1, T]
+        # and silently corrupts two_f_stereo on the subsequent [B, 2, T] batch.
+        class _UnscopedTwoFModel(twof.TwoFModel):
+            def __init__(self, *args, **kwargs):
+                super().__init__(*args, **kwargs)
+                self._defaults = dict(self._defaults)
+
+        broken = MetricCollection(
+            {
+                "two_f_mono": _UnscopedTwoFModel(),
+                "two_f_stereo": _UnscopedTwoFModel(channel_dim=-2),
+            },
+            compute_groups=True,
+        )
+        broken.update(mono_p, mono_t)
+        self.assertEqual(len(broken.compute_groups), 1)
+        broken.update(stereo_p, stereo_t)
+        broken_out = broken.compute()
+        self.assertEqual(broken["two_f_stereo"].total.item(), 8)
+        torch.testing.assert_close(broken_out["two_f_stereo"], expected_mono, rtol=0, atol=0)
+        self.assertGreater(abs(broken_out["two_f_stereo"].item() - expected_stereo.item()), 0.1)
 
     def test_large_sum_after_dtype_type_set_dtype_and_combined_moves(self):
         (_, _), (preds_b, target_b) = _joint_stereo_batches()
@@ -603,13 +721,80 @@ def _run_dist_worker(rank: int, store_path: str) -> None:
         dist.destroy_process_group()
 
 
+def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gloo") -> None:
+    torch.set_num_threads(1)
+    if backend == "nccl":
+        device = torch.device("cuda", rank)
+        torch.cuda.set_device(device)
+    else:
+        device = torch.device("cpu")
+    init_kwargs: dict[str, object] = {
+        "backend": backend,
+        "init_method": f"file://{store_path}",
+        "rank": rank,
+        "world_size": 2,
+        "timeout": datetime.timedelta(seconds=15),
+    }
+    if backend == "nccl":
+        init_kwargs["device_id"] = device
+    dist.init_process_group(**init_kwargs)
+    try:
+        (p1, t1), (p2, t2) = _joint_stereo_batches()
+        p1, t1 = p1.to(device), t1.to(device)
+        p2, t2 = p2.to(device), t2.to(device)
+        s2 = two_f_model(p2, t2, channel_dim=-2)
+        perfect = two_f_model(t2[:1], t2[:1], channel_dim=-2)
+
+        expected_1 = s2[1:].mean()
+        expected_2 = torch.cat((s2[1:], perfect)).mean()
+        expected_3 = torch.cat((s2[1:], perfect, s2[2:])).mean()
+        assert abs(expected_2.item() - expected_1.item()) > 0.5, (expected_1.item(), expected_2.item())
+        assert abs(expected_3.item() - expected_2.item()) > 0.5, (expected_2.item(), expected_3.item())
+
+        metric = twof.TwoFModel(channel_dim=-2).to(device)
+
+        # Round 1: both ranks update -> both compute() (must not cache stale _computed in distributed mode).
+        if rank == 0:
+            metric.update(p2[1:2], t2[1:2])
+        else:
+            metric.update(p2[2:], t2[2:])
+        val_1 = metric.compute()
+        assert metric._computed is None
+        torch.testing.assert_close(val_1, expected_1, rtol=0, atol=1e-12)
+
+        # Round 2 (no reset): ONLY rank 1 updates -> both compute() must enter sync and agree.
+        if rank == 1:
+            metric.update(t2[:1], t2[:1])
+        val_2 = metric.compute()
+        assert metric._computed is None
+        torch.testing.assert_close(val_2, expected_2, rtol=0, atol=1e-12)
+
+        # Round 3 (no reset): ONLY rank 0 updates -> both compute() must enter sync and agree.
+        if rank == 0:
+            metric.update(p2[2:], t2[2:])
+        val_3 = metric.compute()
+        assert metric._computed is None
+        torch.testing.assert_close(val_3, expected_3, rtol=0, atol=1e-12)
+
+        # Round 4 (no reset): neither rank updates -> consecutive compute() still syncs cleanly.
+        val_4 = metric.compute()
+        torch.testing.assert_close(val_4, expected_3, rtol=0, atol=0)
+
+        # Local non-syncing metric inside a distributed process group still preserves caching.
+        local_only = twof.TwoFModel(channel_dim=-2, sync_on_compute=False).to(device)
+        local_only.update(p1[:1], t1[:1])
+        cached_local = local_only.compute()
+        assert local_only._computed is cached_local
+        assert local_only.compute() is cached_local
+
+        dist.barrier()
+    finally:
+        dist.destroy_process_group()
+
+
 @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class DistributedTwoFModel(unittest.TestCase):
-    @unittest.skipUnless(
-        dist.is_available() and dist.is_gloo_available(),
-        "torch.distributed with the gloo backend is unavailable",
-    )
-    def test_two_rank_unequal_batches_and_ddp_isolation(self):
+    def _run_two_rank_subprocess(self, worker_flag: str, *, timeout: int) -> None:
         script = str(Path(__file__).resolve())
         base_cmd = [sys.executable]
         if sys.flags.isolated:
@@ -624,10 +809,10 @@ class DistributedTwoFModel(unittest.TestCase):
                 env["GLOO_SOCKET_IFNAME"] = "lo"
 
         with tempfile.TemporaryDirectory() as work:
-            store_path = os.path.join(work, "gloo_store")
+            store_path = os.path.join(work, "dist_store")
             procs = [
                 subprocess.Popen(
-                    [*base_cmd, script, "--dist-worker", str(rank), store_path],
+                    [*base_cmd, script, worker_flag, str(rank), store_path],
                     env=env,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
@@ -638,7 +823,7 @@ class DistributedTwoFModel(unittest.TestCase):
             outputs = []
             try:
                 for proc in procs:
-                    out, err = proc.communicate(timeout=60)
+                    out, err = proc.communicate(timeout=timeout)
                     outputs.append((proc.returncode, out, err))
             except Exception:
                 for proc in procs:
@@ -646,6 +831,101 @@ class DistributedTwoFModel(unittest.TestCase):
                 raise
             for rank, (code, out, err) in enumerate(outputs):
                 self.assertEqual(code, 0, f"rank {rank} exited {code}\nstdout:\n{out}\nstderr:\n{err}")
+
+    @unittest.skipUnless(
+        dist.is_available() and dist.is_gloo_available(),
+        "torch.distributed with the gloo backend is unavailable",
+    )
+    def test_two_rank_unequal_batches_and_ddp_isolation(self):
+        self._run_two_rank_subprocess("--dist-worker", timeout=60)
+
+    @unittest.skipUnless(
+        dist.is_available() and dist.is_gloo_available() and sys.platform != "win32",
+        "POSIX torch.distributed with the gloo backend is unavailable",
+    )
+    def test_two_rank_gloo_uneven_updates_after_compute_without_reset(self):
+        self._run_two_rank_subprocess("--dist-uneven-cache-worker", timeout=30)
+
+    @unittest.skipUnless(
+        torch.cuda.is_available()
+        and torch.cuda.device_count() >= 2
+        and dist.is_available()
+        and dist.is_nccl_available()
+        and sys.platform != "win32",
+        "requires >= 2 CUDA GPUs and POSIX NCCL",
+    )
+    def test_two_rank_nccl_uneven_updates_after_compute_without_reset(self):
+        self._run_two_rank_subprocess("--dist-uneven-cache-nccl-worker", timeout=45)
+
+    def test_distributed_compute_cache_bypass_and_negative_control(self):
+        (p1, t1), (p2, t2) = _joint_stereo_batches()
+
+        # Single-process metric preserves local _computed cache by identity.
+        single = twof.TwoFModel(channel_dim=-2)
+        single.update(p1[:1], t1[:1])
+        first_single = single.compute()
+        self.assertIs(single._computed, first_single)
+        self.assertIs(single.compute(), first_single)
+
+        # In-process 2-rank collective spy: rank 0 and rank 1 must both enter
+        # dist_sync_fn on round 2 even when only rank 1 updated without reset().
+        def run_sequence(cls):
+            calls = [0, 0]
+            metrics: list[twof.TwoFModel] = []
+
+            def make_sync_fn(rank_idx: int):
+                def _sync(tensor, group=None):
+                    calls[rank_idx] += 1
+                    attr = "sum_score" if tensor.dtype == torch.float64 else "total"
+                    return [getattr(m, attr).detach().clone() for m in metrics]
+
+                return _sync
+
+            for idx in range(2):
+                metrics.append(
+                    cls(
+                        channel_dim=-2,
+                        distributed_available_fn=lambda: True,
+                        dist_sync_fn=make_sync_fn(idx),
+                    )
+                )
+
+            metrics[0].update(p2[1:2], t2[1:2])
+            metrics[1].update(p2[2:], t2[2:])
+            r1 = (metrics[0].compute(), metrics[1].compute())
+            calls_after_r1 = tuple(calls)
+
+            # Only rank 1 updates; rank 0 does not call update() or reset().
+            metrics[1].update(t2[:1], t2[:1])
+            r2 = (metrics[0].compute(), metrics[1].compute())
+            calls_after_r2 = tuple(calls)
+            return r1, r2, calls_after_r1, calls_after_r2
+
+        r1, r2, calls_r1, calls_r2 = run_sequence(twof.TwoFModel)
+        s2_tail = two_f_model(p2[1:], t2[1:], channel_dim=-2)
+        expected_r1 = s2_tail.mean()
+        expected_r2 = torch.cat(
+            (s2_tail, two_f_model(t2[:1], t2[:1], channel_dim=-2))
+        ).mean()
+        self.assertEqual(calls_r1, (2, 2))
+        self.assertEqual(calls_r2, (4, 4))
+        torch.testing.assert_close(r1[0], expected_r1, rtol=0, atol=1e-12)
+        torch.testing.assert_close(r1[1], expected_r1, rtol=0, atol=1e-12)
+        torch.testing.assert_close(r2[0], expected_r2, rtol=0, atol=1e-12)
+        torch.testing.assert_close(r2[1], expected_r2, rtol=0, atol=1e-12)
+
+        # Planted-mistake negative control: pre-fix _wrap_compute allows rank 0 to
+        # short-circuit on stale _computed without invoking dist_sync_fn (deadlock in Gloo/NCCL).
+        class _StaleDistributedCacheMetric(twof.TwoFModel):
+            def _wrap_compute(self, compute):
+                return torchmetrics.Metric._wrap_compute(self, compute)
+
+        b_r1, b_r2, b_calls_r1, b_calls_r2 = run_sequence(_StaleDistributedCacheMetric)
+        self.assertEqual(b_calls_r1, (2, 2))
+        # Rank 0 stayed at 2 sync calls (never synced on round 2), while rank 1 entered round 2 (4 calls).
+        self.assertEqual(b_calls_r2, (2, 4))
+        torch.testing.assert_close(b_r2[0], b_r1[0], rtol=0, atol=0)
+        self.assertGreater(abs(b_r2[0].item() - b_r2[1].item()), 0.5)
 
 
 def _fast_stub_score(
@@ -739,16 +1019,33 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                     self.assertIsNone(forward_ad.unpack_dual(mean).tangent)
                     torch.testing.assert_close(mean, expected_combined, rtol=0, atol=0)
 
-        # Merging a dual state dict also strips forward-mode tangents.
+        # Merging a forward-AD dual state dict is rejected atomically (preserving state and cache),
+        # while load_state_dict strips forward-mode tangents cleanly.
         receiver = twof.TwoFModel(channel_dim=-2)
+        receiver.update(preds_a, target_a)
+        rx_sum, rx_total, rx_computed = (
+            receiver.sum_score.clone(),
+            receiver.total.clone(),
+            receiver.compute(),
+        )
         with forward_ad.dual_level():
             dual_sum = forward_ad.make_dual(
                 torch.tensor(50.0, dtype=torch.float64),
                 torch.tensor(1.0, dtype=torch.float64),
             )
-            receiver.merge_state({"sum_score": dual_sum, "total": torch.tensor(1, dtype=torch.int64)})
+            with self.assertRaisesRegex(RuntimeError, "forward-AD dual"):
+                receiver.merge_state({"sum_score": dual_sum, "total": torch.tensor(1, dtype=torch.int64)})
+            self.assertTrue(torch.equal(receiver.sum_score, rx_sum))
+            self.assertTrue(torch.equal(receiver.total, rx_total))
+            self.assertIs(receiver._computed, rx_computed)
             self.assertIsNone(forward_ad.unpack_dual(receiver.sum_score).tangent)
             self.assertIsNone(forward_ad.unpack_dual(receiver.compute()).tangent)
+
+            loader = twof.TwoFModel(channel_dim=-2)
+            loader.persistent(True)
+            loader.load_state_dict({"sum_score": dual_sum, "total": torch.tensor(1, dtype=torch.int64)})
+            self.assertIsNone(forward_ad.unpack_dual(loader.sum_score).tangent)
+            self.assertIsNone(forward_ad.unpack_dual(loader.compute()).tangent)
 
         # Negative control: omitting state detaching leaks tangents into sum_score.
         class _LeakyMetric(twof.TwoFModel):
@@ -997,5 +1294,9 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
 if __name__ == "__main__":
     if len(sys.argv) == 4 and sys.argv[1] == "--dist-worker":
         _run_dist_worker(int(sys.argv[2]), sys.argv[3])
+    elif len(sys.argv) == 4 and sys.argv[1] == "--dist-uneven-cache-worker":
+        _run_dist_uneven_cache_worker(int(sys.argv[2]), sys.argv[3], backend="gloo")
+    elif len(sys.argv) == 4 and sys.argv[1] == "--dist-uneven-cache-nccl-worker":
+        _run_dist_uneven_cache_worker(int(sys.argv[2]), sys.argv[3], backend="nccl")
     else:
         unittest.main()

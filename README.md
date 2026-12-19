@@ -279,24 +279,37 @@ device than the metric raises `RuntimeError`.
 In distributed runs, `metric.compute()` synchronizes `sum_score` and `total`
 across the active `torch.distributed` process group automatically (with
 TorchMetrics' default `sync_on_compute=True`), weighting every example equally
-across ranks with unequal batch sizes or zero-example ranks. Explicit `metric.sync()` / `metric.unsync()` and `metric.merge_state(...)` are
-also supported: `merge_state()` copies incoming scalar totals onto the receiving
-metric's device without mutating the source (for example, aggregating GPU
-worker metrics onto a CPU receiver) and refuses dataless `meta` cross-device
-merges with `RuntimeError`. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
+across ranks with unequal batch sizes or zero-example ranks. While distributed
+synchronization is active, `compute()` bypasses local `_computed` caching so
+every rank enters the collective even after uneven per-rank updates without
+`reset()`, while single-process `compute()` caching remains intact. Explicit
+`metric.sync()` / `metric.unsync()` and `metric.merge_state(...)` are also
+supported: `merge_state()` enforces the same scalar, finiteness, non-negativity,
+zero-count, and checked-overflow state contract as `load_state_dict()`, copies
+incoming canonical `float64`/`int64` scalar totals onto the receiving metric's
+device without mutating the source (for example, aggregating GPU worker metrics
+onto a CPU receiver), and refuses dataless `meta` cross-device merges with
+`RuntimeError`. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
 (or pass `broadcast_buffers=False` on DDP-wrapped modules that hold registered
 buffers); while `TwoFModel`'s TorchMetrics states are not registered module
 buffers and are not overwritten by DDP's `broadcast_buffers=True`, keeping
 evaluation metrics outside DDP avoids coupling metric lifecycle to model
-synchronization:
+synchronization. When placing `TwoFModel` instances with different `channel_dim`
+semantics in one `MetricCollection`, pass `compute_groups=False` (in addition to
+`TwoFModel`'s configuration-scoped state defaults) so TorchMetrics cannot merge
+mono and joint-stereo instances after an initial single-channel `[B, 1, T]`
+batch:
 
 ```python
 from torchmetrics import MetricCollection
 
-metrics = MetricCollection({
-    "two_f_mono": twof.TwoFModel(),
-    "two_f_stereo": twof.TwoFModel(channel_dim=-2),
-}).to(device)  # keep outside DistributedDataParallel
+metrics = MetricCollection(
+    {
+        "two_f_mono": twof.TwoFModel(),
+        "two_f_stereo": twof.TwoFModel(channel_dim=-2),
+    },
+    compute_groups=False,
+).to(device)  # keep outside DistributedDataParallel
 for preds, target in local_loader:
     metrics.update(preds.float(), target.float())
 global_means = metrics.compute()  # synchronizes float64 sum_score and int64 total across ranks
