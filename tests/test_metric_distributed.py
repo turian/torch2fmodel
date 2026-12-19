@@ -1105,7 +1105,26 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
         next_preds = torch.tensor([-0.4, 0.5])
         next_target = torch.tensor([0.1, -0.2])
 
+        def _autocast_nesting() -> int:
+            depth = torch.autocast_increment_nesting() - 1
+            torch.autocast_decrement_nesting()
+            return depth
+
         saved_grad = torch.is_grad_enabled()
+        saved_autocast_nesting = _autocast_nesting()
+        saved_cpu_autocast = torch.is_autocast_enabled("cpu")
+        saved_cpu_autocast_dtype = torch.get_autocast_dtype("cpu")
+        saved_autocast_cache = torch.is_autocast_cache_enabled()
+
+        def _restore_autocast() -> None:
+            while _autocast_nesting() > saved_autocast_nesting:
+                torch.autocast_decrement_nesting()
+            while _autocast_nesting() < saved_autocast_nesting:
+                torch.autocast_increment_nesting()
+            torch.set_autocast_enabled("cpu", saved_cpu_autocast)
+            torch.set_autocast_dtype("cpu", saved_cpu_autocast_dtype)
+            torch.set_autocast_cache_enabled(saved_autocast_cache)
+
         with patch.object(metric_module, "two_f_model", _fast_stub_score):
             try:
                 for mode in ("forward", "update", "forward_sync", "merge_state"):
@@ -1134,68 +1153,64 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
 
                     for grad_enabled in (True, False):
                         with self.subTest(mode=mode, grad_enabled=grad_enabled):
-                            gc_was_enabled = gc.isenabled()
-                            gc.collect()
-                            gc.disable()
-                            try:
+                            _restore_autocast()
+                            torch.set_grad_enabled(grad_enabled)
+                            invoke(make_metric())
+                            points = _trace_points(invoke, make_metric())
+                            selected = [
+                                index
+                                for index, (filename, _, _, _) in enumerate(points, 1)
+                                if filename in ("metric.py", "grad_mode.py") or index % 10 == 0
+                            ]
+                            self.assertTrue(selected)
+                            for stop in selected:
                                 torch.set_grad_enabled(grad_enabled)
-                                invoke(make_metric())
-                                points = _trace_points(invoke, make_metric())
-                                selected = [
-                                    index
-                                    for index, (filename, _, _, _) in enumerate(points, 1)
-                                    if filename in ("metric.py", "grad_mode.py") or index % 10 == 0
-                                ]
-                                self.assertTrue(selected)
-                                for stop in selected:
-                                    torch.set_grad_enabled(grad_enabled)
-                                    metric = make_metric()
-                                    before = _metric_snapshot(metric)
-                                    seen = 0
+                                metric = make_metric()
+                                before = _metric_snapshot(metric)
+                                seen = 0
 
-                                    def interrupt(frame, event, arg, stop=stop):
-                                        nonlocal seen
-                                        if event in ("call", "line", "return"):
-                                            seen += 1
-                                            if seen == stop:
-                                                sys.settrace(None)
-                                                raise KeyboardInterrupt
-                                        return interrupt
+                                def interrupt(frame, event, arg, stop=stop):
+                                    nonlocal seen
+                                    if event in ("call", "line", "return"):
+                                        seen += 1
+                                        if seen == stop:
+                                            sys.settrace(None)
+                                            raise KeyboardInterrupt
+                                    return interrupt
 
-                                    sys.settrace(interrupt)
-                                    raised = False
-                                    try:
-                                        invoke(metric)
-                                    except KeyboardInterrupt:
-                                        raised = True
-                                    finally:
-                                        sys.settrace(None)
-                                    self.assertTrue(
-                                        raised,
-                                        f"{mode}@{stop} ({points[stop - 1]}) swallowed KeyboardInterrupt",
+                                sys.settrace(interrupt)
+                                raised = False
+                                try:
+                                    invoke(metric)
+                                except KeyboardInterrupt:
+                                    raised = True
+                                finally:
+                                    sys.settrace(None)
+                                    # Interrupts injected inside torch.amp.autocast.__enter__ can
+                                    # leave PyTorch's thread-local autocast nesting counter elevated.
+                                    _restore_autocast()
+                                self.assertTrue(
+                                    raised,
+                                    f"{mode}@{stop} ({points[stop - 1]}) swallowed KeyboardInterrupt",
+                                )
+                                self.assertEqual(
+                                    torch.is_grad_enabled(),
+                                    grad_enabled,
+                                    f"{mode}@{stop} ({points[stop - 1]}) flipped grad mode",
+                                )
+                                if metric.total.item() == before[1].item():
+                                    self._assert_snapshot_unchanged(metric, before)
+                                else:
+                                    delta_sum, delta_total, delta_updates = expected_delta
+                                    self.assertEqual(metric.total.item(), before[1].item() + delta_total)
+                                    self.assertEqual(metric.update_count, before[2] + delta_updates)
+                                    torch.testing.assert_close(
+                                        metric.sum_score, before[0] + delta_sum, rtol=1e-12, atol=1e-12
                                     )
-                                    self.assertEqual(
-                                        torch.is_grad_enabled(),
-                                        grad_enabled,
-                                        f"{mode}@{stop} ({points[stop - 1]}) flipped grad mode",
-                                    )
-                                    if metric.total.item() == before[1].item():
-                                        self._assert_snapshot_unchanged(metric, before)
-                                    else:
-                                        delta_sum, delta_total, delta_updates = expected_delta
-                                        self.assertEqual(metric.total.item(), before[1].item() + delta_total)
-                                        self.assertEqual(metric.update_count, before[2] + delta_updates)
-                                        torch.testing.assert_close(
-                                            metric.sum_score, before[0] + delta_sum, rtol=1e-12, atol=1e-12
-                                        )
-                                        self.assertFalse(metric._enable_grad)
-                                        self.assertFalse(metric._is_synced)
-                                        if isinstance(metric._forward_cache, torch.Tensor):
-                                            self.assertFalse(metric._forward_cache.requires_grad)
-                            finally:
-                                if gc_was_enabled:
-                                    gc.enable()
-                                gc.collect()
+                                    self.assertFalse(metric._enable_grad)
+                                    self.assertFalse(metric._is_synced)
+                                    if isinstance(metric._forward_cache, torch.Tensor):
+                                        self.assertFalse(metric._forward_cache.requires_grad)
 
                 # Negative control: omitting grad restoration in _RestoreOnError
                 # leaves global grad mode flipped on interrupts in TorchMetrics'
@@ -1259,6 +1274,7 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
             finally:
                 sys.settrace(None)
                 torch.set_grad_enabled(saved_grad)
+                _restore_autocast()
 
     def test_generator_exit_and_abandoned_restore_context(self):
         preds = torch.tensor([0.2, -0.3])
