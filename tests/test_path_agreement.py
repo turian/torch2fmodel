@@ -232,12 +232,15 @@ class PathAgreement(unittest.TestCase):
         self.assertIn("frames", caught)
 
     def _boundary_fixture(self):
-        # Pick a deterministic multi-frame clip with retained frames.
-        for n in (4096, 4200, 3500):
-            ref, est = planted(n, 2, 11 * n)
-            if len(read_plan.mcgill_read_plan(ref).retained) >= 2:
-                return ref, est
-        self.fail("Expected a multi-frame fixture")
+        # Deterministic 6,144-sample active stereo clip (guaranteed >= 2 retained frames).
+        t = torch.arange(6144, dtype=torch.float64) / 48000.0
+        ref = torch.stack([
+            (12000.0 * torch.sin(2.0 * torch.pi * 1000.0 * t)).round(),
+            (10000.0 * torch.cos(2.0 * torch.pi * 660.0 * t)).round(),
+        ], dim=0).to(torch.int16)
+        est = (0.8 * ref.double() + 1500.0 * torch.sin(2.0 * torch.pi * 1750.0 * t)).clamp(-32768.0, 32767.0)
+        self.assertGreaterEqual(len(read_plan.mcgill_read_plan(ref).retained), 2)
+        return ref, est
 
     def test_unexplained_score_discrepancy_near_boundary_without_flip_fails(self):
         # Planted-mistake negative control: both paths have a retained frame within
