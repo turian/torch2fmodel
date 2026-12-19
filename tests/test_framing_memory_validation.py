@@ -262,6 +262,25 @@ class BatchReducerStability(unittest.TestCase):
         torch.testing.assert_close(w3.grad, torch.tensor([[[0.0, 0.0]]], dtype=torch.float64),
                                    rtol=0, atol=0)
 
+        # Case 4: non-dyadic constant modulation with subnormal weights (#479) must not overflow w.grad to -inf.
+        ulp0 = math.ulp(0.0)
+        m4 = torch.tensor([[[25.6]]], dtype=torch.float64, requires_grad=True)
+        w4 = torch.tensor([[[3 * ulp0]]], dtype=torch.float64, requires_grad=True)
+        feat4 = self._run_supplied(m4, w4, z1, z1)
+        self.assertEqual(feat4.avg_mod_diff_1b.item(), 25.6)
+        feat4.avg_mod_diff_1b.sum().backward()
+        torch.testing.assert_close(m4.grad, torch.tensor([[[1.0]]], dtype=torch.float64), rtol=0, atol=0)
+        torch.testing.assert_close(w4.grad, torch.tensor([[[0.0]]], dtype=torch.float64), rtol=0, atol=0)
+
+        m4b = torch.tensor([[[25.6, 25.6]]], dtype=torch.float64, requires_grad=True)
+        w4b = torch.tensor([[[ulp0, 2 * ulp0]]], dtype=torch.float64, requires_grad=True)
+        feat4b = self._run_supplied(m4b, w4b, zeros, zeros)
+        self.assertEqual(feat4b.avg_mod_diff_1b.item(), 25.6)
+        feat4b.avg_mod_diff_1b.sum().backward()
+        torch.testing.assert_close(m4b.grad, torch.tensor([[[1.0 / 3.0, 2.0 / 3.0]]], dtype=torch.float64),
+                                   rtol=1e-15, atol=0)
+        torch.testing.assert_close(w4b.grad, torch.tensor([[[0.0, 0.0]]], dtype=torch.float64), rtol=0, atol=0)
+
 
 @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class MetricCheckpointing(unittest.TestCase):

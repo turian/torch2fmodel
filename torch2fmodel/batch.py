@@ -15,9 +15,9 @@ from .reducers import (
     MODULATION_DELAY_FRAMES,
     _CudaTableCache,
     _SafeLog10Mean,
+    _WeightedChannelMean,
     _check_supported_device,
     _cuda_device_guard,
-    _safe_ldexp,
 )
 from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import _basic_retention, _temporal_spread, mcgill_retention
@@ -232,24 +232,9 @@ def _features_from_precursors(rows: _BatchPrecursors) -> WaveformFeatures:
         eligible = rows.eligible_mask[:, None, :]
         m_elig = torch.where(eligible, rows.modulation, 0.0)
         w_elig = torch.where(eligible, rows.weights, 0.0)
-        w_max = w_elig.detach().amax(dim=-1, keepdim=True)
-        _, exp = torch.frexp(w_max)
-        shift = -exp
-        half = torch.div(shift, 2, rounding_mode="trunc")
-        one = torch.ones_like(w_max)
-        w_scaled = (w_elig * _safe_ldexp(one, half)) * _safe_ldexp(one, shift - half)
-        weighted = (m_elig * w_scaled).cumsum(-1)[..., -1]
-        weights = w_scaled.cumsum(-1)[..., -1]
         any_eligible = rows.eligible_mask.any(-1, keepdim=True)
-        denom = torch.where(any_eligible, weights, 1.0)
-        raw_mean = weighted / denom
-        q0 = raw_mean.detach()
-        finite_q = torch.isfinite(q0)
-        safe_q0 = torch.where(finite_q, q0, 0.0)
-        safe_denom = torch.where(finite_q & (denom.detach() > 0), denom.detach(), 1.0)
-        centered = torch.where(eligible & finite_q[..., None], (m_elig - safe_q0[..., None]) * w_scaled, 0.0)
-        diff_term = centered.cumsum(-1)[..., -1] / safe_denom
-        channel_means = torch.where(finite_q, safe_q0 + (diff_term - diff_term.detach()), raw_mean)
+        safe_w = torch.where(any_eligible[..., None], w_elig, 1.0)
+        channel_means = _WeightedChannelMean.apply(m_elig, safe_w)
         modulation = channel_means.mean(-1)
 
         adb = _adb_b_batch(rows.retained_mask, rows.probability, rows.steps)
