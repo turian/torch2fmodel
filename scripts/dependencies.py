@@ -4,17 +4,32 @@
 # ///
 """Check update policy offline, or query OSV for the public versions in this tree."""
 import argparse
+import ast
 import itertools
 import json
 import os
 from pathlib import Path
 import re
+import shlex
 import subprocess
 import tomllib
 from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+_PINNED_SPEC_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9._+-]*)$")
+_PEP723_START_RE = re.compile(r"(?m)^" + r"# /// script$")
+_PEP723_BLOCK_RE = re.compile(r"(?ms)^" + r"# /// script\n(.*?)^# ///$")
+_LAUNCHER_PACKAGE_NAMES = frozenset({"PACKAGES", "PIP_PACKAGES"})
+_PACKAGE_VAR_RE = re.compile(r"^[A-Z0-9_]*PACKAGES$")
+_INLINE_PIP_INSTALL_RE = re.compile(r"\bpip(?:3)?\s+install\b")
+_INLINE_PIP_STOP_RE = re.compile(r"(?:&&|\|\||[;\n])")
+_PIP_VALUE_FLAGS = frozenset({
+    "-i", "--index-url", "--extra-index-url", "--python",
+    "-t", "--target", "--prefix", "-f", "--find-links", "--trusted-host",
+})
 
 
 def require(ok, message):
@@ -121,6 +136,177 @@ def require_setup_uv_checksum(step, job, filename):
     return tuple(resolved)
 
 
+def parse_pinned_spec(spec, filename):
+    require(
+        isinstance(spec, str),
+        f"Expected pinned string package spec in {filename}, got {spec!r}",
+    )
+    match = _PINNED_SPEC_RE.fullmatch(spec.strip())
+    require(
+        match is not None,
+        f"Expected exact pinned package 'name==version' in {filename}, got {spec!r}",
+    )
+    name, version = match.groups()
+    base_version = version.split("+", 1)[0]
+    require(bool(base_version), f"Empty base version in {filename}: {spec!r}")
+    return ("PyPI", re.sub(r"[-_.]+", "-", name).lower(), base_version)
+
+
+def _docstring_nodes(tree):
+    nodes = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            if (
+                node.body
+                and isinstance(node.body[0], ast.Expr)
+                and isinstance(node.body[0].value, ast.Constant)
+                and isinstance(node.body[0].value.value, str)
+            ):
+                nodes.add(node.body[0].value)
+    return nodes
+
+
+def _check_inline_pip_string(value, filename):
+    for match in _INLINE_PIP_INSTALL_RE.finditer(value):
+        tail = value[match.end():]
+        stop = _INLINE_PIP_STOP_RE.search(tail)
+        segment = tail[:stop.start()] if stop else tail
+        try:
+            tokens = shlex.split(segment)
+        except ValueError:
+            tokens = segment.split()
+        idx = 0
+        while idx < len(tokens):
+            token = tokens[idx]
+            if token in ("-e", "--editable"):
+                idx += 1
+                require(
+                    idx < len(tokens) and tokens[idx] == ".",
+                    f"Un-audited editable pip-install argument in {filename}: {segment!r}",
+                )
+            elif token in _PIP_VALUE_FLAGS:
+                idx += 1
+            elif token.startswith("-") or token == ".":
+                pass
+            else:
+                require(
+                    False,
+                    f"Un-audited inline pip-install package {token!r} in {filename}; "
+                    "declare it in PACKAGES or PIP_PACKAGES",
+                )
+            idx += 1
+
+
+def extract_script_packages(text, filename, *, check_inline_pip=False):
+    """Extract pinned PyPI packages from PEP 723 headers and remote launcher lists."""
+    packages = set()
+    inline_names = set()
+    if _PEP723_START_RE.search(text):
+        match = _PEP723_BLOCK_RE.search(text)
+        require(match is not None, f"Unterminated PEP 723 script header in {filename}")
+        header_lines = [
+            line[2:] if line.startswith("# ") else line.removeprefix("#")
+            for line in match.group(1).splitlines()
+        ]
+        inline = tomllib.loads("\n".join(header_lines))
+        deps = inline.get("dependencies", [])
+        require(isinstance(deps, list), f"Expected dependencies list in PEP 723 header of {filename}")
+        for spec in deps:
+            parsed = parse_pinned_spec(spec, filename)
+            packages.add(parsed)
+            inline_names.add(parsed[1])
+
+    tree = ast.parse(text, filename=filename)
+    declared_vars = set()
+    declarations = set()
+    for stmt in tree.body:
+        targets = []
+        value = None
+        if isinstance(stmt, ast.Assign):
+            targets = [t.id for t in stmt.targets if isinstance(t, ast.Name)]
+            value = stmt.value
+        elif isinstance(stmt, ast.AnnAssign) and isinstance(stmt.target, ast.Name):
+            targets = [stmt.target.id]
+            value = stmt.value
+        for var_name in targets:
+            if var_name in _LAUNCHER_PACKAGE_NAMES:
+                require(var_name not in declared_vars, f"Duplicate {var_name} definition in {filename}")
+                require(
+                    isinstance(value, (ast.Tuple, ast.List)) and len(value.elts) > 0,
+                    f"Expected non-empty static tuple or list literal for {var_name} in {filename}",
+                )
+                for elt in value.elts:
+                    require(
+                        isinstance(elt, ast.Constant) and isinstance(elt.value, str),
+                        f"Expected literal string package spec in {var_name} of {filename}",
+                    )
+                    packages.add(parse_pinned_spec(elt.value, filename))
+                declared_vars.add(var_name)
+                declarations.update(t for t in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
+                                    if isinstance(t, ast.Name) and t.id == var_name)
+            elif _PACKAGE_VAR_RE.fullmatch(var_name) and var_name != "APT_PACKAGES":
+                require(
+                    False,
+                    f"Un-audited launcher package list {var_name} in {filename}; "
+                    "use PACKAGES or PIP_PACKAGES",
+                )
+
+    imports_modal = False
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in declared_vars:
+            require(node in declarations or isinstance(node.ctx, ast.Load), f"Rebound {node.id} in {filename}")
+        if isinstance(node, (ast.Attribute, ast.Subscript)) and isinstance(node.value, ast.Name):
+            require(node.value.id not in declared_vars, f"Indirect access to {node.value.id} in {filename}")
+        if isinstance(node, ast.arg):
+            require(node.arg not in declared_vars, f"Shadowed {node.arg} in {filename}")
+        if isinstance(node, ast.Import):
+            if any(alias.name == "modal" or alias.name.startswith("modal.") for alias in node.names):
+                imports_modal = True
+        elif isinstance(node, ast.ImportFrom):
+            if node.module == "modal" or (node.module or "").startswith("modal."):
+                imports_modal = True
+        elif (
+            isinstance(node, ast.Call)
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("pip_install", "uv_pip_install")
+        ):
+            require(
+                (not node.keywords or (
+                    len(node.keywords) == 1 and node.keywords[0].arg == "extra_options"
+                    and isinstance(node.keywords[0].value, ast.Constant)
+                    and node.keywords[0].value.value == "--break-system-packages"
+                ))
+                and len(node.args) == 1
+                and isinstance(node.args[0], ast.Starred)
+                and isinstance(node.args[0].value, ast.Name)
+                and node.args[0].value.id in declared_vars,
+                f"Un-audited {node.func.attr}() call in {filename}; "
+                "pass *PACKAGES or *PIP_PACKAGES from a static module-level list",
+            )
+
+    if imports_modal:
+        require(
+            "modal" in inline_names,
+            f"Modal launcher {filename} must pin modal in its PEP 723 script header",
+        )
+        require(
+            bool(declared_vars) or filename in {"experiments/cuda/modal_stress.py", "experiments/cuda/modal_wheel.py"},
+            f"Modal launcher {filename} must declare a static PACKAGES or PIP_PACKAGES list",
+        )
+
+    if check_inline_pip or imports_modal:
+        docstrings = _docstring_nodes(tree)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and node not in docstrings
+            ):
+                _check_inline_pip_string(node.value, filename)
+
+    return packages
+
+
 def inventory(root):
     import yaml
 
@@ -180,12 +366,11 @@ def inventory(root):
                         require_setup_uv_checksum(step, job, filename)
                         packages.add(("PyPI", "uv", step["with"]["version"]))
             packages.update(("PyPI", name.lower(), v) for name, v in re.findall(r"--with ([\w-]+)==([\w.]+)", text))
-        elif path.name in ("citation.py", "cuda_audit.py", "dependencies.py"):
-            header = path.read_text().split("# /// script\n", 1)[1].split("# ///", 1)[0]
-            inline = tomllib.loads("\n".join(line.removeprefix("# ") for line in header.splitlines()))
-            for spec in inline["dependencies"]:
-                name, version = spec.split("==")
-                packages.add(("PyPI", name.lower(), version))
+        elif path.suffix == ".py" and not filename.startswith(("tests/", "scripts/test_")):
+            packages.update(extract_script_packages(
+                path.read_text(encoding="utf-8"), filename,
+                check_inline_pip=filename.startswith(("scripts/", "tools/")),
+            ))
 
     # Both the command in use and every setup action must agree with the Makefile.
     current = subprocess.check_output(["uv", "--version"], text=True).split()[1]

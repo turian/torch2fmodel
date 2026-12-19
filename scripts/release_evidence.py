@@ -9,6 +9,7 @@ import math
 import os
 from pathlib import Path
 import platform
+import struct
 import subprocess
 import tomllib
 import zipfile
@@ -43,8 +44,22 @@ def archives(dist, trusted_manifest):
     return actual
 
 
+def decode_record(data):
+    def unique(pairs):
+        result = dict(pairs)
+        require(len(result) == len(pairs), 'Duplicate JSON key')
+        return result
+
+    def finite(value):
+        return number(float(value))
+
+    record = json.loads(data, object_pairs_hook=unique, parse_float=finite, parse_constant=finite)
+    require(type(record) is dict, 'Expected JSON record')
+    return record
+
+
 def rows(text, prefix=""):
-    return [json.loads(line[len(prefix):]) for line in text.splitlines() if line.startswith(prefix + "{")]
+    return [decode_record(line[len(prefix):]) for line in text.splitlines() if line.startswith(prefix + "{")]
 
 
 def one(records, key):
@@ -102,22 +117,250 @@ def corpus_records(logs, commit):
             summary['original_max_abs'] == batch_result['max_abs_original'], 'Batch summary differs from rows')
     trace = one(batch, 'native_traces')
     require((trace['native_traces'], trace['retained_rows'], trace['device']) == (6, 2748, 'cpu'), 'Batch trace coverage')
-    matrix = [r for r in batch if 'order' in r]
-    # Record distinct exercised layouts, including rows repeated in the same batch.
-    layout = [(tuple(r['order']), r['chunk'], r['strided']) for r in matrix]
-    require(len(set(layout)) == len(layout) == 11 and all(r['device'] == 'cpu' for r in matrix),
-            'Missing or duplicated batch order/chunk comparison')
-    isolation = one(batch, 'cross_item_nonzero')
-    require(isolation['cross_item_nonzero'] == 0, 'Cross-item gradient leakage')
+    matrix = layouts(batch)
     return scalar_result, {**batch_result, 'order_chunk_matrix': matrix}, source
 
 
+# Independent expectations for the installed CPU experiments. These are the inputs
+# and acceptance criteria, not imports from the scorer or its probes.
+SLOPE = -2.804049439
+FORWARD = {
+    'sustained': (3.714800321448587e-5, 2.2581646474889836, 57.23275430556345),
+    'asymmetric': (4.751776003475112, 2.5307342087771896, 45.8116733874772),
+}
+COMPONENTS = ('AvgModDiff1B', 'ADBB', 'raw')
+CAPS = {'AvgModDiff1B': 4.80e-6, 'raw': 4.31e-6}
+COLUMNS = ('mt_left', 'mt_right', 'wt_left', 'wt_right', 'pc', 'qc')
+
+
+def exact(actual, expected, message):
+    # Python's == alone silently accepts JSON true for 1 and false for 0.
+    require(json.dumps(actual, sort_keys=True) == json.dumps(expected, sort_keys=True), message)
+
+
+def number(value):
+    require(type(value) in (int, float) and math.isfinite(value), f'Expected finite number, got {value!r}')
+    return value
+
+
+def integer(value, low, high):
+    require(type(value) is int and low <= value <= high, f'Expected integer in [{low}, {high}], got {value!r}')
+    return value
+
+
+def close(observed, expected, absolute=1e-8, relative=2e-4):
+    require(math.isclose(number(observed), expected, abs_tol=absolute, rel_tol=relative),
+            f'Expected {expected}, got {observed}')
+
+
+def layouts(batch):
+    names = ('sustained', 'late-identity', 'silent-reference')
+    lengths = (64, 54, 0)
+    schedule = (
+        ('01', 16, False), ('0', 16, False), ('012', 16, False),
+        ('210', 16, False), ('101', 16, False), ('012', 16, True),
+        ('0', 1, False), ('0', 7, False), ('0', 65, False),
+        ('012', 8, False), ('210', 5, False),
+    )
+    expected = [dict(device='cpu', order=[names[int(i)] for i in order], samples=65536,
+                     chunk=chunk, strided=strided, processed=[lengths[int(i)] for i in order])
+                for order, chunk, strided in schedule]
+    matrix = [r for r in batch if 'order' in r]
+    exact(matrix, expected, 'Wrong batch order, chunk, stride or frame counts')
+    isolation = one(batch, 'cross_item_nonzero')
+    slopes = isolation['directional_derivatives']
+    require(len(slopes) == 2, 'Missing isolation direction')
+    for value in slopes:
+        close(value, SLOPE)
+    exact(isolation, dict(device='cpu', retained=[[1, 64], [30, 54], [0, 0]],
+                          directional_derivatives=slopes, cross_item_nonzero=0), 'Invalid cross-item control')
+    return matrix
+
+
 def fixed_sweep(record, steps, flag):
-    stable = [step for step in record[steps] if step[flag]]
+    values = record[steps]
+    exact([step['h'] for step in values], [1e-4, 1e-5, 1e-6], 'Wrong finite-difference steps')
     slope = record['autograd']
-    require(math.isfinite(slope) and slope != 0 and len(stable) >= 2 and
-            all(math.isclose(step['centered'], slope, abs_tol=1e-8, rel_tol=2e-4) for step in stable),
-            'Invalid fixed-branch derivative evidence')
+    close(slope, SLOPE)
+    stable = 0
+    for step in values:
+        sides = step['changes']
+        require(set(sides) == {'minus', 'plus'} and all(type(x) is dict for x in sides.values()),
+                'Expected bilateral branch fingerprints')
+        # The largest perturbation crosses the known truncation boundary.
+        expected = {'minus': {}, 'plus': {}}
+        if step['h'] == 1e-4:
+            operands = dict(base=-11, side=-10) if flag == 'stable' else dict(baseline=-11.0, other=-10.0)
+            expected['minus']['truncated dB'] = dict(count=1, first=[1, 0, 66], **operands)
+            close(step['centered'], -107.93076951522096)
+        exact(sides, expected, 'Unexpected finite-difference branch changes')
+        fixed = not any(sides.values())
+        require(step[flag] is fixed, 'Branch-stability flag disagrees with fingerprints')
+        if fixed:
+            stable += 1
+            close(step['centered'], slope)
+    require(stable >= 2, 'Expected two distinct fixed-branch steps')
+
+
+def component(metric, samples):
+    failed = integer(metric['failed'], 0, 2 * samples)
+    channel, sample = metric['index']
+    integer(channel, 0, 1)
+    integer(sample, 0, samples-1)
+    a, b = number(metric['scalar']), number(metric['batch'])
+    error = number(metric['max_abs'])
+    require(error == abs(a-b), 'Maximum absolute error disagrees with its operands')
+    x, y = map(number, metric['worst'])
+    # torch.isclose(actual, expected) puts the relative tolerance on expected.
+    maximum_excess = abs(x-y) - (1e-10 + 1e-6 * abs(x))
+    require(abs(x-y) <= error and maximum_excess >= error - (1e-10 + 1e-6 * abs(a))
+            and (maximum_excess > 0) == (failed > 0), 'Inconsistent gradient error or failure count')
+    peaks = (number(metric['peak_scalar']), number(metric['peak_batch']))
+    require(peaks[0] >= max(abs(a), abs(x)) and peaks[1] >= max(abs(b), abs(y))
+            and abs(peaks[0]-peaks[1]) <= error, 'Invalid gradient peaks')
+    return min(peaks)
+
+
+def vector(record, fixture, active):
+    exact([record[k] for k in ('fixture', 'active', 'device')], [fixture, active, 'cpu'],
+          'Wrong gradient fixture, active row or device')
+    scalar, batch, metrics = (record[k] for k in ('scalar', 'batch', 'gradients'))
+    require(set(scalar) == set(batch) == set(metrics) == set(COMPONENTS), 'Gradient field inventory')
+    for key, target, tol in zip(COMPONENTS, FORWARD[fixture], LIMITS.values()):
+        close(scalar[key], target, tol, 0)
+        close(batch[key], target, tol, 0)
+        close(batch[key], scalar[key], tol, 0)
+        peak = component(metrics[key], 32768 if fixture == 'asymmetric' else 65536)
+        if fixture == 'asymmetric':
+            require(peak > 1e-10 and not metrics[key]['failed'], f'Invalid asymmetric {key} gradient')
+        elif key in CAPS:
+            require(metrics[key]['max_abs'] <= CAPS[key], f'Sustained {key} ceiling')
+    failed = metrics['raw']['failed']
+    require(record['full_gradient_trial'] == ('FAIL' if failed else 'PASS'), 'Inconsistent vector verdict')
+    changes = record['branch_changes']
+    require(type(changes) is dict and not metrics['ADBB']['failed'], 'Unexpected ADBB failure or branch format')
+    if fixture == 'asymmetric':
+        require(not changes, 'Asymmetric branch mismatch')
+        return
+    # Preserve an explained sustained tie as a full-vector FAIL, never relabel it PASS.
+    allowed = {'modulation difference': [64, 2, 109], 'envelope change': [64, 2, 2, 109],
+               'signed dB': [63, 2, 109]}
+    require(changes.keys() <= allowed.keys(), 'Unexpected sustained branch mismatch')
+    for name, change in changes.items():
+        integer(change['count'], 1, math.prod(allowed[name]))
+        for pos, size in zip(change['first'], allowed[name], strict=True):
+            integer(pos, 0, size-1)
+        a, b = number(change['baseline']), number(change['other'])
+        require((a > 0) != (b > 0) or (name != 'signed dB' and (a < 0) != (b < 0)),
+                'Branch witness did not change decision')
+    if failed:
+        require(metrics['AvgModDiff1B']['failed'] and changes.keys() & {'modulation difference', 'envelope change'},
+                'Unexplained sustained raw-gradient difference')
+
+
+def cross_chunk(record):
+    exact([record[k] for k in ('fixture', 'device', 'chunk_frames', 'absolute_frame', 'test_left_band')],
+          ['sustained', 'cpu', 1, 1, 63], 'Wrong carried-state fixture')
+    rows = record['cross_chunk']
+    exact([r['mode'] for r in rows], ['connected', 'detached', 'restored'], 'Wrong carried-state modes')
+    first = rows[0]
+    close(first['slope'], 46338071.166, 0, 1e-6)
+    close(first['band'], 25207463.72034062, 0, 1e-6)
+    for scores, target in zip(first['scores'], (118.53089282462454, 100.), strict=True):
+        active, other = scores
+        close(active, FORWARD['sustained'][2], 4e-8, 0)
+        close(other, target, 4e-8, 0)
+    for r in rows:
+        exact([r['scores'], r['band'], r['neighbor_nonzero']], [first['scores'], first['band'], 0],
+              'Carried-state forward value or neighbor changed')
+    require(number(rows[1]['slope']) == 0 and number(rows[2]['slope']) == first['slope'],
+            'Expected a zero detached slope and exact restoration')
+
+
+def gradient_checks(gradients, scalar):
+    require(len(gradients) == 6, 'Wrong gradient record count')
+    for key in ('rejected_gradient_faults', 'bilateral_steps', 'cross_chunk'):
+        one(gradients, key)
+    require(sum('full_gradient_trial' in row for row in gradients) == 3, 'Wrong vector record count')
+    sustained, controls, fixed, carried, normal, reversed_order = gradients
+    vector(sustained, 'sustained', 0)
+    vector(normal, 'asymmetric', 0)
+    vector(reversed_order, 'asymmetric', 1)
+    require(controls['fixture'] == fixed['fixture'] == 'sustained' and fixed['device'] == 'cpu',
+            'Wrong gradient control fixture')
+    exact(controls['rejected_gradient_faults'], ['nan', 'infinity', 'over_budget'], 'Missing injected gradient fault')
+    ties = controls['sustained_db_ties']
+    count = integer(ties['count'], 0, 63*2*109)
+    changed = sustained['branch_changes'].get('signed dB', {}).get('count', 0)
+    require(integer(ties['strict_rule_changes'], 0, count) == changed
+            and 0 <= number(ties['max_level_ulps']) <= (4 if count else 0)
+            and len(ties['first']) == min(count, 5), 'Invalid sustained dB tie coverage')
+    for witness in ties['first']:
+        frame, lane, band = witness['index']
+        integer(frame, 0, 62)
+        integer(lane, 0, 1)
+        integer(band, 0, 108)
+        a, b = number(witness['scalar']), number(witness['batch'])
+        require((a > 0) != (b > 0) or (a < 0) != (b < 0), 'Expected changing dB sign')
+    fixed_sweep(fixed, 'bilateral_steps', 'fixed')
+    fixed_sweep(scalar, 'sweep', 'stable')
+    left, right = controls['signed_prefix_derivatives']
+    close(left, SLOPE)
+    close(right, SLOPE)
+    close(left, scalar['autograd'])
+    require(right == fixed['autograd'], 'Wrong batch prefix derivative')
+    close(scalar['clipped'], FORWARD['sustained'][2], 4e-8, 0)
+    require(number(scalar['raw']) == scalar['clipped'] == number(scalar['detached_score'])
+            and integer(scalar['detected'], 0, 63) == 5, 'Scalar fixture or graph cut changed')
+    cross_chunk(carried)
+
+
+def frozen_checks(text):
+    folder = EXPERIMENTS / 'mcgill-reference/frozen-challenge'
+    expected = json.loads((folder / 'runs.json').read_bytes())['cases']
+    observations = {}
+    summary = dict(device='cpu', cases=list('ABCDE'), processed_frames=[184]*5, chunk_frames=16,
+                   retained_frames=[173]*4+[71], retained_total=763, physical_samples=196608)
+    outputs = [line.split(' ', 2) for line in text.splitlines()
+               if line.startswith(('FROZEN_BATCH_ORIGINAL ', 'FROZEN_BATCH_SCALAR_BRANCHES '))]
+    exact([row[:2] for row in outputs], [[marker, case] for case in 'ABCDE'
+          for marker in ('FROZEN_BATCH_ORIGINAL', 'FROZEN_BATCH_SCALAR_BRANCHES')], 'Wrong frozen records')
+    for i, case in enumerate('ABCDE'):
+        original = decode_record(outputs[2*i][2])
+        branches = decode_record(outputs[2*i+1][2])
+        exact(branches, dict(frames=summary['retained_frames'][i], fields=[
+            'level_branch', 'probability_winners', 'signed_dB', 'step_winners', 'truncated_dB']),
+            f'{case}: wrong frozen branch evidence')
+        require(set(original) == {'scalars', 'max_abs_original_precursor_errors'}, f'{case}: frozen fields')
+        scalars = original['scalars']
+        require(set(scalars) == set(LIMITS), f'{case}: frozen scalar inventory')
+        for name, tol in LIMITS.items():
+            close(scalars[name], expected[case]['features_and_score'][name], tol, 0)
+        require(scalars['raw'] == scalars['clipped'], f'{case}: expected interior score')
+        # Maxima do not identify a frame. Bound each by the largest possible
+        # allowance in the pinned column. The live probe checks every frame.
+        errors = original['max_abs_original_precursor_errors']
+        require(set(errors) == set(COLUMNS), f'{case}: wrong precursor fields')
+        frames = [line.split()[1:] for line in (folder / f'{case}.tsv').read_text().splitlines()]
+        for key, words, atol in zip(COLUMNS, zip(*frames, strict=True),
+                                     (1e-9, 1e-9, 1e-10, 1e-10, 1e-10, 1e-9), strict=True):
+            peak = max(abs(struct.unpack('>d', bytes.fromhex(w))[0]) for w in words)
+            limit = atol if key == 'pc' else atol + atol*peak
+            require(0 <= number(errors[key]) <= limit, f'{case}: excessive {key} error')
+        observations[case] = {**original, **branches}
+    exact(rows(text, 'FROZEN_BATCH_PASS '), [summary], 'Incomplete A–E frozen batch comparison')
+    return summary, observations
+
+
+def experiment_checks(logs):
+    challenge, observations = frozen_checks(logs['challenge.log'])
+    gradients = rows(logs['gradients.log'])
+    scalar_rows = rows(logs['scalar-gradient.log'], '::notice title=Waveform gradient::')
+    require(len(scalar_rows) == 1, 'Expected one scalar gradient record')
+    scalar_grad = scalar_rows[0]
+    gradient_checks(gradients, scalar_grad)
+    return dict(frozen_challenge=challenge, frozen_observations=observations,
+                scalar_gradient=scalar_grad, gradient_diagnostics=gradients)
 
 
 def other_checks(logs):
@@ -126,44 +369,33 @@ def other_checks(logs):
     expected = [(r['test'], len(r['stored_frames'])) for r in manifest['anchors']]
     require([(r['case'], r['frames']) for r in six] == [('synthetic-early-distortion-float-counts', 63), *expected]
             and not any('first_mismatch' in r for r in six), 'Incomplete six-pair waveform comparison')
+    trace = json.loads((EXPERIMENTS / 'first-slice/results/mcgill-trace-49228900211.json').read_bytes())
+    for row, source in zip(six, [trace['sustained']['historical'], *trace['anchors']], strict=True):
+        features = source.get('feature_bits') or source['original_reducer_bits']
+        adb, modulation = (struct.unpack('>d', bytes.fromhex(word))[0] for word in features)
+        raw = source['raw']
+        for field, target, tol in zip(('modulation', 'adb', 'raw', 'clipped'),
+                                      (modulation, adb, raw, min(100., max(0., raw))), LIMITS.values(), strict=True):
+            require(number(row['native_' + field]) == target, 'Wrong native waveform result')
+            close(row['torch_' + field], target, tol, 0)
     mono = {}
+    retained = dict(zip(MONO, (61, 61, 53, 53, 64, 61), strict=True))
     mono_lines = [l for l in logs['mono.log'].splitlines() if l.startswith('MONO_CASE ')]
     require([l.split(' ', 2)[1] for l in mono_lines] == MONO and
             'MONO_PASS 6 pairs; restored preroll and final-frame controls' in logs['mono.log'].splitlines(),
             'Incomplete genuine mono and duplicated-stereo controls')
     for line in mono_lines:
         _, case, data = line.split(' ', 2)
-        record = json.loads(data)
-        require(record['channels'] == (2 if case == 'duplicated-stereo' else 1), f'{case}: wrong channel count')
+        record = decode_record(data)
+        exact([record['channels'], record['retained']], [2 if case == 'duplicated-stereo' else 1, retained[case]],
+              f'{case}: wrong channels or retained frames')
         for path in ('scalar', 'batch'):
             for native, observed, tol in zip(record['native'], record[path], LIMITS.values(), strict=True):
-                require(math.isclose(native, observed, rel_tol=0, abs_tol=tol), f'{case}: {path} mono comparison')
+                close(native, number(observed), tol, 0)
+            require(record[path][-1] == min(100., max(0., record[path][-2])), f'{case}: incorrect clipping')
         mono[case] = {k: record[k] for k in ('native', 'scalar', 'batch', 'channels', 'retained')}
-    for marker in ('FROZEN_BATCH_ORIGINAL', 'FROZEN_BATCH_SCALAR_BRANCHES'):
-        cases = [line.split(' ', 2)[1] for line in logs['challenge.log'].splitlines() if line.startswith(marker+' ')]
-        require(cases == list('ABCDE'), f'Missing or reordered {marker} outputs')
-    challenge = one(rows(logs['challenge.log'], 'FROZEN_BATCH_PASS '), 'cases')
-    require(challenge['device'] == 'cpu' and challenge['cases'] == list('ABCDE') and
-            challenge['chunk_frames'] == 16 and challenge['processed_frames'] == [184]*5 and
-            challenge['retained_frames'] == [173, 173, 173, 173, 71] and challenge['retained_total'] == 763,
-            'Incomplete A–E frozen batch comparison')
-    gradients = rows(logs['gradients.log'])
-    vectors = [r for r in gradients if 'full_gradient_trial' in r]
-    require([(r['fixture'], r['active'], r['device']) for r in vectors] ==
-            [('sustained', 0, 'cpu'), ('asymmetric', 0, 'cpu'), ('asymmetric', 1, 'cpu')], 'Missing gradient vectors')
-    for r in vectors:
-        require(r['full_gradient_trial'] == ('FAIL' if r['gradients']['raw']['failed'] else 'PASS') and
-                (r['fixture'] == 'sustained' or r['full_gradient_trial'] == 'PASS'), 'Inconsistent vector verdict')
-    fixed = one(gradients, 'bilateral_steps')
-    fixed_sweep(fixed, 'bilateral_steps', 'fixed')
-    scalar_grad = one(rows(logs['scalar-gradient.log'], '::notice title=Waveform gradient::'), 'autograd')
-    fixed_sweep(scalar_grad, 'sweep', 'stable')
-    require(scalar_grad['clipped'] == scalar_grad['detached_score'], 'Scalar graph cut changed the forward score')
-    restored = one(gradients, 'cross_chunk')['cross_chunk']
-    require([r['mode'] for r in restored] == ['connected', 'detached', 'restored'], 'Missing carried-state control')
-    one(gradients, 'rejected_gradient_faults')
     return dict(six_pairs=dict(pairs=6, retained=sum(n for _, n in expected), synthetic=six[0]['frames']),
-                mono=mono, frozen_challenge=challenge, scalar_gradient=scalar_grad, gradient_diagnostics=gradients)
+                mono=mono, **experiment_checks(logs))
 
 
 def environment(wheel):

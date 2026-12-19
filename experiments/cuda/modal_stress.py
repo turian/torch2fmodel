@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["modal==1.7.0"]
+# ///
 """Run the CUDA stress tests on any scorer commit in one ephemeral sandbox or job.
 
 The scorer (torch2fmodel/) comes from --commit and the tests from --harness, so a

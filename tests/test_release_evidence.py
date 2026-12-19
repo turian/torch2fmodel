@@ -15,6 +15,27 @@ evidence = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(evidence)
 
 
+# Trimmed 0.9.4 CPU records from the wheel job and its archived scalar-gradient receipt.
+# https://github.com/turian/torch2fmodel/actions/runs/50313467236/job/155197687268
+# https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/evidence.json
+def records(prefix):
+    lines = Path(__file__).with_name("release_cpu_records.txt").read_text().splitlines()
+    return "\n".join(line for line in lines if line.startswith(prefix))
+
+
+def experiments():
+    gradients = evidence.rows(records('{"fixture"'))
+    # Historical summaries omitted the absolute peaks and worst isclose operands.
+    # Supply consistent synthetic coordinates here. CI exercises real probe outputs.
+    for row in gradients:
+        for metric in row.get('gradients', {}).values():
+            metric.update(peak_scalar=0.001, peak_batch=0.001, worst=[0., 0.])
+    gradients[1]['rejected_gradient_faults'] = ['nan', 'infinity', 'over_budget']
+    return {'six.log': records('WAVEFORM_PARITY '), 'mono.log': records('MONO_'),
+            'gradients.log': '\n'.join(map(json.dumps, gradients)),
+            'scalar-gradient.log': records('::notice'), 'challenge.log': records('FROZEN_BATCH_')}
+
+
 class ReleaseEvidence(unittest.TestCase):
     def setUp(self):
         self.profile, *self.native = evidence.rows(evidence.ORACLE.read_text())
@@ -51,8 +72,8 @@ class ReleaseEvidence(unittest.TestCase):
         summary = dict(original_max_abs=result['max_abs_original'], device='cpu', pairs=182, references=14,
                        identities=14, corpus_sha256=self.header['corpus_sha256'])
         batch = [dict(batch_observation=r) for r in observations]
-        batch += [dict(native_traces=6, retained_rows=2748, device='cpu'), dict(cross_item_nonzero=0)]
-        batch += [dict(device='cpu', order=['sustained'], chunk=i+1, strided=False) for i in range(11)]
+        batch.append(dict(native_traces=6, retained_rows=2748, device='cpu'))
+        batch.extend(evidence.rows(records('{"device"')))
         logs = {'scalar.jsonl': encode([self.header,*self.observed,self.summary]), 'batch.log': encode([*batch,summary])}
         self.assertEqual(evidence.corpus_records(logs, self.header['revision'])[1]['pairs'], 182)
         summary['original_max_abs']['raw'] += 1e-16
@@ -62,32 +83,131 @@ class ReleaseEvidence(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'another revision'):
             evidence.corpus_records(logs, '0'*40)
 
-    def test_backward_record_keeps_tie_disagreement(self):
-        # Exercise the same five result families on a deliberately small parser fixture.
-        frames = json.loads((evidence.EXPERIMENTS / 'mcgill-reference/mcgill-frame-trace.json').read_bytes())
-        six = [('synthetic-early-distortion-float-counts', 63)]
-        six.extend((r['test'], len(r['stored_frames'])) for r in frames['anchors'])
-        mono = [f'MONO_CASE {case} ' + json.dumps(dict(native=[0.]*4, scalar=[0.]*4, batch=[0.]*4,
-                channels=2 if case=='duplicated-stereo' else 1, retained=4)) for case in evidence.MONO]
-        mono.append('MONO_PASS 6 pairs; restored preroll and final-frame controls')
-        challenge = dict(device='cpu', cases=list('ABCDE'), processed_frames=[184]*5, chunk_frames=16,
-                         retained_frames=[173]*4+[71], retained_total=763)
-        gradient = [dict(fixture=name, active=active, device='cpu', gradients={'raw': {'failed': failures}},
-                         full_gradient_trial='FAIL' if failures else 'PASS')
-                    for name, active, failures in [('sustained', 0, 3), ('asymmetric', 0, 0), ('asymmetric', 1, 0)]]
-        gradient += [dict(autograd=-2, bilateral_steps=[dict(fixed=True, centered=-2)]*2),
-                     dict(cross_chunk=[{'mode':m} for m in ['connected', 'detached', 'restored']]),
-                     dict(rejected_gradient_faults=['invalid'])]
-        scalar_gradient = dict(autograd=-2, sweep=[dict(stable=True, centered=-2)]*2, detached_score=3, clipped=3)
-        logs = {'six.log': '\n'.join('WAVEFORM_PARITY '+json.dumps(dict(case=n,frames=f)) for n,f in six),
-                'mono.log': '\n'.join(mono), 'gradients.log': '\n'.join(map(json.dumps, gradient)),
-                'challenge.log': '\n'.join(f'{tag} {case} {{}}' for tag in ['FROZEN_BATCH_ORIGINAL',
-                                 'FROZEN_BATCH_SCALAR_BRANCHES'] for case in 'ABCDE')+'\nFROZEN_BATCH_PASS '+json.dumps(challenge),
-                'scalar-gradient.log': '::notice title=Waveform gradient::'+json.dumps(scalar_gradient)}
-        self.assertEqual(evidence.other_checks(logs)['gradient_diagnostics'][0]['full_gradient_trial'], 'FAIL')
+    def test_layout_and_isolation_mutations(self):
+        matrix = evidence.rows(records('{"device"'))
+        self.assertEqual(len(evidence.layouts(matrix)), 11)
+        for field, wrong in (('order', ['other']), ('strided', 0), ('device', 'cuda'),
+                             ('samples', 65535), ('processed', [64, 55]), ('chunk', 1)):
+            bad = copy.deepcopy(matrix)
+            bad[0][field] = wrong
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                evidence.layouts(bad)
+        for bad in (matrix[:-2]+matrix[-1:], matrix[:1]+matrix, [matrix[1], matrix[0], *matrix[2:]]):
+            with self.assertRaises(ValueError):
+                evidence.layouts(bad)
+        for field, wrong in (('cross_item_nonzero', 1), ('directional_derivatives', [1, 1]),
+                             ('retained', [[1, 64], [30, 54], [0, 1]])):
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                evidence.layouts([*matrix[:-1], {**matrix[-1], field: wrong}])
+
+    def test_experiment_records(self):
+        logs = experiments()
+        self.assertEqual(evidence.other_checks(logs)['frozen_observations']['E']['frames'], 71)
         for name in logs:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 evidence.other_checks({**logs, name: ''})
+        for field in ('native_raw', 'torch_modulation', 'case', 'frames'):
+            lines = logs['six.log'].splitlines()
+            sample = json.loads(lines[0].removeprefix('WAVEFORM_PARITY '))
+            sample[field] = -1
+            lines[0] = 'WAVEFORM_PARITY ' + json.dumps(sample)
+            with self.subTest(field=field), self.assertRaises(ValueError):
+                evidence.other_checks({**logs, 'six.log': '\n'.join(lines)})
+        for data in ('{"x":1,"x":2}', '{"x":NaN}', '{"x":Infinity}', '{"x":1e999}'):
+            with self.assertRaises(ValueError):
+                evidence.decode_record(data)
+
+    def test_frozen_cases(self):
+        lines = experiments()['challenge.log'].splitlines()
+        def reject(index, replacement):
+            bad = lines.copy()
+            bad[index] = replacement
+            with self.subTest(line=replacement), self.assertRaises(ValueError):
+                evidence.frozen_checks('\n'.join(bad))
+
+        for index in (0, 1):
+            reject(index, lines[index].split('{')[0] + '{}')
+            reject(index, lines[index+2])
+        original = json.loads(lines[0].split(' ', 2)[2])
+        for group, fields in original.items():
+            for key in fields:
+                bad = copy.deepcopy(original)
+                bad[group][key] += 1
+                reject(0, 'FROZEN_BATCH_ORIGINAL A '+json.dumps(bad))
+        reject(1, lines[1].replace('173', '71'))
+        reject(1, lines[1].replace('signed_dB', 'other'))
+        for old in ('196608', '184', '173', '763', '16', 'cpu'):
+            reject(-1, lines[-1].replace(old, '0'))
+
+    def test_gradient_controls(self):
+        logs = experiments()
+        rows = evidence.rows(logs['gradients.log'])
+        scalar = evidence.rows(logs['scalar-gradient.log'], '::notice title=Waveform gradient::')[0]
+        evidence.gradient_checks(rows, scalar)
+
+        def reject(path, value):
+            modified = copy.deepcopy([*rows, scalar])
+            obj = modified
+            for key in path[:-1]:
+                obj = obj[key]
+            obj[path[-1]] = value
+            with self.subTest(path=path, value=value), self.assertRaises(ValueError):
+                evidence.gradient_checks(modified[:-1], modified[-1])
+
+        for index in (0, 4, 5):
+            for key, value in [('fixture', 'fake'), ('active', True), ('device', 'cuda'),
+                               ('full_gradient_trial', 'FAIL')]:
+                reject([index, key], value)
+            for field in ('AvgModDiff1B', 'ADBB', 'raw'):
+                for mode in ('scalar', 'batch'):
+                    reject([index, mode, field], 0)
+                for key, value in [('failed', 1), ('failed', -1), ('max_abs', 1), ('scalar', 1),
+                                   ('batch', 1), ('index', [1, 65536]), ('index', [2, 0]),
+                                   ('peak_scalar', 0), ('peak_batch', -1), ('worst', [0, 1])]:
+                    reject([index, 'gradients', field, key], value)
+        reject([4, 'branch_changes'], {'signed dB': {}})
+        reject([0, 'branch_changes'], {'unexpected': {}})
+        reject([1, 'signed_prefix_derivatives', 0], 2)
+        for index in range(3):
+            reject([1, 'rejected_gradient_faults', index], 'invalid')
+        for key, value in [('count', -1), ('strict_rule_changes', 1), ('max_level_ulps', 5), ('first', [{}])]:
+            reject([1, 'sustained_db_ties', key], value)
+        for index, steps, flag in [(2, 'bilateral_steps', 'fixed'), (6, 'sweep', 'stable')]:
+            reject([index, 'autograd'], 0)
+            reject([index, steps, 2], (rows[2] if index == 2 else scalar)[steps][1])
+            reject([index, steps, 0, 'centered'], 0)
+            reject([index, steps, 0, 'changes', 'minus'], {})
+            reject([index, steps, 1, 'centered'], 0)
+            reject([index, steps, 1, flag], False)
+            reject([index, steps, 1, 'changes', 'plus'], {'hidden': 1})
+        for field in ('raw', 'clipped', 'detected', 'detached_score'):
+            reject([6, field], 0)
+        for field in ('test_left_band', 'chunk_frames', 'absolute_frame'):
+            reject([3, field], 2)
+        for index in range(3):
+            for field, value in [('slope', 1), ('mode', 'invalid'), ('neighbor_nonzero', 1), ('band', 1)]:
+                reject([3, 'cross_chunk', index, field], value)
+            reject([3, 'cross_chunk', index, 'scores', 0, 0], 0)
+
+    def test_backward_record_keeps_tie_disagreement(self):
+        sustained = evidence.rows(experiments()['gradients.log'])[0]
+        def change(key, delta):
+            sustained['gradients'][key].update(scalar=0., batch=delta, max_abs=delta, worst=[0., delta], failed=3)
+        change('raw', 1e-6)
+        sustained['full_gradient_trial'] = 'FAIL'
+        with self.assertRaisesRegex(ValueError, 'Unexplained'):
+            evidence.vector(sustained, 'sustained', 0)
+        change('AvgModDiff1B', 1e-6)
+        with self.assertRaisesRegex(ValueError, 'Unexplained'):
+            evidence.vector(sustained, 'sustained', 0)
+        sustained['branch_changes'] = {'modulation difference':
+                                       dict(first=[0, 0, 0], count=1, baseline=0., other=1e-16)}
+        evidence.vector(sustained, 'sustained', 0)
+        for key in ('AvgModDiff1B', 'raw'):
+            change(key, 5e-6)
+            with self.assertRaisesRegex(ValueError, 'ceiling'):
+                evidence.vector(sustained, 'sustained', 0)
+            change(key, 1e-6)
 
     def test_standalone_release_versions(self):
         with tempfile.TemporaryDirectory() as tmp:

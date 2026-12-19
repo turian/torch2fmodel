@@ -39,7 +39,12 @@ def compare_component(name, expected, actual):
     error = finite(f"{name} difference", expected - actual).abs()
     coord = tuple(torch.unravel_index(error.argmax(), error.shape))
     failed = ~torch.isclose(actual, expected, atol=1e-10, rtol=1e-6)
+    # The largest absolute error need not be the coordinate that fails isclose.
+    excess = error - (1e-10 + 1e-6 * expected.abs())
+    worst = tuple(torch.unravel_index(excess.argmax(), error.shape))
     return dict(failed=failed.sum().item(), max_abs=error[coord].item(), index=[i.item() for i in coord],
+                peak_scalar=expected.abs().max().item(), peak_batch=actual.abs().max().item(),
+                worst=[expected[worst].item(), actual[worst].item()],
                 scalar=expected[coord].item(), batch=actual[coord].item())
 
 
@@ -70,7 +75,12 @@ def rejection_controls(scalar, multi, branches):
         except ValueError as exc:
             if not str(exc).startswith(expected):
                 raise
-            passed.append(str(exc))
+            if math.isnan(value):
+                passed.append("nan")
+            elif math.isinf(value):
+                passed.append("infinity")
+            else:
+                passed.append("over_budget")
         else:
             raise ValueError(f"Sustained gate accepted injected {expected} fault")
     return passed

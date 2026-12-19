@@ -12,6 +12,41 @@ from dependencies import inventory, remote_ref, require_setup_uv_checksum
 
 
 class DependencyRefs(unittest.TestCase):
+    def test_remote_launcher_pins(self):
+        def pins(path):
+            return dependencies.extract_script_packages((dependencies.ROOT / path).read_text(), path)
+
+        modal = ("PyPI", "modal", "1.7.0")
+        for tool in ("tools/cuda_audit.py", "tools/multigpu_audit.py"):
+            self.assertEqual(pins(tool), {modal, ("PyPI", "torchmetrics", "1.9.0"),
+                                          ("PyPI", "uv-build", "0.13.8"), ("PyPI", "packaging", "26.4")})
+        self.assertEqual(pins("experiments/octave-fuzz/modal_fuzz.py"),
+                         {modal, ("PyPI", "torch", "2.13.0"), ("PyPI", "hypothesis", "6.177.1"),
+                          ("PyPI", "numpy", "2.5.5")})
+        for path in ("experiments/cuda/modal_stress.py", "experiments/cuda/modal_wheel.py"):
+            self.assertEqual(pins(path), {modal})
+
+    def test_untracked_install_requests_fail(self):
+        header = '# /// script\n# dependencies = ["modal==1.7.0"]\n# ///\n'
+        packages = 'PACKAGES = ("tool_x==1.2.3+cpu",)\n'
+        call = "import modal\nimage.pip_install(*PACKAGES)\n"
+        valid = header + packages + call
+        self.assertIn(("PyPI", "tool-x", "1.2.3"), dependencies.extract_script_packages(valid, "launcher.py"))
+        for change in (
+            valid.replace("*PACKAGES", '"extra==2"'), valid.replace("*PACKAGES", '*PACKAGES, "extra==2"'),
+            valid.replace("*PACKAGES", '*PACKAGES, extra_options="extra==2"'),
+            valid.replace("*PACKAGES", '*PACKAGES, requirements="untracked"'),
+            valid.replace("pip_install(*PACKAGES)", 'uv_pip_install("extra==2")'),
+            valid + 'EXTRA_PACKAGES = ["extra==2"]', valid + 'PACKAGES += ("extra==2",)',
+            valid + 'PACKAGES.append("extra==2")', valid + 'cmd = "pip3 install extra==2"',
+            valid + 'cmd = "python -m pip install -e git+https://example.invalid"',
+            valid.replace("==1.2.3+cpu", ">=1.2"), valid.replace("==1.2.3+cpu", ""),
+            header + "PACKAGES = get_packages()\n" + call, header + "PACKAGES = ()\n" + call,
+            header + packages + packages + call, header + call, packages + call,
+        ):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                dependencies.extract_script_packages(change, "launcher.py")
+
     def test_workflow_commits_and_marketplace_actions(self):
         sha = "ab" * 20
         workflow = "org/reader/.github/workflows/verify.yml"
@@ -283,7 +318,7 @@ class DependencyRefs(unittest.TestCase):
 
         def fake_check_output(cmd, **kwargs):
             if cmd[:2] == ["git", "ls-files"]:
-                return b".github/dependabot.yml\0.github/workflows/ci.yml\0"
+                return b".github/dependabot.yml\0.github/workflows/ci.yml\0launcher.py\0"
             if cmd[:2] == ["uv", "--version"]:
                 return "uv 0.13.10\n"
             raise AssertionError(f"Unexpected subprocess command: {cmd}")
@@ -293,6 +328,7 @@ class DependencyRefs(unittest.TestCase):
             root = Path(tmp)
             (root / ".github/workflows").mkdir(parents=True)
             (root / ".github/dependabot.yml").write_text(json.dumps(dependabot))
+            (root / "launcher.py").write_text('PIP_PACKAGES = ["GPU-tool==1.2.3+cu130"]')
             workflow_path = root / ".github/workflows/ci.yml"
             workflow_path.write_text(json.dumps(missing_checksum_workflow))
 
@@ -304,6 +340,7 @@ class DependencyRefs(unittest.TestCase):
                 workflow_path.write_text(json.dumps(valid_workflow))
                 packages, actions = inventory(root)
                 self.assertIn(("PyPI", "uv", "0.13.10"), packages)
+                self.assertIn(("PyPI", "gpu-tool", "1.2.3"), packages)
                 self.assertIn(("astral-sh/setup-uv", sha), actions)
 
                 # Planted mixed-case pin mismatch negative control through inventory().

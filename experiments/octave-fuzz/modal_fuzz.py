@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["modal==1.7.0"]
+# ///
 """Run the persistent Octave + Hypothesis differential fuzz suite on Modal CPU.
 
 Stages torch2fmodel/ from --scorer-commit and experiments/octave-fuzz/ from
@@ -31,10 +35,11 @@ APT_PACKAGES = (
     "curl",
     "ca-certificates",
 )
+PIP_PACKAGES = ("torch==2.13.0+cpu", "hypothesis==6.177.1", "numpy==2.5.5")
 PIP_COMMAND = (
     "pip3 install --break-system-packages --no-cache-dir "
     "--extra-index-url https://download.pytorch.org/whl/cpu "
-    "torch==2.13.0+cpu hypothesis==6.177.1 numpy==2.5.5"
+    + " ".join(PIP_PACKAGES)
 )
 DEFAULT_CPU = 8
 DEFAULT_MEMORY_MIB = 16384
