@@ -1,14 +1,87 @@
 # Compatibility and Semantic Versioning Policy
 
-From the `1.0.0` series on, the public API below stays backward compatible
-across `1.x`, and ordinary active-reference scores stay within the pinned
-reference tolerances. This
-document states that API and numerical compatibility contract and gives a
-migration guide from `0.9.x`.
+This document gives the public API of torch2fmodel 0.9.5, the steps to
+migrate code written for 0.9.4 and the versioning policy that takes effect
+with `1.0.0`.
+
+> [!WARNING]
+> **torch2fmodel 0.9.5 is a micro release that breaks code written for
+> 0.9.4.** It removes the reference-first PCM functions and the McGill
+> internals from the top-level namespace. `two_f_model` and `TwoFModel` keep
+> their 0.9.4 signatures. Releases before `1.0.0` carry no compatibility
+> guarantee, so a micro release can remove public names. To keep the old calls
+> while you migrate, pin `torch2fmodel==0.9.4`.
+
+<a id="migration-guide-09x--10"></a>
+
+## Migrate from 0.9.4 to 0.9.5
+
+In 0.9.4, the top-level `torch2fmodel` namespace mixed prediction-first
+normalized entry points (`two_f_model(preds, target)`) with reference-first PCM
+entry points (`score(reference, test)`, `score_batch(reference, test)`) and
+low-level McGill internals (`mcgill_frames`, `mcgill_read_plan`, `adb_b`,
+`avg_mod_diff_1b`, `temporal_spread`, `score_from_features`). PEAQ masking and
+boundary detection are strongly asymmetric, so two argument orders at the top
+level invited silent argument swaps.
+
+In 0.9.5, all positional tensor calls use **`(preds, target)`** (degraded or
+estimate first, clean reference second). Reference-first diagnostics use the
+keyword-only **`two_f_model_details(reference=..., degraded=...)`**. A call to
+a removed name fails at once. `twof.score_batch` and the other removed
+attributes raise `AttributeError`, and `from torch2fmodel import score_batch`
+raises `ImportError`. `twof.score(...)` raises `TypeError`, because
+`twof.score` now resolves to an internal module.
+
+Each call migrates in five steps.
+
+1. Convert PCM counts (`int16`, or `float64` in PCM-count units) to normalized
+   samples with `pcm.double() / 32768`. The division is exact in `float64`, so
+   the scorer recovers the same counts.
+2. Pass both signals by keyword, as `reference=` and `degraded=`.
+3. If you passed `sample_rate=48000`, pass `fs=48_000`. `fs` accepts only the
+   Python integer `48000`.
+4. Keep channels joint with `channel_dim=0` for `[channels, samples]` or
+   `channel_dim=-2` for `[batch, channels, samples]`. Without `channel_dim`,
+   each channel scores as a separate mono clip.
+5. Read `raw`, `clipped`, `avg_mod_diff_1b` and `adb_b` by name. The
+   `TwoFModelDetails` result has six fields, so two-name unpacking such as
+   `raw, clipped = ...` raises `ValueError`.
+
+For one pair of `[channels, samples]` tensors, we make these changes.
+
+```python
+import torch2fmodel as twof
+
+# 0.9.4, removed in 0.9.5
+# raw, clipped = twof.score(reference_pcm, test_pcm, sample_rate=48000)
+
+# 0.9.5
+details = twof.two_f_model_details(
+    reference=reference_pcm.double() / 32768,
+    degraded=test_pcm.double() / 32768,
+    fs=48_000,
+    channel_dim=0,
+)
+raw, clipped = details.raw, details.clipped
+```
+
+The table maps each 0.9.4 call to its 0.9.5 replacement.
+
+| 0.9.4 call | 0.9.5 replacement | Notes |
+| --- | --- | --- |
+| `twof.two_f_model(preds, target, fs=48000, ...)` | `twof.two_f_model(preds, target, fs=48_000, ...)` | Same signature. Predictions first, reference second. |
+| `twof.TwoFModel(fs=48000, ...)` | `twof.TwoFModel(fs=48_000, ...)` | Same signature. Requires `torch2fmodel[metrics]`. |
+| `twof.score(reference_pcm, test_pcm)` | `twof.two_f_model_details(reference=reference_pcm.double() / 32768, degraded=test_pcm.double() / 32768, channel_dim=0)` | Keyword-only. Returns `raw`, `clipped`, `avg_mod_diff_1b`, `adb_b`, `active_frames` and `has_active_reference`. Inputs round-trip exactly in `float64` through `/ 32768`. The call runs the batched scorer, which agrees with the old scalar `score` path within the `4e-8` raw and clipped budget and can differ in trailing bits. Empty inputs now raise `ValueError`. |
+| `twof.score_batch(refs_pcm, tests_pcm, chunk_frames=16)` | `twof.two_f_model_details(reference=refs_pcm.double() / 32768, degraded=tests_pcm.double() / 32768, channel_dim=-2, chunk_frames=16)` | Same batched CPU and CUDA execution and unclipped `.raw` gradients. |
+| `twof.features(reference_pcm, test_pcm)` / `twof.features_batch(...)` | `details = twof.two_f_model_details(reference=..., degraded=..., channel_dim=...)` | Read `details.avg_mod_diff_1b` and `details.adb_b`. |
+| `len(twof.mcgill_read_plan(reference_pcm).retained)` | `twof.two_f_model_details(reference=target, degraded=preds, ...).active_frames` | Single-pass coverage count alongside `has_active_reference`. |
+| `sample_rate=48000` on a removed function | `fs=48_000` | `fs` accepts only a Python `int`. `48000.0`, booleans and NumPy integers raise `TypeError`. |
+| `raw, clipped = twof.score(...)` | `details = twof.two_f_model_details(...)`, then `details.raw` and `details.clipped` | Two-name unpacking of the six-field result raises `ValueError`. |
+| `twof.score_from_features`, `FeatureScore`, `WaveformFeatures`, `McGillFrames`, `mcgill_frames`, `McGillRead`, `McGillReadPlan`, `mcgill_read_plan`, `TemporalSpread`, `temporal_spread`, `adb_b`, `avg_mod_diff_1b` | Removed from the top-level namespace | Use `two_f_model` or `two_f_model_details`. Internal submodules remain for our tests and verify2fmodel observers. They are outside the public API, and any release can change them. |
 
 ## Public API surface
 
-The stable public namespace of torch2fmodel consists of exactly the four names
+In 0.9.5, the public namespace of torch2fmodel consists of exactly the four names
 exported in `torch2fmodel.__all__` and the lazily resolved
 `torch2fmodel.__version__` attribute. We omit `__version__` from `__all__` so
 that `from torch2fmodel import *` does not overwrite a caller's `__version__`.
@@ -25,11 +98,14 @@ Submodules under `torch2fmodel.*` (including `torch2fmodel.batch`,
 `torch2fmodel.frames`, `torch2fmodel.read_plan`, `torch2fmodel.reducers`,
 `torch2fmodel.score`, `torch2fmodel.temporal`, and `torch2fmodel.waveform`) are
 internal implementation modules maintained for internal tests and
-[verify2fmodel](https://github.com/turian/verify2fmodel) observers. They are not
-part of the SemVer 1.0 stability guarantee and may change or be reorganized
-without a major version bump.
+[verify2fmodel](https://github.com/turian/verify2fmodel) observers. They are
+outside the public API, so any release can change or reorganize them,
+including a minor or patch release in `1.x`.
 
 ## Semantic Versioning (`1.x`): API + reference-tolerance SemVer
+
+This policy takes effect with `1.0.0`. Releases before `1.0.0`, including
+0.9.5, carry no compatibility guarantee.
 
 Across `1.x` we follow **API + reference-tolerance Semantic Versioning**. A
 version number tracks the public API and agreement with the pinned reference
@@ -105,28 +181,3 @@ with the same example shape and device. The fields are
 and the other fields use int64. The [coverage guide](README.md#check-coverage-before-averaging)
 specifies their units, indexing and interpretation. The default six-field
 result and the canonical calibration remain unchanged.
-
-## Migration guide: `0.9.x` → `1.0`
-
-Prior to `1.0`, the top-level `torch2fmodel` namespace mixed prediction-first
-normalized entry points (`two_f_model(preds, target)`) with reference-first PCM
-entry points (`score(reference, test)`, `score_batch(reference, test)`) and
-low-level McGill internals (`mcgill_frames`, `mcgill_read_plan`, `adb_b`,
-`avg_mod_diff_1b`, `temporal_spread`, `score_from_features`). Because PEAQ
-masking and boundary detection are strongly asymmetric, exposing both argument
-orders at the top level invited silent argument swaps.
-
-In the unified API, all positional tensor calls use **`(preds, target)`**
-(degraded/estimate first, clean reference second), and DSP-oriented
-reference-first diagnostics use strictly keyword-only
-**`two_f_model_details(reference=..., degraded=...)`**.
-
-| `0.9.x` top-level API | `1.0` replacement | Notes |
-| --- | --- | --- |
-| `twof.two_f_model(preds, target, fs=48000, ...)` | `twof.two_f_model(preds, target, fs=48_000, ...)` | Unchanged; prediction/degraded first, reference second. |
-| `twof.TwoFModel(fs=48000, ...)` | `twof.TwoFModel(fs=48_000, ...)` | Unchanged; requires `torch2fmodel[metrics]`. |
-| `twof.score(reference_pcm, test_pcm)` | `twof.two_f_model_details(reference=reference_pcm.double() / 32768, degraded=test_pcm.double() / 32768, channel_dim=0)` | Keyword-only; returns `raw`, `clipped`, `avg_mod_diff_1b`, `adb_b`, `active_frames`, `has_active_reference`. Inputs round-trip exactly in `float64` via `/ 32768`; executes via the batched scorer, which agrees with the legacy scalar `score` path within the `4e-8` raw/clipped budget (not guaranteed bitwise identical). |
-| `twof.score_batch(refs_pcm, tests_pcm, chunk_frames=16)` | `twof.two_f_model_details(reference=refs_pcm.double() / 32768, degraded=tests_pcm.double() / 32768, channel_dim=-2, chunk_frames=16)` | Same batched CPU/CUDA execution and unclipped `.raw` gradients. |
-| `twof.features(reference_pcm, test_pcm)` / `twof.features_batch(...)` | `details = twof.two_f_model_details(reference=..., degraded=..., channel_dim=...)` | Read `details.avg_mod_diff_1b` and `details.adb_b`. |
-| `len(twof.mcgill_read_plan(reference_pcm).retained)` | `twof.two_f_model_details(reference=target, degraded=preds, ...).active_frames` | Single-pass coverage count alongside `has_active_reference`. |
-| `twof.score_from_features`, `FeatureScore`, `WaveformFeatures`, `McGillFrames`, `mcgill_frames`, `McGillRead`, `McGillReadPlan`, `mcgill_read_plan`, `TemporalSpread`, `temporal_spread`, `adb_b`, `avg_mod_diff_1b` | Removed from `torch2fmodel.__all__` | Use `two_f_model` or `two_f_model_details`. Internal submodules remain for repository tests and verify2fmodel observers without a SemVer stability guarantee. |

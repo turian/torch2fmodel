@@ -5,7 +5,6 @@ type: software
 authors:
   - family-names: "Turian"
     given-names: "Joseph"
-version: "0.9.4"
-date-released: 2026-12-18
+version: "0.9.5"
 repository-code: "https://github.com/turian/torch2fmodel"
 license: Apache-2.0
