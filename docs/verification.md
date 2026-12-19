@@ -259,7 +259,7 @@ requires the selected mode to match the checkout.
   and provide full 210-trial ODAQ evidence through one of two enforced paths:
   (1) an off-GitHub `schema_version: 2` `odaq.json` and `odaq.sha256` receipt
   produced by `make odaq-release` at pinned
-  `verify2fmodel@7203f19ed245f73e13342d222744a7abdb26c145`, committed to
+  `verify2fmodel@c394d62ec4112feb7309c3b19aad3f0e08476dd3`, committed to
   verify2fmodel under `results/torch2fmodel/X.Y.Z/`, and verified during
   [publisher](../scripts/publish_candidate.py) preflight by calling pinned
   `replay_odaq --verify-receipt` and checking schema, verdict, version, source
