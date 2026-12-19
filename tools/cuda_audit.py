@@ -28,9 +28,11 @@ a GPU. Inside a CUDA environment, ``--worker`` executes the full audit suite:
 from __future__ import annotations
 
 import argparse
+from dataclasses import dataclass
 import json
 import math
 import os
+import random
 import re
 import shlex
 import subprocess
@@ -49,6 +51,337 @@ PACKAGES = (
     "uv-build==0.13.8",
 )
 RATE = 48_000
+MOD_ELIGIBLE_MIN_SAMPLES = 24_576
+SHORT_LENGTHS = (2048, 4096, 8192, 12288, 16384)
+MOD_ELIGIBLE_LENGTHS = (26624, 28672, 32768)
+ALL_LENGTHS = SHORT_LENGTHS + MOD_ELIGIBLE_LENGTHS
+CHUNK_CHOICES = (1, 3, 7, 16, 64)
+DTYPE_CHOICES = ("float64", "float32")
+CHANNEL_CHOICES = (1, 2)
+SILENT_CHANNEL_CHOICES = (0, 1)
+NUM_LANES = 6
+LANE_CLASSES = (
+    "silent",
+    "sub_boundary_-75dBFS",
+    "short_lt_0.5s",
+    "clipped_pm1",
+    "single_silent_channel_stereo",
+    "normal_extra",
+    "normal",
+)
+MIN_CORE_COVERAGE_BATCHES = 25
+FULL_CROSS_TERM_BATCHES = 200
+
+
+@dataclass(frozen=True)
+class BatchSpec:
+    """Decoupled parameters for one heterogeneous CUDA audit batch."""
+
+    batch_idx: int
+    channels: int
+    dtype_name: str
+    modulation_eligible: bool
+    silent_ch: int | None
+    length: int
+    chunk_frames: int
+    lane_perm: tuple[int, ...]
+
+
+def _validate_batches_arg(batches: int) -> int:
+    """Validate --batches; reject non-integers, booleans, zero, and negative values."""
+    if isinstance(batches, bool) or not isinstance(batches, int):
+        raise ValueError(f"--batches must be a positive integer, got {batches!r}")
+    if batches <= 0:
+        raise ValueError(f"--batches must be a positive integer (> 0), got {batches}")
+    return batches
+
+
+def _batch_schedule_spec(batch_idx: int) -> BatchSpec:
+    """Generate decoupled batch parameters across all 7 sweep dimensions.
+
+    Uses orthogonal mixed-radix bits for (channels, dtype, modulation_eligible, silent_ch),
+    coprime indexing for chunk_frames (mod 5), short lengths ((i // 5) % 5), and
+    modulation-eligible lengths (mod 3), plus Latin-rotated lane permutations across
+    all 6 slots so no dimension is aliased with another.
+    """
+    if isinstance(batch_idx, bool) or not isinstance(batch_idx, int) or batch_idx < 0:
+        raise ValueError(f"batch_idx must be a non-negative integer, got {batch_idx!r}")
+    stereo = (batch_idx % 2) == 0
+    channels = 2 if stereo else 1
+    dtype_name = "float64" if ((batch_idx // 2) % 2) == 0 else "float32"
+    modulation_eligible = ((batch_idx // 4) % 2) == 1
+    silent_ch = ((batch_idx // 8) % 2) if stereo else None
+    chunk_frames = CHUNK_CHOICES[batch_idx % len(CHUNK_CHOICES)]
+    if modulation_eligible:
+        length = MOD_ELIGIBLE_LENGTHS[batch_idx % len(MOD_ELIGIBLE_LENGTHS)]
+    else:
+        length = SHORT_LENGTHS[(batch_idx // len(CHUNK_CHOICES)) % len(SHORT_LENGTHS)]
+
+    # Rotate a deterministic per-96-batch permutation by (i + i // 16) % 6.
+    # For any fixed residue r = i % 16, as k = i // 16 advances 0..5, (17*k + r) % 6
+    # visits all 6 lane positions bijectively, decoupling lane placement from all 4 core bits.
+    super_block = batch_idx // (16 * NUM_LANES)
+    rng = random.Random(40_000 + super_block)
+    base_perm = list(range(NUM_LANES))
+    rng.shuffle(base_perm)
+    slot = (batch_idx + (batch_idx // 16)) % NUM_LANES
+    lane_perm = tuple(base_perm[slot:] + base_perm[:slot])
+
+    return BatchSpec(
+        batch_idx=batch_idx,
+        channels=channels,
+        dtype_name=dtype_name,
+        modulation_eligible=modulation_eligible,
+        silent_ch=silent_ch,
+        length=length,
+        chunk_frames=chunk_frames,
+        lane_perm=lane_perm,
+    )
+
+
+def _lane_labels_for_spec(spec: BatchSpec) -> list[str]:
+    base_labels = [
+        "silent",
+        "sub_boundary_-75dBFS",
+        "short_lt_0.5s",
+        "clipped_pm1",
+        "single_silent_channel_stereo" if spec.channels == 2 else "normal_extra",
+        "normal",
+    ]
+    return [base_labels[i] for i in spec.lane_perm]
+
+
+def _empty_coverage_tracker() -> dict[str, Any]:
+    return {
+        "batches_recorded": 0,
+        "dtype_x_channels": {},
+        "dtype_x_channels_x_mod_eligible": {},
+        "stereo_dtype_x_mod_eligible_x_silent_ch": {},
+        "dtype_x_channels_x_chunk_frames": {},
+        "lengths": {},
+        "dtype_x_channels_x_length": {},
+        "chunk_frames_x_length": {},
+        "stereo_dtype_x_silent_ch_x_chunk_frames": {},
+        "stereo_silent_ch_x_length": {},
+        "lane_class_positions": {},
+    }
+
+
+def _bump(counts: dict[Any, int], key: Any) -> None:
+    counts[key] = counts.get(key, 0) + 1
+
+
+def _record_coverage_entry(
+    tracker: dict[str, Any],
+    *,
+    dtype_name: str,
+    channels: int,
+    length: int,
+    chunk_frames: int,
+    silent_ch: int | None,
+    labels: list[str],
+) -> None:
+    mod_eligible = length >= MOD_ELIGIBLE_MIN_SAMPLES
+    tracker["batches_recorded"] += 1
+    _bump(tracker["dtype_x_channels"], (dtype_name, channels))
+    _bump(tracker["dtype_x_channels_x_mod_eligible"], (dtype_name, channels, mod_eligible))
+    _bump(tracker["dtype_x_channels_x_chunk_frames"], (dtype_name, channels, chunk_frames))
+    _bump(tracker["lengths"], length)
+    _bump(tracker["dtype_x_channels_x_length"], (dtype_name, channels, length))
+    _bump(tracker["chunk_frames_x_length"], (chunk_frames, length))
+    if channels == 2 and silent_ch in SILENT_CHANNEL_CHOICES:
+        _bump(tracker["stereo_dtype_x_mod_eligible_x_silent_ch"], (dtype_name, mod_eligible, silent_ch))
+        _bump(tracker["stereo_dtype_x_silent_ch_x_chunk_frames"], (dtype_name, silent_ch, chunk_frames))
+        _bump(tracker["stereo_silent_ch_x_length"], (silent_ch, length))
+    for pos, label in enumerate(labels):
+        _bump(tracker["lane_class_positions"], (label, pos))
+
+
+def _record_batch_spec_coverage(tracker: dict[str, Any], spec: BatchSpec) -> None:
+    _record_coverage_entry(
+        tracker,
+        dtype_name=spec.dtype_name,
+        channels=spec.channels,
+        length=spec.length,
+        chunk_frames=spec.chunk_frames,
+        silent_ch=spec.silent_ch,
+        labels=_lane_labels_for_spec(spec),
+    )
+
+
+def _detect_observed_silent_channel(preds: Any, target: Any, labels: list[str]) -> int | None:
+    """Inspect actual stereo tensor data to identify which channel (0 or 1) is silent."""
+    if preds.shape[1] != 2 or "single_silent_channel_stereo" not in labels:
+        return None
+    lane_idx = labels.index("single_silent_channel_stereo")
+    p_lane = preds[lane_idx]
+    t_lane = target[lane_idx]
+    ch0_silent = bool((p_lane[0] == 0).all().item() and (t_lane[0] == 0).all().item())
+    ch1_silent = bool((p_lane[1] == 0).all().item() and (t_lane[1] == 0).all().item())
+    if ch0_silent and not ch1_silent:
+        return 0
+    if ch1_silent and not ch0_silent:
+        return 1
+    raise AssertionError(
+        f"Expected exactly one silent channel in single_silent_channel_stereo lane "
+        f"(ch0_silent={ch0_silent}, ch1_silent={ch1_silent})"
+    )
+
+
+def _record_observed_batch_coverage(
+    tracker: dict[str, Any],
+    preds: Any,
+    target: Any,
+    labels: list[str],
+    chunk_frames: int,
+) -> None:
+    dtype_name = str(preds.dtype).removeprefix("torch.")
+    channels = int(preds.shape[1])
+    length = int(preds.shape[2])
+    silent_ch = _detect_observed_silent_channel(preds, target, labels)
+    _record_coverage_entry(
+        tracker,
+        dtype_name=dtype_name,
+        channels=channels,
+        length=length,
+        chunk_frames=chunk_frames,
+        silent_ch=silent_ch,
+        labels=labels,
+    )
+
+
+def _planned_sweep_coverage(num_batches: int) -> dict[str, Any]:
+    _validate_batches_arg(num_batches)
+    tracker = _empty_coverage_tracker()
+    for b_idx in range(num_batches):
+        _record_batch_spec_coverage(tracker, _batch_schedule_spec(b_idx))
+    return tracker
+
+
+def _missing_coverage_cells(
+    tracker: dict[str, Any],
+    *,
+    require_full_cross_terms: bool = False,
+) -> dict[str, list[Any]]:
+    """Return any required coverage-matrix cells with zero observed batches."""
+    missing: dict[str, list[Any]] = {}
+
+    def _check(name: str, expected_keys: list[Any]) -> None:
+        observed = tracker[name]
+        absent = [k for k in expected_keys if observed.get(k, 0) <= 0]
+        if absent:
+            missing[name] = absent
+
+    _check(
+        "dtype_x_channels",
+        [(dt, ch) for dt in DTYPE_CHOICES for ch in CHANNEL_CHOICES],
+    )
+    _check(
+        "dtype_x_channels_x_mod_eligible",
+        [
+            (dt, ch, mod)
+            for dt in DTYPE_CHOICES
+            for ch in CHANNEL_CHOICES
+            for mod in (False, True)
+        ],
+    )
+    _check(
+        "stereo_dtype_x_mod_eligible_x_silent_ch",
+        [
+            (dt, mod, sch)
+            for dt in DTYPE_CHOICES
+            for mod in (False, True)
+            for sch in SILENT_CHANNEL_CHOICES
+        ],
+    )
+    _check(
+        "dtype_x_channels_x_chunk_frames",
+        [
+            (dt, ch, cf)
+            for dt in DTYPE_CHOICES
+            for ch in CHANNEL_CHOICES
+            for cf in CHUNK_CHOICES
+        ],
+    )
+    _check("lengths", list(ALL_LENGTHS))
+    _check(
+        "lane_class_positions",
+        [(cls_name, pos) for cls_name in LANE_CLASSES for pos in range(NUM_LANES)],
+    )
+
+    if require_full_cross_terms:
+        _check(
+            "dtype_x_channels_x_length",
+            [
+                (dt, ch, ln)
+                for dt in DTYPE_CHOICES
+                for ch in CHANNEL_CHOICES
+                for ln in ALL_LENGTHS
+            ],
+        )
+        _check(
+            "chunk_frames_x_length",
+            [(cf, ln) for cf in CHUNK_CHOICES for ln in ALL_LENGTHS],
+        )
+        _check(
+            "stereo_dtype_x_silent_ch_x_chunk_frames",
+            [
+                (dt, sch, cf)
+                for dt in DTYPE_CHOICES
+                for sch in SILENT_CHANNEL_CHOICES
+                for cf in CHUNK_CHOICES
+            ],
+        )
+        _check(
+            "stereo_silent_ch_x_length",
+            [(sch, ln) for sch in SILENT_CHANNEL_CHOICES for ln in ALL_LENGTHS],
+        )
+
+    return missing
+
+
+def _summarize_coverage_for_json(tracker: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "batches_recorded": tracker["batches_recorded"],
+        "dtype_x_channels": {f"{dt}_ch{ch}": n for (dt, ch), n in sorted(tracker["dtype_x_channels"].items())},
+        "stereo_dtype_x_mod_eligible_x_silent_ch": {
+            f"{dt}_{'mod' if mod else 'short'}_silent{sch}": n
+            for (dt, mod, sch), n in sorted(tracker["stereo_dtype_x_mod_eligible_x_silent_ch"].items())
+        },
+        "unique_lengths_covered": len(tracker["lengths"]),
+        "dtype_x_channels_x_chunk_frames_covered": len(tracker["dtype_x_channels_x_chunk_frames"]),
+        "dtype_x_channels_x_length_covered": len(tracker["dtype_x_channels_x_length"]),
+        "chunk_frames_x_length_covered": len(tracker["chunk_frames_x_length"]),
+        "stereo_dtype_x_silent_ch_x_chunk_frames_covered": len(tracker["stereo_dtype_x_silent_ch_x_chunk_frames"]),
+        "stereo_silent_ch_x_length_covered": len(tracker["stereo_silent_ch_x_length"]),
+        "lane_class_positions_covered": len(tracker["lane_class_positions"]),
+    }
+
+
+def _assert_sweep_coverage_complete(
+    tracker: dict[str, Any],
+    num_batches: int,
+    *,
+    require_full_cross_terms: bool | None = None,
+) -> dict[str, Any]:
+    """Assert the heterogeneous sweep covered every required cell without correlation gaps."""
+    _validate_batches_arg(num_batches)
+    if tracker["batches_recorded"] != num_batches:
+        raise AssertionError(
+            f"Expected {num_batches} recorded sweep batches, observed {tracker['batches_recorded']}"
+        )
+    full_cross = (
+        num_batches >= FULL_CROSS_TERM_BATCHES
+        if require_full_cross_terms is None
+        else require_full_cross_terms
+    )
+    missing = _missing_coverage_cells(tracker, require_full_cross_terms=full_cross)
+    if missing:
+        raise AssertionError(
+            f"Incomplete heterogeneous sweep coverage (batches={num_batches}, "
+            f"min_core_batches={MIN_CORE_COVERAGE_BATCHES}): missing={missing}"
+        )
+    return _summarize_coverage_for_json(tracker)
 
 
 def _full_commit(revision: str) -> str:
@@ -257,16 +590,13 @@ def _make_heterogeneous_batch(
     """Build one seeded heterogeneous CUDA batch packing all 6 corner-case classes."""
     import torch
 
+    spec = _batch_schedule_spec(batch_idx)
     g = torch.Generator().manual_seed(40_000 + batch_idx)
-    stereo = (batch_idx % 2) == 0
-    channels = 2 if stereo else 1
-    # Mix short (<0.5 s, i.e., <24,576 samples) and modulation-eligible (>=0.5 s) lengths.
-    length_choices = (2048, 4096, 8192, 12288, 16384, 26624, 28672, 32768)
-    length = length_choices[batch_idx % len(length_choices)]
-    chunk_choices = (1, 3, 7, 16, 64)
-    chunk_frames = chunk_choices[batch_idx % len(chunk_choices)]
-    # Mix float64 (75%) and float32 (25%) inputs.
-    dtype = torch.float32 if (batch_idx % 4 == 3) else torch.float64
+    stereo = spec.channels == 2
+    channels = spec.channels
+    length = spec.length
+    chunk_frames = spec.chunk_frames
+    dtype = getattr(torch, spec.dtype_name)
 
     t = torch.arange(length, dtype=torch.float64) / RATE
 
@@ -322,14 +652,15 @@ def _make_heterogeneous_batch(
     lanes_t.append(clip_t)
     labels.append("clipped_pm1")
 
-    # 5. Single-silent-channel stereo (when stereo) or second active normal clip (when mono)
+    # 5. Single-silent-channel stereo (decoupled left=0 and right=1) or extra active mono clip
     if stereo:
+        if spec.silent_ch not in SILENT_CHANNEL_CHOICES:
+            raise ValueError(f"Expected stereo silent_ch in {SILENT_CHANNEL_CHOICES}, got {spec.silent_ch!r}")
         sc_p, sc_t = normal_wave(720.0 + (batch_idx % 9) * 60.0, 0.25, 0.08)
-        silent_ch = batch_idx % 2
         sc_t = sc_t.clone()
         sc_p = sc_p.clone()
-        sc_t[silent_ch] = 0.0
-        sc_p[silent_ch] = 0.0
+        sc_t[spec.silent_ch] = 0.0
+        sc_p[spec.silent_ch] = 0.0
         lanes_p.append(sc_p)
         lanes_t.append(sc_t)
         labels.append("single_silent_channel_stereo")
@@ -345,8 +676,7 @@ def _make_heterogeneous_batch(
     lanes_t.append(norm_t)
     labels.append("normal")
 
-    # Deterministic permutation per batch so inactive/active lanes interleave in every order.
-    perm = torch.randperm(len(lanes_p), generator=g).tolist()
+    perm = spec.lane_perm
     preds = torch.stack([lanes_p[i] for i in perm]).to(device=device, dtype=dtype)
     target = torch.stack([lanes_t[i] for i in perm]).to(device=device, dtype=dtype)
     ordered_labels = [labels[i] for i in perm]
@@ -572,7 +902,7 @@ def _worker_run(args: argparse.Namespace) -> int:
     )
     ieee_nan_control_ok = bool(torch.isnan(zero_times_nan).all().item())
 
-    num_batches = args.batches
+    num_batches = _validate_batches_arg(args.batches)
     total_lanes = 0
     inactive_lanes = 0
     nan_or_inf_batches = 0
@@ -580,10 +910,12 @@ def _worker_run(args: argparse.Namespace) -> int:
     max_vjp_abs = 0.0
     max_hvp_abs = 0.0
     class_counts: dict[str, int] = {}
+    coverage_tracker = _empty_coverage_tracker()
     failures: list[dict[str, Any]] = []
 
     for b_idx in range(num_batches):
         preds, target, labels, chunk_frames = _make_heterogeneous_batch(b_idx, device)
+        _record_observed_batch_coverage(coverage_tracker, preds, target, labels, chunk_frames)
         g_tan = torch.Generator().manual_seed(90_000 + b_idx)
         tangent = (0.05 * torch.randn(preds.shape, generator=g_tan, dtype=torch.float64)).to(
             device=device, dtype=preds.dtype
@@ -615,6 +947,18 @@ def _worker_run(args: argparse.Namespace) -> int:
                 tangent[lane_i : lane_i + 1],
                 chunk_frames=chunk_frames,
             )
+            singleton_finite = bool(
+                torch.isfinite(y_s).all().item()
+                and torch.isfinite(g1_s).all().item()
+                and torch.isfinite(hvp_s).all().item()
+            )
+            if not singleton_finite:
+                nan_or_inf_batches += 1
+                if len(failures) < 10:
+                    failures.append(
+                        {"batch": b_idx, "lane": lane_i, "label": label, "reason": "nonfinite_singleton_output"}
+                    )
+                continue
 
             fwd_err = (y_b[lane_i] - y_s[0]).abs().item()
             vjp_err = (g1_b[lane_i] - g1_s[0]).abs().max().item()
@@ -641,7 +985,7 @@ def _worker_run(args: argparse.Namespace) -> int:
                             "hvp_max": hvp_b[lane_i].abs().max().item(),
                         })
 
-            fwd_ok = fwd_err <= fwd_atol
+            fwd_ok = math.isfinite(fwd_err) and fwd_err <= fwd_atol
             vjp_ok = bool(torch.allclose(g1_b[lane_i], g1_s[0], atol=vjp_atol, rtol=vjp_rtol))
             hvp_ok = bool(torch.allclose(hvp_b[lane_i], hvp_s[0], atol=hvp_atol, rtol=hvp_rtol))
             if not (fwd_ok and vjp_ok and hvp_ok):
@@ -659,7 +1003,21 @@ def _worker_run(args: argparse.Namespace) -> int:
                         "hvp_scale": hvp_s[0].abs().max().item(),
                     })
 
-    het_ok = ieee_nan_control_ok and nan_or_inf_batches == 0 and len(failures) == 0
+    require_full_cross = num_batches >= FULL_CROSS_TERM_BATCHES
+    coverage_missing = _missing_coverage_cells(
+        coverage_tracker, require_full_cross_terms=require_full_cross
+    )
+    coverage_ok = (
+        coverage_tracker["batches_recorded"] == num_batches
+        and len(coverage_missing) == 0
+    )
+    het_ok = (
+        ieee_nan_control_ok
+        and nan_or_inf_batches == 0
+        and len(failures) == 0
+        and coverage_ok
+        and total_lanes == num_batches * NUM_LANES
+    )
     record(
         "heterogeneous_200_batches",
         het_ok,
@@ -670,6 +1028,9 @@ def _worker_run(args: argparse.Namespace) -> int:
             "total_lanes": total_lanes,
             "inactive_lanes": inactive_lanes,
             "class_counts": class_counts,
+            "coverage_complete": coverage_ok,
+            "coverage_missing": {k: [list(v) if isinstance(v, tuple) else v for v in vals] for k, vals in coverage_missing.items()},
+            "coverage": _summarize_coverage_for_json(coverage_tracker),
             "nan_or_inf_batches": nan_or_inf_batches,
             "max_fwd_abs": max_fwd_abs,
             "max_vjp_abs": max_vjp_abs,
@@ -728,6 +1089,13 @@ def main(argv: list[str] | None = None) -> int:
         return _run_initcheck_control_child()
     if args.initcheck_workload:
         return _run_initcheck_workload_child()
+
+    try:
+        _validate_batches_arg(args.batches)
+        _assert_sweep_coverage_complete(_planned_sweep_coverage(args.batches), args.batches)
+    except (ValueError, AssertionError) as exc:
+        parser.error(str(exc))
+
     if args.worker:
         return _worker_run(args)
 

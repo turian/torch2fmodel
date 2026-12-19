@@ -365,11 +365,21 @@ class MultiGpuAuditRuntimeTests(unittest.TestCase):
     def test_p0_3_live_multigpu_graph_capture(self):
         mod = self._load_audit_module()
         res = mod.run_p0_3()
-        self.assertTrue(res["cuda1_capturing_current0"]["warm"]["ok"])
-        self.assertTrue(res["cuda1_capturing_current0"]["cold"]["ok"])
-        self.assertTrue(res["cuda0_capturing_eager_cuda1"]["warm"]["ok"])
-        self.assertTrue(res["cuda0_capturing_eager_cuda1"]["cold_relaxed"]["ok"])
-        self.assertTrue(res["cuda0_capturing_eager_cuda1"]["cold_cross_thread"]["ok"])
+        c1 = res["cuda1_capturing_current0"]
+        self.assertTrue(c1["process_cold"]["ok"])
+        self.assertEqual(c1["process_cold"]["cache_state_before"], "process-cold")
+        self.assertTrue(c1["fully_warm"]["ok"])
+        self.assertEqual(c1["fully_warm"]["cache_state_before"], "fully warm")
+        self.assertTrue(c1["warm_pinned_cold_cuda"]["ok"])
+        self.assertEqual(c1["warm_pinned_cold_cuda"]["cache_state_before"], "warm-pinned / cold-CUDA")
+
+        c0 = res["cuda0_capturing_eager_cuda1"]
+        self.assertTrue(c0["fully_warm"]["ok"])
+        self.assertEqual(c0["fully_warm"]["cache_state_before"], "fully warm")
+        self.assertTrue(c0["warm_pinned_cold_cuda_relaxed"]["ok"])
+        self.assertEqual(c0["warm_pinned_cold_cuda_relaxed"]["cache_state_before"], "warm-pinned / cold-CUDA")
+        self.assertTrue(c0["warm_pinned_cold_cuda_cross_thread"]["ok"])
+        self.assertEqual(c0["warm_pinned_cold_cuda_cross_thread"]["cache_state_before"], "warm-pinned / cold-CUDA")
 
     def test_p0_4_mixed_device_guard_d5(self):
         mod = self._load_audit_module()

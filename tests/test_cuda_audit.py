@@ -1,0 +1,188 @@
+"""Deterministic CPU unit tests and planted-mistake negative controls for tools/cuda_audit.py.
+
+Regression coverage for https://github.com/turian/torch2fmodel/issues/480.
+"""
+from __future__ import annotations
+
+import contextlib
+import importlib.util
+import io
+from pathlib import Path
+import sys
+import unittest
+
+import torch
+
+
+def _load_cuda_audit():
+    tools_path = Path(__file__).resolve().parents[1] / "tools" / "cuda_audit.py"
+    if not tools_path.is_file():
+        raise unittest.SkipTest(f"tools/cuda_audit.py not present at {tools_path}")
+    module_name = "torch2fmodel_cuda_audit_unit"
+    if module_name in sys.modules:
+        return sys.modules[module_name]
+    spec = importlib.util.spec_from_file_location(module_name, tools_path)
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules[module_name] = mod
+    spec.loader.exec_module(mod)
+    return mod
+
+
+class CudaAuditDecoupledScheduleTests(unittest.TestCase):
+    """Verify the heterogeneous sweep decouples all dimensions and completes its coverage matrix."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_cuda_audit()
+
+    def test_200_batch_schedule_completes_full_coverage_matrix(self):
+        tracker = self.mod._planned_sweep_coverage(200)
+        summary = self.mod._assert_sweep_coverage_complete(
+            tracker, 200, require_full_cross_terms=True
+        )
+        # Balanced 50/50 split across all 4 (dtype, channels) cells.
+        self.assertEqual(
+            summary["dtype_x_channels"],
+            {"float32_ch1": 50, "float32_ch2": 50, "float64_ch1": 50, "float64_ch2": 50},
+        )
+        # Every stereo (dtype, mod_eligible, silent_ch) cell has non-zero coverage,
+        # explicitly exercising float32 stereo and silent right channel (silent1).
+        stereo_cells = summary["stereo_dtype_x_mod_eligible_x_silent_ch"]
+        self.assertEqual(len(stereo_cells), 8)
+        for key, count in stereo_cells.items():
+            self.assertGreaterEqual(count, 12, f"Under-covered stereo cell {key}: {count}")
+        self.assertEqual(summary["unique_lengths_covered"], 8)
+        self.assertEqual(summary["dtype_x_channels_x_chunk_frames_covered"], 20)
+        self.assertEqual(summary["dtype_x_channels_x_length_covered"], 32)
+        self.assertEqual(summary["chunk_frames_x_length_covered"], 40)
+        self.assertEqual(summary["stereo_dtype_x_silent_ch_x_chunk_frames_covered"], 20)
+        self.assertEqual(summary["stereo_silent_ch_x_length_covered"], 16)
+        self.assertEqual(summary["lane_class_positions_covered"], 42)
+
+    def test_observed_cpu_tensors_cover_float32_stereo_and_both_silent_channels(self):
+        num_batches = self.mod.MIN_CORE_COVERAGE_BATCHES
+        tracker = self.mod._empty_coverage_tracker()
+        cpu = torch.device("cpu")
+        saw_f32_stereo_left_silent = False
+        saw_f32_stereo_right_silent = False
+        saw_f64_stereo_left_silent = False
+        saw_f64_stereo_right_silent = False
+
+        for b_idx in range(num_batches):
+            spec = self.mod._batch_schedule_spec(b_idx)
+            preds, target, labels, chunk_frames = self.mod._make_heterogeneous_batch(b_idx, cpu)
+            self.assertEqual(preds.shape, (self.mod.NUM_LANES, spec.channels, spec.length))
+            self.assertEqual(target.shape, preds.shape)
+            self.assertEqual(preds.dtype, getattr(torch, spec.dtype_name))
+            self.assertEqual(target.dtype, preds.dtype)
+            self.assertEqual(chunk_frames, spec.chunk_frames)
+
+            if spec.channels == 2:
+                observed_silent = self.mod._detect_observed_silent_channel(preds, target, labels)
+                self.assertEqual(observed_silent, spec.silent_ch)
+                if preds.dtype == torch.float32 and observed_silent == 0:
+                    saw_f32_stereo_left_silent = True
+                elif preds.dtype == torch.float32 and observed_silent == 1:
+                    saw_f32_stereo_right_silent = True
+                elif preds.dtype == torch.float64 and observed_silent == 0:
+                    saw_f64_stereo_left_silent = True
+                elif preds.dtype == torch.float64 and observed_silent == 1:
+                    saw_f64_stereo_right_silent = True
+
+            self.mod._record_observed_batch_coverage(tracker, preds, target, labels, chunk_frames)
+
+        self.assertTrue(saw_f32_stereo_left_silent)
+        self.assertTrue(saw_f32_stereo_right_silent)
+        self.assertTrue(saw_f64_stereo_left_silent)
+        self.assertTrue(saw_f64_stereo_right_silent)
+        self.mod._assert_sweep_coverage_complete(tracker, num_batches, require_full_cross_terms=False)
+
+
+class CudaAuditNegativeControlsTests(unittest.TestCase):
+    """Planted-mistake negative controls for correlated sweeps, silent detection, and --batches."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_cuda_audit()
+
+    def test_planted_old_correlated_schedule_is_rejected_with_missing_cells(self):
+        # Reproduce the historical correlated formula from
+        # https://github.com/turian/torch2fmodel/issues/480 over 200 batches.
+        tracker = self.mod._empty_coverage_tracker()
+        all_lengths = self.mod.ALL_LENGTHS
+        chunks = self.mod.CHUNK_CHOICES
+        for b_idx in range(200):
+            stereo = (b_idx % 2) == 0
+            channels = 2 if stereo else 1
+            dtype_name = "float32" if (b_idx % 4 == 3) else "float64"
+            silent_ch = (b_idx % 2) if stereo else None
+            length = all_lengths[b_idx % len(all_lengths)]
+            chunk_frames = chunks[b_idx % len(chunks)]
+            labels = [
+                "silent",
+                "sub_boundary_-75dBFS",
+                "short_lt_0.5s",
+                "clipped_pm1",
+                "single_silent_channel_stereo" if stereo else "normal_extra",
+                "normal",
+            ]
+            self.mod._record_coverage_entry(
+                tracker,
+                dtype_name=dtype_name,
+                channels=channels,
+                length=length,
+                chunk_frames=chunk_frames,
+                silent_ch=silent_ch,
+                labels=labels,
+            )
+
+        missing = self.mod._missing_coverage_cells(tracker, require_full_cross_terms=True)
+        self.assertIn(("float32", 2), missing["dtype_x_channels"])
+        self.assertIn(("float64", False, 1), missing["stereo_dtype_x_mod_eligible_x_silent_ch"])
+        self.assertIn(("float32", True, 1), missing["stereo_dtype_x_mod_eligible_x_silent_ch"])
+        with self.assertRaises(AssertionError):
+            self.mod._assert_sweep_coverage_complete(tracker, 200, require_full_cross_terms=True)
+
+    def test_detect_observed_silent_channel_rejects_both_silent_or_both_active(self):
+        labels = [
+            "silent",
+            "sub_boundary_-75dBFS",
+            "short_lt_0.5s",
+            "clipped_pm1",
+            "single_silent_channel_stereo",
+            "normal",
+        ]
+        both_silent = torch.zeros((6, 2, 16), dtype=torch.float32)
+        with self.assertRaises(AssertionError):
+            self.mod._detect_observed_silent_channel(both_silent, both_silent, labels)
+
+        both_active = torch.ones((6, 2, 16), dtype=torch.float32)
+        with self.assertRaises(AssertionError):
+            self.mod._detect_observed_silent_channel(both_active, both_active, labels)
+
+    def test_batches_validation_and_cli_reject_nonpositive_and_incomplete_counts(self):
+        for bad in (0, -1, -200, False, True, "10"):
+            with self.subTest(bad=bad):
+                with self.assertRaises(ValueError):
+                    self.mod._validate_batches_arg(bad)
+
+        # CLI must exit non-zero for --batches <= 0 and under-sized sweeps in both host and worker modes.
+        for argv in (
+            ["--batches", "0"],
+            ["--batches", "-5"],
+            ["--batches", "4"],
+            ["--worker", "--batches", "0"],
+            ["--worker", "--batches", "-1"],
+            ["--worker", "--batches", "8"],
+        ):
+            with self.subTest(argv=argv):
+                buf = io.StringIO()
+                with contextlib.redirect_stderr(buf):
+                    with self.assertRaises(SystemExit) as cm:
+                        self.mod.main(argv)
+                self.assertNotEqual(cm.exception.code, 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
