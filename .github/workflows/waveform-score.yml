@@ -23,6 +23,7 @@ on:
     paths: &inputs
       - '.github/workflows/waveform-score.yml'
       - '.github/actions/locked-python/**'
+      - '.github/actions/observer-control/**'
       - 'scripts/ci_pair.sh'
       - 'scripts/test_ci_pair.sh'
       - '.python-version'
@@ -194,6 +195,9 @@ jobs:
             --python "$EXPECTED_PYTHON" --torch "$EXPECTED_TORCH"
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
           python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
+      - name: Replay the pinned frame observer against the installed wheel
+        if: matrix.python == '3.12.12'
+        uses: ./.github/actions/observer-control
       - name: Exercise installed-wheel observers with synthetic inputs
         if: matrix.python == '3.12.12'
         working-directory: ${{ runner.temp }}
@@ -263,7 +267,8 @@ jobs:
           logs = {p.name: p.read_text() for p in Path(sys.argv[2]).glob("*.log")}
           collector["layouts"](collector["rows"](logs["batch.log"]))
           collector["experiment_checks"](logs)
-          print("Validated batch layouts, frozen cases and gradient diagnostics")
+          collector["six_checks"](logs["six.log"])
+          print("Validated batch layouts, frozen cases, gradient diagnostics and six waveform traces")
           PYTHON
           cp "$DEVBOX_OUT_DIR/results.jsonl" "$results/scalar.jsonl"
           (cd "$GITHUB_WORKSPACE/dist" && sha256sum --check --strict checksums.sha256)

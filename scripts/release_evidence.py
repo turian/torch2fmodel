@@ -125,10 +125,11 @@ def corpus_records(logs, commit):
 # and acceptance criteria, not imports from the scorer or its probes.
 SLOPE = -2.804049439
 FORWARD = {
-    'sustained': (3.714800321448587e-5, 2.2581646474889836, 57.23275430556345),
-    'asymmetric': (4.751776003475112, 2.5307342087771896, 45.8116733874772),
+    'sustained': dict(AvgModDiff1B=3.714800321448587e-5, ADBB=2.2581646474889836, raw=57.23275430556345),
+    'asymmetric': dict(AvgModDiff1B=4.751776003475112, ADBB=2.5307342087771896, raw=45.8116733874772),
 }
-COMPONENTS = ('AvgModDiff1B', 'ADBB', 'raw')
+COMPONENTS = {'AvgModDiff1B': 'avg_mod_diff1', 'ADBB': 'adb', 'raw': 'raw'}
+MONO_FIELDS = ('avg_mod_diff1', 'adb', 'raw', 'clipped')
 CAPS = {'AvgModDiff1B': 4.80e-6, 'raw': 4.31e-6}
 COLUMNS = ('mt_left', 'mt_right', 'wt_left', 'wt_right', 'pc', 'qc')
 
@@ -226,7 +227,8 @@ def vector(record, fixture, active):
           'Wrong gradient fixture, active row or device')
     scalar, batch, metrics = (record[k] for k in ('scalar', 'batch', 'gradients'))
     require(set(scalar) == set(batch) == set(metrics) == set(COMPONENTS), 'Gradient field inventory')
-    for key, target, tol in zip(COMPONENTS, FORWARD[fixture], LIMITS.values()):
+    for key, field in COMPONENTS.items():
+        target, tol = FORWARD[fixture][key], LIMITS[field]
         close(scalar[key], target, tol, 0)
         close(batch[key], target, tol, 0)
         close(batch[key], scalar[key], tol, 0)
@@ -266,10 +268,10 @@ def cross_chunk(record):
     first = rows[0]
     close(first['slope'], 46338071.166, 0, 1e-6)
     close(first['band'], 25207463.72034062, 0, 1e-6)
-    for scores, target in zip(first['scores'], (118.53089282462454, 100.), strict=True):
+    for field, scores, target in zip(('raw', 'clipped'), first['scores'], (118.53089282462454, 100.), strict=True):
         active, other = scores
-        close(active, FORWARD['sustained'][2], 4e-8, 0)
-        close(other, target, 4e-8, 0)
+        close(active, FORWARD['sustained']['raw'], LIMITS[field], 0)
+        close(other, target, LIMITS[field], 0)
     for r in rows:
         exact([r['scores'], r['band'], r['neighbor_nonzero']], [first['scores'], first['band'], 0],
               'Carried-state forward value or neighbor changed')
@@ -309,10 +311,23 @@ def gradient_checks(gradients, scalar):
     close(right, SLOPE)
     close(left, scalar['autograd'])
     require(right == fixed['autograd'], 'Wrong batch prefix derivative')
-    close(scalar['clipped'], FORWARD['sustained'][2], 4e-8, 0)
+    close(scalar['clipped'], FORWARD['sustained']['raw'], LIMITS['clipped'], 0)
     require(number(scalar['raw']) == scalar['clipped'] == number(scalar['detached_score'])
             and integer(scalar['detected'], 0, 63) == 5, 'Scalar fixture or graph cut changed')
     cross_chunk(carried)
+
+
+def decode_word(word):
+    return struct.unpack('>d', bytes.fromhex(word))[0]
+
+
+def precursor_errors(case, errors, columns):
+    # Maxima do not identify a frame. Bound each by the largest possible
+    # allowance in the pinned column. The live probe checks every frame.
+    require(set(errors) == set(COLUMNS), f'{case}: wrong precursor fields')
+    for key, values, atol in zip(COLUMNS, columns, (1e-9, 1e-9, 1e-10, 1e-10, 1e-10, 1e-9), strict=True):
+        limit = atol if key == 'pc' else atol + atol * max(map(abs, values))
+        require(0 <= number(errors[key]) <= limit, f'{case}: excessive {key} error')
 
 
 def frozen_checks(text):
@@ -337,16 +352,9 @@ def frozen_checks(text):
         for name, tol in LIMITS.items():
             close(scalars[name], expected[case]['features_and_score'][name], tol, 0)
         require(scalars['raw'] == scalars['clipped'], f'{case}: expected interior score')
-        # Maxima do not identify a frame. Bound each by the largest possible
-        # allowance in the pinned column. The live probe checks every frame.
-        errors = original['max_abs_original_precursor_errors']
-        require(set(errors) == set(COLUMNS), f'{case}: wrong precursor fields')
         frames = [line.split()[1:] for line in (folder / f'{case}.tsv').read_text().splitlines()]
-        for key, words, atol in zip(COLUMNS, zip(*frames, strict=True),
-                                     (1e-9, 1e-9, 1e-10, 1e-10, 1e-10, 1e-9), strict=True):
-            peak = max(abs(struct.unpack('>d', bytes.fromhex(w))[0]) for w in words)
-            limit = atol if key == 'pc' else atol + atol*peak
-            require(0 <= number(errors[key]) <= limit, f'{case}: excessive {key} error')
+        precursor_errors(case, original['max_abs_original_precursor_errors'],
+                         (map(decode_word, words) for words in zip(*frames, strict=True)))
         observations[case] = {**original, **branches}
     exact(rows(text, 'FROZEN_BATCH_PASS '), [summary], 'Incomplete A–E frozen batch comparison')
     return summary, observations
@@ -363,39 +371,63 @@ def experiment_checks(logs):
                 scalar_gradient=scalar_grad, gradient_diagnostics=gradients)
 
 
-def other_checks(logs):
-    six = rows(logs['six.log'], 'WAVEFORM_PARITY ')
+def six_checks(text):
+    six = [decode_record(line.removeprefix('WAVEFORM_PARITY ')) for line in text.splitlines()
+           if line.startswith('WAVEFORM_PARITY ')]
     manifest = json.loads((EXPERIMENTS / 'mcgill-reference/mcgill-frame-trace.json').read_bytes())
     expected = [(r['test'], len(r['stored_frames'])) for r in manifest['anchors']]
-    require([(r['case'], r['frames']) for r in six] == [('synthetic-early-distortion-float-counts', 63), *expected]
-            and not any('first_mismatch' in r for r in six), 'Incomplete six-pair waveform comparison')
-    trace = json.loads((EXPERIMENTS / 'first-slice/results/mcgill-trace-49228900211.json').read_bytes())
-    for row, source in zip(six, [trace['sustained']['historical'], *trace['anchors']], strict=True):
-        features = source.get('feature_bits') or source['original_reducer_bits']
-        adb, modulation = (struct.unpack('>d', bytes.fromhex(word))[0] for word in features)
+    exact([(r['case'], r['frames']) for r in six], [('synthetic-early-distortion-float-counts', 63), *expected],
+          'Incomplete six-pair waveform comparison')
+    require(not any('first_mismatch' in r for r in six), 'Reported waveform mismatch')
+    folder = EXPERIMENTS / 'first-slice/results'
+    trace = json.loads((folder / 'mcgill-trace-49228900211.json').read_bytes())
+    synthetic = trace['sustained']['historical']
+    native = {}
+    for line in (folder / 'sassec-reducer-inputs.tsv').read_text().splitlines()[1:]:
+        case, frame, *words = line.split()
+        native[int(case), int(frame)] = words
+    for i, (row, source) in enumerate(zip(six, [synthetic, *trace['anchors']], strict=True)):
+        if i == 0:
+            columns = [*source['modulation'], *source['weights'], source['pc'], source['qc']]
+        else:
+            require(source['test'] == row['case'], 'Reordered native waveform traces')
+            frames = [native[i-1, f] for f in manifest['anchors'][i-1]['stored_frames']]
+            columns = (map(decode_word, words) for words in zip(*frames, strict=True))
+        precursor_errors(row['case'], row['max_abs_precursor_errors'], columns)
+        adb, modulation = map(decode_word, source.get('feature_bits') or source['original_reducer_bits'])
         raw = source['raw']
-        for field, target, tol in zip(('modulation', 'adb', 'raw', 'clipped'),
-                                      (modulation, adb, raw, min(100., max(0., raw))), LIMITS.values(), strict=True):
+        targets = dict(modulation=modulation, adb=adb, raw=raw, clipped=min(100., max(0., raw)))
+        for field, target in targets.items():
             require(number(row['native_' + field]) == target, 'Wrong native waveform result')
-            close(row['torch_' + field], target, tol, 0)
+            close(row['torch_' + field], target, LIMITS['avg_mod_diff1' if field == 'modulation' else field], 0)
+        require(row['torch_clipped'] == min(100., max(0., row['torch_raw'])), 'Wrong waveform clipping')
+    return dict(pairs=6, retained=sum(n for _, n in expected), synthetic=six[0]['frames'])
+
+
+def mono_checks(text):
     mono = {}
     retained = dict(zip(MONO, (61, 61, 53, 53, 64, 61), strict=True))
-    mono_lines = [l for l in logs['mono.log'].splitlines() if l.startswith('MONO_CASE ')]
-    require([l.split(' ', 2)[1] for l in mono_lines] == MONO and
-            'MONO_PASS 6 pairs; restored preroll and final-frame controls' in logs['mono.log'].splitlines(),
+    lines = [line for line in text.splitlines() if line.startswith(('MONO_CASE ', 'MONO_PASS '))]
+    require(lines and lines[-1] == 'MONO_PASS 6 pairs; restored preroll and final-frame controls' and
+            [line.split(' ', 2)[:2] for line in lines[:-1]] == [['MONO_CASE', case] for case in MONO],
             'Incomplete genuine mono and duplicated-stereo controls')
-    for line in mono_lines:
+    for line in lines[:-1]:
         _, case, data = line.split(' ', 2)
         record = decode_record(data)
         exact([record['channels'], record['retained']], [2 if case == 'duplicated-stereo' else 1, retained[case]],
               f'{case}: wrong channels or retained frames')
-        for path in ('scalar', 'batch'):
-            for native, observed, tol in zip(record['native'], record[path], LIMITS.values(), strict=True):
-                close(native, number(observed), tol, 0)
-            require(record[path][-1] == min(100., max(0., record[path][-2])), f'{case}: incorrect clipping')
+        for path in ('native', 'scalar', 'batch'):
+            values = record[path]
+            require(type(values) is list and len(values) == len(MONO_FIELDS), f'{case}: wrong {path} shape')
+            for field, native, observed in zip(MONO_FIELDS, record['native'], values, strict=True):
+                close(observed, number(native), LIMITS[field], 0)
+            require(values[-1] == min(100., max(0., values[-2])), f'{case}: incorrect clipping')
         mono[case] = {k: record[k] for k in ('native', 'scalar', 'batch', 'channels', 'retained')}
-    return dict(six_pairs=dict(pairs=6, retained=sum(n for _, n in expected), synthetic=six[0]['frames']),
-                mono=mono, **experiment_checks(logs))
+    return mono
+
+
+def other_checks(logs):
+    return dict(six_pairs=six_checks(logs['six.log']), mono=mono_checks(logs['mono.log']), **experiment_checks(logs))
 
 
 def environment(wheel):
