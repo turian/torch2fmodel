@@ -8,6 +8,7 @@ import runpy
 import shutil
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location('release_evidence', ROOT / 'scripts/release_evidence.py')
@@ -18,6 +19,8 @@ spec.loader.exec_module(evidence)
 # Trimmed 0.9.4 CPU records from the wheel job and its archived scalar-gradient receipt.
 # https://github.com/turian/torch2fmodel/actions/runs/50313467236/job/155197687268
 # https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/evidence.json
+# We replay the mono and six-pair observations from the later qualification.
+# https://github.com/turian/torch2fmodel/actions/runs/50524438135/job/155897220072
 def records(prefix):
     lines = Path(__file__).with_name("release_cpu_records.txt").read_text().splitlines()
     return "\n".join(line for line in lines if line.startswith(prefix))
@@ -106,16 +109,75 @@ class ReleaseEvidence(unittest.TestCase):
         for name in logs:
             with self.subTest(name=name), self.assertRaises(ValueError):
                 evidence.other_checks({**logs, name: ''})
-        for field in ('native_raw', 'torch_modulation', 'case', 'frames'):
-            lines = logs['six.log'].splitlines()
-            sample = json.loads(lines[0].removeprefix('WAVEFORM_PARITY '))
-            sample[field] = -1
-            lines[0] = 'WAVEFORM_PARITY ' + json.dumps(sample)
-            with self.subTest(field=field), self.assertRaises(ValueError):
-                evidence.other_checks({**logs, 'six.log': '\n'.join(lines)})
         for data in ('{"x":1,"x":2}', '{"x":NaN}', '{"x":Infinity}', '{"x":1e999}'):
             with self.assertRaises(ValueError):
                 evidence.decode_record(data)
+
+    def test_named_gradient_budgets(self):
+        sustained = evidence.rows(experiments()['gradients.log'])[0]
+        limits = {key: evidence.LIMITS[key] for key in ('adb', 'clipped', 'avg_mod_diff1', 'raw')}
+        with patch.object(evidence, 'LIMITS', limits):
+            for field, tolerance in [('AvgModDiff1B', 1e-8), ('ADBB', 1e-9), ('raw', 4e-8)]:
+                with self.subTest(field=field):
+                    row = copy.deepcopy(sustained)
+                    row['scalar'][field] += 0.8 * tolerance
+                    evidence.vector(row, 'sustained', 0)
+                    row['scalar'][field] += 0.4 * tolerance
+                    with self.assertRaises(ValueError):
+                        evidence.vector(row, 'sustained', 0)
+
+    def test_mono_and_six_pair_controls(self):
+        for check, prefix in [(evidence.mono_checks, 'MONO_'), (evidence.six_checks, 'WAVEFORM_PARITY ')]:
+            text = records(prefix)
+            check(text)
+            lines = text.splitlines()
+            for bad in (lines[:-1], lines[1:], lines[:1]+lines, [lines[1], lines[0], *lines[2:]]):
+                with self.subTest(prefix=prefix), self.assertRaises(ValueError):
+                    check('\n'.join(bad))
+
+    def test_mono_fields(self):
+        lines = records('MONO_').splitlines()
+        for index, line in enumerate(lines[:-1]):
+            marker, case, data = line.split(' ', 2)
+            row = json.loads(data)
+            def reject(**change):
+                bad = lines.copy()
+                bad[index] = f'{marker} {case} ' + json.dumps({**row, **change})
+                with self.subTest(case=case, change=change), self.assertRaises(ValueError):
+                    evidence.mono_checks('\n'.join(bad))
+            reject(channels=True)
+            reject(retained=row['retained'] + 1)
+            for path in ('native', 'scalar', 'batch'):
+                reject(**{path: row[path][:-1]})
+                for i, budget in enumerate((1e-8, 1e-9, 4e-8, 4e-8)):
+                    changed = row[path].copy()
+                    changed[i] += 2 * budget
+                    reject(**{path: changed})
+                # Still within tolerance, but no longer exactly clipped.
+                reject(**{path: [*row[path][:-1], row[path][-1] - 1e-10]})
+
+    def test_six_trace_fields(self):
+        lines = records('WAVEFORM_PARITY ').splitlines()
+        for index in (0, 1, 6):  # synthetic, real, real identity
+            row = json.loads(lines[index].removeprefix('WAVEFORM_PARITY '))
+            def reject(**change):
+                bad = lines.copy()
+                bad[index] = 'WAVEFORM_PARITY ' + json.dumps({**row, **change})
+                with self.subTest(case=row['case'], change=change), self.assertRaises(ValueError):
+                    evidence.six_checks('\n'.join(bad))
+            reject(first_mismatch='branch')
+            reject(case='other')
+            reject(frames=float(row['frames']))
+            reject(frames=row['frames'] - 1)
+            for field, budget in [('modulation', 1e-8), ('adb', 1e-9), ('raw', 4e-8), ('clipped', 4e-8)]:
+                reject(**{'native_'+field: row['native_'+field] + budget/2})
+                reject(**{'torch_'+field: row['torch_'+field] + budget*2})
+            reject(torch_clipped=row['torch_clipped'] - 1e-10)
+            errors = row['max_abs_precursor_errors']
+            for key in errors:
+                reject(max_abs_precursor_errors={**errors, key: 1.0})
+            reject(max_abs_precursor_errors={})
+            reject(max_abs_precursor_errors={**errors, 'pc': -1e-12})
 
     def test_frozen_cases(self):
         lines = experiments()['challenge.log'].splitlines()

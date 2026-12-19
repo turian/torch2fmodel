@@ -32,7 +32,17 @@ class DependencyRefs(unittest.TestCase):
         call = "import modal\nimage.pip_install(*PACKAGES)\n"
         valid = header + packages + call
         self.assertIn(("PyPI", "tool-x", "1.2.3"), dependencies.extract_script_packages(valid, "launcher.py"))
+        joined = valid + """cmd = f"pip install {' '.join(PACKAGES)}; echo {state}" """
+        self.assertIn(("PyPI", "tool-x", "1.2.3"), dependencies.extract_script_packages(joined, "launcher.py"))
         for change in (
+            valid + 'cmd = [sys.executable, "-m", "pip", "install", "extra==2"]',
+            valid + 'cmd = ("/bin/pip3", "--isolated", "install", extra)',
+            valid + 'image.pip_install_from_requirements("requirements.txt")',
+            valid + 'def worker():\n    PACKAGES = ("extra==2",)\n',
+            header + 'def worker():\n    PACKAGES = ("extra==2",)\n    image.pip_install(*PACKAGES)',
+            valid + 'cmd = f"pip install {extra}"',
+            valid + 'cmd = f"pip3 install -q {extra}; echo done"',
+            valid + 'cmd = "pip install " + extra',
             valid.replace("*PACKAGES", '"extra==2"'), valid.replace("*PACKAGES", '*PACKAGES, "extra==2"'),
             valid.replace("*PACKAGES", '*PACKAGES, extra_options="extra==2"'),
             valid.replace("*PACKAGES", '*PACKAGES, requirements="untracked"'),

@@ -2,6 +2,8 @@ name: Promote a qualified distribution
 on:
   pull_request:
     paths:
+      - '.github/actions/observer-control/**'
+      - 'pyproject.toml'
       - '.github/workflows/publish.yml'
       - '.github/workflows/release-qualification.yml'
       - 'scripts/publish_candidate.py'
@@ -72,10 +74,10 @@ jobs:
           cargo build --locked --bin replay_odaq
           install -m 0755 target/debug/replay_odaq "$RUNNER_TEMP/replay_odaq"
       - name: Match both verifier workflows to the observer used for receipt checks
-        id: pins
         working-directory: scripts
         run: |
-          uv run --no-project --no-build --with PyYAML==6.0.4 python -B - >> "$GITHUB_OUTPUT" <<'PY'
+          uv run --no-project --no-build --with PyYAML==6.0.4 python -B - <<'PY'
+          import re
           import tomllib
           import yaml
           from publish_candidate import PINNED_OBSERVER_SHA, PINNED_VERIFIER_SHA, ROOT, require
@@ -94,8 +96,12 @@ jobs:
           publish = jobs(workflows / "publish.yml")
           for job in ("controls", "preflight"):
               checkout(publish[job], ".verify2fmodel-odaq-verifier", PINNED_VERIFIER_SHA)
-          print(f"observer={PINNED_OBSERVER_SHA}")
-          print("version=" + tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"])
+          version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+          candidate = jobs(verifier / "verify-candidate.yml")["verify"]
+          expected = candidate["env"]["TORCH2FMODEL_EXPECTED_VERSION"]
+          caller = re.fullmatch(r"\$\{\{\s*github\.repository == 'turian/torch2fmodel' && '([^']+)' \|\| '[^']+'\s*\}\}", expected)
+          require(caller and caller[1] == version,
+                  f"Refresh the pinned verifier for torch2fmodel {version}, got {expected}")
           PY
       - name: Remove temporary verifier checkout before handoff controls
         run: rm -rf .verify2fmodel-odaq-verifier
@@ -115,23 +121,8 @@ jobs:
         run: |
           uv --no-config pip install --no-index --no-deps "$GITHUB_WORKSPACE"/dist/*.whl --python "$(command -v python)"
           python -I "$GITHUB_WORKSPACE/scripts/check_installed.py" --python 3.12.12 --torch 2.13.0+cpu
-      - name: Get the independent observer used by qualification
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          repository: turian/torch2fmodel
-          ref: ${{ steps.pins.outputs.observer }}
-          path: observers
-          sparse-checkout: experiments/verification
-          persist-credentials: false
       - name: Replay the pinned frame observer against the installed control wheel
-        working-directory: ${{ runner.temp }}
-        env:
-          TORCH2FMODEL_EXPECTED_VERSION: ${{ steps.pins.outputs.version }}
-        run: |
-          set -euo pipefail
-          printf '\001\000%.0s' {1..5} |
-            python -I "$GITHUB_WORKSPACE/observers/experiments/verification/observe_gate.py" "$GITHUB_WORKSPACE"/dist/*.whl |
-            jq -e '.rows == [{"pcm_sha256":"0af6ff1422c11d3508696e1299f0cd7705f3b2a39c8422c63e5b9ce765151af1","bounds":[0,0],"frames":[]}]'
+        uses: ./.github/actions/observer-control
 
   preflight:
     if: github.event_name == 'workflow_dispatch'
