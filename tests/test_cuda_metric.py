@@ -627,8 +627,13 @@ class TwoFModelCudaLifecycleTests(unittest.TestCase):
         cpu_move.reset()
         self.assertEqual(cpu_move.sum_score.device.type, "cuda")
 
-        # 4. Atomic rejection on CUDA (NaN, negative total, split-device partial assign=True)
-        before_sum, before_tot = cuda_m.sum_score.clone(), cuda_m.total.clone()
+        # 4. Atomic rejection on CUDA (NaN, negative total, nonzero sum with zero total,
+        # strict unexpected key, partial load, and split-device partial assign=True)
+        before_sum, before_tot, before_comp = (
+            cuda_m.sum_score.clone(),
+            cuda_m.total.clone(),
+            cuda_m.compute(),
+        )
         with self.assertRaises(ValueError):
             cuda_m.load_state_dict({
                 "sum_score": torch.tensor(float("nan"), dtype=torch.float64, device="cuda"),
@@ -639,10 +644,27 @@ class TwoFModelCudaLifecycleTests(unittest.TestCase):
                 "sum_score": torch.tensor(10.0, dtype=torch.float64, device="cuda"),
                 "total": torch.tensor(-1, dtype=torch.int64, device="cuda"),
             })
+        with self.assertRaises(ValueError):
+            cuda_m.load_state_dict({
+                "sum_score": torch.tensor(1.0, dtype=torch.float64, device="cuda"),
+                "total": torch.tensor(0, dtype=torch.int64, device="cuda"),
+            })
+        with self.assertRaises(ValueError):
+            cuda_m.load_state_dict(
+                {"sum_score": torch.tensor(10.0, dtype=torch.float64, device="cuda")},
+                strict=False,
+            )
+        with self.assertRaises(RuntimeError):
+            cuda_m.load_state_dict({
+                "sum_score": torch.tensor(10.0, dtype=torch.float64, device="cuda"),
+                "total": torch.tensor(1, dtype=torch.int64, device="cuda"),
+                "extra_key": torch.tensor(0, device="cuda"),
+            }, strict=True)
         with self.assertRaises(RuntimeError):
             cuda_m.load_state_dict({"sum_score": torch.tensor(10.0, dtype=torch.float64, device="cpu")}, assign=True)
         self.assertTrue(torch.equal(cuda_m.sum_score, before_sum))
         self.assertTrue(torch.equal(cuda_m.total, before_tot))
+        self.assertIs(cuda_m._computed, before_comp)
 
     def test_cuda_merge_state_same_device_and_cross_device(self):
         p1_g, t1_g = self.batch1_cuda
@@ -683,15 +705,31 @@ class TwoFModelCudaLifecycleTests(unittest.TestCase):
         self.assertEqual(m_b.sum_score.device.type, "cuda")
         self.assertEqual(m_cpu_rx.total.item(), 4)
 
-        # Non-int64 incoming total rejected atomically on CUDA
-        before = m_b.sum_score.clone(), m_b.total.clone()
+        # Non-canonical dtypes, NaN, zero-total nonzero sum, and overflow rejected atomically on CUDA
+        before = m_b.sum_score.clone(), m_b.total.clone(), m_b.compute()
         with self.assertRaises(TypeError):
             m_b.merge_state({
                 "sum_score": torch.tensor(50.0, dtype=torch.float64, device="cuda"),
                 "total": torch.tensor(1, dtype=torch.int32, device="cuda"),
             })
+        with self.assertRaises(TypeError):
+            m_b.merge_state({
+                "sum_score": torch.tensor(50.0, dtype=torch.float32, device="cuda"),
+                "total": torch.tensor(1, dtype=torch.int64, device="cuda"),
+            })
+        with self.assertRaises(ValueError):
+            m_b.merge_state({
+                "sum_score": torch.tensor(1.0, dtype=torch.float64, device="cuda"),
+                "total": torch.tensor(0, dtype=torch.int64, device="cuda"),
+            })
+        with self.assertRaises(OverflowError):
+            m_b.merge_state({
+                "sum_score": torch.tensor(1.0, dtype=torch.float64, device="cuda"),
+                "total": torch.tensor((1 << 63) - 1, dtype=torch.int64, device="cuda"),
+            })
         self.assertTrue(torch.equal(m_b.sum_score, before[0]))
         self.assertTrue(torch.equal(m_b.total, before[1]))
+        self.assertIs(m_b._computed, before[2])
 
     def test_cuda_dtype_casts_lightning_autocast_and_metric_collection(self):
         p1_g, t1_g = self.batch1_cuda
@@ -752,12 +790,15 @@ class TwoFModelCudaLifecycleTests(unittest.TestCase):
             "stereo": twof.TwoFModel(channel_dim=-2),
         }).to(device="cuda", dtype=torch.bfloat16)
         col.half()
+        # Feed mono [B, 1, T] first, then stereo [B, 2, T] to guard against auto-grouping corruption.
+        col.update(p1_g[:, :1, :], t1_g[:, :1, :])
+        self.assertEqual(len(col.compute_groups), 2)
         col.update(p1_g, t1_g)
         out = col.compute()
         self.assertEqual(out["mono"].dtype, torch.float64)
         self.assertEqual(out["stereo"].dtype, torch.float64)
-        self.assertEqual(col["stereo"].total.item(), 3)
-        self.assertEqual(col["mono"].total.item(), 6)
+        self.assertEqual(col["stereo"].total.item(), 6)
+        self.assertEqual(col["mono"].total.item(), 9)
 
 
 if __name__ == "__main__":
