@@ -37,9 +37,11 @@ DROPPED_WARNING_IDS: tuple[str, ...] = (
 DEFAULT_TIMEOUT_SECONDS: float = 120.0
 DEFAULT_READY_TIMEOUT_SECONDS: float = 30.0
 DEFAULT_MAX_STDERR_BYTES: int = 1024 * 1024
+DEFAULT_MAX_STDOUT_LINE_BYTES: int = 64 * 1024
+DEFAULT_STDERR_POLL_INTERVAL_SECONDS: float = 0.1
 DEFAULT_STDERR_TAIL_BYTES: int = 4096
 
-_HEX16_RE = re.compile(r"^[0-9a-fA-F]{16}$")
+_HEX16_RE = re.compile(r"[0-9a-fA-F]{16}")
 _CONTROL_RE = re.compile(r"[\t\r\n\x00]")
 
 
@@ -53,6 +55,10 @@ class ProtocolError(WorkerError):
 
 class WorkerTimeoutError(WorkerError):
     """Raised when the worker fails to reply within the per-request deadline."""
+
+
+class StderrLimitError(WorkerError):
+    """Raised when worker stderr exceeds max_stderr_bytes while a request is in flight."""
 
 
 class WorkerEvalError(WorkerError):
@@ -109,7 +115,7 @@ def validate_field(value: str, name: str) -> str:
 
 def hex_to_float64(hex_word: str) -> float:
     """Decode a 16-character big-endian IEEE-754 binary64 hex word (Octave num2hex)."""
-    if not isinstance(hex_word, str) or not _HEX16_RE.match(hex_word):
+    if not isinstance(hex_word, str) or not _HEX16_RE.fullmatch(hex_word):
         raise ProtocolError(f"Expected 16-char IEEE-754 hex word, got {hex_word!r}")
     return struct.unpack(">d", bytes.fromhex(hex_word))[0]
 
@@ -225,6 +231,8 @@ class PersistentOctaveWorker:
         timeout: float = DEFAULT_TIMEOUT_SECONDS,
         ready_timeout: float = DEFAULT_READY_TIMEOUT_SECONDS,
         max_stderr_bytes: int = DEFAULT_MAX_STDERR_BYTES,
+        max_stdout_line_bytes: int = DEFAULT_MAX_STDOUT_LINE_BYTES,
+        stderr_poll_interval: float = DEFAULT_STDERR_POLL_INTERVAL_SECONDS,
         expected_octave_version: str = EXPECTED_OCTAVE_VERSION,
         env: Mapping[str, str] | None = None,
     ):
@@ -233,6 +241,14 @@ class PersistentOctaveWorker:
         self.timeout = float(timeout)
         self.ready_timeout = float(ready_timeout)
         self.max_stderr_bytes = int(max_stderr_bytes)
+        self.max_stdout_line_bytes = int(max_stdout_line_bytes)
+        self.stderr_poll_interval = float(stderr_poll_interval)
+        if self.timeout <= 0 or self.ready_timeout <= 0:
+            raise ValueError("timeout and ready_timeout must be positive")
+        if self.max_stderr_bytes <= 0 or self.max_stdout_line_bytes <= 0:
+            raise ValueError("max_stderr_bytes and max_stdout_line_bytes must be positive")
+        if self.stderr_poll_interval <= 0:
+            raise ValueError("stderr_poll_interval must be positive")
         self.expected_octave_version = expected_octave_version
         self.env = dict(env) if env is not None else None
 
@@ -278,25 +294,37 @@ class PersistentOctaveWorker:
             self.stderr_bytes_peak = size
         return size
 
+    def _check_inflight_stderr(self) -> None:
+        size = self._record_stderr_metrics()
+        if size >= self.max_stderr_bytes:
+            tail = read_bounded_tail(self._stderr_path)
+            raise StderrLimitError(
+                f"Worker stderr exceeded {self.max_stderr_bytes} bytes in-flight "
+                f"({size} bytes); stderr tail: {tail!r}"
+            )
+
     def start(self) -> None:
         if self.is_running:
             return
         self._cleanup_process(graceful=False)
-        self._stderr_tmp_dir = tempfile.TemporaryDirectory(prefix="octave-worker-stderr-")
-        self._stderr_path = Path(self._stderr_tmp_dir.name) / "stderr.log"
-        # Redirect stderr strictly to a file (never subprocess.PIPE) to avoid 64 KB pipe deadlocks.
-        self._stderr_fh = self._stderr_path.open("wb")
-        self._stdout_buf = bytearray()
-        self._proc = subprocess.Popen(
-            self.cmd,
-            cwd=str(self.cwd),
-            stdin=subprocess.PIPE,
-            stdout=subprocess.PIPE,
-            stderr=self._stderr_fh,
-            bufsize=0,
-            env=self.env,
-        )
         try:
+            self._stderr_tmp_dir = tempfile.TemporaryDirectory(prefix="octave-worker-stderr-")
+            self._stderr_path = Path(self._stderr_tmp_dir.name) / "stderr.log"
+            # Redirect stderr strictly to a file (never subprocess.PIPE) to avoid 64 KB pipe deadlocks.
+            self._stderr_fh = self._stderr_path.open("wb")
+            self._stdout_buf = bytearray()
+            self._proc = subprocess.Popen(
+                self.cmd,
+                cwd=str(self.cwd),
+                stdin=subprocess.PIPE,
+                stdout=subprocess.PIPE,
+                stderr=self._stderr_fh,
+                bufsize=0,
+                env=self.env,
+            )
+            if self._proc.stdin is None or self._proc.stdout is None:
+                raise WorkerError("Worker pipes were not initialized")
+            os.set_blocking(self._proc.stdin.fileno(), False)
             ready = self._read_line(self.ready_timeout)
             self.octave_version = parse_ready_line(
                 ready,
@@ -308,6 +336,45 @@ class PersistentOctaveWorker:
             self._cleanup_process(graceful=False)
             raise
 
+    def _write_pipe_with_deadline(
+        self,
+        fd: int,
+        payload: bytes,
+        deadline: float,
+        *,
+        check_stderr: bool = True,
+        timeout_label: float | None = None,
+    ) -> None:
+        view = memoryview(payload)
+        written = 0
+        sel = selectors.DefaultSelector()
+        sel.register(fd, selectors.EVENT_WRITE)
+        try:
+            while written < len(view):
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    label = self.timeout if timeout_label is None else timeout_label
+                    raise WorkerTimeoutError(
+                        f"Worker timed out writing request after {label:.1f}s"
+                    )
+                wait = min(remaining, self.stderr_poll_interval) if check_stderr else remaining
+                events = sel.select(timeout=wait)
+                if not events:
+                    if check_stderr:
+                        self._check_inflight_stderr()
+                    continue
+                try:
+                    n = os.write(fd, view[written:])
+                except BlockingIOError:
+                    if check_stderr:
+                        self._check_inflight_stderr()
+                    continue
+                if n == 0:
+                    raise OSError("Short zero-byte write to worker stdin pipe")
+                written += n
+        finally:
+            sel.close()
+
     def _cleanup_process(self, *, graceful: bool) -> None:
         proc = self._proc
         self._proc = None
@@ -315,8 +382,14 @@ class PersistentOctaveWorker:
             if graceful and proc.poll() is None and proc.stdin is not None:
                 try:
                     req_id = self._next_req_id()
-                    proc.stdin.write(format_request("QUIT", req_id).encode("utf-8"))
-                    proc.stdin.flush()
+                    quit_payload = format_request("QUIT", req_id).encode("utf-8")
+                    self._write_pipe_with_deadline(
+                        proc.stdin.fileno(),
+                        quit_payload,
+                        time.monotonic() + 1.0,
+                        check_stderr=False,
+                        timeout_label=1.0,
+                    )
                     proc.wait(timeout=3.0)
                 except Exception:
                     pass
@@ -364,44 +437,76 @@ class PersistentOctaveWorker:
         self._cleanup_process(graceful=False)
         self.start()
 
-    def _read_line(self, timeout: float) -> str:
+    def _read_line(self, timeout: float | None = None, *, deadline: float | None = None) -> str:
         if self._proc is None or self._proc.stdout is None:
             raise WorkerError("Worker process is not running")
         newline_idx = self._stdout_buf.find(b"\n")
         if newline_idx != -1:
+            if newline_idx + 1 > self.max_stdout_line_bytes:
+                self._stdout_buf.clear()
+                raise ProtocolError(
+                    f"Worker stdout line exceeded {self.max_stdout_line_bytes} bytes"
+                )
             line = bytes(self._stdout_buf[: newline_idx + 1])
             del self._stdout_buf[: newline_idx + 1]
             return line.decode("utf-8", errors="replace")
+        if len(self._stdout_buf) > self.max_stdout_line_bytes:
+            self._stdout_buf.clear()
+            raise ProtocolError(
+                f"Worker stdout buffer exceeded {self.max_stdout_line_bytes} bytes without newline"
+            )
+
+        timeout_label = self.timeout if timeout is None else timeout
+        if deadline is None:
+            deadline = time.monotonic() + timeout_label
 
         fd = self._proc.stdout.fileno()
-        deadline = time.monotonic() + timeout
         sel = selectors.DefaultSelector()
         sel.register(fd, selectors.EVENT_READ)
         try:
             while True:
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
-                    raise WorkerTimeoutError(f"Worker timed out after {timeout:.1f}s")
-                events = sel.select(timeout=remaining)
+                    raise WorkerTimeoutError(f"Worker timed out after {timeout_label:.1f}s")
+                wait = min(remaining, self.stderr_poll_interval)
+                events = sel.select(timeout=wait)
                 if not events:
-                    raise WorkerTimeoutError(f"Worker timed out after {timeout:.1f}s")
-                chunk = os.read(fd, 4096)
+                    self._check_inflight_stderr()
+                    continue
+                read_size = min(4096, max(1, self.max_stdout_line_bytes + 1 - len(self._stdout_buf)))
+                chunk = os.read(fd, read_size)
                 if not chunk:
-                    if self._stdout_buf:
-                        line = bytes(self._stdout_buf)
-                        self._stdout_buf.clear()
-                        return line.decode("utf-8", errors="replace")
                     rc = self._proc.poll()
                     tail = read_bounded_tail(self._stderr_path)
+                    if self._stdout_buf:
+                        partial_len = len(self._stdout_buf)
+                        preview = bytes(self._stdout_buf[:256]).decode("utf-8", errors="replace")
+                        self._stdout_buf.clear()
+                        raise ProtocolError(
+                            f"Worker closed stdout with unterminated line "
+                            f"({partial_len} bytes, preview={preview!r}, rc={rc}); "
+                            f"stderr tail: {tail!r}"
+                        )
                     raise ProtocolError(
                         f"Worker closed stdout unexpectedly (rc={rc}); stderr tail: {tail!r}"
                     )
                 self._stdout_buf.extend(chunk)
                 newline_idx = self._stdout_buf.find(b"\n")
                 if newline_idx != -1:
+                    if newline_idx + 1 > self.max_stdout_line_bytes:
+                        self._stdout_buf.clear()
+                        raise ProtocolError(
+                            f"Worker stdout line exceeded {self.max_stdout_line_bytes} bytes"
+                        )
                     line = bytes(self._stdout_buf[: newline_idx + 1])
                     del self._stdout_buf[: newline_idx + 1]
                     return line.decode("utf-8", errors="replace")
+                if len(self._stdout_buf) > self.max_stdout_line_bytes:
+                    self._stdout_buf.clear()
+                    raise ProtocolError(
+                        f"Worker stdout buffer exceeded {self.max_stdout_line_bytes} bytes without newline"
+                    )
+                self._check_inflight_stderr()
         finally:
             sel.close()
 
@@ -414,13 +519,24 @@ class PersistentOctaveWorker:
         assert self._proc is not None and self._proc.stdin is not None
         req_id = self._next_req_id()
         payload = format_request(command, req_id, *fields).encode("utf-8")
+        deadline = time.monotonic() + self.timeout
         try:
-            self._proc.stdin.write(payload)
-            self._proc.stdin.flush()
-            line = self._read_line(self.timeout)
+            self._write_pipe_with_deadline(
+                self._proc.stdin.fileno(),
+                payload,
+                deadline,
+                check_stderr=True,
+                timeout_label=self.timeout,
+            )
+            line = self._read_line(self.timeout, deadline=deadline)
             response = parse_response_line(line, req_id)
-        except (OSError, WorkerTimeoutError, ProtocolError) as exc:
-            self.restart(type(exc).__name__)
+        except (OSError, WorkerTimeoutError, ProtocolError, StderrLimitError) as exc:
+            reason = (
+                f"stderr-cap-inflight:{self._record_stderr_metrics()}"
+                if isinstance(exc, StderrLimitError)
+                else type(exc).__name__
+            )
+            self.restart(reason)
             raise
 
         stderr_size = self._record_stderr_metrics()
