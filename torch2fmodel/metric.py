@@ -283,10 +283,14 @@ class TwoFModel(Metric):
     (``total``) across module dtype conversions, including casts,
     ``.type(...)``, ``set_dtype(...)``, combined device/dtype moves on a
     parent, and ``state_dict`` loads. Distributed synchronization uses
-    TorchMetrics' native sum reductions on ``sum_score`` and ``total``.
-    Backward recomputation under activation checkpointing skips persistent
-    state accumulation in ``forward`` and ``update`` so each example is counted
-    once.
+    TorchMetrics' native sum reductions on ``sum_score`` and ``total``; every
+    ``compute()`` call is a collective when distributed sync is active, so call
+    it on all ranks every time. Accumulation in ``update``, ``forward``, and
+    ``merge_state`` checks ``int64`` count addition and ``float64`` sum
+    finiteness (raising ``OverflowError`` on overflow and ``ValueError`` on
+    non-finite or negative batch sums/states) before mutating state. Backward
+    recomputation under activation checkpointing skips persistent state
+    accumulation in ``forward`` and ``update`` so each example is counted once.
     """
 
     full_state_update = False

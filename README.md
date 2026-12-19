@@ -279,17 +279,22 @@ device than the metric raises `RuntimeError`.
 In distributed runs, `metric.compute()` synchronizes `sum_score` and `total`
 across the active `torch.distributed` process group automatically (with
 TorchMetrics' default `sync_on_compute=True`), weighting every example equally
-across ranks with unequal batch sizes or zero-example ranks. While distributed
-synchronization is active, `compute()` bypasses local `_computed` caching so
-every rank enters the collective even after uneven per-rank updates without
-`reset()`, while single-process `compute()` caching remains intact. Explicit
-`metric.sync()` / `metric.unsync()` and `metric.merge_state(...)` are also
-supported: `merge_state()` enforces the same scalar, finiteness, non-negativity,
-zero-count, and checked-overflow state contract as `load_state_dict()`, copies
-incoming canonical `float64`/`int64` scalar totals onto the receiving metric's
-device without mutating the source (for example, aggregating GPU worker metrics
-onto a CPU receiver), and refuses dataless `meta` cross-device merges with
-`RuntimeError`. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
+across ranks with unequal batch sizes or zero-example ranks. Every `compute()`
+call is a collective when distributed sync is active; call it on all ranks every
+time. While distributed synchronization is active, `compute()` bypasses local
+`_computed` caching so every rank enters the collective even after uneven
+per-rank updates without `reset()`, while single-process `compute()` caching
+remains intact. Explicit `metric.sync()` / `metric.unsync()` and
+`metric.merge_state(...)` are also supported: `merge_state()` enforces the same
+scalar, finiteness, non-negativity, zero-count, and checked-overflow state
+contract as `load_state_dict()`, copies incoming canonical `float64`/`int64`
+scalar totals onto the receiving metric's device without mutating the source
+(for example, aggregating GPU worker metrics onto a CPU receiver), and refuses
+dataless `meta` cross-device merges with `RuntimeError`. Accumulation in
+`update()`, `forward()`, and `merge_state()` checks `int64` count addition and
+`float64` sum finiteness before mutating state, raising `OverflowError` on
+overflow and `ValueError` on non-finite or negative batch sums or states while
+leaving prior totals and cached results unchanged. Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`
 (or pass `broadcast_buffers=False` on DDP-wrapped modules that hold registered
 buffers); while `TwoFModel`'s TorchMetrics states are not registered module
 buffers and are not overwritten by DDP's `broadcast_buffers=True`, keeping
