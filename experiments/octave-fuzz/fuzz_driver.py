@@ -6,15 +6,20 @@ GNU Octave 8.4.0, ffmpeg 6.1.1, PyTorch CPU, and Hypothesis).
 from __future__ import annotations
 
 import argparse
+import array
 import hashlib
 import json
 import math
 import os
 from pathlib import Path
+import random
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
 import time
+from typing import Callable, Mapping, Sequence
 import wave
 
 HERE = Path(__file__).resolve().parent
@@ -23,6 +28,7 @@ if str(HERE) not in sys.path:
 
 from mcgill import (
     MCGILL_SHA256,
+    WAVREAD_SHIM,
     WORKER_SCRIPT,
     ensure_mcgill_archive,
     fresh_eval_pair,
@@ -32,6 +38,7 @@ from mcgill import (
 from protocol import (
     DROPPED_WARNING_IDS,
     PROVEN_WARNING_IDS,
+    McGillResult,
     PersistentOctaveWorker,
     StateLeakageError,
     WorkerEvalError,
@@ -45,6 +52,95 @@ TOL_ADBB = 1e-9
 TOL_MOD1 = 1e-8
 TOL_SCORE = 4e-8
 SAMPLE_RATE = 48000
+MODULATION_LEAKAGE_LABELS: tuple[str, ...] = (
+    "mono_long_mod_32768",
+    "stereo_long_mod_36864",
+    "short_between_long_4096",
+    "stereo_long_post_short_32768",
+)
+
+# Planted modulation-state-contamination snippet injected ONLY into a temporary
+# copy of PQavgMOVB.m for the modulation state-leakage negative control.
+# Perturbs only AvgModDiff1B (index 7) when nonzero and leaves ADBB (index 5)
+# untouched so short clips (< 24 frames, AvgModDiff1B == 0) cannot trip it.
+MODULATION_LEAK_INJECTION_TEMPLATE = """
+  % PLANTED MODULATION-STATE-CONTAMINATION NEGATIVE CONTROL (persistent AvgModDiff1B leak)
+  persistent leaked_mod_accumulator leaked_mod_toggle;
+  if isempty(leaked_mod_accumulator)
+    leaked_mod_accumulator = 0;
+    leaked_mod_toggle = false;
+  endif
+  leaked_mod_toggle = ~leaked_mod_toggle;
+  if leaked_mod_toggle
+    leaked_mod_accumulator = leaked_mod_accumulator + 1e-4 * abs({ret}(7));
+  endif
+  if {ret}(7) ~= 0
+    {ret}(7) = {ret}(7) + leaked_mod_accumulator;
+  endif
+"""
+
+
+class DifferentialDivergenceError(Exception):
+    """Raised when torch2fmodel and McGill diverge beyond budget on an evaluated pair."""
+
+    def __init__(self, reason: str, message: str, witness: dict | None = None):
+        super().__init__(message)
+        self.reason = reason
+        self.witness = witness
+
+
+class PlantedControlDivergenceError(DifferentialDivergenceError):
+    """Raised by a planted-mistake control when its specific injected fault is detected."""
+
+
+class IncompleteFuzzRunError(RuntimeError):
+    """Raised when a fuzzing stage finishes fewer examples than requested without a divergence."""
+
+
+def _clamp_i16(value: float) -> int:
+    rounded = int(round(value))
+    if rounded < -32768:
+        return -32768
+    if rounded > 32767:
+        return 32767
+    return rounded
+
+
+def _write_pcm16_wav_rows(path: Path, rows: Sequence[Sequence[int]]) -> Path:
+    """Write [channels, time] integer samples to a 48 kHz PCM16 WAV using stdlib only."""
+    channels = len(rows)
+    if channels not in (1, 2):
+        raise ValueError(f"Expected 1 or 2 channels, got {channels}")
+    length = len(rows[0])
+    if any(len(ch) != length for ch in rows):
+        raise ValueError("All channels must have equal sample length")
+    if channels == 1:
+        interleaved = array.array("h", rows[0])
+    else:
+        ch0, ch1 = rows[0], rows[1]
+        flat = [0] * (2 * length)
+        flat[0::2] = ch0
+        flat[1::2] = ch1
+        interleaved = array.array("h", flat)
+    if sys.byteorder != "little":
+        interleaved.byteswap()
+    with wave.open(str(path), "wb") as wav:
+        wav.setparams((channels, 2, SAMPLE_RATE, 0, "NONE", "not compressed"))
+        wav.writeframes(interleaved.tobytes())
+    return path
+
+
+def _sine_rows_i16(
+    channels: int, length: int, freq_hz: float, amp: int, phase: float = 0.0
+) -> list[list[int]]:
+    two_pi = 2.0 * math.pi
+    w0 = two_pi * freq_hz / SAMPLE_RATE
+    ch0 = [_clamp_i16(amp * math.sin(w0 * i + phase)) for i in range(length)]
+    if channels == 1:
+        return [ch0]
+    w1 = two_pi * (freq_hz * 1.07) / SAMPLE_RATE
+    ch1 = [_clamp_i16(amp * math.cos(w1 * i + phase)) for i in range(length)]
+    return [ch0, ch1]
 
 
 def write_pcm16_wav(path: Path, samples_i16) -> Path:
@@ -256,45 +352,207 @@ def run_planted_warning_probe(source: Path, shims: Path, tmp_dir: Path) -> dict:
 # ---------------------------------------------------------------------------
 
 def build_state_leakage_pairs(tmp_dir: Path) -> list[tuple[str, Path, Path]]:
-    import numpy as np
+    """Build deterministic leakage pairs covering short clips and >=32,768-sample modulation clips.
 
-    rng = np.random.default_rng(12345)
-    specs = [
-        ("mono_silence_4096", np.zeros((1, 4096), dtype=np.int16), np.zeros((1, 4096), dtype=np.int16)),
-        ("mono_1khz_gain", make_sine_i16(1, 4096, 1000.0, 16000), make_sine_i16(1, 4096, 1000.0, 12000)),
-        ("mono_440hz_phase", make_sine_i16(1, 4096, 440.0, 20000, 0.0), make_sine_i16(1, 4096, 440.0, 20000, 0.4)),
-        ("stereo_broadband_4096", rng.integers(-12000, 12000, size=(2, 4096), dtype=np.int16),
-         rng.integers(-12000, 12000, size=(2, 4096), dtype=np.int16)),
-        ("mono_impulse_201", np.eye(1, 4096, 1024, dtype=np.int16) * 201,
-         np.eye(1, 4096, 1024, dtype=np.int16) * 20000),
-        ("stereo_unequal_ch", np.stack([np.zeros(4096, dtype=np.int16), make_sine_i16(1, 4096, 1500.0, 25000)[0]]),
-         np.stack([np.zeros(4096, dtype=np.int16), make_sine_i16(1, 4096, 1500.0, 18000)[0]])),
-        ("mono_short_2048", make_sine_i16(1, 2048, 800.0, 15000), make_sine_i16(1, 2048, 800.0, 9000)),
-        ("stereo_8192_noisy", make_sine_i16(2, 8192, 600.0, 14000),
-         np.clip(make_sine_i16(2, 8192, 600.0, 14000).astype(np.int32)
-                 + rng.integers(-3000, 3000, size=(2, 8192)), -32768, 32767).astype(np.int16)),
-        ("mono_dc_offset", np.full((1, 4096), 5000, dtype=np.int16), np.full((1, 4096), -5000, dtype=np.int16)),
-        ("stereo_clipped_sq", np.where(make_sine_i16(2, 4096, 300.0, 30000) >= 0, 30000, -30000).astype(np.int16),
-         make_sine_i16(2, 4096, 300.0, 10000)),
+    Uses pure Python stdlib so offline tests can inspect and score the exact WAVs
+    in PR CI without requiring NumPy.
+    """
+    rng = random.Random(12345)
+    two_pi = 2.0 * math.pi
+
+    def rand_channel(length: int, lo: int, hi: int) -> list[int]:
+        return [rng.randint(lo, hi) for _ in range(length)]
+
+    def impulse_channel(length: int, pos: int, amp: int) -> list[int]:
+        out = [0] * length
+        out[pos] = amp
+        return out
+
+    sine_8192 = _sine_rows_i16(2, 8192, 600.0, 14000)
+    noisy_8192 = [
+        [_clamp_i16(s + rng.randint(-3000, 3000)) for s in ch]
+        for ch in sine_8192
+    ]
+    sq_base = _sine_rows_i16(2, 4096, 300.0, 30000)
+    sq_ref = [[30000 if s >= 0 else -30000 for s in ch] for ch in sq_base]
+
+    # Long pair 1: >=32,768-sample mono AM multi-tone with burst modulation so
+    # frames beyond MODULATION_DELAY_FRAMES (24) produce nonzero AvgModDiff1B.
+    n_long_mono = 32768
+    mono_long_ref = []
+    mono_long_test = []
+    for i in range(n_long_mono):
+        t = i / SAMPLE_RATE
+        env_ref = 0.55 + 0.45 * math.sin(two_pi * 5.0 * t)
+        env_test = 0.75 + 0.25 * math.cos(two_pi * 9.0 * t)
+        carrier_ref = (
+            9000.0 * math.sin(two_pi * 330.0 * t)
+            + 6500.0 * math.sin(two_pi * 1320.0 * t)
+            + 4500.0 * math.sin(two_pi * 4400.0 * t)
+        )
+        carrier_test = (
+            8000.0 * math.sin(two_pi * 330.0 * t + 0.25)
+            + 3000.0 * math.sin(two_pi * 1320.0 * t)
+            + 1500.0 * math.sin(two_pi * 4400.0 * t)
+        )
+        if 12000 <= i < 15000:
+            mono_long_ref.append(0)
+            mono_long_test.append(0)
+        else:
+            mono_long_ref.append(_clamp_i16(env_ref * carrier_ref))
+            mono_long_test.append(_clamp_i16(env_test * carrier_test))
+
+    # Long pair 2 (first long in long-short-long): >=32,768-sample stereo with
+    # asymmetric channel envelopes and broadband noise distortion.
+    n_long_stereo_a = 36864
+    stereo_a_ref0, stereo_a_ref1 = [], []
+    stereo_a_test0, stereo_a_test1 = [], []
+    for i in range(n_long_stereo_a):
+        t = i / SAMPLE_RATE
+        gate = 1.0 if (i // 2048) % 2 == 0 else 0.25
+        r0 = gate * (10000.0 * math.sin(two_pi * 500.0 * t) + 5000.0 * math.sin(two_pi * 1800.0 * t))
+        r1 = (0.6 + 0.4 * math.sin(two_pi * 3.5 * t)) * (
+            9500.0 * math.cos(two_pi * 750.0 * t) + 5500.0 * math.sin(two_pi * 2700.0 * t)
+        )
+        stereo_a_ref0.append(_clamp_i16(r0))
+        stereo_a_ref1.append(_clamp_i16(r1))
+        stereo_a_test0.append(_clamp_i16(0.55 * r0 + rng.randint(-1800, 1800)))
+        stereo_a_test1.append(_clamp_i16(0.85 * r1 + rng.randint(-900, 900)))
+
+    # Sandwiched short pair (middle of long-short-long): <24 frames (AvgModDiff1B == 0).
+    short_mid_ref = _sine_rows_i16(1, 4096, 950.0, 14000)
+    short_mid_test = _sine_rows_i16(1, 4096, 950.0, 9500, 0.3)
+
+    # Long pair 3 (second long in long-short-long): >=32,768-sample stereo with
+    # distinct AM rate, harmonic profile, and spectral tilt for a third distinct AvgModDiff1B.
+    n_long_stereo_b = 32768
+    stereo_b_ref0, stereo_b_ref1 = [], []
+    stereo_b_test0, stereo_b_test1 = [], []
+    for i in range(n_long_stereo_b):
+        t = i / SAMPLE_RATE
+        env0 = 0.5 + 0.5 * math.sin(two_pi * 7.5 * t)
+        env1 = 1.0 if (i // 3072) % 2 == 0 else 0.1
+        r0 = env0 * (11000.0 * math.sin(two_pi * 220.0 * t) + 7000.0 * math.sin(two_pi * 3520.0 * t))
+        r1 = env1 * (8500.0 * math.sin(two_pi * 990.0 * t) + 6000.0 * math.cos(two_pi * 5200.0 * t))
+        t0 = 11000.0 * math.sin(two_pi * 220.0 * t) + 1200.0 * math.sin(two_pi * 3520.0 * t)
+        t1 = 0.4 * r1 + rng.randint(-2400, 2400)
+        stereo_b_ref0.append(_clamp_i16(r0))
+        stereo_b_ref1.append(_clamp_i16(r1))
+        stereo_b_test0.append(_clamp_i16(0.7 * t0))
+        stereo_b_test1.append(_clamp_i16(t1))
+
+    specs: list[tuple[str, list[list[int]], list[list[int]]]] = [
+        ("mono_silence_4096", [[0] * 4096], [[0] * 4096]),
+        ("mono_1khz_gain", _sine_rows_i16(1, 4096, 1000.0, 16000), _sine_rows_i16(1, 4096, 1000.0, 12000)),
+        ("mono_440hz_phase", _sine_rows_i16(1, 4096, 440.0, 20000, 0.0), _sine_rows_i16(1, 4096, 440.0, 20000, 0.4)),
+        (
+            "stereo_broadband_4096",
+            [rand_channel(4096, -12000, 11999), rand_channel(4096, -12000, 11999)],
+            [rand_channel(4096, -12000, 11999), rand_channel(4096, -12000, 11999)],
+        ),
+        ("mono_impulse_201", [impulse_channel(4096, 1024, 201)], [impulse_channel(4096, 1024, 20000)]),
+        (
+            "stereo_unequal_ch",
+            [[0] * 4096, _sine_rows_i16(1, 4096, 1500.0, 25000)[0]],
+            [[0] * 4096, _sine_rows_i16(1, 4096, 1500.0, 18000)[0]],
+        ),
+        ("mono_short_2048", _sine_rows_i16(1, 2048, 800.0, 15000), _sine_rows_i16(1, 2048, 800.0, 9000)),
+        ("stereo_8192_noisy", sine_8192, noisy_8192),
+        ("mono_dc_offset", [[5000] * 4096], [[-5000] * 4096]),
+        ("stereo_clipped_sq", sq_ref, _sine_rows_i16(2, 4096, 300.0, 10000)),
+        # >=32,768-sample mono, stereo, and long-short-long sequence exercising AvgModDiff1B.
+        ("mono_long_mod_32768", [mono_long_ref], [mono_long_test]),
+        ("stereo_long_mod_36864", [stereo_a_ref0, stereo_a_ref1], [stereo_a_test0, stereo_a_test1]),
+        ("short_between_long_4096", short_mid_ref, short_mid_test),
+        ("stereo_long_post_short_32768", [stereo_b_ref0, stereo_b_ref1], [stereo_b_test0, stereo_b_test1]),
     ]
     pairs = []
     for label, ref, test in specs:
-        ref_path = write_pcm16_wav(tmp_dir / f"leak_{label}_ref.wav", ref)
-        test_path = write_pcm16_wav(tmp_dir / f"leak_{label}_test.wav", test)
+        ref_path = _write_pcm16_wav_rows(tmp_dir / f"leak_{label}_ref.wav", ref)
+        test_path = _write_pcm16_wav_rows(tmp_dir / f"leak_{label}_test.wav", test)
         pairs.append((label, ref_path, test_path))
     return pairs
+
+
+def verify_leakage_suite_exercises_modulation(
+    results: Mapping[str, McGillResult],
+    *,
+    min_distinct_nonzero: int = 2,
+) -> list[str]:
+    """Require at least min_distinct_nonzero distinct nonzero AvgModDiff1B values."""
+    nonzero_hexes = sorted({
+        res.mod_hex
+        for res in results.values()
+        if math.isfinite(res.avg_mod_diff_1b) and res.avg_mod_diff_1b != 0.0
+    })
+    if len(nonzero_hexes) < min_distinct_nonzero:
+        raise RuntimeError(
+            f"State-leakage suite exercised only {len(nonzero_hexes)} distinct nonzero "
+            f"AvgModDiff1B value(s) (need >= {min_distinct_nonzero}): {nonzero_hexes}"
+        )
+    return nonzero_hexes
+
+
+def stage_modulation_contaminated_source(source: Path, dest_dir: Path) -> tuple[Path, Path]:
+    """Stage a temporary copy of McGill source with a planted AvgModDiff1B-only persistent leak.
+
+    Used exclusively as a negative control proving the state-leakage gate catches
+    persistent leakage in modulation averaging (index 7) without perturbing ADBB (index 5).
+    """
+    contaminated_root = Path(dest_dir) / "contaminated_modulation"
+    if contaminated_root.exists():
+        shutil.rmtree(contaminated_root)
+    contaminated_source = contaminated_root / "PQevalAudio"
+    shutil.copytree(source, contaminated_source)
+
+    target_file = contaminated_source / "MOV" / "PQavgMOVB.m"
+    lines = target_file.read_text(encoding="utf-8").splitlines()
+    first_fn = None
+    for idx, line in enumerate(lines):
+        if line.lstrip().startswith("function "):
+            first_fn = idx
+            break
+    if first_fn is None:
+        raise ValueError("Could not locate top-level function declaration in PQavgMOVB.m")
+    match = re.match(r"^\s*function\s+([A-Za-z_]\w*)\s*=", lines[first_fn])
+    if match is None:
+        raise ValueError(f"Unexpected PQavgMOVB header: {lines[first_fn]!r}")
+    ret_var = match.group(1)
+
+    insert_at = len(lines)
+    for idx in range(first_fn + 1, len(lines)):
+        if lines[idx].lstrip().startswith("function "):
+            insert_at = idx
+            break
+    body = "\n".join(lines[first_fn + 1 : insert_at])
+    if ret_var not in body:
+        raise ValueError(f"Expected assignment to {ret_var!r} in top-level PQavgMOVB function")
+    injection = MODULATION_LEAK_INJECTION_TEMPLATE.format(ret=ret_var).strip("\n")
+    patched = "\n".join([*lines[:insert_at], injection, *lines[insert_at:]]) + "\n"
+    target_file.write_text(patched, encoding="utf-8")
+
+    shims = contaminated_root / "shims"
+    shims.mkdir(parents=True, exist_ok=True)
+    (shims / "wavread.m").write_text(WAVREAD_SHIM, encoding="utf-8")
+    for alias, target_rel in (
+        ("PQModPatt.m", "Patt/PQmodPatt.m"),
+        ("PQSpreadCB.m", "CB/PQspreadCB.m"),
+    ):
+        (shims / alias).symlink_to(contaminated_source / target_rel)
+    return contaminated_source, shims
 
 
 def run_state_leakage_gate(source: Path, shims: Path, tmp_dir: Path) -> dict:
     pairs = build_state_leakage_pairs(tmp_dir)
     clean_cmd = build_octave_command(WORKER_SCRIPT, shims)
 
-    # Measure fresh-process runtime vs persistent-worker runtime on the 10 pairs.
+    # Measure fresh-process runtime vs persistent-worker runtime across all leakage pairs.
     t_fresh_start = time.perf_counter()
-    fresh_cache = {}
+    fresh_cache: dict[str, McGillResult] = {}
     for label, ref_wav, test_wav in pairs:
         fresh_cache[label] = fresh_eval_pair(source, shims, ref_wav, test_wav)
     fresh_seconds = time.perf_counter() - t_fresh_start
+    distinct_mod_hexes = verify_leakage_suite_exercises_modulation(fresh_cache, min_distinct_nonzero=2)
 
     def cached_fresh(ref_wav: Path, test_wav: Path):
         for label, r, t in pairs:
@@ -326,7 +584,7 @@ def run_state_leakage_gate(source: Path, shims: Path, tmp_dir: Path) -> dict:
             raise AssertionError("Post-restart recovery did not match fresh reference bit-exactly")
         stderr_peak = worker.stderr_bytes_peak
 
-    # Planted state-contamination negative control:
+    # Planted ADB state-contamination negative control:
     # 1. Full gate (fresh + forward + reverse) MUST fail with StateLeakageError.
     # 2. Pure forward-vs-reverse permutation (without fresh replay) MUST also fail.
     contaminated_source, contaminated_shims = stage_contaminated_source(source, tmp_dir)
@@ -342,8 +600,8 @@ def run_state_leakage_gate(source: Path, shims: Path, tmp_dir: Path) -> dict:
             )
         except StateLeakageError as exc:
             gate_caught_witness = exc.witness
-    if gate_caught_witness is None:
-        raise AssertionError("State-leakage gate FAILED to catch planted persistent-variable leak!")
+    if gate_caught_witness is None or gate_caught_witness.get("adb_abs_diff", 0.0) <= 0.0:
+        raise AssertionError("State-leakage gate FAILED to catch planted persistent ADB leak!")
 
     reverse_only_witness = None
     with PersistentOctaveWorker(contaminated_cmd, cwd=contaminated_source) as leaky_worker:
@@ -357,17 +615,70 @@ def run_state_leakage_gate(source: Path, shims: Path, tmp_dir: Path) -> dict:
                     "forward_adb_hex": fwd[label].adb_hex,
                     "reverse_adb_hex": rev.adb_hex,
                     "adb_abs_diff": abs(rev.adb - fwd[label].adb),
+                    "mod_abs_diff": abs(rev.avg_mod_diff_1b - fwd[label].avg_mod_diff_1b),
                 }
                 break
-    if reverse_only_witness is None:
-        raise AssertionError("Reverse-order permutation check FAILED to catch planted persistent leak!")
+    if reverse_only_witness is None or reverse_only_witness.get("adb_abs_diff", 0.0) <= 0.0:
+        raise AssertionError("Reverse-order permutation check FAILED to catch planted persistent ADB leak!")
+
+    # Planted modulation-averaging state-contamination negative control:
+    # Perturbs ONLY AvgModDiff1B (index 7) when nonzero, exercised on the >=32,768-sample
+    # mono/stereo/long-short-long subset.
+    mod_pairs = [p for p in pairs if p[0] in MODULATION_LEAKAGE_LABELS]
+    mod_source, mod_shims = stage_modulation_contaminated_source(source, tmp_dir)
+    mod_cmd = build_octave_command(WORKER_SCRIPT, mod_shims)
+
+    mod_gate_witness = None
+    with PersistentOctaveWorker(mod_cmd, cwd=mod_source) as leaky_mod_worker:
+        try:
+            check_order_permutation_invariance(
+                leaky_mod_worker,
+                lambda r, t: fresh_eval_pair(mod_source, mod_shims, r, t),
+                mod_pairs,
+            )
+        except StateLeakageError as exc:
+            mod_gate_witness = exc.witness
+    if (
+        mod_gate_witness is None
+        or mod_gate_witness.get("mod_abs_diff", 0.0) <= 0.0
+        or mod_gate_witness.get("adb_abs_diff", 1.0) != 0.0
+    ):
+        raise AssertionError(
+            f"State-leakage gate FAILED to catch planted modulation-only leak: {mod_gate_witness!r}"
+        )
+
+    mod_reverse_witness = None
+    with PersistentOctaveWorker(mod_cmd, cwd=mod_source) as leaky_mod_worker:
+        fwd_mod = {label: leaky_mod_worker.eval_pair(r, t) for label, r, t in mod_pairs}
+        for label, r, t in reversed(mod_pairs):
+            rev_mod = leaky_mod_worker.eval_pair(r, t)
+            if (rev_mod.adb_hex, rev_mod.mod_hex) != (fwd_mod[label].adb_hex, fwd_mod[label].mod_hex):
+                mod_reverse_witness = {
+                    "phase": "reverse_vs_forward_only",
+                    "label": label,
+                    "forward_mod_hex": fwd_mod[label].mod_hex,
+                    "reverse_mod_hex": rev_mod.mod_hex,
+                    "adb_abs_diff": abs(rev_mod.adb - fwd_mod[label].adb),
+                    "mod_abs_diff": abs(rev_mod.avg_mod_diff_1b - fwd_mod[label].avg_mod_diff_1b),
+                }
+                break
+    if (
+        mod_reverse_witness is None
+        or mod_reverse_witness.get("mod_abs_diff", 0.0) <= 0.0
+        or mod_reverse_witness.get("adb_abs_diff", 1.0) != 0.0
+    ):
+        raise AssertionError(
+            f"Reverse-order permutation check FAILED to catch planted modulation-only leak: "
+            f"{mod_reverse_witness!r}"
+        )
 
     persist_single_pass_est = persist_two_pass_seconds / 2.0
     return {
         "clean_worker": {
             **clean_report,
-            "fresh_10_cases_seconds": round(fresh_seconds, 3),
-            "persistent_20_calls_seconds": round(persist_two_pass_seconds, 3),
+            "distinct_nonzero_mod_values": len(distinct_mod_hexes),
+            "fresh_cases_seconds": round(fresh_seconds, 3),
+            "persistent_two_pass_seconds": round(persist_two_pass_seconds, 3),
             "estimated_speedup_vs_fresh": round(fresh_seconds / max(persist_single_pass_est, 1e-9), 2),
             "stderr_bytes_peak": stderr_peak,
         },
@@ -382,7 +693,31 @@ def run_state_leakage_gate(source: Path, shims: Path, tmp_dir: Path) -> dict:
             "caught_by_reverse_permutation": True,
             "reverse_permutation_witness": reverse_only_witness,
         },
+        "planted_modulation_contamination_control": {
+            "caught_by_full_gate": True,
+            "full_gate_witness": mod_gate_witness,
+            "caught_by_reverse_permutation": True,
+            "reverse_permutation_witness": mod_reverse_witness,
+        },
     }
+
+
+def _run_planted_control(
+    check_fn: Callable[[], None],
+    expected_reason: str,
+) -> PlantedControlDivergenceError:
+    """Execute a planted-mistake control and require its exact divergence reason.
+
+    Any unexpected AssertionError or mismatched divergence reason propagates
+    unhandled so harness bugs fail closed instead of being credited as catches.
+    """
+    try:
+        check_fn()
+    except PlantedControlDivergenceError as exc:
+        if exc.reason != expected_reason or not exc.witness:
+            raise
+        return exc
+    raise RuntimeError(f"Planted control {expected_reason!r} completed without catching its injected fault")
 
 
 # ---------------------------------------------------------------------------
@@ -400,9 +735,8 @@ def run_planted_divergence_controls(worker: PersistentOctaveWorker, tmp_dir: Pat
 
     # Control 1: +0.05 bias on nonzero ADBB in the waveform differential harness.
     c1_calls = 0
-    c1_last_failure = {}
+    c1_last_failure: dict = {}
     c1_t0 = time.perf_counter()
-    c1_caught = False
 
     @settings(
         max_examples=40,
@@ -410,6 +744,7 @@ def run_planted_divergence_controls(worker: PersistentOctaveWorker, tmp_dir: Pat
         database=None,
         suppress_health_check=[HealthCheck.too_slow],
         derandomize=True,
+        report_multiple_bugs=False,
     )
     @given(
         channels=st.sampled_from([1, 2]),
@@ -447,15 +782,14 @@ def run_planted_divergence_controls(worker: PersistentOctaveWorker, tmp_dir: Pat
                 "buggy_adb": buggy_adb,
                 "abs_diff": diff,
             }
-            raise AssertionError(f"Planted ADBB bias caught: {buggy_adb} vs {mcgill.adb}")
+            raise PlantedControlDivergenceError(
+                "adbb_bias",
+                f"Planted ADBB bias caught: {buggy_adb} vs {mcgill.adb}",
+                witness=c1_last_failure,
+            )
 
-    try:
-        check_adbb_bias()
-    except AssertionError:
-        c1_caught = True
+    c1_exc = _run_planted_control(check_adbb_bias, "adbb_bias")
     c1_wall = time.perf_counter() - c1_t0
-    if not c1_caught:
-        raise AssertionError("Hypothesis FAILED to catch planted +0.05 ADBB bias control")
 
     # Control 2: planted detection exponent bM = 4 instead of 6 when test >= ref.
     def buggy_detection_exponent(reference: torch.Tensor, test: torch.Tensor) -> torch.Tensor:
@@ -477,11 +811,16 @@ def run_planted_divergence_controls(worker: PersistentOctaveWorker, tmp_dir: Pat
         return probability
 
     c2_calls = 0
-    c2_last_failure = {}
+    c2_last_failure: dict = {}
     c2_t0 = time.perf_counter()
-    c2_caught = False
 
-    @settings(max_examples=100, deadline=None, database=None, derandomize=True)
+    @settings(
+        max_examples=100,
+        deadline=None,
+        database=None,
+        derandomize=True,
+        report_multiple_bugs=False,
+    )
     @given(
         ref_v=st.sampled_from([0.5, 1.0, 5.0, 50.0, 500.0]),
         ratio=st.sampled_from([0.5, 1.0, 1.5, 2.0, 4.0, 10.0]),
@@ -503,28 +842,31 @@ def run_planted_divergence_controls(worker: PersistentOctaveWorker, tmp_dir: Pat
                 "bad_p": bad_p,
                 "abs_diff": diff,
             }
-            raise AssertionError(f"Planted detection exponent bug caught: {bad_p} vs {good_p}")
+            raise PlantedControlDivergenceError(
+                "detection_exponent",
+                f"Planted detection exponent bug caught: {bad_p} vs {good_p}",
+                witness=c2_last_failure,
+            )
 
-    try:
-        check_detection_exponent()
-    except AssertionError:
-        c2_caught = True
+    c2_exc = _run_planted_control(check_detection_exponent, "detection_exponent")
     c2_wall = time.perf_counter() - c2_t0
-    if not c2_caught:
-        raise AssertionError("Hypothesis FAILED to catch planted detection-exponent control")
 
     return {
         "adbb_bias_control": {
-            "caught_and_shrunk": c1_caught,
+            "caught_and_shrunk": True,
+            "expected_reason": "adbb_bias",
+            "matched_reason": c1_exc.reason,
             "calls": c1_calls,
             "wall_seconds": round(c1_wall, 3),
-            "shrunk_witness": c1_last_failure,
+            "shrunk_witness": c1_exc.witness,
         },
         "detection_exponent_control": {
-            "caught_and_shrunk": c2_caught,
+            "caught_and_shrunk": True,
+            "expected_reason": "detection_exponent",
+            "matched_reason": c2_exc.reason,
             "calls": c2_calls,
             "wall_seconds": round(c2_wall, 3),
-            "shrunk_witness": c2_last_failure,
+            "shrunk_witness": c2_exc.witness,
         },
     }
 
@@ -890,6 +1232,40 @@ def apply_distortion(ref_i16, spec: dict) -> "np.ndarray":
     raise ValueError(f"Unknown distortion mode: {mode}")
 
 
+def _execute_hunt_runner(
+    run_one: Callable[[], None],
+    *,
+    num_examples: int,
+    get_examples_run: Callable[[], int],
+    divergences: Sequence[dict],
+) -> tuple[str | None, bool]:
+    """Run the Hypothesis hunt callable while catching ONLY recorded differential divergences.
+
+    Unexpected AssertionErrors or other exceptions propagate unhandled. Runs that
+    return normally with fewer than num_examples executed fail closed with
+    IncompleteFuzzRunError.
+    """
+    if num_examples < 1:
+        raise ValueError(f"num_examples must be >= 1, got {num_examples}")
+    try:
+        run_one()
+    except DifferentialDivergenceError as exc:
+        if exc.reason != "hypothesis_bug_hunt" or not divergences:
+            raise
+        return str(exc), False
+
+    executed = get_examples_run()
+    if divergences:
+        raise IncompleteFuzzRunError(
+            f"Recorded {len(divergences)} divergence(s) without raising DifferentialDivergenceError"
+        )
+    if executed < num_examples:
+        raise IncompleteFuzzRunError(
+            f"Hypothesis bug-hunt stopped early after {executed}/{num_examples} examples with no divergence"
+        )
+    return None, True
+
+
 def run_hypothesis_bug_hunt(
     worker: PersistentOctaveWorker,
     tmp_dir: Path,
@@ -898,6 +1274,8 @@ def run_hypothesis_bug_hunt(
     seed: int = 20260417,
     shrink: bool = True,
 ) -> dict:
+    if num_examples < 1:
+        raise ValueError(f"num_examples must be >= 1, got {num_examples}")
     from hypothesis import HealthCheck, Phase, given, seed as hyp_seed, settings
     from hypothesis import strategies as st
 
@@ -967,6 +1345,7 @@ def run_hypothesis_bug_hunt(
         database=None,
         phases=phases,
         suppress_health_check=[HealthCheck.too_slow],
+        report_multiple_bugs=False,
     )
     @given(spec=spec_strategy)
     def run_one(spec):
@@ -1001,21 +1380,25 @@ def run_hypothesis_bug_hunt(
                 **res,
             }
             divergences.append(witness)
-            raise AssertionError(
+            raise DifferentialDivergenceError(
+                "hypothesis_bug_hunt",
                 f"Differential divergence on example {examples_run}: "
-                f"adb_diff={res['adb_diff']}, mod_diff={res['mod_diff']}, spec={spec}"
+                f"adb_diff={res['adb_diff']}, mod_diff={res['mod_diff']}, spec={spec}",
+                witness=witness,
             )
 
-    caught_failure = None
-    try:
-        run_one()
-    except AssertionError as exc:
-        caught_failure = str(exc)
+    caught_failure, completed = _execute_hunt_runner(
+        run_one,
+        num_examples=num_examples,
+        get_examples_run=lambda: examples_run,
+        divergences=divergences,
+    )
 
     wall = time.perf_counter() - t0
     return {
         "requested_examples": num_examples,
         "executed_examples": examples_run,
+        "completed": completed,
         "seed": seed,
         "wall_seconds": round(wall, 3),
         "bit_exact": bit_exact_count,
@@ -1034,6 +1417,65 @@ def run_hypothesis_bug_hunt(
         "caught_failure": caught_failure,
         "divergences": divergences,
     }
+
+
+def compute_exit_code(report: Mapping[str, object]) -> int:
+    """Fail closed (return 1) on any divergence, incomplete run, or failed control."""
+    mode = report.get("mode", "all")
+    expected_stages: dict[str, tuple[str, ...]] = {
+        "all": ("warnings", "state_leakage", "planted_controls", "subnormals", "adversarial", "hunt"),
+        "warnings": ("warnings",),
+        "state-leakage": ("state_leakage",),
+        "planted-controls": ("planted_controls",),
+        "hunt": ("subnormals", "adversarial", "hunt"),
+    }
+    if mode not in expected_stages:
+        return 1
+    for stage in expected_stages[mode]:
+        if stage not in report:
+            return 1
+
+    adversarial = report.get("adversarial")
+    if isinstance(adversarial, Mapping):
+        if len(adversarial.get("divergences", ())) > 0:
+            return 1
+
+    hunt = report.get("hunt")
+    if isinstance(hunt, Mapping):
+        if len(hunt.get("divergences", ())) > 0:
+            return 1
+        if hunt.get("caught_failure") is not None:
+            return 1
+        if not hunt.get("completed", False):
+            return 1
+        if int(hunt.get("executed_examples", 0)) < int(hunt.get("requested_examples", 1)):
+            return 1
+
+    planted_controls = report.get("planted_controls")
+    if isinstance(planted_controls, Mapping):
+        for key, expected_reason in (
+            ("adbb_bias_control", "adbb_bias"),
+            ("detection_exponent_control", "detection_exponent"),
+        ):
+            ctrl = planted_controls.get(key)
+            if not isinstance(ctrl, Mapping):
+                return 1
+            if not ctrl.get("caught_and_shrunk") or ctrl.get("matched_reason") != expected_reason:
+                return 1
+
+    state_leakage = report.get("state_leakage")
+    if isinstance(state_leakage, Mapping):
+        clean = state_leakage.get("clean_worker")
+        if not isinstance(clean, Mapping) or int(clean.get("distinct_nonzero_mod_values", 0)) < 2:
+            return 1
+        for key in ("planted_contamination_control", "planted_modulation_contamination_control"):
+            ctrl = state_leakage.get(key)
+            if not isinstance(ctrl, Mapping):
+                return 1
+            if not (ctrl.get("caught_by_full_gate") and ctrl.get("caught_by_reverse_permutation")):
+                return 1
+
+    return 0
 
 
 def parse_args(argv=None):
@@ -1131,9 +1573,7 @@ def main(argv=None) -> int:
     print(serialized, flush=True)
     print("FUZZ_REPORT_END", flush=True)
 
-    adv_div = len(report.get("adversarial", {}).get("divergences", []))
-    hunt_div = len(report.get("hunt", {}).get("divergences", []))
-    return 1 if (adv_div > 0 or hunt_div > 0) else 0
+    return compute_exit_code(report)
 
 
 if __name__ == "__main__":

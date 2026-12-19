@@ -10,7 +10,9 @@ from pathlib import Path
 import sys
 import tempfile
 import textwrap
+import time
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -38,8 +40,24 @@ import os, struct, sys, time
 mode = sys.argv[1]
 stderr_spam = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 ready_version = sys.argv[3] if len(sys.argv) > 3 else "8.4.0"
+
+if mode == "unterminated-ready":
+    sys.stdout.write(f"READY\t{ready_version}")
+    sys.stdout.flush()
+    sys.exit(0)
+
+if mode == "startup-stderr-flood":
+    sys.stderr.write("S" * max(stderr_spam, 2048) + "\n")
+    sys.stderr.flush()
+    time.sleep(5.0)
+    sys.exit(0)
+
 sys.stdout.write(f"READY\t{ready_version}\n")
 sys.stdout.flush()
+
+if mode == "block-stdin":
+    time.sleep(5.0)
+    sys.exit(0)
 
 acc = 0.0
 for raw in sys.stdin:
@@ -75,6 +93,31 @@ for raw in sys.stdin:
             continue
         if "trigger-eof" in ref_path:
             sys.exit(0)
+        if "trigger-unterminated-eof" in ref_path:
+            sys.stdout.write(f"OK\t{req_id}\t0000000000000000\t0000000000000000")
+            sys.stdout.flush()
+            sys.exit(0)
+        if "trigger-stdout-no-newline" in ref_path:
+            sys.stdout.write("X" * 4096)
+            sys.stdout.flush()
+            time.sleep(2.0)
+            continue
+        if "trigger-stdout-overlong" in ref_path:
+            sys.stdout.write(f"OK\t{req_id}\t" + ("0" * 512) + "\n")
+            sys.stdout.flush()
+            continue
+        if "trigger-inflight-stderr" in ref_path:
+            sys.stderr.write("E" * 2048 + "\n")
+            sys.stderr.flush()
+            time.sleep(5.0)
+            continue
+        if "trigger-partial-stdout-stderr" in ref_path:
+            sys.stderr.write("E" * 2048 + "\n")
+            sys.stderr.flush()
+            sys.stdout.write("OK\t")
+            sys.stdout.flush()
+            time.sleep(5.0)
+            continue
         # Deterministic value from filename hash; leaky mode adds persistent state.
         base = (sum(ord(c) for c in os.path.basename(ref_path)) % 100) / 100.0
         if mode == "leaky":
@@ -108,7 +151,18 @@ class ProtocolCodecTests(unittest.TestCase):
             self.assertEqual(protocol.float64_to_hex(decoded), encoded)
 
     def test_hex_decoder_rejects_malformed_words(self):
-        for bad in ("", "0000", "0" * 15, "0" * 17, "zzzzzzzzzzzzzzzz", "3ff000000000000g"):
+        for bad in (
+            "",
+            "0000",
+            "0" * 15,
+            "0" * 17,
+            "zzzzzzzzzzzzzzzz",
+            "3ff000000000000g",
+            "0000000000000000\n",
+            "3ff0000000000000\r",
+            " 0000000000000000",
+            "0000000000000000 ",
+        ):
             with self.subTest(bad=bad), self.assertRaises(protocol.ProtocolError):
                 protocol.hex_to_float64(bad)
 
@@ -242,6 +296,147 @@ class PersistentWorkerLifecycleTests(unittest.TestCase):
                 worker.eval_pair(cwd / "a.wav", cwd / "b.wav")
                 self.assertEqual(worker.restart_count, 1)
                 self.assertTrue(worker.restart_reasons[-1].startswith("stderr-cap:"))
+
+    def test_unterminated_stdout_at_eof_is_rejected_and_restarted(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            with protocol.PersistentOctaveWorker(self._mock_cmd("clean"), cwd=cwd, timeout=2.0) as worker:
+                baseline = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+                with self.assertRaisesRegex(protocol.ProtocolError, "unterminated line"):
+                    worker.eval_pair(cwd / "trigger-unterminated-eof.wav", cwd / "x.wav")
+                self.assertEqual(worker.restart_count, 1)
+                recovered = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+                self.assertEqual((recovered.adb_hex, recovered.mod_hex), (baseline.adb_hex, baseline.mod_hex))
+
+            # Also reject unterminated READY line at startup.
+            bad_ready = protocol.PersistentOctaveWorker(
+                self._mock_cmd("unterminated-ready"),
+                cwd=cwd,
+                ready_timeout=2.0,
+            )
+            with self.assertRaisesRegex(protocol.ProtocolError, "unterminated line"):
+                bad_ready.start()
+            self.assertFalse(bad_ready.is_running)
+            self.assertIsNone(bad_ready._stderr_fh)
+            self.assertIsNone(bad_ready._stderr_tmp_dir)
+
+    def test_stdout_buffer_strict_byte_bound_rejects_flood_and_overlong_lines(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            with protocol.PersistentOctaveWorker(
+                self._mock_cmd("clean"),
+                cwd=cwd,
+                timeout=2.0,
+                max_stdout_line_bytes=256,
+            ) as worker:
+                baseline = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+
+                with self.assertRaisesRegex(protocol.ProtocolError, "exceeded 256 bytes"):
+                    worker.eval_pair(cwd / "trigger-stdout-no-newline.wav", cwd / "x.wav")
+                self.assertEqual(worker.restart_count, 1)
+
+                with self.assertRaisesRegex(protocol.ProtocolError, "exceeded 256 bytes"):
+                    worker.eval_pair(cwd / "trigger-stdout-overlong.wav", cwd / "x.wav")
+                self.assertEqual(worker.restart_count, 2)
+
+                recovered = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+                self.assertEqual((recovered.adb_hex, recovered.mod_hex), (baseline.adb_hex, baseline.mod_hex))
+
+    def test_inflight_stderr_cap_aborts_before_request_timeout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            with protocol.PersistentOctaveWorker(
+                self._mock_cmd("clean"),
+                cwd=cwd,
+                timeout=4.0,
+                max_stderr_bytes=512,
+                stderr_poll_interval=0.02,
+            ) as worker:
+                baseline = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+
+                t0 = time.monotonic()
+                with self.assertRaises(protocol.StderrLimitError):
+                    worker.eval_pair(cwd / "trigger-inflight-stderr.wav", cwd / "x.wav")
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 2.0)
+                self.assertEqual(worker.restart_count, 1)
+                self.assertTrue(worker.restart_reasons[-1].startswith("stderr-cap-inflight:"))
+
+                # Also enforce in-flight stderr cap when partial stdout bytes arrived without newline.
+                t1 = time.monotonic()
+                with self.assertRaises(protocol.StderrLimitError):
+                    worker.eval_pair(cwd / "trigger-partial-stdout-stderr.wav", cwd / "x.wav")
+                self.assertLess(time.monotonic() - t1, 2.0)
+                self.assertEqual(worker.restart_count, 2)
+
+                recovered = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
+                self.assertEqual((recovered.adb_hex, recovered.mod_hex), (baseline.adb_hex, baseline.mod_hex))
+
+            # Also enforce in-flight stderr cap during READY startup handshake.
+            flood_start = protocol.PersistentOctaveWorker(
+                self._mock_cmd("startup-stderr-flood", stderr_spam=2048),
+                cwd=cwd,
+                ready_timeout=4.0,
+                max_stderr_bytes=512,
+                stderr_poll_interval=0.02,
+            )
+            t2 = time.monotonic()
+            with self.assertRaises(protocol.StderrLimitError):
+                flood_start.start()
+            self.assertLess(time.monotonic() - t2, 2.0)
+            self.assertFalse(flood_start.is_running)
+            self.assertIsNone(flood_start._stderr_fh)
+            self.assertIsNone(flood_start._stderr_tmp_dir)
+
+    def test_stdin_write_respects_request_deadline_without_deadlock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            # Worker prints READY and sleeps 5s without reading stdin; a 1 MiB
+            # request overflows the OS pipe buffer and must time out within deadline.
+            worker = protocol.PersistentOctaveWorker(
+                self._mock_cmd("block-stdin"),
+                cwd=cwd,
+                timeout=0.25,
+                ready_timeout=2.0,
+                stderr_poll_interval=0.02,
+            )
+            try:
+                worker.start()
+                huge_field = "a" * (1024 * 1024)
+                t0 = time.monotonic()
+                with self.assertRaises(protocol.WorkerTimeoutError):
+                    worker._send_and_receive("EVAL", huge_field, "b.wav")
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 2.5)
+                self.assertEqual(worker.restart_count, 1)
+            finally:
+                worker._cleanup_process(graceful=False)
+
+    def test_popen_failure_cleans_up_stderr_file_and_tempdir(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            created_dirs: list[Path] = []
+            orig_tempdir = tempfile.TemporaryDirectory
+
+            def tracking_tempdir(*args, **kwargs):
+                td = orig_tempdir(*args, **kwargs)
+                created_dirs.append(Path(td.name))
+                return td
+
+            worker = protocol.PersistentOctaveWorker(
+                ["/nonexistent-binary-for-octave-fuzz-protocol-test"],
+                cwd=cwd,
+            )
+            with patch.object(protocol.tempfile, "TemporaryDirectory", tracking_tempdir):
+                with self.assertRaises(FileNotFoundError):
+                    worker.start()
+
+            self.assertEqual(len(created_dirs), 1)
+            self.assertFalse(created_dirs[0].exists())
+            self.assertIsNone(worker._stderr_fh)
+            self.assertIsNone(worker._stderr_tmp_dir)
+            self.assertIsNone(worker._stderr_path)
+            self.assertFalse(worker.is_running)
 
     def test_order_permutation_gate_passes_clean_and_catches_leaky_worker(self):
         with tempfile.TemporaryDirectory() as tmp:
