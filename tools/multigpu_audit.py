@@ -11,8 +11,9 @@ https://github.com/turian/torch2fmodel/issues/435.
 Modes:
   run           Execute P0 cells locally on a >=2-GPU CUDA machine (isolating
                 IMA-capable cells in fresh subprocesses with strict timeouts).
-  modal         Stage this checkout into a digest-pinned Modal L4:2 sandbox and
-                run the requested audit cells (or --ldexp-repro across versions).
+  modal         Stage a Git commit into a digest-pinned Modal L4:2 sandbox and
+                run the requested audit cells. Use --dry-run to inspect staging.
+  ldexp-repro   Run the PyTorch-only reproducer across versions.
   _cell         Internal worker entrypoint for isolated subprocess cells.
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import shlex
 import socket
 import subprocess
@@ -35,7 +37,8 @@ import time
 import traceback
 from typing import Any
 
-# Ensure repo root is importable when invoked directly as `python tools/multigpu_audit.py`.
+# Append only for direct invocation so an installed wheel takes precedence.
+# Modal sets PYTHONPATH to the staged archive root to test that exact source.
 _REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if __name__ == "__main__" and _REPO_ROOT not in sys.path:
     sys.path.append(_REPO_ROOT)
@@ -452,6 +455,31 @@ def check_preflight() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _hvp_witness(first, repeat) -> dict[str, Any]:
+    """Preserve the first and largest binary64 differences, including sign and scale."""
+    import torch
+
+    if first.shape != repeat.shape or first.dtype != torch.float64 or repeat.dtype != torch.float64:
+        raise ValueError("Expected matching binary64 HVPs")
+    a = first.detach().cpu().contiguous().view(torch.int64).flatten()
+    b = repeat.detach().cpu().contiguous().view(torch.int64).flatten()
+    indices = (a != b).nonzero().flatten().tolist()
+    if not indices:
+        return {"changed": 0}
+
+    def ordered(bits: int) -> int:
+        return bits if bits >= 0 else -1 - (bits & 0x7fffffffffffffff)
+
+    def distance(i: int) -> int:
+        return abs(ordered(int(a[i])) - ordered(int(b[i])))
+
+    def row(i: int) -> dict[str, Any]:
+        x, y = float(a[i].view(torch.float64)), float(b[i].view(torch.float64))
+        return {"flat_index": i, "ulps": distance(i), "first": x.hex(), "repeat": y.hex(), "abs": abs(x - y)}
+
+    return {"changed": len(indices), "first_change": row(indices[0]), "peak": row(max(indices, key=distance))}
+
+
 def run_p0_1() -> dict[str, Any]:
     import torch
     import torch2fmodel as twof
@@ -649,7 +677,7 @@ def run_p0_1() -> dict[str, Any]:
             for k, t in enumerate(baseline):
                 if t.abs().max().item() == 0.0:
                     raise AssertionError(f"{api} T={target_idx}: baseline tensor {k} is all zeros!")
-            # Measure same-GPU aligned repeat ULP jitter (detects CUDA atomicAdd in HVP).
+            # An aligned repeat measures jitter without identifying its cause.
             _, _, aligned_repeat = _run_api_schedule(api, target_idx, aligned_sched)
             hvp_start = n_fwd + n_vjp
             for k in range(hvp_start):
@@ -661,12 +689,19 @@ def run_p0_1() -> dict[str, Any]:
                 default=0,
             )
             max_shifted_hvp_ulps = 0
+            trace = []
             for sched in schedules:
                 _, _, cur = _run_api_schedule(api, target_idx, sched)
                 for k in range(hvp_start):
                     _assert_bitwise_equal(baseline[k], cur[k], f"P0.1.{api}.T{target_idx}.{sched}.idx{k}")
                 for k in range(hvp_start, len(baseline)):
                     ulps = _max_ulp_diff(baseline[k], cur[k])
+                    if api == "score_batch":
+                        trace.append({
+                            "schedule": list(sched),
+                            "vs_first": ulps,
+                            "vs_repeat": _max_ulp_diff(aligned_repeat[k], cur[k]),
+                        })
                     if ulps > max_shifted_hvp_ulps:
                         max_shifted_hvp_ulps = ulps
                     if repeat_hvp_ulps == 0:
@@ -684,6 +719,28 @@ def run_p0_1() -> dict[str, Any]:
             results["hvp_ulp_summary"][f"{api}.T{target_idx}"] = {
                 "same_gpu_repeat_max_ulps": repeat_hvp_ulps,
                 "shifted_max_ulps": max_shifted_hvp_ulps,
+            }
+            if api == "score_batch":
+                results["hvp_ulp_summary"][f"{api}.T{target_idx}"].update(
+                    aligned_witness=_hvp_witness(baseline[hvp_start], aligned_repeat[hvp_start]),
+                    schedules=trace,
+                )
+
+    # Separate graph construction from the second backward pass. Run this
+    # after the ordinary sweep so the diagnostic cannot warm its baseline.
+    results["same_graph_hvp"] = {}
+    for d in (0, 1):
+        with torch.cuda.device(d):
+            ref = ref_cpu.to(f"cuda:{d}")
+            tst = tst_cpu.to(f"cuda:{d}").requires_grad_()
+            out = _twof_batch.score_batch(ref, tst, chunk_frames=7)
+            grad, = torch.autograd.grad(out.raw.sum(), tst, create_graph=True)
+            product = (grad * tan_tst_cpu.to(tst.device)).sum()
+            first, = torch.autograd.grad(product, tst, retain_graph=True)
+            repeat, = torch.autograd.grad(product, tst)
+            torch.testing.assert_close(first, repeat, atol=1e-13, rtol=1e-13)
+            results["same_graph_hvp"][str(d)] = {
+                "ulps": _max_ulp_diff(first, repeat), "witness": _hvp_witness(first, repeat),
             }
 
     # D3 + error-path ambient current_device / current_stream restoration.
@@ -1962,15 +2019,21 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
 
     # Now test warm-pinned / cold-CUDA & fully warm cache on side stream s1 with delayed
     # default_stream(1) and current=0 (base1 above already populated _pinned).
-    for mode in ("cold", "warm"):
-        if mode == "cold":
+    cache_states = []
+    for mode, expected in (("warm_pinned_cold_cuda", "warm-pinned / cold-CUDA"), ("fully_warm", "fully warm")):
+        if mode == "warm_pinned_cold_cuda":
             _clear_all_cuda_caches()
+        observed = _classify_cuda_cache_state(_cuda_cache_state_snapshot())
+        if observed != expected:
+            raise AssertionError(f"P0.5 side-stream cache state {observed}, expected {expected}")
+        cache_states.append(observed)
+        mutant = drop_cache_sync and mode == "warm_pinned_cold_cuda"
         with torch.cuda.device(1):
             def1 = torch.cuda.default_stream(1)
             with torch.cuda.stream(def1):
                 torch.cuda._sleep(sleep_cycles)
         torch.cuda.set_device(0)
-        if drop_cache_sync and mode == "cold":
+        if mutant:
             print("P0_5_COLD_SIDE_STREAM_ENTER", flush=True)
         try:
             with torch.cuda.stream(s1), torch.cuda.device(0):
@@ -1985,7 +2048,7 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
             torch.cuda.synchronize(1)
             _assert_bitwise_equal(base1, sc.raw, f"P0.5.side_stream.{mode}")
         except (AssertionError, ValueError) as exc:
-            if drop_cache_sync and mode == "cold" and _is_expected_unsync_mutant_failure(type(exc).__name__, str(exc)):
+            if mutant and _is_expected_unsync_mutant_failure(type(exc).__name__, str(exc)):
                 payload = {
                     "caught": True,
                     "stage": "side_stream_cold_check",
@@ -1995,7 +2058,7 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
                 }
                 print("P0_5_MUTANT_CAUGHT " + json.dumps(payload, sort_keys=True), flush=True)
             raise
-        if drop_cache_sync and mode == "cold":
+        if mutant:
             print("P0_5_COLD_SIDE_STREAM_EXIT", flush=True)
             return {"cell": "P0.5_mutant_nosync", "unexpected_pass": True}
 
@@ -2097,6 +2160,7 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
         "cuda_visible_devices": os.environ.get("CUDA_VISIBLE_DEVICES"),
         "side_stream_race_control_triggered": True,
         "side_stream_cold_warm_ok": True,
+        "side_stream_cache_states": cache_states,
         "barrier_8_threads_ok": True,
         "mid_epoch_to_and_merge_ok": mid_epoch_ok,
     }
@@ -2113,10 +2177,8 @@ _EXPECTED_UNSYNC_VALUE_ERROR_PHRASES = (
 _EXPECTED_UNSYNC_CUDA_FAULT_PHRASES = (
     "illegal memory access",
     "device-side assert",
-    "cuda error",
     "cuda_error_assert",
-    "acceleratorerror",
-    "nvrm: xid",
+    "cudaerrorillegaladdress",
     "misaligned address",
 )
 _DISALLOWED_MUTANT_CRASH_PHRASES = (
@@ -2132,7 +2194,7 @@ def _is_expected_unsync_mutant_failure(exc_type: str, message: str) -> bool:
     """Return True only for genuine cold side-stream race detection signatures."""
     lowered = message.lower()
     if exc_type == "AssertionError":
-        return "P0.5.side_stream.cold:" in message and (
+        return "P0.5.side_stream.warm_pinned_cold_cuda:" in message and (
             "bitwise mismatch" in lowered or "non-finite" in lowered
         )
     if exc_type == "ValueError":
@@ -2150,8 +2212,8 @@ def _verify_unsync_cache_mutant_result(
     Accepts either:
     - a corroborated Python numerical/bitwise mismatch marker (`P0_5_MUTANT_CAUGHT`) emitted
       inside the cold side-stream block, or
-    - a CUDA fault signature (e.g. device-side assert / illegal memory access / CUDA error /
-      AcceleratorError with rc 1, -6, or 134) strictly between `P0_5_COLD_SIDE_STREAM_ENTER`
+    - a specific assert, illegal access or misaligned address signature with
+      rc 1, -6, or 134 strictly between `P0_5_COLD_SIDE_STREAM_ENTER`
       and `P0_5_COLD_SIDE_STREAM_EXIT`.
 
     Always rejects exit 0, ImportError, OOM, preflight failures, SIGKILL, and failures
@@ -2206,7 +2268,8 @@ def _verify_unsync_cache_mutant_result(
         if (
             marker.get("caught") is not True
             or marker.get("stage") != "side_stream_cold_check"
-            or marker.get("mode") != "cold"
+            or marker.get("mode") != "warm_pinned_cold_cuda"
+            or returncode != 1
             or not isinstance(exc_type, str)
             or not isinstance(message, str)
             or not _is_expected_unsync_mutant_failure(exc_type, message)
@@ -2565,12 +2628,16 @@ with torch.cuda.device(1):
 
 # 2. Switch ambient current device to cuda:0, call torch.ldexp on cuda:1 tensors.
 torch.cuda.set_device(0)
+failed = False
 for label, x, ref in (("float64", x64, ref64), ("float32", x32, ref32)):
     try:
         out = torch.ldexp(x, e)
         torch.cuda.synchronize(1)
-        print(f"UNGUARDED_{label} values={out.cpu().tolist()} expected={ref.cpu().tolist()} match={torch.equal(out.cpu(), ref.cpu())}")
+        match = torch.equal(out.cpu(), ref.cpu())
+        print(f"UNGUARDED_{label} values={out.cpu().tolist()} expected={ref.cpu().tolist()} match={match}")
+        failed |= not match
     except Exception as exc:
+        failed = True
         print(f"UNGUARDED_{label} EXCEPTION={type(exc).__name__}: {exc}")
 
 # 3. Workaround: device guard + pow comparison (in fresh check if context survived).
@@ -2581,8 +2648,11 @@ try:
     p64 = torch.pow(2.0, e.double())
     torch.cuda.synchronize(1)
     print("GUARDED_float64", g64.cpu().tolist(), "POW_UNGUARDED", p64.cpu().tolist())
+    failed |= not torch.equal(g64.cpu(), ref64.cpu()) or not torch.equal(p64.cpu(), ref64.cpu())
 except Exception as exc:
+    failed = True
     print(f"POST_CHECK_POISONED={type(exc).__name__}: {exc}")
+raise SystemExit(int(failed))
 """
 
 
@@ -2642,44 +2712,38 @@ def run_cells_local(cells: list[str]) -> int:
     timeouts = {"P0.1": 150, "P0.2": 180, "P0.3": 120, "P0.4": 90, "P0.5": 150, "P0.6": 90}
     overall_rc = 0
     executed_cells = 0
-    results: dict[str, Any] = {}
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         for cell in cells:
             print(f"\n=== Running {cell} ===", flush=True)
             t0 = time.monotonic()
-            executed_cells += 1
-            if cell == "P0.2":
+            if cell in ("P0.2", "P0.5"):
                 try:
-                    results[cell] = run_p0_2_orchestrated(workdir)
+                    if cell == "P0.2":
+                        run_p0_2_orchestrated(workdir)
+                    else:
+                        run_p0_5_orchestrated()
                     print(f"=== {cell} PASSED ({time.monotonic() - t0:.1f}s) ===", flush=True)
                 except Exception as exc:
                     overall_rc = 1
                     print(f"=== {cell} FAILED ({time.monotonic() - t0:.1f}s): {exc} ===", flush=True)
-                continue
-            if cell == "P0.5":
-                try:
-                    results[cell] = run_p0_5_orchestrated()
-                    print(f"=== {cell} PASSED ({time.monotonic() - t0:.1f}s) ===", flush=True)
-                except Exception as exc:
-                    overall_rc = 1
-                    print(f"=== {cell} FAILED ({time.monotonic() - t0:.1f}s): {exc} ===", flush=True)
-                continue
-            p = subprocess.run(
-                [sys.executable, "-u", str(Path(__file__).resolve()), "_cell", cell],
-                capture_output=True,
-                text=True,
-                timeout=timeouts.get(cell, 120),
-            )
-            if p.stdout:
-                print(p.stdout, end="", flush=True)
-            if p.stderr:
-                print(p.stderr, end="", flush=True)
-            if p.returncode != 0:
-                overall_rc = 1
-                print(f"=== {cell} FAILED rc={p.returncode} ({time.monotonic() - t0:.1f}s) ===", flush=True)
             else:
-                print(f"=== {cell} PASSED ({time.monotonic() - t0:.1f}s) ===", flush=True)
+                p = subprocess.run(
+                    [sys.executable, "-u", str(Path(__file__).resolve()), "_cell", cell],
+                    capture_output=True,
+                    text=True,
+                    timeout=timeouts[cell],
+                )
+                if p.stdout:
+                    print(p.stdout, end="", flush=True)
+                if p.stderr:
+                    print(p.stderr, end="", flush=True)
+                if p.returncode != 0:
+                    overall_rc = 1
+                    print(f"=== {cell} FAILED rc={p.returncode} ({time.monotonic() - t0:.1f}s) ===", flush=True)
+                else:
+                    print(f"=== {cell} PASSED ({time.monotonic() - t0:.1f}s) ===", flush=True)
+            executed_cells += 1
     if executed_cells != len(cells) or executed_cells == 0:
         raise AssertionError(
             f"Expected {len(cells)} executed audit cells, observed {executed_cells}"
@@ -2692,45 +2756,39 @@ def run_cells_local(cells: list[str]) -> int:
 # ---------------------------------------------------------------------------
 
 
-def _stage_repo(repo_root: Path, dst: Path) -> None:
-    """Copy current worktree payload (including uncommitted edits) into dst."""
-    import shutil
+def _stage_repo(repo_root: Path, archive: Path, revision: str) -> tuple[str, bool]:
+    """Archive committed inputs only. Record the launch checkout separately."""
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=repo_root, text=True, capture_output=True, check=True
+        ).stdout.strip()
 
-    for rel in (
-        "torch2fmodel",
-        "tests",
-        "tools",
-        "scripts",
-        "pyproject.toml",
-        "PACKAGE.md",
-        "LICENSE",
-        "THIRD_PARTY_NOTICES.md",
-        "uv.lock",
-        ".python-version",
-    ):
-        src = repo_root / rel
-        if not src.exists():
-            continue
-        target = dst / rel
-        if src.is_dir():
-            shutil.copytree(src, target, ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
-        else:
-            shutil.copy2(src, target)
+    commit = git("rev-parse", "--verify", "--end-of-options", f"{revision}^{{commit}}")
+    if not re.fullmatch("[0-9a-f]{40}", commit):
+        raise ValueError(f"Expected a full Git commit SHA, got {commit!r}")
+    dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+    git("archive", "--format=tar.gz", "-o", str(archive), commit, "--",
+        "torch2fmodel", "tests", "tools", "scripts", "pyproject.toml", "PACKAGE.md",
+        "LICENSE", "THIRD_PARTY_NOTICES.md", "uv.lock", ".python-version")
+    return commit, dirty
 
 
 def run_modal_audit(args: argparse.Namespace) -> int:
     cells = _parse_cells_arg(args.cells)
     cells_arg = ",".join(cells)
-    import modal
-
     repo_root = Path(__file__).resolve().parents[1]
     profile = PINNED_IMAGES[args.image_key]
     image_ref = profile["image"]
 
     with tempfile.TemporaryDirectory() as tmp:
-        stage_dir = Path(tmp) / "repo"
-        stage_dir.mkdir()
-        _stage_repo(repo_root, stage_dir)
+        archive = Path(tmp) / "source.tar.gz"
+        commit, dirty = _stage_repo(repo_root, archive, args.commit)
+        source = f"commit={commit} worktree_dirty={str(dirty).lower()}"
+        print(f"AUDIT_SOURCE {source} image={image_ref} cells={cells_arg}", flush=True)
+        if args.dry_run:
+            return 0
+
+        import modal
 
         image = (
             modal.Image.from_registry(image_ref)
@@ -2738,7 +2796,7 @@ def run_modal_audit(args: argparse.Namespace) -> int:
                 *PACKAGES,
                 extra_options="--break-system-packages",
             )
-            .add_local_dir(stage_dir, remote_path="/workspace")
+            .add_local_file(archive, remote_path="/inputs/source.tar.gz")
         )
         app = modal.App("torch2fmodel-multigpu-audit")
         started, start_iso = time.time(), _utc_now()
@@ -2761,7 +2819,8 @@ def run_modal_audit(args: argparse.Namespace) -> int:
                     flush=True,
                 )
                 cmd = (
-                    "set -eu; cd /workspace; export PYTHONPATH=/workspace; "
+                    "set -eu; mkdir /tmp/audit; cd /tmp/audit; "
+                    "tar -xzf /inputs/source.tar.gz; export PYTHONPATH=/tmp/audit; "
                     f"python -u tools/multigpu_audit.py run --cells {shlex.quote(cells_arg)}"
                 )
                 if args.also_pytest_audit:
@@ -2798,7 +2857,8 @@ def run_modal_audit(args: argparse.Namespace) -> int:
                 est_usd = math.ceil(l4_s * L4_USD_PER_GPU_SEC * 100.0) / 100.0
                 print(
                     f"LEDGER platform=modal app={app.app_id} sandbox={sandbox.object_id} "
-                    f"gpu=L4:2 image_key={args.image_key} start={start_iso} exit={status} "
+                    f"{source} gpu=L4:2 image_key={args.image_key} image={image_ref} cells={cells_arg} "
+                    f"start={start_iso} exit={status} "
                     f"wall_seconds={wall:.2f} l4_seconds={l4_s:.1f} est_usd={est_usd:.2f}",
                     flush=True,
                 )
@@ -2838,13 +2898,13 @@ def run_modal_ldexp_repro(args: argparse.Namespace) -> int:
                 # Run BOTH non-blocking and CUDA_LAUNCH_BLOCKING=1 in separate fresh python processes!
                 script_escaped = LDEXP_MINIMAL_SCRIPT
                 cmd = (
-                    "cat <<'PYEOF' > /tmp/repro_ldexp.py\n"
+                    "set -e\nfailed=0\ncat <<'PYEOF' > /tmp/repro_ldexp.py\n"
                     f"{script_escaped}\n"
                     "PYEOF\n"
                     "echo '=== MODE: async (CUDA_LAUNCH_BLOCKING=0) ==='\n"
-                    "CUDA_LAUNCH_BLOCKING=0 python -u /tmp/repro_ldexp.py || true\n"
+                    "CUDA_LAUNCH_BLOCKING=0 python -u /tmp/repro_ldexp.py || failed=1\n"
                     "echo '=== MODE: blocking (CUDA_LAUNCH_BLOCKING=1) ==='\n"
-                    "CUDA_LAUNCH_BLOCKING=1 python -u /tmp/repro_ldexp.py || true\n"
+                    "CUDA_LAUNCH_BLOCKING=1 python -u /tmp/repro_ldexp.py || failed=1\n"
                     "echo '=== MODE: blocking single-call full traceback ==='\n"
                     "CUDA_LAUNCH_BLOCKING=1 python -u -c '"
                     "import torch; "
@@ -2853,8 +2913,10 @@ def run_modal_ldexp_repro(args: argparse.Namespace) -> int:
                     "torch.cuda.set_device(0); "
                     "y = torch.ldexp(x, e); "
                     "torch.cuda.synchronize(1); "
-                    "print(\"SILENT_RESULT\", y.cpu().tolist())"
-                    "' 2>&1 || true\n"
+                    "print(\"SILENT_RESULT\", y.cpu().tolist()); "
+                    "torch.testing.assert_close(y.cpu(), torch.tensor([2., .125, 1., 32.], dtype=torch.float64), atol=0, rtol=0)"
+                    "' 2>&1 || failed=1\n"
+                    "exit \"$failed\"\n"
                 )
                 proc = sandbox.exec("sh", "-c", cmd)
                 for line in proc.stdout:
@@ -2886,6 +2948,8 @@ def main(argv: list[str] | None = None) -> int:
     p_run.add_argument("--cells", default="all", help="Comma-separated cells (P0.1..P0.6) or 'all'")
 
     p_modal = sub.add_parser("modal", help="Run P0 cells in a Modal L4:2 sandbox")
+    p_modal.add_argument("--commit", default="HEAD", help="Git revision to stage (excludes local edits)")
+    p_modal.add_argument("--dry-run", action="store_true", help="Archive the commit without allocating GPUs")
     p_modal.add_argument("--cells", default="all", help="Comma-separated cells (P0.1..P0.6) or 'all'")
     p_modal.add_argument("--image-key", choices=tuple(PINNED_IMAGES), default=DEFAULT_IMAGE_KEY)
     p_modal.add_argument("--timeout", type=int, default=420)

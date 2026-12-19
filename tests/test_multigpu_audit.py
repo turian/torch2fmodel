@@ -11,7 +11,10 @@ import json
 import math
 from pathlib import Path
 import struct
+import subprocess
 import sys
+import tarfile
+import tempfile
 import unittest
 
 import torch
@@ -172,6 +175,21 @@ class MultiGpuAuditMaxUlpDiffTests(unittest.TestCase):
                 self.assertEqual(self.mod._max_ulp_diff(lhs, rhs), steps)
                 self.assertEqual(self.mod._max_ulp_diff(lhs, lhs.clone()), 0)
 
+    def test_hvp_witness_separates_first_change_and_peak(self):
+        a = torch.tensor([[0.0, 1.0], [-1e-20, 0.0]], dtype=torch.float64)
+        b = a.clone()
+        b[0, 0] = -0.0
+        b.view(torch.int64)[1, 0] += 32768
+        witness = self.mod._hvp_witness(a, b)
+        self.assertEqual(witness["changed"], 2)
+        self.assertEqual(witness["first_change"]["flat_index"], 0)
+        self.assertEqual(witness["first_change"]["ulps"], 1)
+        self.assertEqual(witness["peak"]["flat_index"], 2)
+        self.assertEqual(witness["peak"]["ulps"], self.mod._max_ulp_diff(a, b))
+        self.assertEqual(witness["peak"]["ulps"], 32768)
+        self.assertEqual(float.fromhex(witness["peak"]["repeat"]), b[1, 0].item())
+        self.assertEqual(self.mod._hvp_witness(a, a.clone()), {"changed": 0})
+
     def test_signed_zero_distance_is_one_ulp_across_floating_dtypes(self):
         for dtype in (torch.float64, torch.float32, torch.float16, torch.bfloat16):
             with self.subTest(dtype=dtype):
@@ -256,12 +274,12 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
         cls.mod = _load_multigpu_audit()
 
     def test_accepts_exact_bitwise_mismatch_and_numeric_corruption_signatures(self):
-        msg_assert = "P0.5.side_stream.cold: bitwise mismatch at flat index 0 (lhs=0x4059, rhs=0x0)"
+        msg_assert = "P0.5.side_stream.warm_pinned_cold_cuda: bitwise mismatch at flat index 0 (lhs=0x4059, rhs=0x0)"
         marker_assert = "P0_5_MUTANT_CAUGHT " + json.dumps(
             {
                 "caught": True,
                 "stage": "side_stream_cold_check",
-                "mode": "cold",
+                "mode": "warm_pinned_cold_cuda",
                 "exc_type": "AssertionError",
                 "message": msg_assert,
             },
@@ -281,7 +299,7 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
             {
                 "caught": True,
                 "stage": "side_stream_cold_check",
-                "mode": "cold",
+                "mode": "warm_pinned_cold_cuda",
                 "exc_type": "ValueError",
                 "message": msg_val,
             },
@@ -302,11 +320,6 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
                 "sigabrt_device_side_assert",
                 -6,
                 "CUDA error: device-side assert triggered\nCUDA_ERROR_ASSERT\n",
-            ),
-            (
-                "sigabrt_xid_43",
-                -6,
-                "NVRM: Xid (PCI:0000:00:05): 43, pid=1234\n",
             ),
             (
                 "rc1_accelerator_error_illegal_access",
@@ -352,6 +365,10 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
         enter = "P0_5_COLD_SIDE_STREAM_ENTER\n"
         bad_cases = [
             ("unexpected_pass_rc0", 0, enter + "P0_5_COLD_SIDE_STREAM_EXIT\n", ""),
+            ("unlisted_rc", -11, enter, "CUDA error: device-side assert triggered\n"),
+            ("kernel_log", -6, enter, "NVRM: Xid (PCI:0000:00:05): 43, pid=1234\n"),
+            ("generic_error", 1, enter, "RuntimeError: CUDA error: invalid device ordinal\n"),
+            ("generic_exception", 1, enter, "torch.AcceleratorError: invalid configuration\n"),
             ("import_error_before_enter", 1, "", "ModuleNotFoundError: No module named 'torch2fmodel'\n"),
             ("import_error_after_enter", 1, enter, "ImportError: cannot import name 'foo'\n"),
             ("cuda_oom_before_enter", 1, "", "torch.OutOfMemoryError: CUDA out of memory.\n"),
@@ -365,7 +382,7 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
                 "malformed_marker",
                 1,
                 enter + "P0_5_MUTANT_CAUGHT {not-valid-json\n",
-                "AssertionError: P0.5.side_stream.cold: bitwise mismatch\n",
+                "AssertionError: P0.5.side_stream.warm_pinned_cold_cuda: bitwise mismatch\n",
             ),
             (
                 "wrong_assertion_message",
@@ -376,7 +393,7 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
                     {
                         "caught": True,
                         "stage": "side_stream_cold_check",
-                        "mode": "cold",
+                        "mode": "warm_pinned_cold_cuda",
                         "exc_type": "AssertionError",
                         "message": "P0.5 side-stream setup failed",
                     }
@@ -393,9 +410,9 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
                     {
                         "caught": True,
                         "stage": "side_stream_cold_check",
-                        "mode": "cold",
+                        "mode": "warm_pinned_cold_cuda",
                         "exc_type": "AssertionError",
-                        "message": "P0.5.side_stream.cold: bitwise mismatch at flat index 0",
+                        "message": "P0.5.side_stream.warm_pinned_cold_cuda: bitwise mismatch at flat index 0",
                     }
                 )
                 + "\n",
@@ -429,6 +446,40 @@ class MultiGpuAuditCliAndCellSelectionTests(unittest.TestCase):
             self.mod.run_cells_local([])
         with self.assertRaises(ValueError):
             self.mod.run_cells_local(["INVALID"])
+
+    def test_staging_excludes_uncommitted_edits_and_resolves_requested_revision(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "repo"
+            root.mkdir()
+
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-c", "user.name=test", "-c", "user.email=test@example.invalid",
+                     "-c", "commit.gpgsign=false", *args],
+                    check=True, cwd=root, capture_output=True, text=True,
+                ).stdout.strip()
+
+            git("init", "-q")
+            for name in ("torch2fmodel", "tests", "tools", "scripts"):
+                (root / name).mkdir()
+                (root / name / "probe").write_text("original")
+            for name in ("pyproject.toml", "PACKAGE.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "uv.lock", ".python-version"):
+                (root / name).touch()
+            git("add", ".")
+            git("commit", "-qm", "first")
+            first = git("rev-parse", "HEAD")
+            archive = Path(tmp) / "source.tar.gz"
+            self.assertEqual(self.mod._stage_repo(root, archive, "HEAD"), (first, False))
+            (root / "tools/probe").write_text("second")
+            git("commit", "-qam", "second")
+            (root / "tools/probe").write_text("dirty")
+            (root / "tools/untracked").touch()
+            self.assertEqual(self.mod._stage_repo(root, archive, "HEAD~1"), (first, True))
+            with tarfile.open(archive) as payload:
+                self.assertEqual(payload.extractfile("tools/probe").read(), b"original")
+                self.assertNotIn("tools/untracked", payload.getnames())
+            with self.assertRaises(subprocess.CalledProcessError):
+                self.mod._stage_repo(root, archive, "unknown-revision")
 
     def test_main_cli_exits_nonzero_on_empty_or_invalid_cells_and_versions(self):
         bad_invocations = [
