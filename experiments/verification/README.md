@@ -21,6 +21,11 @@ checks the observations against its own expectations.
   weighted-channel-mean, and `adb_b` / `_adb_b_batch` derivative recipes across
   first- and second-order AD modes and emits raw binary64 values and bit
   patterns without verdicts.
+- `waveform_gradient.py` evaluates verifier-supplied end-to-end `two_f_model`
+  directional sweeps, feature-gradient decompositions (`AvgModDiff1B` and
+  `ADBB`), chunk-boundary replays, and seeded batched/channel VJPs, emitting
+  raw binary64 values, bit patterns, SHA-256 input digests, and discrete
+  branch fingerprints and margins without verdicts.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,

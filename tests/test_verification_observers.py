@@ -163,6 +163,125 @@ class VerificationObserversContractTest(unittest.TestCase):
             cli_obs = json.loads(fake_stdout.getvalue())
             self.assertEqual(cli_obs["recipe_sha256"], parsed["recipe_sha256"])
 
+    def test_waveform_gradient_observer_json_contract(self):
+        from array import array
+        import math
+        import struct
+
+        mod = _load_observer("waveform_gradient")
+
+        def pack_f64le(values: list[float]) -> str:
+            arr = array("d", values)
+            if sys.byteorder != "little":
+                arr.byteswap()
+            return arr.tobytes().hex()
+
+        def f64_bits(value: float) -> str:
+            return f"{struct.unpack('>Q', struct.pack('>d', float(value)))[0]:016x}"
+
+        # 26 frames (26,624 samples) clears the 24-frame modulation warmup and
+        # crosses chunk_frames boundaries while remaining fast in CI.
+        n = 26 * 1024
+        ref = [
+            0.40 * math.sin(2.0 * math.pi * 440.0 * i / 48_000.0)
+            + 0.20 * math.sin(2.0 * math.pi * 1320.0 * i / 48_000.0)
+            for i in range(n)
+        ]
+        est = [
+            (0.28 - 0.08 * (i / n)) * math.sin(2.0 * math.pi * 440.0 * i / 48_000.0 + 0.1)
+            + 0.12 * math.sin(2.0 * math.pi * 880.0 * i / 48_000.0)
+            for i in range(n)
+        ]
+        direction = [1.0 if i == n // 2 else 0.0 for i in range(n)]
+        ref_hex = pack_f64le(ref)
+        est_hex = pack_f64le(est)
+        dir_hex = pack_f64le(direction)
+
+        # Short batch (B=2, C=2, T=26*1024) for isolation_vjp contract coverage.
+        ref_batch_hex = pack_f64le(ref + est + est + ref)
+        est_batch_hex = pack_f64le(est + ref + ref + est)
+
+        recipe = {
+            "schema": "waveform-gradient-recipe-v1",
+            "cases": [
+                {
+                    "id": "mono-sweep",
+                    "kind": "directional_sweep",
+                    "channels": 1,
+                    "samples": n,
+                    "channel_dim": None,
+                    "chunk_frames": 16,
+                    "reference_f64le_hex": ref_hex,
+                    "estimate_f64le_hex": est_hex,
+                    "direction_f64le_hex": dir_hex,
+                    "steps_f64_bits": [f64_bits(2.0 ** -20), f64_bits(2.0 ** -21)],
+                    "include_feature_decomposition": True,
+                    "descent_step_bits": f64_bits(2.0 ** -16),
+                },
+                {
+                    "id": "chunk-parity",
+                    "kind": "chunk_boundary_parity",
+                    "channels": 1,
+                    "samples": n,
+                    "channel_dim": None,
+                    "reference_f64le_hex": ref_hex,
+                    "estimate_f64le_hex": est_hex,
+                    "chunk_frames_list": [16, 7],
+                },
+                {
+                    "id": "batch-isolation",
+                    "kind": "isolation_vjp",
+                    "shape": [2, 2, n],
+                    "channel_dim": -2,
+                    "chunk_frames": 8,
+                    "reference_f64le_hex": ref_batch_hex,
+                    "estimate_f64le_hex": est_batch_hex,
+                    "seeds": [[0], [1]],
+                },
+            ],
+        }
+        raw = json.dumps(recipe).encode("utf-8")
+        obs = mod.observe_recipe(raw)
+        encoded = json.dumps(obs, allow_nan=False)
+        parsed = json.loads(encoded)
+
+        self.assertEqual(parsed["schema"], "waveform-gradient-observation-v1")
+        self.assertEqual(len(parsed["recipe_sha256"]), 64)
+        self.assertEqual(len(parsed["results"]), 3)
+
+        sweep, parity, isolation = parsed["results"]
+        self.assertEqual(sweep["protocol"], "directional-f64-v1")
+        self.assertEqual(len(sweep["rows"]), 5)
+        self.assertEqual(sweep["unhooked_score"]["bits"], sweep["rows"][0]["observation"]["score"]["bits"])
+        self.assertEqual(sweep["rows"][0]["observation"]["branch"]["bands"], 109)
+        self.assertIsNotNone(sweep["feature_decomposition"])
+        self.assertEqual(len(sweep["descent"]["rows"]), 3)
+
+        self.assertEqual(len(parity["entries"]), 2)
+        self.assertEqual(
+            parity["entries"][0]["observation"]["score"]["bits"],
+            parity["entries"][1]["observation"]["score"]["bits"],
+        )
+        self.assertEqual(
+            parity["entries"][0]["gradient_sha256"],
+            parity["entries"][1]["gradient_sha256"],
+        )
+
+        self.assertEqual(isolation["output_shape"], [2])
+        self.assertEqual(len(isolation["seeded_vjps"]), 2)
+
+        if sys.flags.isolated:
+            fake_stdin = io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")
+            fake_stdout = io.StringIO()
+            with (
+                patch.object(sys, "argv", ["waveform_gradient.py"]),
+                patch.object(sys, "stdin", fake_stdin),
+                patch.object(sys, "stdout", fake_stdout),
+            ):
+                mod.main()
+            cli_obs = json.loads(fake_stdout.getvalue())
+            self.assertEqual(cli_obs["recipe_sha256"], parsed["recipe_sha256"])
+
 
 if __name__ == "__main__":
     unittest.main()
