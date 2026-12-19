@@ -64,10 +64,11 @@ whereas batch-1 A100 trailed one-thread CPU (`28.1 clips/s`) and no native C
 or Rust scorer was timed in that study.
 
 [Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
-passed with fixed branches. In 0.9.4 (and 0.9.2–0.9.3), full sustained CPU
+passed with fixed branches. In 0.9.4 (as in 0.9.3), full sustained CPU
 gradients passed with zero failed coordinates, whereas CUDA sustained gradients
 still differed beyond tolerance at 41,954–46,720 of 131,072 coordinates across
-eight GPUs.
+eight GPUs (in 0.9.2, CPU also passed with zero failed coordinates while CUDA
+differed at 46,063–47,412 of 131,072 coordinates).
 
 In [verify2fmodel](https://github.com/turian/verify2fmodel) we use
 [Lean proofs](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
@@ -664,13 +665,13 @@ establish compatibility with every Python and Torch version.
 | CUDA frozen-challenge strict branch sign (cases A–C) | **FAIL** (frame 85, band 101, 8 GPUs) | **FAIL** (frame 85, band 101, 8 GPUs) | **FAIL** (frame 84, band 105, 8 GPUs) | **FAIL** (frame 84, 189 signs / 141 exp) | **FAIL** (frame 84, 189 signs / 141 exp) |
 | CUDA sustained samplewise gradient parity | **FAIL** (41,954–46,720 / 131,072, 8 GPUs) | **FAIL** (41,954–46,720 / 131,072, 8 GPUs) | **FAIL** (46,063–47,412 / 131,072, 8 GPUs) | **FAIL** (59,804 / 131,072, A100) | **FAIL** (59,804 / 131,072, A100) |
 | Multi-GPU `L4:2` wheel smoke (incl. `TwoFModel`) | **PASS** (`0.0` max abs) | **PASS** (`0.0` max abs) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
-| Modal L4 5-section CUDA & `TwoFModel` audit ([docs/cuda.md](docs/cuda.md)) | **NOT RUN** on wheel (post-`#429` audit **PASS**, 11/11) | **NOT RUN** on wheel (post-`#429` audit **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Modal L4 5-section CUDA & `TwoFModel` audit ([docs/cuda.md](docs/cuda.md)) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) audit **PASS**, 11/11) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) audit **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
 | Custom CUDA C++/NVRTC kernel sanitizer (`memcheck`/`racecheck`) | **NOT APPLICABLE** (pure ATen/cuFFT) | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** |
 
 The SASSEC calibration checks verify numerical parity with the AudioLabs
-reference table, not unseen perceptual generalization. On the frozen challenge,
-cases D and E passed on all tested GPUs in `0.9.2`–`0.9.4`, and `ADBB`
-gradients and bilateral finite differences passed on all tested GPUs. See
+reference table, not unseen perceptual generalization. In `0.9.2`–`0.9.4`,
+frozen-challenge cases D and E passed on all eight tested GPUs, and `ADBB`
+gradients and bilateral finite differences passed on all eight tested GPUs. See
 [docs/verification.md](docs/verification.md#release-qualification-matrix) for
 exact per-version commits, run IDs and receipt links.
 

@@ -34,7 +34,7 @@ based on committed receipts:
 | CUDA frozen-challenge strict branch sign (A–C) | **FAIL** (frame 85, band 101, 8 GPUs) | **FAIL** (frame 85, band 101, 8 GPUs) | **FAIL** (frame 84, band 105, 8 GPUs) | **FAIL** (frame 84, 189 signs / 141 exp) | **FAIL** (frame 84, 189 signs / 141 exp) |
 | CUDA sustained samplewise gradient parity | **FAIL** (41,954–46,720 / 131,072, 8 GPUs) | **FAIL** (41,954–46,720 / 131,072, 8 GPUs) | **FAIL** (46,063–47,412 / 131,072, 8 GPUs) | **FAIL** (59,804 / 131,072, A100) | **FAIL** (59,804 / 131,072, A100) |
 | Multi-GPU `L4:2` wheel smoke (incl. `TwoFModel`) | **PASS** (`0.0` max abs) | **PASS** (`0.0` max abs) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
-| Modal L4 5-section CUDA & `TwoFModel` audit ([cuda.md](cuda.md)) | **NOT RUN** on wheel (post-`#429` audit **PASS**, 11/11) | **NOT RUN** on wheel (post-`#429` audit **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Modal L4 5-section CUDA & `TwoFModel` audit ([cuda.md](cuda.md)) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) audit **PASS**, 11/11) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) audit **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
 | Custom CUDA C++/NVRTC kernel sanitizer (`memcheck`/`racecheck`) | **NOT APPLICABLE** (pure ATen/cuFFT) | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** |
 
 ## What passed on 0.9.4?
@@ -77,7 +77,7 @@ and published the full records in [verify2fmodel v0.9.4](https://github.com/turi
   Separately, the five-section Modal L4 CUDA and `TwoFModel` audit (11/11 unit
   tests in `tests/test_cuda_metric.py`, 23/23 constant tables at `0 ULP`,
   `compute-sanitizer --tool initcheck`, deterministic NaN-fill, and 200
-  heterogeneous batches) passed on post-`#429` `main` as documented in
+  heterogeneous batches) passed on post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) `main` as documented in
   [docs/cuda.md](cuda.md).
 
 ## What passed on 0.9.3?

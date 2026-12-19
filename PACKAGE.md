@@ -176,7 +176,7 @@ versioned qualification matrix summarizes verified outcomes across releases:
 | CUDA frozen-challenge strict branch sign (A–C) | **FAIL** (frame 85, 8 GPUs) | **FAIL** (frame 85, 8 GPUs) | **FAIL** (frame 84, 8 GPUs) | **FAIL** (frame 84, A100) | **FAIL** (frame 84, A100) |
 | CUDA sustained samplewise gradients | **FAIL** (41,954–46,720 / 131,072) | **FAIL** (41,954–46,720 / 131,072) | **FAIL** (46,063–47,412 / 131,072) | **FAIL** (59,804 / 131,072) | **FAIL** (59,804 / 131,072) |
 | Multi-GPU `L4:2` smoke (incl. `TwoFModel`) | **PASS** (`0.0` max abs) | **PASS** (`0.0` max abs) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
-| Modal L4 5-section CUDA & `TwoFModel` audit | **NOT RUN** on wheel (post-`#429` **PASS**, 11/11) | **NOT RUN** on wheel (post-`#429` **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Modal L4 5-section CUDA & `TwoFModel` audit | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) **PASS**, 11/11) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
 | Custom CUDA kernel sanitizer (`memcheck`/`racecheck`) | **NOT APPLICABLE** (pure ATen/cuFFT) | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** |
 
 Reproducing SASSEC verifies numerical parity with the AudioLabs reference table,
