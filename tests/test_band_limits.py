@@ -81,6 +81,36 @@ class BandLimits(unittest.TestCase):
         for preds, target in ((-y, x), (-y, -x)):
             torch.testing.assert_close(two_f_model(preds, target), noisy, rtol=0, atol=0)
 
+    def test_stereo_single_channel_polarity_reversal_scores_100_despite_mono_cancellation(self):
+        # Single-channel stereo polarity inversion ([x, -x] vs [x, x]) cancels
+        # identically to silence under mono downmix while scoring a perfect 100.0
+        # on active stereo frames. See https://github.com/turian/torch2fmodel/issues/483.
+        x = self.x
+        target = torch.stack([x, x])
+        preds = torch.stack([x, -x])
+
+        # Exact mono-downmix cancellation on the prediction vs active reference.
+        mono_pred = preds.mean(0)
+        mono_target = target.mean(0)
+        torch.testing.assert_close(mono_pred, torch.zeros_like(x), rtol=0, atol=0)
+        self.assertGreater(mono_target.square().mean().item(), 0.01)
+
+        # Joint stereo 2f-model scores 100.0 with active frames (not silent-ref ceiling).
+        score = two_f_model(preds, target, channel_dim=-2)
+        self.assertEqual(score.item(), 100.0)
+        details = twof.two_f_model_details(reference=target, degraded=preds, channel_dim=-2)
+        identical = twof.two_f_model_details(reference=target, degraded=target, channel_dim=-2)
+        self.assertTrue(details.has_active_reference.item())
+        self.assertGreater(details.active_frames.item(), 24)
+        self.assertEqual(details.clipped.item(), 100.0)
+        torch.testing.assert_close(details.raw, identical.raw, rtol=0, atol=0)
+        torch.testing.assert_close(details.avg_mod_diff_1b, identical.avg_mod_diff_1b, rtol=0, atol=0)
+        torch.testing.assert_close(details.adb_b, identical.adb_b, rtol=0, atol=0)
+
+        # Control: evaluating the mono downmix immediately exposes the cancellation.
+        downmix_score = two_f_model(mono_pred, mono_target).item()
+        self.assertLess(downmix_score, 20.0)
+
     def test_hop_phase_moves_the_score(self):
         # The same audio, delayed by k < 1024 shared zeros, spans different frames.
         x, y = self.x, self.y

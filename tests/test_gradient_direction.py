@@ -220,6 +220,83 @@ class DeadZones(unittest.TestCase):
         self.assertEqual(curvatures[1], curvatures[0])
         self.assertNotEqual(curvatures[1], 0)
 
+    def test_positive_saturation_surrogate_diverges_from_local_finite_differences(self):
+        # On (32767/32768, 1], forward clamping min(32768 * x, 32767) is constant
+        # so the true local derivative is 0, whereas autograd intentionally passes
+        # the straight-through surrogate using the 32767/32768 boundary slope
+        # (32,768 counts per unit input). See https://github.com/turian/torch2fmodel/issues/483.
+        target = _noise(8192, 0)
+        reference = (target * 32768).round().clamp_max(32767).short()[None, None]
+        cap = 32767 / 32768
+        boundary = target.clone()
+        boundary[4000], boundary[4100] = cap, -1.0
+        boundary_score, _, boundary_grad = _gain_slope(boundary, target)
+
+        counts = (boundary * 32768)[None, None].requires_grad_()
+        clipped_score = batch.score_batch(reference, counts).clipped[0]
+        count_grad, = torch.autograd.grad(clipped_score, counts)
+        expected_surrogate_slope = 32768.0 * count_grad[0, 0, 4000].item()
+        self.assertLess(expected_surrogate_slope, 0)
+        self.assertAlmostEqual(
+            boundary_grad[4000].item(),
+            expected_surrogate_slope,
+            delta=1e-12 * abs(expected_surrogate_slope),
+        )
+
+        # Strictly inside (32767/32768, 1): local centered finite difference is 0
+        # while autograd returns the nonzero 32767/32768 boundary-slope surrogate.
+        mid = 0.5 * (cap + 1.0)
+        h = 1e-6
+        self.assertGreater(mid - h, cap)
+        self.assertLess(mid + h, 1.0)
+        preds_mid = boundary.clone()
+        preds_mid[4000] = mid
+        mid_plus = preds_mid.clone()
+        mid_minus = preds_mid.clone()
+        mid_plus[4000] = mid + h
+        mid_minus[4000] = mid - h
+        mid_score, _, mid_grad = _gain_slope(preds_mid, target)
+        score_plus = _score(mid_plus, target)
+        score_minus = _score(mid_minus, target)
+        local_centered_fd = (score_plus - score_minus) / (2 * h)
+        self.assertEqual(mid_score, boundary_score)
+        self.assertEqual(score_plus, boundary_score)
+        self.assertEqual(score_minus, boundary_score)
+        self.assertEqual(local_centered_fd, 0.0)
+        self.assertEqual(mid_grad[4000].item(), boundary_grad[4000].item())
+        self.assertNotEqual(mid_grad[4000].item(), local_centered_fd)
+
+        # At x = 1.0, a strictly inward step (1.0 - h > 32767/32768) still has
+        # true local inward derivative 0, while autograd keeps the boundary slope.
+        self.assertGreater(1.0 - h, cap)
+        preds_one = boundary.clone()
+        preds_one[4000] = 1.0
+        preds_inward = boundary.clone()
+        preds_inward[4000] = 1.0 - h
+        one_score, _, one_grad = _gain_slope(preds_one, target)
+        local_inward_fd = (one_score - _score(preds_inward, target)) / h
+        self.assertEqual(local_inward_fd, 0.0)
+        self.assertEqual(one_grad[4000].item(), boundary_grad[4000].item())
+        self.assertNotEqual(one_grad[4000].item(), local_inward_fd)
+
+        # Control strictly below 32767/32768: local centered FD agrees with autograd.
+        below = boundary.clone()
+        below[4000] = cap - 1e-6
+        h_ctrl = 1e-7
+        self.assertLess(below[4000].item() + h_ctrl, cap)
+        below_plus = below.clone()
+        below_minus = below.clone()
+        below_plus[4000] += h_ctrl
+        below_minus[4000] -= h_ctrl
+        _, _, below_grad = _gain_slope(below, target)
+        below_fd = (_score(below_plus, target) - _score(below_minus, target)) / (2 * h_ctrl)
+        self.assertLess(below_fd, 0)
+        self.assertAlmostEqual(
+            below_grad[4000].item(),
+            below_fd,
+            delta=1e-5 * abs(below_fd),
+        )
+
 
 def _tie_aware_modulation(ref_es, test_es, ref_state, test_state, retention, noise_weight):
     # Variant of modulation._modulation_detached whose test-stream envelope abs

@@ -1,16 +1,18 @@
 # Guide to the 2f-model
 
 We compare an estimate with an aligned 48 kHz reference using the
-[installed PyTorch scorer](../README.md#install). For the [published 0.9.0 files](https://pypi.org/project/torch2fmodel/0.9.0/#files),
-we link the [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.0)
-and the [original report](https://github.com/turian/verify2fmodel/tree/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0).
-The report identifies the earlier verifier revision used for qualification.
+[installed PyTorch scorer](../README.md#install). For the latest
+[published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files),
+we link the [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.4)
+and the [0.9.4 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4).
+See the [versioned qualification matrix](verification.md#release-qualification-matrix)
+for `0.9.0`–`0.9.4` receipts and verifier revisions.
 
 | To understand | Read |
 | --- | --- |
 | Inputs, units and the reported score | [Quickstart](../README.md) and [WAV example](../examples/score_wav.py) |
 | When a score of 100 is uninformative | [Coverage before averaging](../README.md#check-coverage-before-averaging) |
-| Where CPU and CUDA disagree | [Published and private A100 comparisons](verification.md#a100-comparisons) |
+| CUDA verification, `TwoFModel` GPU audit, and CPU/CUDA limits | [CUDA audit](cuda.md) and [versioned qualification matrix](verification.md#release-qualification-matrix) |
 | Which claims have evidence | [Verification methods and limits](verification.md) and [stage evidence](stages.md) |
 | How we qualify a version and verify the PyPI install | [Release runbook](release.md) |
 | How the two features determine the score | [The 2f-model study](research.md) |
