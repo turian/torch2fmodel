@@ -300,6 +300,22 @@ per-release `cuda.json` receipts (such as the
 and the historical [0.9.0 A100 receipt](#a100-comparisons)) alongside the
 five-section L4 audit in [docs/cuda.md](cuda.md) for GPU claims.
 
+For new CPU receipts, we check the exact 11 ordered batch layouts, the frozen
+A–E feature and score outputs against the pinned McGill records, and the
+directional derivatives on both sides of each chunk-state intervention. The
+largest finite-difference step changes a truncated dB value from −11 to −10.
+We use only the two smaller steps to check the fixed-branch derivative.
+We check NaN, infinity and over-budget rejection separately.
+
+We record the operands at the largest absolute gradient error and at the
+largest excess over the elementwise tolerance. We check both, the peak
+magnitudes and the reported failure count for consistency. An explained
+sustained tie still carries a full-vector `FAIL`. The experiment checks every
+coordinate and precursor frame. The collector can verify the recorded extrema
+and their limits but cannot reconstruct every element from those summaries.
+The [archived 0.9.4 experiment](https://github.com/turian/torch2fmodel/actions/runs/50313467236/job/155197687268)
+provides regression inputs. Its original receipt predates these additional fields.
+
 The reference CPU job runs the [collector](../scripts/release_evidence.py)
 after all input-producing commands exit successfully. With their outputs in
 `$results`, the build's manifest digest in `$manifest` and the candidate

@@ -68,7 +68,7 @@ class Handoff(unittest.TestCase):
                              reference_cpu={"status": "passed"})
         self.manifest = dict(schema_version=1, repository=REPO, source_sha=self.sha, run_id=12, run_attempt=1,
                              distribution=PROJECT, version=self.version, mode="private",
-                             verifier=dict(repository="turian/verify2fmodel", revision="b" * 40,
+                             verifier=dict(repository="turian/verify2fmodel", revision=PINNED_VERIFIER_SHA,
                                            workflow=".github/workflows/verify-candidate.yml", job="Independent verifier"),
                              artifacts={n: {"sha256": self.hashes[n], "size": len(self.files[n])} for n in self.names})
         self.qual_run = dict(id=12, repository={"full_name": REPO}, head_repository={"full_name": REPO},

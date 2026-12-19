@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["modal==1.7.0"]
+# ///
 """Systematic multi-GPU correctness audit harness and Modal L4:2 launcher for torch2fmodel.
 
 Implements Pre-release P0.1-P0.6 of https://github.com/turian/torch2fmodel/issues/442
@@ -52,9 +56,7 @@ PINNED_IMAGES: dict[str, dict[str, str]] = {
     },
 }
 DEFAULT_IMAGE_KEY = "2.14.1+cu130"
-TORCHMETRICS_PIN = "torchmetrics==1.9.0"  # Uploaded 2026-03-09 (>14 days old).
-UV_BUILD_PIN = "uv-build==0.13.8"
-PACKAGING_PIN = "packaging==26.4"
+PACKAGES = ("torchmetrics==1.9.0", "uv-build==0.13.8", "packaging==26.4")
 
 # Approximate Modal L4 GPU list rate (US$/GPU-second, rounded up in reporting).
 L4_USD_PER_GPU_SEC = 0.000222
@@ -2733,9 +2735,7 @@ def run_modal_audit(args: argparse.Namespace) -> int:
         image = (
             modal.Image.from_registry(image_ref)
             .pip_install(
-                TORCHMETRICS_PIN,
-                UV_BUILD_PIN,
-                PACKAGING_PIN,
+                *PACKAGES,
                 extra_options="--break-system-packages",
             )
             .add_local_dir(stage_dir, remote_path="/workspace")

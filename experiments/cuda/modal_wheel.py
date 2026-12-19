@@ -1,3 +1,7 @@
+# /// script
+# requires-python = ">=3.11"
+# dependencies = ["modal==1.7.0"]
+# ///
 """Replay a digest-pinned release wheel in one ephemeral five-minute CUDA sandbox."""
 import argparse
 import hashlib

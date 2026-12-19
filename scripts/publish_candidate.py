@@ -214,6 +214,15 @@ def verify_off_github_odaq(odaq_receipt_ref, *, version, source_sha, wheel_sha25
 def check_run(run, artifact, jobs, *, sha, run_id, artifact_id, archive_hash, version, mode,
               has_odaq_receipt=False):
     require(mode in ("private", "public"), "Invalid qualification mode")
+    check_candidate(run, artifact, jobs, sha=sha, run_id=run_id, artifact_id=artifact_id,
+                    archive_hash=archive_hash, version=version)
+    if mode == "public" and not has_odaq_receipt:
+        require(any(job["name"] == ODAQ_JOB for job in jobs), f"Missing {ODAQ_JOB} on this attempt")
+
+
+def check_candidate(run, artifact, jobs, *, sha, run_id, artifact_id, archive_hash, version):
+    """Check acquisition provenance, including any hosted jobs that actually ran."""
+    require(type(run["run_attempt"]) is int and run["run_attempt"] > 0, "Invalid qualification attempt")
     require(run["id"] == run_id and run["repository"]["full_name"] == REPO
             and run["head_repository"]["full_name"] == REPO and run["head_sha"] == sha
             and run["head_branch"] in {"main", f"v{version}"}
@@ -224,8 +233,6 @@ def check_run(run, artifact, jobs, *, sha, run_id, artifact_id, archive_hash, ve
             and artifact["digest"] == "sha256:" + archive_hash and artifact["workflow_run"]["id"] == run_id
             and artifact["workflow_run"]["head_sha"] == sha, "Wrong or expired qualification artifact")
     required_jobs = ["Independent verifier / Replay installed archives", "Qualify distributions"]
-    if mode == "public" and not has_odaq_receipt:
-        required_jobs.append(ODAQ_JOB)
     for name in required_jobs:
         matches = [job for job in jobs if job["name"] == name]
         require(len(matches) == 1 and matches[0]["conclusion"] == "success" and matches[0]["status"] == "completed"
@@ -259,7 +266,7 @@ def unpack(data, archive_hash, destination, *, sha, run_id, attempt, version, mo
         verifier = manifest["verifier"]
         require(verifier["repository"] == "turian/verify2fmodel" and verifier["job"] == "Independent verifier"
                 and verifier["workflow"] == ".github/workflows/verify-candidate.yml"
-                and re.fullmatch("[0-9a-f]{40}", verifier["revision"]), "Expected pinned independent verifier")
+                and verifier["revision"] == PINNED_VERIFIER_SHA, "Expected pinned independent verifier")
         artifacts = manifest["artifacts"]
         require(set(artifacts) == set(names), "Wrong qualified distribution names")
         hashes = {}

@@ -124,7 +124,7 @@ Public releases require ODAQ evidence through one of two enforced paths:
    [verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238)).
    Until an end-to-end devbox run completes, the hosted `include_odaq=true`
    job in `release-qualification.yml` remains available as the working
-   fallback. Whenever `odaq_receipt_ref` is omitted in `public` mode, both
+   fallback. For the final public handoff without `odaq_receipt_ref`, both
    `scripts/publish_candidate.py` and `scripts/release.py` require that
    hosted ODAQ job to have succeeded on the same qualification attempt.
 
@@ -169,9 +169,10 @@ Keep main at this commit through reinstall. We dispatch
 receipt, or with `include_odaq=true` as the hosted fallback while
 [devbox#1386](https://github.com/turian-2027/devbox/issues/1386) and
 [verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238) are
-open. Both `scripts/publish_candidate.py` and `scripts/release.py` fail closed
-if `mode=public` lacks valid ODAQ evidence, and also fail closed whenever a
-hosted ODAQ job ran and did not succeed on the same attempt.
+open. We use `scripts/release.py --acquire-only` to obtain the public candidate
+when the hosted ODAQ caller explicitly skipped replay. Both the final archive
+handoff and publication still require ODAQ evidence. Every path checks that
+any hosted ODAQ comparison succeeded on the same attempt.
 
 Public qualification requires permitted noncommercial research and
 [all 210 ODAQ trials](https://github.com/turian/torch2fmodel/issues/264)
@@ -259,15 +260,18 @@ recheck the ref, authorization and any PyPI activity.
 test "$(git rev-parse HEAD)" = "$commit"
 test -z "$(git status --porcelain)"
 gh run view "${run:?qualification ID}" -R "$repo"
-# Hosted ODAQ fallback (or private mode):
-uv --no-config run --no-project --python 3.12 python scripts/release.py \
-  --ref "$commit" --run "$run" --mode "$mode"
-# Off-GitHub schema-2 receipt (once committed to verify2fmodel at $odaq_receipt_ref):
-# uv --no-config run --no-project --python 3.12 python scripts/release.py \
-#   --ref "$commit" --run "$run" --mode public \
-#   --odaq-receipt-ref "${odaq_receipt_ref:?verify2fmodel SHA}" \
-#   --odaq-verifier-bin "${odaq_verifier_bin:?pinned replay_odaq binary}"
+if [ "$mode" = public ] && [ "${odaq:?dispatch include_odaq value}" = false ]; then
+  uv --no-config run --no-project --python 3.12 python -B scripts/release.py \
+    --ref "$commit" --run "$run" --mode public --acquire-only
+else
+  uv --no-config run --no-project --python 3.12 python -B scripts/release.py \
+    --ref "$commit" --run "$run" --mode "$mode"
+fi
 ```
+
+In acquisition mode, exit 0 and `promotion_ready: false` let us stage the
+digest-checked candidate for measurement. ODAQ remains pending. We must run
+the final public reader below after recording the off-GitHub result.
 
 Retry only the reader on pending (3). Stop on failure (1) or blocked (2).
 On pass (0), save the JSON line, attempt URL, UTC `expires`, both file hashes,
@@ -317,6 +321,21 @@ devbox run -workload octave -size 8xlarge \
 # Copy $odaq_out/odaq.json and $odaq_out/odaq.sha256 into verify2fmodel
 # results/torch2fmodel/$version/ with record.sha256 and record its commit as odaq_receipt_ref.
 ```
+
+After off-GitHub replay, we require a fresh read of the same artifact.
+For reused answers, we set `prior_fresh_odaq_version` to the earlier fresh
+version described above. For fresh answers, we leave it unset.
+
+```sh
+uv --no-config run --no-project --python 3.12 python -B scripts/release.py \
+  --ref "$commit" --run "$run" --mode public \
+  --odaq-receipt-ref "${odaq_receipt_ref:?merged verify2fmodel SHA}" \
+  --prior-fresh-odaq-version "${prior_fresh_odaq_version:-}" \
+  --odaq-verifier-bin "${odaq_verifier_bin:?pinned replay_odaq binary}"
+```
+
+We require `PASS public archive handoff` and match the attempt, artifact ID,
+ZIP digest and distribution hashes to the candidate we measured.
 
 Record CPU and [CUDA](../experiments/cuda/README.md)
 results on this wheel with full audio where permitted. The command only stages

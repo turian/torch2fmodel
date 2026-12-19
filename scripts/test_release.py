@@ -90,6 +90,44 @@ class Release(unittest.TestCase):
              self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):
             self.read("public", odaq_receipt_ref=odaq_ref, odaq_verifier_bin="/fake/replay_odaq")
 
+    def test_acquire_then_require_odaq(self):
+        self.data.manifest["mode"] = "public"
+        bundle = self.data.bundle().read_bytes()
+        self.artifact["digest"] = "sha256:" + digest(bundle)
+        caller = dict(self.data.jobs[0], name=release.ODAQ_CALLER_JOB, conclusion="skipped")
+        with patch("release.subprocess.run", side_effect=lambda cmd, stdout, check: stdout.write(bundle)):
+            with self.assertRaisesRegex(ValueError, "explicitly skipped"):
+                self.read("public", acquire_only=True)
+            self.data.jobs.append(caller)
+            self.assertEqual(self.read("public", acquire_only=True), 0)
+            self.assertNotIn("PASS", self.last_output)
+            summary = json.loads(self.last_output.splitlines()[1])
+            self.assertIs(summary["promotion_ready"], False)
+            self.assertEqual(summary["odaq"], "pending")
+            self.assertEqual(summary["files"], self.data.hashes)
+            self.assertEqual((summary["artifact_id"], summary["artifact_sha256"]), (13, digest(bundle)))
+            with self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
+                self.read("public")
+            with self.assertRaisesRegex(ValueError, "Acquisition requires public"):
+                self.read("private", acquire_only=True)
+            for option in ("odaq_receipt_ref", "prior_fresh_odaq_version", "odaq_verifier_bin"):
+                with self.subTest(option=option), self.assertRaisesRegex(ValueError, "without ODAQ"):
+                    self.read("public", acquire_only=True, **{option: "a"*40})
+            for target, change in ((caller, {"run_attempt": 2}), (caller, {"conclusion": "failure"}),
+                                   (self.data.jobs[0], {"status": "in_progress"}),
+                                   (self.artifact, {"digest": "sha256:" + "0"*64}),
+                                   (self.data.qual_run, {"head_repository": {"full_name": "other"}})):
+                with self.subTest(change=change), patch.dict(target, change), self.assertRaises(ValueError):
+                    self.read("public", acquire_only=True)
+        for target, change in ((self.data.manifest, {"mode": "private"}),
+                               (self.data.manifest["verifier"], {"revision": "a"*40})):
+            with patch.dict(target, change):
+                bundle = self.data.bundle().read_bytes()
+                self.artifact["digest"] = "sha256:" + digest(bundle)
+                with patch("release.subprocess.run", side_effect=lambda cmd, stdout, check: stdout.write(bundle)), \
+                     self.assertRaises(ValueError):
+                    self.read("public", acquire_only=True)
+
     def test_block_incomplete(self):
         self.inventory["total_count"] = 2
         self.assertEqual(self.read(), 2)

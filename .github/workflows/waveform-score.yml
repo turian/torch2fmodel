@@ -255,6 +255,16 @@ jobs:
           }
           scalar() { python "$root/six-pairs/torch_sassec.py"; }
           run_ci_pair batch scalar
+          # Exercise the collector against the live experiments even on PRs.
+          python -I - "$GITHUB_WORKSPACE/scripts/release_evidence.py" "$results" <<'PYTHON'
+          from pathlib import Path
+          import runpy, sys
+          collector = runpy.run_path(sys.argv[1])
+          logs = {p.name: p.read_text() for p in Path(sys.argv[2]).glob("*.log")}
+          collector["layouts"](collector["rows"](logs["batch.log"]))
+          collector["experiment_checks"](logs)
+          print("Validated batch layouts, frozen cases and gradient diagnostics")
+          PYTHON
           cp "$DEVBOX_OUT_DIR/results.jsonl" "$results/scalar.jsonl"
           (cd "$GITHUB_WORKSPACE/dist" && sha256sum --check --strict checksums.sha256)
       - name: Compare six genuine mono and duplicated-stereo cases to the native driver
