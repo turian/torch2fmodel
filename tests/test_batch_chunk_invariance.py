@@ -22,6 +22,7 @@ import unittest
 
 import torch
 
+from _bitwise import same_bits
 import torch2fmodel as twof
 from torch2fmodel import batch, excitation, waveform
 from torch2fmodel._basic_bands import BANDS_HZ
@@ -119,16 +120,16 @@ class ExcitationInvariance(unittest.TestCase):
         ):
             with self.subTest(label):
                 out = excitation.mcgill_excitation(batch_power)
-                self.assertTrue(torch.equal(out.band_power[index], single.band_power))
-                self.assertTrue(torch.equal(out.unsmeared[index], single.unsmeared))
+                self.assertTrue(same_bits(out.band_power[index], single.band_power))
+                self.assertTrue(same_bits(out.unsmeared[index], single.unsmeared))
 
         # Grouping matches exact left-to-right McGill bin accumulation.
-        self.assertTrue(torch.equal(single.band_power, expected))
+        self.assertTrue(same_bits(single.band_power, expected))
         # Negative control: reversing bin summation order changes rounded band powers.
         reversed_bins = constants.band_bins.flip(-1)
         reversed_weights = constants.band_weights.flip(-1)
         reversed_grouped = excitation._apply_grouping(weighted0, reversed_bins, reversed_weights)
-        self.assertFalse(torch.equal(reversed_grouped, expected))
+        self.assertFalse(same_bits(reversed_grouped, expected))
 
         # Compact table preserves every nonzero overlap weight with no loss.
         self.assertEqual(tuple(constants.band_bins.shape), (109, 27))
@@ -136,13 +137,13 @@ class ExcitationInvariance(unittest.TestCase):
         self.assertEqual(int((constants.band_weights > 0).sum().item()), 875)
         reconstructed = torch.zeros_like(overlap.T)
         reconstructed.scatter_add_(-1, constants.band_bins, constants.band_weights)
-        self.assertTrue(torch.equal(reconstructed, overlap.T))
+        self.assertTrue(same_bits(reconstructed, overlap.T))
 
         # Degenerate zero-overlap table returns the exact 1e-12 floor without error.
         empty_bins, empty_weights = excitation._grouping_table(torch.zeros((1025, 3), dtype=torch.float64))
         self.assertEqual(tuple(empty_weights.shape), (3, 0))
         floored = excitation._apply_grouping(weighted0, empty_bins, empty_weights)
-        self.assertTrue(torch.equal(floored, torch.full((3,), 1e-12, dtype=torch.float64)))
+        self.assertTrue(same_bits(floored, torch.full((3,), 1e-12, dtype=torch.float64)))
 
     def test_spread_matches_ascending_source_band_sum_and_is_shape_invariant(self):
         """Check that `_spread` uses ascending source-band reduction order.
@@ -178,17 +179,17 @@ class ExcitationInvariance(unittest.TestCase):
         expected = acc.pow(1 / 0.4)
 
         single = excitation._spread(pitch[0], center)
-        self.assertTrue(torch.equal(single, expected))
+        self.assertTrue(same_bits(single, expected))
         # Negative control: reversing source-band summation order changes rounded excitation.
         reversed_spread = terms.flip(-2).cumsum(dim=-2)[-1, :].pow(1 / 0.4)
-        self.assertFalse(torch.equal(reversed_spread, expected))
+        self.assertFalse(same_bits(reversed_spread, expected))
         for label, batch_pitch, index in (
             ("M=2 row 1", pitch[:2].flip(0), (1,)),
             ("M=5 row 0", pitch, (0,)),
             ("3D [2,2,109] row (1,1)", pitch[:4].flip(0).reshape(2, 2, 109), (1, 1)),
         ):
             with self.subTest(label):
-                self.assertTrue(torch.equal(excitation._spread(batch_pitch, center)[index], single))
+                self.assertTrue(same_bits(excitation._spread(batch_pitch, center)[index], single))
 
 
 class BatchChunkInvariance(unittest.TestCase):
@@ -239,8 +240,8 @@ class BatchChunkInvariance(unittest.TestCase):
                     norm = twof.two_f_model(preds, target.expand_as(preds), chunk_frames=chunk)
 
                     self.assertEqual(rows.retained_mask[pos].tolist(), [True, True])
-                    self.assertTrue(torch.equal(rows.probability[pos], scalar_rows.probability))
-                    self.assertTrue(torch.equal(rows.steps[pos], scalar_rows.steps))
+                    self.assertTrue(same_bits(rows.probability[pos], scalar_rows.probability))
+                    self.assertTrue(same_bits(rows.steps[pos], scalar_rows.steps))
                     self.assertEqual((rows.probability[pos] > 0.5).tolist(),
                                      (scalar_rows.probability > 0.5).tolist())
                     self.assertEqual(feat.adb_b[pos].item(), scalar_feat.adb_b.item())

@@ -13,6 +13,8 @@ from inputs import CASES, GENERATOR, HERE, HOP, MANIFEST, require, verify_inputs
 sys.path.insert(0, str(HERE.parent / "first-slice" / "mcgill"))
 from trace import ARCHIVES, prepare_observer, run
 from eof import score
+sys.path.insert(0, str(HERE.parent / "six-pairs"))
+from clipping import clip_branch
 
 FIELDS = ("Mt1B-left", "Mt1B-right", "Wt-left", "Wt-right", "Pc", "Qc")
 
@@ -44,7 +46,7 @@ def observe(case, wavs, source, shims, folder):
               "first_modulation": first + max(0, 24 - warmup),
               "features_and_score": score(original), "feature_bits_adb_mod": original}
     raw = result["features_and_score"]["raw"]
-    result["clip_branch"] = "low" if raw < 0 else "high" if raw > 100 else "interior"
+    result["clip_branch"] = clip_branch(raw)
     return result, data
 
 

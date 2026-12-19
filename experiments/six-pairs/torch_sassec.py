@@ -12,6 +12,7 @@ import wave
 import zipfile
 from pathlib import Path
 
+from clipping import clip_branch
 from compare import DATA, HERE, MANIFEST, OUT, record, score
 from sassec import REFERENCE_SHA256, check_results, published_cases, require_hash, signals_member
 from stage import SASSEC
@@ -66,8 +67,6 @@ def compare_original(pair, observed, expected):
             raise ValueError(f"{pair}: nonfinite {key}, native Torch {observed[key]}, McGill {expected[key]}")
         if not math.isclose(observed[key], expected[key], abs_tol=budget, rel_tol=0):
             raise ValueError(f"{pair}: {key} native Torch {observed[key]}, McGill {expected[key]}, budget {budget}")
-    def clip_branch(raw):
-        return (raw < 0, raw > 100)
     if clip_branch(observed["raw"]) != clip_branch(expected["raw"]):
         raise ValueError(f"{pair}: clipping decisions differ for {observed['raw']} and {expected['raw']}")
 

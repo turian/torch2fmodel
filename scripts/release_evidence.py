@@ -68,6 +68,12 @@ def one(records, key):
     return matches[0]
 
 
+def clip_region(raw):
+    # Independently distinguish the two exact boundaries, both plateaus and the interior.
+    number(raw)
+    return raw < 0, raw == 0, raw == 100, raw > 100
+
+
 def corpus(observations, expected, path):
     require(len(expected) == len(observations) == 182, f"{path}: expected 182 ordered observations")
     maxima = dict.fromkeys(LIMITS, 0.0)
@@ -82,7 +88,7 @@ def corpus(observations, expected, path):
             err = abs(value - ref[key])
             require(math.isfinite(err) and err <= limit, f"{path} {pair} {key}: {err} exceeds {limit}")
             maxima[key] = max(err, maxima[key])
-        require((obs['raw'] < 0, obs['raw'] > 100) == (ref['raw'] < 0, ref['raw'] > 100),
+        require(clip_region(obs['raw']) == clip_region(ref['raw']),
                 f"{path} {pair}: clipping decision differs")
         identity = pair[0] == pair[1]
         clipped = obs['score' if path == 'scalar' else 'clipped']
@@ -336,7 +342,7 @@ def frozen_checks(text):
         require(set(scalars) == set(LIMITS), f'{case}: frozen scalar inventory')
         for name, tol in LIMITS.items():
             close(scalars[name], expected[case]['features_and_score'][name], tol, 0)
-        require(scalars['raw'] == scalars['clipped'], f'{case}: expected interior score')
+        require(0 < scalars['raw'] == scalars['clipped'] < 100, f'{case}: expected interior score')
         # Maxima do not identify a frame. Bound each by the largest possible
         # allowance in the pinned column. The live probe checks every frame.
         errors = original['max_abs_original_precursor_errors']
@@ -378,6 +384,7 @@ def other_checks(logs):
                                       (modulation, adb, raw, min(100., max(0., raw))), LIMITS.values(), strict=True):
             require(number(row['native_' + field]) == target, 'Wrong native waveform result')
             close(row['torch_' + field], target, tol, 0)
+        require(clip_region(row['torch_raw']) == clip_region(raw), 'Six-pair clipping decision differs')
     mono = {}
     retained = dict(zip(MONO, (61, 61, 53, 53, 64, 61), strict=True))
     mono_lines = [l for l in logs['mono.log'].splitlines() if l.startswith('MONO_CASE ')]
@@ -392,6 +399,8 @@ def other_checks(logs):
         for path in ('scalar', 'batch'):
             for native, observed, tol in zip(record['native'], record[path], LIMITS.values(), strict=True):
                 close(native, number(observed), tol, 0)
+            require(clip_region(record[path][-2]) == clip_region(record['native'][-2]),
+                    f'{case}: mono clipping decision differs')
             require(record[path][-1] == min(100., max(0., record[path][-2])), f'{case}: incorrect clipping')
         mono[case] = {k: record[k] for k in ('native', 'scalar', 'batch', 'channels', 'retained')}
     return dict(six_pairs=dict(pairs=6, retained=sum(n for _, n in expected), synthetic=six[0]['frames']),

@@ -25,9 +25,9 @@ def _read_regular_bytes(path):
     """Read raw bytes from a regular, non-symlink file up to _MAX_FILE_BYTES.
 
     Uses os.lstat, POSIX O_NOFOLLOW | O_NONBLOCK when available, os.fstat, and
-    a bounded read. Only the final path component is checked for symlinks; on
-    Windows (which lacks O_NOFOLLOW), symlink refusal is best-effort via
-    os.lstat and os.fstat.
+    a bounded read. We check only the final path component for symlinks.
+    Windows lacks O_NOFOLLOW, so only os.lstat rejects a symlink there.
+    os.fstat rechecks regular-file status and size after opening.
     """
     lstat = os.lstat(path)
     if stat.S_ISLNK(lstat.st_mode):

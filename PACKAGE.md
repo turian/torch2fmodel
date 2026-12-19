@@ -81,6 +81,13 @@ and filter both tensors on `details.has_active_reference` (or `details.active_fr
 before averaging or calling `TwoFModel.update`. Report the eligible count
 and total, and check output peaks on excluded silent targets separately.
 
+Even with active frames, the historical score can ignore a long prediction
+tail. Clips shorter than 25,600 samples have zero modulation-eligible frames,
+leaving only ADBB. Use `details, coverage = twof.two_f_model_details(reference=target, degraded=preds, return_coverage=True)`
+to inspect `coverage.last_examined_sample` (zero-based, inclusive, −1 if empty)
+and `coverage.unexamined_prediction_energy` (squared normalized samples summed
+across channels in the remaining tail).
+
 For stateful running averages over normalized predictions `preds`, install the
 optional extra (`pip install "torch2fmodel[metrics]"`) and create the metric on
 the same device with `metric = twof.TwoFModel().to(preds.device)`. `TwoFModel`

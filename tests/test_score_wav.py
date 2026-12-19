@@ -1,6 +1,6 @@
 """Fail-closed RIFF/WAVE container checks for examples/score_wav.py."""
 from array import array
-from contextlib import redirect_stderr, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 import errno
 from io import StringIO
 import os
@@ -11,7 +11,7 @@ import struct
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 import wave
 
 import torch
@@ -490,6 +490,45 @@ class ScoreWavGuard(unittest.TestCase):
                 ):
                     score_wav["read_pcm"](valid_path)
 
+    def test_bounded_read_and_close_on_success_and_rejection(self):
+        reader = score_wav["_read_regular_bytes"]
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "input.wav"
+            data = _build_wav(_pcm16_bytes([1000, -1000] * 4))
+            path.write_bytes(data)
+            limit = len(data)
+            fdopen = os.fdopen
+
+            @contextmanager
+            def observe(fd, *args, **kwargs):
+                with fdopen(fd, *args, **kwargs) as stream:
+                    read.side_effect = stream.read
+                    yield Mock(read=read)
+
+            for overflow in (False, True):
+                with self.subTest(overflow=overflow):
+                    # Keep the actual read, including one extra byte if the file grew.
+                    path.write_bytes(data + (b"x" if overflow else b""))
+                    read = Mock()
+                    size_check = _fake_stat(stat.S_IFREG | 0o600, limit)
+                    with (
+                        patch.dict(reader.__globals__, {"_MAX_FILE_BYTES": limit}),
+                        patch.object(os, "lstat", return_value=size_check),
+                        patch.object(os, "fstat", return_value=size_check),
+                        patch.object(os, "fdopen", side_effect=observe) as opened,
+                        patch.object(os, "close", wraps=os.close) as closed,
+                    ):
+                        if overflow:
+                            with self.assertRaisesRegex(ValueError, "exceeds maximum"):
+                                reader(path)
+                        else:
+                            self.assertEqual(reader(path), data)
+                    read.assert_called_once_with(limit + 1)
+                    fd = opened.call_args.args[0]
+                    closed.assert_called_once_with(fd)
+                    with self.assertRaises(OSError):
+                        os.fstat(fd)
+
     def test_planted_mistake_unprotected_open_follows_symlink(self):
         """Prove _read_regular_bytes is load-bearing by showing plain open follows a symlink."""
         valid_bytes = _build_wav(_pcm16_bytes([-32768, 32767, 1000, -1000]), channels=2)
@@ -510,7 +549,9 @@ class ScoreWavGuard(unittest.TestCase):
                 raw = stream.read()
             self.assertEqual(raw, valid_bytes)
             expected = score_wav["read_pcm"](valid_path)
-            torch.testing.assert_close(_unprotected_wave_read_pcm(link_path), expected, rtol=0, atol=0)
+            read_pcm = score_wav["read_pcm"]
+            with patch.dict(read_pcm.__globals__, {"_read_regular_bytes": Path.read_bytes}):
+                torch.testing.assert_close(read_pcm(link_path), expected, rtol=0, atol=0)
 
             with self.assertRaisesRegex(ValueError, r"symlinked WAV input"):
                 score_wav["read_pcm"](link_path)

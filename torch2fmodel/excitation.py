@@ -7,16 +7,7 @@ import torch
 from torch.nn.functional import pad
 
 from ._basic_bands import BANDS_HZ
-from .reducers import _CudaTableCache
-
-
-def _normalize_device(device) -> torch.device:
-    target = torch.get_default_device() if device is None else torch.device(device)
-    if target.type == "cuda" and target.index is None:
-        return torch.device("cuda", torch.cuda.current_device())
-    if target.type == "cpu" and target.index is not None:
-        return torch.device("cpu")
-    return target
+from .reducers import _CudaTableCache, _normalize_device
 
 
 class Excitation(NamedTuple):

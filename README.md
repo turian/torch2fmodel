@@ -244,6 +244,33 @@ pairs. Report the eligible count and total, and check for audible output on
 silent targets separately. If no pairs qualify across the entire group, report
 the mean as unavailable and skip `compute()`.
 
+An active reference can still leave a prediction suffix outside the score.
+For example, when activity ends at sample 32,767 of a 65,536-sample clip,
+frames 0–31 use windows through sample 33,791. Full-scale prediction noise
+on the remaining 31,744 samples (48.4%) can coexist with a score of 100.
+On clips shorter than 25,600 samples, no retained frame reaches absolute
+frame 24. Only ADBB can contribute a difference on those clips.
+
+On development builds we can inspect coverage in the same scoring pass:
+
+```python
+details, coverage = twof.two_f_model_details(
+    reference=target, degraded=preds, return_coverage=True
+)
+print(coverage.last_examined_sample, coverage.unexamined_prediction_energy)
+```
+
+For each example, `last_examined_sample` gives the inclusive zero-based end
+of the planned physical scoring windows, including preroll (−1 if empty).
+Batch tiles can process extra masked frames. We sum squared normalized input
+predictions across channels after that end, before PCM scaling or saturation.
+This energy can flag an ignored output even on an inactive reference.
+`modulation_eligible_frames` counts retained frames at or after frame 24.
+`detected_frames` counts retained frames with detection probability above 0.5.
+`clipping_status` distinguishes raw scores below 0 (−2), exactly 0 (−1),
+inside (0), exactly 100 (1) and above 100 (2). We leave these observations
+detached from the score gradient.
+
 Runnable recipes using the unified API:
 - [`examples/evaluate.py`](examples/evaluate.py): stereo/mono batch evaluation with `two_f_model` and `two_f_model_details` coverage filtering.
 - [`examples/train.py`](examples/train.py): experimental waveform optimization through `two_f_model_details(...).raw`.
