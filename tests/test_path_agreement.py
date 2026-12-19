@@ -1,4 +1,4 @@
-"""Differential checks of the scalar, batch and normalized scoring paths on short inputs."""
+"""Differential checks of the scalar, batch and normalized scoring paths before and after warmup."""
 import unittest
 from unittest.mock import patch
 
@@ -231,9 +231,26 @@ class PathAgreement(unittest.TestCase):
                     caught.append(problems[0][0])
         self.assertIn("frames", caught)
 
-    def _boundary_fixture(self):
-        # Deterministic 6,144-sample active stereo clip (guaranteed >= 2 retained frames).
-        t = torch.arange(6144, dtype=torch.float64) / 48000.0
+    def test_comparison_detects_missing_first_eligible_frame(self):
+        ref, est = self._boundary_fixture(samples=32768)
+        problems, frames, _, _ = compare(ref, est)
+        self.assertEqual(problems, [])
+        self.assertGreater(frames, 24)
+        original = batch._batch_precursors
+
+        def omit_first_eligible(*args, **kwargs):
+            rows = original(*args, **kwargs)
+            eligible = rows.eligible_mask.clone()
+            self.assertTrue(eligible[0, 24])
+            eligible[0, 24] = False
+            return rows._replace(eligible_mask=eligible)
+
+        with patch.object(batch, "_batch_precursors", omit_first_eligible):
+            problems, _, _, _ = compare(ref, est)
+        self.assertIn("frames", [problem[0] for problem in problems])
+
+    def _boundary_fixture(self, samples=6144):
+        t = torch.arange(samples, dtype=torch.float64) / 48000.0
         ref = torch.stack([
             (12000.0 * torch.sin(2.0 * torch.pi * 1000.0 * t)).round(),
             (10000.0 * torch.cos(2.0 * torch.pi * 660.0 * t)).round(),

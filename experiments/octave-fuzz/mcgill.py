@@ -121,15 +121,14 @@ def stage_mcgill(archive_path: Path, dest_dir: Path) -> tuple[Path, Path]:
     return source, shims
 
 
-def stage_contaminated_source(source: Path, dest_dir: Path) -> tuple[Path, Path]:
+def stage_contaminated_source(
+    source: Path, contaminated_root: Path, *, template: str
+) -> tuple[Path, Path]:
     """Create a temporary copy of McGill source with a planted persistent-variable leak in MOV/PQavgMOVB.m.
 
     Copying the source tree avoids path-shadowing by PQevalAudio's own addpath calls
     and is used exclusively to prove the order-permutation state-leakage gate fails on leaks.
     """
-    contaminated_root = Path(dest_dir) / "contaminated"
-    if contaminated_root.exists():
-        shutil.rmtree(contaminated_root)
     contaminated_source = contaminated_root / "PQevalAudio"
     shutil.copytree(source, contaminated_source)
 
@@ -158,7 +157,7 @@ def stage_contaminated_source(source: Path, dest_dir: Path) -> tuple[Path, Path]
     body = "\n".join(lines[first_fn + 1 : insert_at])
     if ret_var not in body:
         raise ValueError(f"Expected assignment to {ret_var!r} in top-level PQavgMOVB function")
-    injection = LEAK_INJECTION_TEMPLATE.format(ret=ret_var).strip("\n")
+    injection = template.format(ret=ret_var).strip("\n")
     patched = "\n".join([*lines[:insert_at], injection, *lines[insert_at:]]) + "\n"
     target_file.write_text(patched, encoding="utf-8")
 
