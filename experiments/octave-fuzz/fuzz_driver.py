@@ -13,8 +13,6 @@ import math
 import os
 from pathlib import Path
 import random
-import re
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -28,7 +26,7 @@ if str(HERE) not in sys.path:
 
 from mcgill import (
     MCGILL_SHA256,
-    WAVREAD_SHIM,
+    LEAK_INJECTION_TEMPLATE,
     WORKER_SCRIPT,
     ensure_mcgill_archive,
     fresh_eval_pair,
@@ -499,47 +497,9 @@ def stage_modulation_contaminated_source(source: Path, dest_dir: Path) -> tuple[
     Used exclusively as a negative control proving the state-leakage gate catches
     persistent leakage in modulation averaging (index 7) without perturbing ADBB (index 5).
     """
-    contaminated_root = Path(dest_dir) / "contaminated_modulation"
-    if contaminated_root.exists():
-        shutil.rmtree(contaminated_root)
-    contaminated_source = contaminated_root / "PQevalAudio"
-    shutil.copytree(source, contaminated_source)
-
-    target_file = contaminated_source / "MOV" / "PQavgMOVB.m"
-    lines = target_file.read_text(encoding="utf-8").splitlines()
-    first_fn = None
-    for idx, line in enumerate(lines):
-        if line.lstrip().startswith("function "):
-            first_fn = idx
-            break
-    if first_fn is None:
-        raise ValueError("Could not locate top-level function declaration in PQavgMOVB.m")
-    match = re.match(r"^\s*function\s+([A-Za-z_]\w*)\s*=", lines[first_fn])
-    if match is None:
-        raise ValueError(f"Unexpected PQavgMOVB header: {lines[first_fn]!r}")
-    ret_var = match.group(1)
-
-    insert_at = len(lines)
-    for idx in range(first_fn + 1, len(lines)):
-        if lines[idx].lstrip().startswith("function "):
-            insert_at = idx
-            break
-    body = "\n".join(lines[first_fn + 1 : insert_at])
-    if ret_var not in body:
-        raise ValueError(f"Expected assignment to {ret_var!r} in top-level PQavgMOVB function")
-    injection = MODULATION_LEAK_INJECTION_TEMPLATE.format(ret=ret_var).strip("\n")
-    patched = "\n".join([*lines[:insert_at], injection, *lines[insert_at:]]) + "\n"
-    target_file.write_text(patched, encoding="utf-8")
-
-    shims = contaminated_root / "shims"
-    shims.mkdir(parents=True, exist_ok=True)
-    (shims / "wavread.m").write_text(WAVREAD_SHIM, encoding="utf-8")
-    for alias, target_rel in (
-        ("PQModPatt.m", "Patt/PQmodPatt.m"),
-        ("PQSpreadCB.m", "CB/PQspreadCB.m"),
-    ):
-        (shims / alias).symlink_to(contaminated_source / target_rel)
-    return contaminated_source, shims
+    return stage_contaminated_source(
+        source, dest_dir / "contaminated_modulation", template=MODULATION_LEAK_INJECTION_TEMPLATE,
+    )
 
 
 def run_state_leakage_gate(source: Path, shims: Path, tmp_dir: Path) -> dict:
@@ -587,7 +547,9 @@ def run_state_leakage_gate(source: Path, shims: Path, tmp_dir: Path) -> dict:
     # Planted ADB state-contamination negative control:
     # 1. Full gate (fresh + forward + reverse) MUST fail with StateLeakageError.
     # 2. Pure forward-vs-reverse permutation (without fresh replay) MUST also fail.
-    contaminated_source, contaminated_shims = stage_contaminated_source(source, tmp_dir)
+    contaminated_source, contaminated_shims = stage_contaminated_source(
+        source, tmp_dir / "contaminated", template=LEAK_INJECTION_TEMPLATE,
+    )
     contaminated_cmd = build_octave_command(WORKER_SCRIPT, contaminated_shims)
 
     gate_caught_witness = None
@@ -1429,11 +1391,12 @@ def compute_exit_code(report: Mapping[str, object]) -> int:
         "planted-controls": ("planted_controls",),
         "hunt": ("subnormals", "adversarial", "hunt"),
     }
-    if mode not in expected_stages:
+    if not isinstance(mode, str) or mode not in expected_stages:
         return 1
-    for stage in expected_stages[mode]:
-        if stage not in report:
-            return 1
+    for stage in expected_stages["all"]:
+        if stage in report or stage in expected_stages[mode]:
+            if not isinstance(report.get(stage), Mapping):
+                return 1
 
     adversarial = report.get("adversarial")
     if isinstance(adversarial, Mapping):

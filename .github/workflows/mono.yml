@@ -2,6 +2,11 @@ name: Compare the installed wheel to original McGill mono
 on:
   workflow_call:
   workflow_dispatch:
+    inputs:
+      replay_diagnostics:
+        description: Replay tied gradients and the seeded Octave differential checks
+        type: boolean
+        default: false
   pull_request:
     paths: &inputs
       - 'experiments/mono/**'
@@ -51,3 +56,14 @@ jobs:
       - name: Score the six fixtures through both original and installed paths
         working-directory: ${{ runner.temp }}
         run: python -I "$GITHUB_WORKSPACE/experiments/mono/verify.py"
+
+      - name: Replay sustained waveform gradients and restore the original derivatives
+        if: inputs.replay_diagnostics
+        working-directory: ${{ runner.temp }}
+        run: python -I "$GITHUB_WORKSPACE/experiments/batch/diagnose_tied_gradients.py" --expect-agreement
+      - name: Exercise the persistent GNU Octave worker against the installed wheel
+        if: inputs.replay_diagnostics
+        run: |
+          uv run --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
+            python -I experiments/octave-fuzz/fuzz_driver.py --mode all --examples 200 --seed 20260417 \
+            --scorer-commit "$GITHUB_SHA" --mcgill-archive "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz"
