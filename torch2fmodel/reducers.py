@@ -15,6 +15,15 @@ _MIN_NORMAL = torch.finfo(torch.float64).tiny
 _SUBNORMAL_GUARD = _MIN_NORMAL * (2.0 ** 53)
 
 
+def _normalize_device(device) -> torch.device:
+    target = torch.get_default_device() if device is None else torch.device(device)
+    if target.type == "cuda" and target.index is None:
+        return torch.device("cuda", torch.cuda.current_device())
+    if target.type == "cpu" and target.index is not None:
+        return torch.device("cpu")
+    return target
+
+
 def _cuda_device_guard(device: torch.device):
     """Switch to device for CUDA operations without changing ambient current_device."""
     if device.type == "cuda":

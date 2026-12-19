@@ -14,7 +14,7 @@ does not overwrite a caller's `__version__`):
 | Symbol | Kind | Contract |
 | --- | --- | --- |
 | `two_f_model(preds, target, fs=48_000, *, channel_dim=None, chunk_frames=16)` | Function | Full-reference perceptual quality score in `[0, 100]` (`higher_is_better=True`). Strictly PyTorch/TorchMetrics `(preds, target)` positional order (degraded/estimate first, clean reference second). |
-| `two_f_model_details(*, reference, degraded, fs=48_000, channel_dim=None, chunk_frames=16)` | Function | Strictly keyword-only diagnostic helper returning `TwoFModelDetails`. Rejects positional arguments with `TypeError` so DSP callers cannot swap asymmetric inputs. |
+| `two_f_model_details(*, reference, degraded, fs=48_000, channel_dim=None, chunk_frames=16, return_coverage=False)` | Function | Strictly keyword-only diagnostic helper returning `TwoFModelDetails` by default or `(details, coverage)` when requested. Rejects positional arguments with `TypeError` so DSP callers cannot swap asymmetric inputs. |
 | `TwoFModelDetails` | `NamedTuple` | Typed return container of `two_f_model_details` with fields `(raw, clipped, avg_mod_diff_1b, adb_b, active_frames, has_active_reference)`. |
 | `TwoFModel(fs=48_000, *, channel_dim=None, chunk_frames=16, **kwargs)` | `torchmetrics.Metric` | Stateful metric subclass (`higher_is_better=True`, `is_differentiable=True`, `full_state_update=False`) using `(preds, target)` order in `forward` and `update`. Lazily imported; requires the optional `torch2fmodel[metrics]` extra. |
 | `torch2fmodel.__version__` | `str` (module attribute) | Installed package version string (lazily resolved; not in `__all__`). |
@@ -93,6 +93,14 @@ preserving exact canonical parity:
   contain silent targets should filter both tensors on
   `details.has_active_reference` before averaging or calling `metric.update(...)`,
   and inspect output peaks on excluded silent-target clips separately.
+
+With `return_coverage=True` we also return a named tuple of detached tensors
+with the same example shape and device. The fields are
+`modulation_eligible_frames`, `detected_frames`, `last_examined_sample`,
+`unexamined_prediction_energy` and `clipping_status`. Energy uses float64
+and the other fields use int64. The [coverage guide](README.md#check-coverage-before-averaging)
+specifies their units, indexing and interpretation. The default six-field
+result and the canonical calibration remain unchanged.
 
 ## Migration guide: `0.9.x` → `1.0`
 

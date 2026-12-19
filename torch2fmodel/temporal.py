@@ -7,21 +7,12 @@ from typing import NamedTuple
 import torch
 
 from ._basic_bands import BANDS_HZ
-from .reducers import _CudaTableCache, _cuda_device_guard
+from .reducers import _CudaTableCache, _cuda_device_guard, _normalize_device
 
 
 class TemporalSpread(NamedTuple):
     pattern: torch.Tensor
     filtered: torch.Tensor
-
-
-def _normalize_device(device) -> torch.device:
-    target = torch.get_default_device() if device is None else torch.device(device)
-    if target.type == "cuda" and target.index is None:
-        return torch.device("cuda", torch.cuda.current_device())
-    if target.type == "cpu" and target.index is not None:
-        return torch.device("cpu")
-    return target
 
 
 def _mcgill_retention_eval(center_hz: torch.Tensor, tau_100: float) -> torch.Tensor:

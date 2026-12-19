@@ -23,6 +23,7 @@ SLICE = HERE.parent
 RESULTS = SLICE / "results"
 SIX = SLICE.parent / "six-pairs"
 sys.path.insert(0, str(SIX))
+from clipping import clip_branch
 from stage import SASSEC
 sys.path.insert(0, str(SLICE / "temporal"))
 from fixture import write_signal
@@ -113,7 +114,7 @@ def check_case(name, reference, test, native, published=None):
         check_scalar(features.avg_mod_diff_1b.item(), modulation, 1e-8, "AvgModDiff1B")
         check_scalar(actual, raw, 4e-8, "Raw 2f")
         check_scalar(clipped, expected_clip, 4e-8, "Clipped 2f")
-        if ((actual <= 0, actual >= 100) != (raw <= 0, raw >= 100)
+        if (clip_branch(actual) != clip_branch(raw)
                 or (expected_clip != raw and expected_clip != clipped)
                 or (published is not None and f"{clipped:.3f}" != published)):
             raise ValueError(f"Clipping or published rounding differs, Torch {score}, native {raw}, published {published}")

@@ -115,14 +115,15 @@ class PublishedScoreRegression(unittest.TestCase):
 
     def test_original_budgets_and_clipping_decisions(self):
         pair = ("ref", "test")
-        expected = dict(avg_mod_diff1=0., adb=0., raw=0., clipped=0., pcm_sha256=["refhash", "testhash"])
+        expected = dict(avg_mod_diff1=0., adb=0., raw=4e-8, clipped=4e-8, pcm_sha256=["refhash", "testhash"])
         for field, budget in (("avg_mod_diff1", 1e-8), ("adb", 1e-9), ("raw", 4e-8), ("clipped", 4e-8)):
             with self.subTest(field=field):
-                compare_original(pair, dict(expected, **{field: budget}), expected)
-                outside = math.nextafter(budget, math.inf)
+                limit = expected[field] + budget
+                compare_original(pair, dict(expected, **{field: limit}), expected)
+                outside = math.nextafter(limit, math.inf)
                 with self.assertRaisesRegex(ValueError, f"{field} native Torch"):
                     compare_original(pair, dict(expected, **{field: outside}), expected)
-        for endpoint, away in ((0., -math.inf), (100., math.inf)):
+        for endpoint, away in ((0., -math.inf), (0., math.inf), (100., -math.inf), (100., math.inf)):
             exact = dict(expected, raw=endpoint, clipped=endpoint)
             with self.subTest(endpoint=endpoint), self.assertRaisesRegex(ValueError, "clipping decisions"):
                 compare_original(pair, dict(exact, raw=math.nextafter(endpoint, away)), exact)

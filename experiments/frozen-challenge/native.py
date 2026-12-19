@@ -19,7 +19,7 @@ sys.path[:0] = [str(SLICE), str(SLICE / "waveform"), str(HERE.parent / "batch"),
 import verify as batch_verify
 from check import check_pins
 from gradient import observe as score_with_branches
-from replay_six import check_scalar, compare_rows, decode, read_pcm
+from replay_six import clip_branch, check_scalar, compare_rows, decode, read_pcm
 
 
 def observe(ref, test):
@@ -110,6 +110,8 @@ def compare(case, base, current, discrete, first_retained):
         left = aligned(nominal, name, case == "B")
         right = current[name]
         require(left.shape == right.shape, f"{case} {name}: {left.shape} vs {right.shape}")
+        if name == "raw":
+            require(clip_branch(left.item()) == clip_branch(right.item()), f"{case} clipping branch")
         if discrete:
             bad = left != right
         else:
@@ -193,7 +195,7 @@ def compare_batch(case, index, result, scalar_plan, scalar_branches, native, bas
         check_scalar(scalars[field], baseline[field], budget, f"{case} {field}")
     raw = scalars["raw"]
     raw_ref = baseline["raw"]
-    require((raw <= 0, raw >= 100) == (raw_ref <= 0, raw_ref >= 100),
+    require(clip_branch(raw) == clip_branch(raw_ref),
             f"{case} clipping branch: {raw} vs {raw_ref}")
     print("FROZEN_BATCH_ORIGINAL", case, json.dumps({"scalars": scalars,
           "max_abs_original_precursor_errors": errors}), flush=True)
@@ -259,8 +261,7 @@ def main():
                                                ("raw","raw",4e-8), ("clipped","clipped",4e-8)):
                     require(abs(scalar[name] - baseline[expected]) <= budget, f"{case} {name}: "
                             f"{scalar[name]} vs {baseline[expected]}")
-                require((scalar["raw"] <= 0, scalar["raw"] >= 100)
-                        == (baseline["raw"] <= 0, baseline["raw"] >= 100), f"{case} clipping branch")
+                require(clip_branch(scalar["raw"]) == clip_branch(baseline["raw"]), f"{case} clipping branch")
             except ValueError as error:
                 print("TORCH_CHALLENGE_MISMATCH", case, str(error), flush=True)
                 failures.append(f"{case}: {error}")

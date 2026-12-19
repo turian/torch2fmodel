@@ -5,7 +5,7 @@ from typing import NamedTuple
 
 import torch
 
-from .batch import _check_chunk_frames, _score_details_batch, score_batch
+from .batch import _BatchPrecursors, _check_chunk_frames, _score_details_batch, score_batch
 from .read_plan import _check_sample_rate
 from .reducers import _check_supported_device, _cuda_device_guard
 from .score import _compiler_disable
@@ -30,6 +30,45 @@ class TwoFModelDetails(NamedTuple):
     adb_b: torch.Tensor
     active_frames: torch.Tensor
     has_active_reference: torch.Tensor
+
+
+class _AnalysisCoverage(NamedTuple):
+    """Per-example observations of the historical score's effective input."""
+
+    modulation_eligible_frames: torch.Tensor
+    detected_frames: torch.Tensor
+    last_examined_sample: torch.Tensor
+    unexamined_prediction_energy: torch.Tensor
+    clipping_status: torch.Tensor
+
+
+def _clipping_status(value: torch.Tensor) -> torch.Tensor:
+    # -2 below zero, -1 at zero, 0 interior, +1 at 100, +2 above 100.
+    return ((value > 100).long() + (value >= 100).long()
+            - (value < 0).long() - (value <= 0).long())
+
+
+def _analysis_coverage(rows: _BatchPrecursors, raw: torch.Tensor, degraded: torch.Tensor,
+                       channel_dim: int | None) -> _AnalysisCoverage:
+    # All ear-model updates start at file origin, including preroll. Completed
+    # batch lanes can still be transformed in the final tile, but the masked
+    # extra frames cannot affect their scores.
+    audio = degraded.detach()
+    audio = audio.unsqueeze(-2) if channel_dim is None else audio.movedim(channel_dim, -2)
+    length = audio.shape[-1]
+    ends = [min(length, (plan.retained.stop + 1) * 1024) if plan.retained else 0
+            for plan in rows.plans]
+    # Slice only the suffix, without materializing a mask or subtracting
+    # two potentially large prefix sums. Use the original normalized input.
+    energy = torch.stack([clip[:, end:].double().square().sum()
+                          for clip, end in zip(audio.reshape(len(ends), -1, length), ends, strict=True)])
+    return _AnalysisCoverage(
+        rows.eligible_mask.sum(-1).reshape(raw.shape),
+        (rows.retained_mask & (rows.probability > 0.5)).sum(-1).reshape(raw.shape),
+        torch.tensor(ends, device=raw.device, dtype=torch.long).reshape(raw.shape) - 1,
+        energy.reshape(raw.shape),
+        _clipping_status(raw.detach()),
+    )
 
 
 def _check_fs(fs: int) -> None:
@@ -155,7 +194,8 @@ def two_f_model_details(
     fs: int = 48_000,
     channel_dim: int | None = None,
     chunk_frames: int = 16,
-) -> TwoFModelDetails:
+    return_coverage: bool = False,
+) -> TwoFModelDetails | tuple[TwoFModelDetails, _AnalysisCoverage]:
     """Return raw/clipped 2f scores, features, and reference-activity coverage.
 
     All arguments are strictly keyword-only (``reference=...``,
@@ -169,7 +209,16 @@ def two_f_model_details(
     ``active_frames`` is ``0`` and ``has_active_reference`` is ``False`` while
     ``raw`` and ``clipped`` (``100.0``) retain exact canonical
     ``mcgill_v1r0_audiolabs2020`` parity.
+
+    Set ``return_coverage=True`` for ``(details, coverage)``. The report gives
+    modulation-eligible and detected frame counts, the last zero-based
+    physical sample in the planned scoring windows (-1 for none), the sum
+    of squared normalized predictions after it across channels, and the
+    raw score's clipping status (-2 below zero, -1 at zero, 0 interior,
+    1 at 100, 2 above 100). These diagnostics are detached.
     """
+    if type(return_coverage) is not bool:
+        raise TypeError("return_coverage must be a bool")
     ref_pcm, est_f64, shape, device = _prepare_normalized(
         degraded,
         reference,
@@ -180,13 +229,14 @@ def two_f_model_details(
         target_name="reference",
     )
     with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
-        scores, feats, active_frames = _score_details_batch(
+        scores, feats, rows = _score_details_batch(
             ref_pcm,
             est_f64,
             sample_rate=fs,
             chunk_frames=chunk_frames,
         )
-        return TwoFModelDetails(
+        active_frames = rows.retained_mask.sum(-1)
+        details = TwoFModelDetails(
             raw=scores.raw.reshape(shape),
             clipped=scores.clipped.reshape(shape),
             avg_mod_diff_1b=feats.avg_mod_diff_1b.reshape(shape),
@@ -194,3 +244,6 @@ def two_f_model_details(
             active_frames=active_frames.reshape(shape),
             has_active_reference=(active_frames > 0).reshape(shape),
         )
+        if return_coverage:
+            return details, _analysis_coverage(rows, details.raw, degraded, channel_dim)
+        return details

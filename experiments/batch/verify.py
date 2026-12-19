@@ -19,7 +19,7 @@ EXPERIMENTS = Path(__file__).resolve().parents[1]
 SLICE = EXPERIMENTS / "first-slice"
 sys.path[:0] = [str(SLICE / "waveform"), str(SLICE)]
 from gradient import load_pair
-from replay_six import check_scalar
+from replay_six import check_scalar, clip_branch
 
 
 def branch_fields(result):
@@ -165,7 +165,7 @@ def check_public(values, scores, expected, expected_score, i):
         ("clipped", scores.clipped, expected_score.clipped, 4e-8),
     ):
         check_scalar(actual[i].item(), baseline.item(), budget, f"Example {i} {field}")
-    if (scores.raw[i].item() > 100, scores.raw[i].item() < 0) != (expected_score.raw.item() > 100, expected_score.raw.item() < 0):
+    if clip_branch(scores.raw[i].item()) != clip_branch(expected_score.raw.item()):
         raise ValueError(f"Example {i} clipping branch changed")
 
 
