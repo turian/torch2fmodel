@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import importlib.util
 import math
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -45,6 +46,10 @@ if mode == "unterminated-ready":
     sys.stdout.write(f"READY\t{ready_version}")
     sys.stdout.flush()
     sys.exit(0)
+
+if mode == "full-before-ready":
+    sys.stderr.write("S" * stderr_spam)
+    sys.stderr.flush()
 
 if mode == "startup-stderr-flood":
     sys.stderr.write("S" * max(stderr_spam, 2048) + "\n")
@@ -101,6 +106,10 @@ for raw in sys.stdin:
             sys.stdout.write("X" * 4096)
             sys.stdout.flush()
             time.sleep(2.0)
+            continue
+        if "trigger-newline-over-limit" in ref_path:
+            sys.stdout.write("X" * 256 + "\n")
+            sys.stdout.flush()
             continue
         if "trigger-stdout-overlong" in ref_path:
             sys.stdout.write(f"OK\t{req_id}\t" + ("0" * 512) + "\n")
@@ -208,7 +217,13 @@ class ProtocolCodecTests(unittest.TestCase):
         self.assertTrue(math.isfinite(raw))
         self.assertEqual(clipped, 100.0)
 
+    def test_worker_rejects_non_posix_before_spawning(self):
+        worker = protocol.PersistentOctaveWorker(["unused"], Path.cwd())
+        with patch.object(protocol.os, "name", "nt"), self.assertRaisesRegex(protocol.WorkerError, "POSIX"):
+            worker.start()
 
+
+@unittest.skipUnless(os.name == "posix", "requires POSIX pipe selectors")
 class PersistentWorkerLifecycleTests(unittest.TestCase):
     def _mock_cmd(
         self,
@@ -283,7 +298,18 @@ class PersistentWorkerLifecycleTests(unittest.TestCase):
                 res_final = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
                 self.assertEqual((res_final.adb_hex, res_final.mod_hex), (res1.adb_hex, res1.mod_hex))
 
-    def test_bounded_stderr_cap_triggers_rotation_restart(self):
+    def test_full_stderr_rejects_immediate_ready(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            worker = protocol.PersistentOctaveWorker(
+                self._mock_cmd("full-before-ready", stderr_spam=512),
+                cwd=Path(tmp), max_stderr_bytes=512, stderr_poll_interval=5.0,
+            )
+            with self.assertRaises(protocol.StderrLimitError):
+                worker.start()
+            self.assertFalse(worker.is_running)
+            self.assertEqual(worker.stderr_bytes_peak, 512)
+
+    def test_full_stderr_rejects_immediate_reply_and_restarts(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
             with protocol.PersistentOctaveWorker(
@@ -293,9 +319,11 @@ class PersistentWorkerLifecycleTests(unittest.TestCase):
             ) as worker:
                 worker.eval_pair(cwd / "a.wav", cwd / "b.wav")
                 self.assertEqual(worker.restart_count, 0)
-                worker.eval_pair(cwd / "a.wav", cwd / "b.wav")
+                with self.assertRaises(protocol.StderrLimitError):
+                    worker.eval_pair(cwd / "a.wav", cwd / "b.wav")
                 self.assertEqual(worker.restart_count, 1)
-                self.assertTrue(worker.restart_reasons[-1].startswith("stderr-cap:"))
+                self.assertTrue(worker.restart_reasons[-1].startswith("stderr-cap-inflight:"))
+                worker.ping()
 
     def test_unterminated_stdout_at_eof_is_rejected_and_restarted(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -338,6 +366,10 @@ class PersistentWorkerLifecycleTests(unittest.TestCase):
                 with self.assertRaisesRegex(protocol.ProtocolError, "exceeded 256 bytes"):
                     worker.eval_pair(cwd / "trigger-stdout-overlong.wav", cwd / "x.wav")
                 self.assertEqual(worker.restart_count, 2)
+
+                with self.assertRaisesRegex(protocol.ProtocolError, "stdout line exceeded 256 bytes"):
+                    worker.eval_pair(cwd / "trigger-newline-over-limit.wav", cwd / "x.wav")
+                self.assertEqual(worker.restart_count, 3)
 
                 recovered = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
                 self.assertEqual((recovered.adb_hex, recovered.mod_hex), (baseline.adb_hex, baseline.mod_hex))

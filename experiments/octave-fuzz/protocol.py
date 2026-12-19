@@ -304,6 +304,8 @@ class PersistentOctaveWorker:
             )
 
     def start(self) -> None:
+        if os.name != "posix":
+            raise WorkerError("Persistent Octave worker requires POSIX pipe selectors")
         if self.is_running:
             return
         self._cleanup_process(graceful=False)
@@ -437,9 +439,7 @@ class PersistentOctaveWorker:
         self._cleanup_process(graceful=False)
         self.start()
 
-    def _read_line(self, timeout: float | None = None, *, deadline: float | None = None) -> str:
-        if self._proc is None or self._proc.stdout is None:
-            raise WorkerError("Worker process is not running")
+    def _take_line(self) -> str | None:
         newline_idx = self._stdout_buf.find(b"\n")
         if newline_idx != -1:
             if newline_idx + 1 > self.max_stdout_line_bytes:
@@ -447,6 +447,7 @@ class PersistentOctaveWorker:
                 raise ProtocolError(
                     f"Worker stdout line exceeded {self.max_stdout_line_bytes} bytes"
                 )
+            self._check_inflight_stderr()
             line = bytes(self._stdout_buf[: newline_idx + 1])
             del self._stdout_buf[: newline_idx + 1]
             return line.decode("utf-8", errors="replace")
@@ -455,6 +456,14 @@ class PersistentOctaveWorker:
             raise ProtocolError(
                 f"Worker stdout buffer exceeded {self.max_stdout_line_bytes} bytes without newline"
             )
+
+        return None
+
+    def _read_line(self, timeout: float | None = None, *, deadline: float | None = None) -> str:
+        if self._proc is None or self._proc.stdout is None:
+            raise WorkerError("Worker process is not running")
+        if (line := self._take_line()) is not None:
+            return line
 
         timeout_label = self.timeout if timeout is None else timeout
         if deadline is None:
@@ -491,21 +500,8 @@ class PersistentOctaveWorker:
                         f"Worker closed stdout unexpectedly (rc={rc}); stderr tail: {tail!r}"
                     )
                 self._stdout_buf.extend(chunk)
-                newline_idx = self._stdout_buf.find(b"\n")
-                if newline_idx != -1:
-                    if newline_idx + 1 > self.max_stdout_line_bytes:
-                        self._stdout_buf.clear()
-                        raise ProtocolError(
-                            f"Worker stdout line exceeded {self.max_stdout_line_bytes} bytes"
-                        )
-                    line = bytes(self._stdout_buf[: newline_idx + 1])
-                    del self._stdout_buf[: newline_idx + 1]
-                    return line.decode("utf-8", errors="replace")
-                if len(self._stdout_buf) > self.max_stdout_line_bytes:
-                    self._stdout_buf.clear()
-                    raise ProtocolError(
-                        f"Worker stdout buffer exceeded {self.max_stdout_line_bytes} bytes without newline"
-                    )
+                if (line := self._take_line()) is not None:
+                    return line
                 self._check_inflight_stderr()
         finally:
             sel.close()

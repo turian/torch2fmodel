@@ -206,6 +206,12 @@ class FuzzDriverFailClosedTests(unittest.TestCase):
         }
         self.assertEqual(fuzz_driver.compute_exit_code(clean_report), 0)
 
+        for stage in clean_report.keys() - {"mode"}:
+            with self.subTest(stage=stage):
+                self.assertEqual(fuzz_driver.compute_exit_code({**clean_report, stage: None}), 1)
+        # A malformed extra stage cannot be excused by selecting a narrower run.
+        self.assertEqual(fuzz_driver.compute_exit_code({"mode": "warnings", "warnings": {}, "hunt": []}), 1)
+
         # Any caught_failure even with empty divergences must exit 1.
         bad_caught = {
             **clean_report,

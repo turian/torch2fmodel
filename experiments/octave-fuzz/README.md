@@ -1,6 +1,6 @@
-# Persistent GNU Octave differential fuzzing on Modal CPU
+# Persistent GNU Octave differential fuzzing
 
-We operationalize a persistent `octave-cli` reference worker and `Hypothesis` differential fuzzing harness for comparing `torch2fmodel` against the pinned McGill `PQevalAudio` Basic `v1r0` archive (`SHA-256 3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a`). The harness lives outside the installed `torch2fmodel` package and runs off PR CI on a digest-pinned Modal CPU image (`ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18`, 8 vCPU, 16 GiB RAM, `octave=8.4.0-1build5`, `ffmpeg=7:6.1.1-3ubuntu5`, `torch==2.13.0+cpu`, `hypothesis==6.177.1`, `numpy==2.5.5`). Only lightweight offline protocol and lifecycle unit tests (`tests/test_octave_fuzz_protocol.py`) run in PR CI.
+We operationalize a persistent `octave-cli` reference worker and `Hypothesis` differential fuzzing harness for comparing `torch2fmodel` against the pinned McGill `PQevalAudio` Basic `v1r0` archive (`SHA-256 3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a`). We run the full harness outside PR CI, either against the installed wheel on GitHub Actions or against the checkout on a digest-pinned Modal CPU image (`ubuntu:24.04@sha256:b70dd3c4c01054b2d52f59986b17a9b070612a0a8eee1bc8a8dde885bd120e18`, 8 vCPU, 16 GiB RAM, `octave=8.4.0-1build5`, `ffmpeg=7:6.1.1-3ubuntu5`, `torch==2.13.0+cpu`, `hypothesis==6.177.1`, `numpy==2.5.5`). PR CI checks the protocol, lifecycle, driver and path agreement offline.
 
 ## Architecture and IPC guardrails
 
@@ -8,7 +8,7 @@ We operationalize a persistent `octave-cli` reference worker and `Hypothesis` di
   - Uses `page_screen_output(0)`, `more off`, `input('', 's')`, and `fflush(stdout)` to avoid non-TTY pipe hangs observed with `fgetl(stdin)` and `fgets(0)` on GNU Octave `8.4.0`.
   - Appends McGill subdirectories with `addpath(genpath(pwd), '-end')` so `--path` compatibility shims take precedence.
 - [`protocol.py`](protocol.py): Standard-library IPC client (`PersistentOctaveWorker`), strict IEEE-754 hex codec, line-protocol parser, and forward/reverse order-permutation gate.
-  - Redirects worker `stderr` to a temporary file capped by `max_stderr_bytes` (never `stderr=subprocess.PIPE`), preventing OS 64 KiB pipe-buffer deadlocks (a 200-example sweep emits ~79 KiB of Octave stderr).
+  - Uses POSIX pipe selectors and redirects `stderr` to a temporary file. We reject the line if that file has reached `max_stderr_bytes` when we check it, even when the first read completes the `READY` handshake. A single write can exceed the limit before we check it.
   - Fails closed at startup (`ProtocolError`) unless the worker `READY` handshake reports pinned GNU Octave `8.4.0`.
   - Verifies exact echoed request IDs on every reply and automatically restarts the worker on any `ERR` reply, protocol desync, timeout, unexpected EOF, or stderr-cap rotation.
 - [`mcgill.py`](mcgill.py): Downloads and SHA-256-verifies `PQevalAudio-v1r0.tar.gz`, stages Linux/Octave `8.4.0` shims (`wavread.m`, `PQModPatt.m`, `PQSpreadCB.m`), and constructs an isolated contaminated copy of `MOV/PQavgMOVB.m` for the state-leakage negative control.
@@ -27,13 +27,19 @@ Before promoting any warning ID to an error in `worker.m`, we probe planted trig
 
 ## Controls and gates
 
-1. **State-leakage gate and planted contamination control**: Evaluates 10 diverse mono/stereo pairs in forward order against fresh one-shot Octave processes and in reverse order on the same persistent worker without `clear`, requiring 10/10 IEEE-754 bit-exact matches (`0.0` diff, `0` restarts). A planted `persistent` accumulator leak injected into an isolated temporary copy of `MOV/PQavgMOVB.m` proves that both the full gate and the pure forward/reverse permutation check fail on persistent-variable leaks. Automatic restart-on-error recovery is also verified by injecting a mismatched-channel pair followed by a bit-exact recovery evaluation.
+1. **State-leakage gate and planted contamination control**: Evaluates 14 mono/stereo pairs in forward order against fresh one-shot Octave processes and in reverse order on the same persistent worker without `clear`, requiring 14/14 IEEE-754 bit-exact matches in each direction and at least two distinct nonzero `AvgModDiff1B` values across the fresh observations. In two isolated copies of `MOV/PQavgMOVB.m` we plant persistent leaks in `ADBB` and `AvgModDiff1B` separately. We require both the full gate and the forward/reverse comparison to catch each leak. Automatic restart-on-error recovery is also verified by injecting a mismatched-channel pair followed by a bit-exact recovery evaluation.
 2. **Planted-divergence controls**: Verifies that `Hypothesis` catches and shrinks both a planted `+0.05` bias on nonzero `ADBB` in the waveform harness and a planted detection exponent (`bM = 4` instead of `6` when `test >= ref`) in the per-band detection calculation.
 3. **Differential bug-hunt**: Exercises 8 direct `float64` subnormal probes on `torch2fmodel.two_f_model`, 32 targeted adversarial PCM16 edge cases (edge lengths `1..4097` and `26624`, silence, boundary impulses `1..32767` / `-32768`, DC offsets, Nyquist, unequal-amplitude stereo, multi-tone transients, extreme dynamic ranges), and a 200-example `Hypothesis` sweep including post-24-frame-warmup waveforms (`>= 25,600` samples) across both scalar (`features`/`score`) and batched (`features_batch`/`score_batch`) entry points.
 
 ## Usage
 
-Dry-run staging locally:
+We can replay the installed wheel on a GitHub-hosted Linux runner at a selected branch. The optional step uses the pinned archive from the mono job and runs the 65,536-sample [gradient diagnostic](../batch/diagnose_tied_gradients.py), then all four stages with seed `20260417` and 200 examples. We check the gradient substitutions and restoration separately from McGill equivalence.
+
+```sh
+gh workflow run mono.yml --ref main -f replay_diagnostics=true
+```
+
+To inspect the Modal staging plan we use
 
 ```sh
 python3 experiments/octave-fuzz/modal_fuzz.py --scorer-commit HEAD --mode all --examples 200
