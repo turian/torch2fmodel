@@ -1,0 +1,40 @@
+name: Check the qualification observer
+description: Exercise quiet and active PCM through the separately pinned observer and installed wheel.
+runs:
+  using: composite
+  steps:
+    - id: pins
+      shell: bash
+      working-directory: scripts
+      run: |
+        python -B - >> "$GITHUB_OUTPUT" <<'PY'
+        import tomllib
+        from publish_candidate import PINNED_OBSERVER_SHA, ROOT
+        print(f"observer={PINNED_OBSERVER_SHA}")
+        print("version=" + tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"])
+        PY
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      with:
+        repository: turian/torch2fmodel
+        ref: ${{ steps.pins.outputs.observer }}
+        path: observers
+        sparse-checkout: experiments/verification
+        persist-credentials: false
+    - shell: bash
+      working-directory: ${{ runner.temp }}
+      env:
+        TORCH2FMODEL_EXPECTED_VERSION: ${{ steps.pins.outputs.version }}
+      run: |
+        set -euo pipefail
+        observer="$GITHUB_WORKSPACE/observers/experiments/verification/observe_gate.py"
+        wheel=$(realpath "$GITHUB_WORKSPACE"/dist/*.whl)
+        printf '\001\000%.0s' {1..5} |
+          python -I "$observer" "$wheel" |
+          jq -e '.rows == [{"pcm_sha256":"0af6ff1422c11d3508696e1299f0cd7705f3b2a39c8422c63e5b9ce765151af1","bounds":[0,0],"frames":[]}]'
+        # Five samples at 41 counts cross the threshold. A full hop retains frame zero.
+        python -I "$observer" "$wheel" --portable \
+          <<< '[{"stage":"boundary","recipe":{"samples":1024,"left":[[0,1024,41]],"right":[]}}]' |
+          jq -se --arg wheel "$(sha256sum "$wheel" | cut -d' ' -f1)" '
+            length == 2 and .[0].revision == $wheel and
+            .[1] == {"stage":"boundary","start":0,"end":1023,"retained":[0],
+                     "input_sha256":"301f6f551ee43615bc7863298ed02d4b31413d55111283d4b128f15a26e2326b"}'
