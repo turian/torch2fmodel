@@ -419,7 +419,7 @@ class _WeightedChannelMean(torch.autograd.Function):
                 delta = _weighted_mean_delta(x, w, w_s, w_total_s)
                 _, _, perp_m, perp_e = _project_weight_tangent(w_s_u, w_total_u, dw)
                 dot_u, e_dot = _scaled_dot_pair(delta, perp_m, perp_e)
-                dw_m = dot_u / (w_total_u * w_total_u)
+                dw_m = (dot_u / w_total_u) / w_total_u
                 dw_e = eff_shift + e_dot
                 if tangent is None:
                     tangent = _scale_pow2_safe(dw_m, dw_e).squeeze(-1) + 0.0
@@ -491,7 +491,7 @@ def _weighted_mean_bwd_jvp(
     if dw is not None:
         sum_dw_u, edw, perp_m, perp_e = _project_weight_tangent(w_s_u, w_total_u, dw)
         if need_x:
-            gxm = g_u * (perp_m / (w_total_u * w_total_u))
+            gxm = g_u * ((perp_m / w_total_u) / w_total_u)
             gxe = eff_shift + eg + perp_e
             dx_pair = (gxm, gxe) if dx_pair is None else _scaled_sum_pow2(dx_pair[0], dx_pair[1], gxm, gxe)
 
@@ -558,12 +558,12 @@ def _weighted_mean_bwd_vjp(
         sum_b_u, eb, perp_m, perp_e = _project_weight_tangent(w_s_u, w_total_u, gg_w)
         dot_u, e_dot = _scaled_dot_pair(delta, perp_m, perp_e)
         if need_g:
-            dgm = dot_u / (w_total_u * w_total_u)
+            dgm = (dot_u / w_total_u) / w_total_u
             dge = eff_shift + e_dot
             dg_pair = (dgm, dge) if dg_pair is None else _scaled_sum_pow2(dg_pair[0], dg_pair[1], dgm, dge)
         if need_x:
             d_x = _scale_pow2_safe(
-                g_u * (perp_m / (w_total_u * w_total_u)),
+                g_u * ((perp_m / w_total_u) / w_total_u),
                 eff_shift + eg + perp_e,
             ) + 0.0
         if need_w:
