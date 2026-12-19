@@ -1,16 +1,21 @@
 # torch2fmodel
 
-Score aligned 48 kHz audio in PyTorch using the
+Score degraded audio against an aligned 48 kHz reference in PyTorch.
+torch2fmodel returns one predicted quality score per clip, clipped to 0–100.
+When frames are retained, higher scores indicate better predicted quality
+(`higher_is_better=True`). We support mono and stereo, `float64` CPU and CUDA
+batches, and experimental, branch-conditioned local waveform gradients with
+respect to the estimate.
+
+The scorer implements the
 [April 2020 AudioLabs 2f-model recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 for [McGill `PQevalAudio` Basic v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf)
-(Kabal, 2002; v2, 2003; derived from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-later superseded by [ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.1387-2-202305-we/en)),
-documented in [Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179)
-and [Kastner (2024 PhD thesis, §§7.8.1–7.8.3)](https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content).
-When frames are retained, higher scores indicate better predicted quality on a
-0–100 scale (`higher_is_better=True`). We support mono and stereo, `float64`
-CPU and CUDA batches, and experimental, branch-conditioned local waveform
-gradients with respect to the estimate.
+(Kabal, 2002; v2, 2003), which derives from [ITU-R BS.1387-1](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf).
+[ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.1387-2-202305-we/en)
+later superseded that recommendation.
+[Kastner & Herre (WASPAA 2019)](https://doi.org/10.1109/WASPAA.2019.8937179)
+and [Kastner (2024 PhD thesis, §§7.8.1–7.8.3)](https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content)
+document the model.
 
 We require Python 3.11+ and PyTorch 2.8+ for the base scorer. For CUDA,
 install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
@@ -46,40 +51,42 @@ details.raw.backward()  # Unclipped local waveform gradient with respect to pred
 
 ## Prepare the inputs
 
-Use aligned tensors of the same shape on the same device. Resample both
-signals together before scoring if necessary. `two_f_model`,
-`two_f_model_details`, and `TwoFModel` require Python integer `fs=48000` and
-reject `48000.0`, booleans, and NumPy integers.
+Use aligned tensors of the same shape on the same device. If necessary,
+resample both signals together before scoring. `two_f_model`,
+`two_f_model_details` and `TwoFModel` require Python integer `fs=48000` and
+reject `48000.0`, booleans and NumPy integers.
 Pass nonempty, finite `float32` or `float64` waveforms in `[−1, 1]`. We return
 one clipped `[0, 100]` score per leading index in `[..., time]`. For joint
-stereo use `channel_dim=-2` on `[..., 2, time]`. We scale both signals by
-32,768 and cap both at 32,767 counts. We round targets to nearest-even PCM16.
-Predictions retain fractional counts below saturation; on `(32767/32768, 1]`,
-the forward map `min(32768 * x, 32767)` is constant (so its actual local
-inward derivative at `x = 1.0` and interior derivative on `(32767/32768, 1)`
-are `0`), and we clamp forward values to 32,767 counts while passing a
-straight-through surrogate using the `32767/32768` boundary slope (`32,768`
+stereo, use `channel_dim=-2` on `[..., 2, time]`.
+
+We scale both signals by 32,768 and cap both at 32,767 counts. We round targets
+to nearest-even PCM16. Predictions retain fractional counts below saturation.
+On `(32767/32768, 1]`, the forward map `min(32768 * x, 32767)` is constant, so
+its actual local inward derivative at `x = 1.0` and its interior derivative on
+`(32767/32768, 1)` are `0`. We clamp forward values to 32,767 counts and pass a
+straight-through surrogate with the `32767/32768` boundary slope (`32,768`
 counts per unit input). Spectral power uses a hardcoded
 **`L_p = 92 dB SPL`** full-scale sine calibration
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 [`torch2fmodel/power.py:26`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/power.py#L26))
 with no gain or loudness normalization, so digital gain directly changes
-masking thresholds and scores. Group equal-length clips rather than
-trailing-zero-padding shorter clips, because extra trailing zeros can change
-the historical end-of-file boundary and frame schedule.
+masking thresholds and scores. Group equal-length clips instead of padding
+shorter clips with trailing zeros. Extra trailing zeros can change the
+historical end-of-file boundary and frame schedule.
 
 **Check coverage before averaging.** A silent, quiet or short reference
-can retain no frames and yield 100 even with an audible estimate—a
-boundary-detection behavior previously noted by
-[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2),
-who used a boundary-disabled variant for dialogue remixing
-([ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67)
-permits excluding inactive reference frames; torch2fmodel preserves McGill’s
-active `DataBounds=1` profile for reference parity). A valid
-identity can also score 100. Inspect `two_f_model_details(reference=target, degraded=preds)`
-and filter both tensors on `details.has_active_reference` (or `details.active_frames > 0`)
-before averaging or calling `TwoFModel.update`. Report the eligible count
-and total, and check output peaks on excluded silent targets separately.
+can retain no frames and yield 100 even with an audible estimate.
+[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
+noted this boundary-detection behavior and used a boundary-disabled variant
+for dialogue remixing.
+[ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67)
+permits excluding inactive reference frames. torch2fmodel preserves McGill’s
+active `DataBounds=1` profile for reference parity. A valid identity can also
+score 100, so filtering out every 100 would discard genuine matches. Inspect
+`two_f_model_details(reference=target, degraded=preds)` and filter both tensors
+on `details.has_active_reference` (or `details.active_frames > 0`) before
+averaging or calling `TwoFModel.update`. Report the eligible count and total,
+and check output peaks on excluded silent targets separately.
 
 Even with active frames, the historical score can ignore a long prediction
 tail. Clips shorter than 25,600 samples have zero modulation-eligible frames,
@@ -90,74 +97,82 @@ across channels in the remaining tail).
 
 For stateful running averages over normalized predictions `preds`, install the
 optional extra (`pip install "torch2fmodel[metrics]"`) and create the metric on
-the same device with `metric = twof.TwoFModel().to(preds.device)`. `TwoFModel`
-is imported lazily so base torch2fmodel works with PyTorch alone; accessing
+the same device with `metric = twof.TwoFModel().to(preds.device)`. We import
+`TwoFModel` lazily, so base torch2fmodel works with PyTorch alone. Accessing
 `TwoFModel` without `torchmetrics` raises `ModuleNotFoundError` naming
 `torch2fmodel[metrics]`. `TwoFModel` subclasses `torchmetrics.Metric` and works
 natively inside `torchmetrics.MetricCollection`. Calling the module returns a
 differentiable batch mean and accumulates every supplied example without
-retaining the backward graph on the metric. Use `update` for accumulation alone,
-`compute` for the example-weighted mean (which synchronizes `float64`
-`sum_score` and `int64` `total` across an initialized `torch.distributed`
-process group, or returns `NaN` when empty) and `reset` between evaluations.
+retaining the backward graph on the metric. Use `update` to accumulate only,
+`compute` for the example-weighted mean and `reset` between evaluations.
+`compute` synchronizes `float64` `sum_score` and `int64` `total` across an
+initialized `torch.distributed` process group, and it returns `NaN` when empty.
 Running states keep `float64` and `int64` precision across module dtype casts,
 `.type(...)`, `.set_dtype(...)` and combined device/dtype moves. Keep
 `TwoFModel` outside `DistributedDataParallel` (or set `broadcast_buffers=False`
 on wrapped modules with buffers) to keep evaluation state independent of model
-broadcasts. Under `torch.utils.checkpoint.checkpoint` (both `use_reentrant=True`
-and `use_reentrant=False`), `TwoFModel` skips duplicate accumulation during
-backward recomputation for both `forward` and direct `update`; calls inside a
-backward hook or custom `torch.autograd.Function.backward` therefore skip
-persistent state updates (`forward` still returns the batch mean), only
-`forward` and `update` are guarded inside a checkpointed region (keep
-`merge_state`, `reset` and `load_state_dict` outside), and saved-tensor reads
-outside backward are not caught.
+broadcasts.
 
-**Stereo and mono polarity blind spot.** Because PEAQ Basic compares per-channel
-magnitude spectra independently, polarity inversion is invisible to the scorer:
-both mono `(-x, x)` and single-channel stereo polarity reversal (`[x, -x]`
-against `[x, x]` with `channel_dim=-2`) achieve a perfect `100.0` score in
-torch2fmodel and McGill `PQevalAudio` on active frames even though the stereo
-prediction cancels completely to silence under mono downmix
-(`preds.mean(0) == 0`). For stereo codecs, spatial rendering, or source
+Under `torch.utils.checkpoint.checkpoint` (both `use_reentrant=True` and
+`use_reentrant=False`), `TwoFModel` skips duplicate accumulation during
+backward recomputation for both `forward` and direct `update`. This guard has
+three limits. Calls inside a backward hook or custom
+`torch.autograd.Function.backward` also skip persistent state updates, although
+`forward` still returns the batch mean. Only `forward` and `update` are guarded
+inside a checkpointed region, so keep `merge_state`, `reset` and
+`load_state_dict` outside it. Saved-tensor reads outside backward are not
+caught.
+
+**Stereo and mono polarity blind spot.** PEAQ Basic compares per-channel
+magnitude spectra independently, so the scorer cannot detect polarity
+inversion. Mono `(-x, x)` and single-channel stereo polarity reversal
+(`[x, -x]` against `[x, x]` with `channel_dim=-2`) both achieve a perfect
+`100.0` score in torch2fmodel and McGill `PQevalAudio` on active frames. The
+stereo prediction still cancels completely to silence under mono downmix
+(`preds.mean(0) == 0`). For stereo codecs, spatial rendering or source
 separation, pair torch2fmodel with phase-sensitive or interchannel-coherence
-checks/losses (such as mono-downmix energy or mid/side losses) rather than
-relying on the 2f-model score alone.
+checks or losses, such as mono-downmix energy or mid/side losses. The 2f-model
+score alone does not catch this failure.
 
-**GPU `float64` throttling.** Because torch2fmodel computes in `float64`,
-datacenter GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio (such as
-NVIDIA A100, H200 and B200; measured on A100 40 GB) accelerate batched
-scoring, whereas inference and consumer GPUs have much lower theoretical
-FP64:FP32 throughput (1:32 on T4; 1:64 on L4, L40S and consumer RTX
-30xx/40xx/50xx GPUs) and may be slower than CPU (end-to-end scorer throughput
-on T4, L40S and consumer RTX GPUs is unmeasured).
+**GPU `float64` throttling.** torch2fmodel computes in `float64`. Datacenter
+GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio (such as NVIDIA A100,
+H200 and B200, measured on A100 40 GB) accelerate batched scoring. Inference
+and consumer GPUs have much lower theoretical FP64:FP32 throughput (1:32 on T4,
+1:64 on L4, L40S and consumer RTX 30xx/40xx/50xx GPUs) and may be slower than
+CPU. End-to-end scorer throughput on T4, L40S and consumer RTX GPUs is
+unmeasured.
 
 **Experimental, branch-conditioned waveform gradients.** Autograd computes
 local derivatives with discrete decisions (frame selection, truncation, maxima
-and absolute-value signs) held fixed. `two_f_model()` (and `TwoFModel`)
-returns clipped `[0, 100]` scores whose gradient is identically zero on the
-saturation plateau; use `two_f_model_details(reference=target, degraded=preds).raw`
-for unclipped local gradients. **Local derivative correctness does not imply
-optimization utility:** inside a `torch.trunc(signed_db)` cell
+and absolute-value signs) held fixed. `two_f_model()` and `TwoFModel` return
+clipped `[0, 100]` scores whose gradient is identically zero on the saturation
+plateau. For unclipped local gradients, use
+`two_f_model_details(reference=target, degraded=preds).raw`.
+
+**A correct local derivative does not make a useful optimization direction.**
+Inside a `torch.trunc(signed_db)` cell
 ([`detection.py:100-101`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/detection.py#L100-L101)),
-`trunc_db` has zero local derivative while the `sensitivity` denominator
-remains differentiable, so autograd can point opposite to genuine perceptual
-improvement. In [`tests/test_gradient_direction.py`](https://github.com/turian/torch2fmodel/blob/main/tests/test_gradient_direction.py)
-([issue 333](https://github.com/turian/torch2fmodel/issues/333)), on an
-8,192-sample noise reference attenuated by `-1`, `-3`, `-6`, and `-12 dB`, a
-`+1 dB` gain step toward the reference raises the score by `> 0.5` points while
+`trunc_db` has zero local derivative, but the `sensitivity` denominator
+remains differentiable. Autograd can therefore point opposite to genuine
+perceptual improvement.
+[`tests/test_gradient_direction.py`](https://github.com/turian/torch2fmodel/blob/main/tests/test_gradient_direction.py)
+([issue 333](https://github.com/turian/torch2fmodel/issues/333)) uses an
+8,192-sample noise reference attenuated by `-1`, `-3`, `-6` and `-12 dB`. A
+`+1 dB` gain step toward the reference raises the score by `> 0.5` points, yet
 local finite differences and autograd both report a negative log-gain slope
-(`< -1`), and 41 steps of `Adam(lr=3e-5)` ascending `two_f_model(preds, target)`
-from `-6 dB` fail to raise the score or move `preds` closer to the reference.
-We intentionally preserve the true local derivatives of the historical formula
-rather than silently replacing `torch.trunc` with a straight-through estimator;
-pair `two_f_model_details(...).raw` with smooth complementary losses rather than
-optimizing torch2fmodel standalone. For `torch.func` transforms on `two_f_model` and
-`two_f_model_details`, we support `grad`, `vjp`, `jacrev` and `hessian`. We do
-not support `torch.func.vmap` (both reject `vmap` inputs with a `RuntimeError`);
-for per-example gradients, differentiate `.sum()` on a batched call. The
-stateful `TwoFModel` module is not a `torch.func` transform target; use
-`two_f_model` or `two_f_model_details` instead.
+(`< -1`). From `-6 dB`, 41 steps of `Adam(lr=3e-5)` ascending
+`two_f_model(preds, target)` fail to raise the score or move `preds` closer to
+the reference. We intentionally preserve the true local derivatives of the
+historical formula and do not silently replace `torch.trunc` with a
+straight-through estimator. Pair `two_f_model_details(...).raw` with smooth
+complementary losses instead of optimizing torch2fmodel standalone.
+
+For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
+support `grad`, `vjp`, `jacrev` and `hessian`. We do not support
+`torch.func.vmap`, and both functions reject `vmap` inputs with a
+`RuntimeError`. For per-example gradients, differentiate `.sum()` on a batched
+call. The stateful `TwoFModel` module is not a `torch.func` transform target.
+Use `two_f_model` or `two_f_model_details` instead.
 
 ## What we checked
 
@@ -170,10 +185,10 @@ fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).
 Scoring needs no model download, MATLAB or Octave.
 
-For the [published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files)
-(and earlier qualified releases in
-[verify2fmodel](https://github.com/turian/verify2fmodel/releases)), our
-versioned qualification matrix summarizes verified outcomes across releases:
+This matrix summarizes verified outcomes for the
+[published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files)
+and for earlier qualified releases in
+[verify2fmodel](https://github.com/turian/verify2fmodel/releases).
 
 | Check | `0.9.4` | `0.9.3` | `0.9.2` | `0.9.1` | `0.9.0` |
 | --- | --- | --- | --- | --- | --- |
@@ -186,10 +201,10 @@ versioned qualification matrix summarizes verified outcomes across releases:
 | Modal L4 5-section CUDA & `TwoFModel` audit | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) **PASS**, 11/11) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
 | Custom CUDA kernel sanitizer (`memcheck`/`racecheck`) | **NOT APPLICABLE** (pure ATen/cuFFT) | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** |
 
-Reproducing SASSEC verifies numerical parity with the AudioLabs reference table,
-not unseen perceptual generalization; matching McGill on these two features does
-not establish ITU-R BS.1387 conformance (the remaining PEAQ features are
-unimplemented), unseen perceptual generalization or training utility.
+Reproducing SASSEC verifies numerical parity with the AudioLabs reference table.
+Matching McGill on these two features does not establish ITU-R BS.1387
+conformance, because we have not implemented the remaining PEAQ features. It
+also does not establish unseen perceptual generalization or training utility.
 [verify2fmodel v0.9.4](https://github.com/turian/verify2fmodel/releases/tag/v0.9.4)
 and [docs/verification.md](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md)
 link the full qualification records and verifier revisions.

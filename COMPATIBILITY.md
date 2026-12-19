@@ -1,15 +1,17 @@
 # Compatibility and Semantic Versioning Policy
 
-This document defines the public API stability and numerical compatibility
-contract for torch2fmodel beginning with the `1.0.0` series, together with a
+From the `1.0.0` series on, the public API below stays backward compatible
+across `1.x`, and ordinary active-reference scores stay within the pinned
+reference tolerances. This
+document states that API and numerical compatibility contract and gives a
 migration guide from `0.9.x`.
 
 ## Public API surface
 
-The stable public namespace of torch2fmodel consists strictly of the four names
-exported in `torch2fmodel.__all__`, plus the lazily resolved `torch2fmodel.__version__`
-attribute (intentionally omitted from `__all__` so `from torch2fmodel import *`
-does not overwrite a caller's `__version__`):
+The stable public namespace of torch2fmodel consists of exactly the four names
+exported in `torch2fmodel.__all__` and the lazily resolved
+`torch2fmodel.__version__` attribute. We omit `__version__` from `__all__` so
+that `from torch2fmodel import *` does not overwrite a caller's `__version__`.
 
 | Symbol | Kind | Contract |
 | --- | --- | --- |
@@ -29,8 +31,10 @@ without a major version bump.
 
 ## Semantic Versioning (`1.x`): API + reference-tolerance SemVer
 
-We follow **API + reference-tolerance Semantic Versioning** across `1.x`, **not**
-cross-release bitwise floating-point invariance:
+Across `1.x` we follow **API + reference-tolerance Semantic Versioning**. A
+version number tracks the public API and agreement with the pinned reference
+within documented tolerances. It does not promise bitwise-identical
+floating-point results across releases.
 
 - **Major (`2.0.0`):** Breaking changes to `torch2fmodel.__all__`, public
   signatures, argument ordering, return container fields, input validation
@@ -48,7 +52,7 @@ cross-release bitwise floating-point invariance:
 ### Pinned reference baseline (`mcgill_v1r0_audiolabs2020`)
 
 The `1.x` series is anchored to the canonical **`mcgill_v1r0_audiolabs2020`**
-baseline:
+baseline, defined as follows.
 
 - **Auditory model and frame selection:** McGill `PQevalAudio` Basic `v1r0`
   (Kabal, 2002; v2, 2003; derived from ITU-R BS.1387-1) with active boundary
@@ -80,8 +84,8 @@ notes and records pinned-reference findings in
 Under `mcgill_v1r0_audiolabs2020` (`DataBounds=1`), a silent, very quiet, or
 very short reference retains zero McGill frames and yields canonical scores
 `raw ≈ 118.530892825` and `clipped = 100.0` regardless of the degraded signal.
-To prevent silent references from silently inflating benchmark averages while
-preserving exact canonical parity:
+We keep exact canonical parity and expose coverage, so silent references need
+not inflate benchmark averages unnoticed.
 
 - `two_f_model(preds, target, ...)` and `TwoFModel` preserve canonical
   `mcgill_v1r0_audiolabs2020` parity (`clipped = 100.0` on zero-active-frame
@@ -89,10 +93,10 @@ preserving exact canonical parity:
 - `two_f_model_details(reference=target, degraded=preds, ...)` explicitly
   exposes `active_frames` (`int64`, retained McGill frame count) and
   `has_active_reference` (`bool`, `active_frames > 0`).
-- Evaluation scripts and `TwoFModel` callers working with clips that may
-  contain silent targets should filter both tensors on
-  `details.has_active_reference` before averaging or calling `metric.update(...)`,
-  and inspect output peaks on excluded silent-target clips separately.
+- When clips may contain silent targets, evaluation scripts and `TwoFModel`
+  callers should filter both tensors on `details.has_active_reference` before
+  averaging or calling `metric.update(...)`. They should inspect output peaks
+  on excluded silent-target clips separately.
 
 With `return_coverage=True` we also return a named tuple of detached tensors
 with the same example shape and device. The fields are

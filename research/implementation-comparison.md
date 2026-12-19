@@ -1,6 +1,12 @@
 # How implementations differ
 
 We compare the April 2020 AudioLabs score on aligned stereo PCM16 recordings.
+On six SASSEC calibration pairs, three implementations reproduce all six
+published scores within 0.0005. They are the original McGill v1r0 code under
+Octave, the McGill audioread fork and audioeval-rs. audioeval-rs also passes
+all 182 SASSEC pairs. The eight other implementations we ran miss at least two
+of the six, by up to 35.4 score points.
+
 This measures agreement with a particular calibration. A PEAQ implementation
 can follow a different interpretation of the standard and serve its intended
 purpose even if these scores differ.
@@ -67,7 +73,7 @@ requires inspecting that execution path.
 
 The separate run of Seabass 0.1.0 at project commit `0871665b` matched **one of six** at the preregistered criterion. Its six fresh outputs agree with the authors’ stored values to within 2 × 10⁻¹⁴ points. The identity returned zero for both features. [Devbox scores and MOVs](../experiments/six-pairs/results/seabass-0871665.jsonl)
 
-On the 63.714 case, the Seabass validation CSV lets us separate the two terms. Its comparison features give ADB 1.6044412651 and AvgModDiff1 15.4212184405. Substitution in the published formula gives 63.71351529, which rounds to the official target. Its own computed features are 1.5877625132 and 14.9528714053. The change in ADB raises the score by **0.452746**, and the change in modulation raises it by **0.269170**, giving 64.43543172. Both terms contribute. This arithmetic identifies what to inspect in a stage trace; it does not identify the frame or operation that first differed. Applying the same formula to all 182 pairs of reference features in that CSV reproduces every official score to its printed precision. The largest absolute difference is 0.000498692 on Algo3/nodrums_inst_sim_1.wav. This makes the reference columns useful additional checks for a port. Their provenance is the Seabass authors’ CSV. [Full-precision feature rows](https://github.com/kwatcharasupat/2f-model/blob/1e4623ed42d0756f41da81a2193624b6e2e0c225/tests/assets/sassec/reference_mms_est_profile.csv)
+On the 63.714 case, the Seabass validation CSV lets us separate the two terms. Its comparison features give ADB 1.6044412651 and AvgModDiff1 15.4212184405. Substitution in the published formula gives 63.71351529, which rounds to the official target. Its own computed features are 1.5877625132 and 14.9528714053. The change in ADB raises the score by **0.452746**, and the change in modulation raises it by **0.269170**, giving 64.43543172. Both terms contribute. This arithmetic identifies what to inspect in a stage trace. It does not identify the frame or operation that first differed. Applying the same formula to all 182 pairs of reference features in that CSV reproduces every official score to its printed precision. The largest absolute difference is 0.000498692 on Algo3/nodrums_inst_sim_1.wav. This makes the reference columns useful additional checks for a port. Their provenance is the Seabass authors’ CSV. [Full-precision feature rows](https://github.com/kwatcharasupat/2f-model/blob/1e4623ed42d0756f41da81a2193624b6e2e0c225/tests/assets/sassec/reference_mms_est_profile.csv)
 
 **Rust and C on devbox.** Both Rust libraries built offline on Debian 13. The separate toolchain receipt records rustc and Cargo 1.96.0 on the fresh Rust profile. [Experiment ledger and profile record](https://github.com/turian/2f-model/issues/1#issuecomment-7677421132) These are their full stereo outputs, alongside two C comparators. AFsp uses its final printed features. The peaqb-fast column uses the averaging in Google’s wrapper, with the separately applied AudioLabs clipping. The source program’s raw scores are preserved in the results. [Exact outputs, both features and execution status](../experiments/six-pairs/results/rust-and-c-0871665.jsonl)
 

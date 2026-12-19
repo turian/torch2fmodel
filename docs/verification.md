@@ -13,16 +13,17 @@ calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale sine level
 [`torch2fmodel/power.py:26`](../torch2fmodel/power.py#L26)) with no gain or
 loudness normalization, so digital gain directly shifts masking thresholds and
 scores. The SASSEC corpus (182 ordered pairs sharing 14 references) is the
-AudioLabs / Kastner (2024) calibration table; reproducing its published scores
-verifies numerical parity, not unseen perceptual generalization. The comparison
-covers neither the remaining PEAQ features nor ITU-R BS.1387 conformance.
+AudioLabs / Kastner (2024) calibration table. Reproducing its published scores
+therefore verifies numerical parity. It does not test perceptual generalization
+to unseen audio. The comparison covers neither the remaining PEAQ features nor
+ITU-R BS.1387 conformance.
 
 ## Release qualification matrix
 
 Each published release has an archive-bound qualification record in
-[verify2fmodel](https://github.com/turian/verify2fmodel/releases). We classify
-every check strictly as **PASS**, **FAIL**, **NOT RUN**, or **NOT APPLICABLE**
-based on committed receipts:
+[verify2fmodel](https://github.com/turian/verify2fmodel/releases). From the
+committed receipts, we classify every check strictly as **PASS**, **FAIL**,
+**NOT RUN** or **NOT APPLICABLE**.
 
 | Qualification check | [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4) | [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3) | [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2) | [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1) | [0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0) |
 | --- | --- | --- | --- | --- | --- |
@@ -131,8 +132,8 @@ the examples outside the checkout. We did not separately install the
 served sdist in a fresh environment.
 
 On Linux x86-64 we reproduced the 182 published SASSEC calibration scores on
-CPU and A100 (verifying numerical parity with the AudioLabs / Kastner 2024
-reference table, not unseen generalization). The [CPU ODAQ comparison](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/odaq.json)
+CPU and A100. This verifies numerical parity with the AudioLabs / Kastner 2024
+reference table. It does not test generalization to unseen audio. The [CPU ODAQ comparison](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/odaq.json)
 used a [separately pinned observer](https://github.com/turian/torch2fmodel/tree/491f4d35d0210c5cdd0daead2003980547bd8a46)
 for 210 trials with 194 distinct decoded pairs. The maximum errors in
 both raw and clipped scores were below 2.85 × 10⁻¹⁴ points.
@@ -167,13 +168,12 @@ Every affected band contributed zero probability and zero disturbance
 steps on both devices. We have not isolated the cause of the different
 counts. We keep both strict failures visible.
 
-On the historical 0.9.0 wheel, fixed-branch gradient checks passed, while for
-the sustained waveform, scalar and batch raw-score gradients missed the
+On the historical 0.9.0 wheel, fixed-branch gradient checks passed. For the
+sustained waveform, scalar and batch raw-score gradients missed the
 coordinatewise tolerance at 29,165 of 131,072 samples on CPU and 59,804 on
-A100 (as recorded above, 0.9.3 passed sustained CPU gradients with 0 failed
-coordinates while CUDA sustained gradients differed at 41,954–46,720
-coordinates across eight GPUs). The
-asymmetric control passed. The [earlier development study](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172)
+A100. As recorded above, 0.9.3 later passed sustained CPU gradients with 0
+failed coordinates, and its sustained CUDA gradients differed at 41,954–46,720
+coordinates across eight GPUs. The asymmetric control passed. The [earlier development study](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172)
 at `0f779b4` also found 59,804 A100 differences, with a maximum absolute
 difference of 2.15231 × 10⁻⁶. Each new wheel needs its own GPU evidence.
 
@@ -260,20 +260,20 @@ requires the selected mode to match the checkout.
   `main` stops before the [release reader](../scripts/release.py), which
   accepts only a manual qualification on `main`.
 - **Public distribution** — Qualify reviewed `main` with public metadata
-  and provide full 210-trial ODAQ evidence through one of two enforced paths:
-  (1) an off-GitHub `schema_version: 2` `odaq.json` and `odaq.sha256` receipt
-  produced by `make odaq-release` at pinned
-  `verify2fmodel@c394d62ec4112feb7309c3b19aad3f0e08476dd3`, committed to
-  verify2fmodel under `results/torch2fmodel/X.Y.Z/`, and verified during
-  [publisher](../scripts/publish_candidate.py) preflight by calling pinned
-  `replay_odaq --verify-receipt` and checking schema, verdict, version, source
-  commit, both archive hashes, public mode, verifier and observer pins, and an
-  earlier fresh receipt with matching `answers_sha256` whenever
-  `mcgill.provenance == "reused"`; or (2) the hosted `include_odaq=true` job
-  succeeding on the same qualification attempt (retained as fallback until an
-  end-to-end devbox run completes). The publisher rejects any public promotion
-  lacking valid ODAQ evidence, and requires the current `main` commit and its
-  exact approved tag.
+  and provide full 210-trial ODAQ evidence through one of two enforced paths.
+  The publisher rejects any public promotion that lacks valid ODAQ evidence,
+  and it requires the current `main` commit and its exact approved tag.
+  1. An off-GitHub `schema_version: 2` `odaq.json` and `odaq.sha256` receipt
+     produced by `make odaq-release` at pinned
+     `verify2fmodel@c394d62ec4112feb7309c3b19aad3f0e08476dd3` and committed to
+     verify2fmodel under `results/torch2fmodel/X.Y.Z/`.
+     [Publisher](../scripts/publish_candidate.py) preflight verifies it by
+     calling pinned `replay_odaq --verify-receipt`. Preflight checks schema,
+     verdict, version, source commit, both archive hashes, public mode and
+     verifier and observer pins. Whenever `mcgill.provenance == "reused"`, it
+     also requires an earlier fresh receipt with matching `answers_sha256`.
+  2. The hosted `include_odaq=true` job succeeding on the same qualification
+     attempt. We retain this fallback until an end-to-end devbox run completes.
 
 Before building, we check [candidate version and archive guards](https://github.com/turian/torch2fmodel/issues/276),
 the citation date and the `pypi` environment rule. For a new version we
@@ -298,11 +298,11 @@ references. The 188 supplied-feature comparisons above use two overlapping
 sources. The 182 waveform comparisons also include those six development
 pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the internal `torch2fmodel.waveform.features` and `torch2fmodel.score.score_from_features` functions. The six detailed pairs also exercise `torch2fmodel.waveform.score` directly.
 
-The CPU record marks CUDA **unmeasured** in its own JSON payload. We use the
-per-release `cuda.json` receipts (such as the
+The CPU record marks CUDA **unmeasured** in its own JSON payload. For GPU
+claims we use the per-release `cuda.json` receipts (such as the
 [0.9.4 eight-GPU and `L4:2` receipt](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)
-and the historical [0.9.0 A100 receipt](#a100-comparisons)) alongside the
-five-section L4 audit in [docs/cuda.md](cuda.md) for GPU claims.
+and the historical [0.9.0 A100 receipt](#a100-comparisons)) together with the
+five-section L4 audit in [docs/cuda.md](cuda.md).
 
 For new CPU receipts, we check the exact 11 ordered batch layouts, the frozen
 A–E feature and score outputs against the pinned McGill records, and the
