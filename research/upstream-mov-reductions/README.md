@@ -23,7 +23,19 @@ Each cell is an observed final feature value. The fixtures and predictions were 
 
 Kabal explicitly limits the step sum to frames with detection probability above 0.5. The 2001 ITU text counts detected frames with the same strict predicate, then instructs the reader to sum steps over valid frames. Treating all retained frames as valid yields log₁₀(3) on the undetected-frame-with-step fixture. Treating only detected frames as valid yields log₁₀(2). For a McGill-compatible port, use the behavior observed on that fixture. The measurement identifies that implementation’s profile. The wording of the ITU recommendation remains a separate question. [Kabal §5.6.1, eqs. 131–132](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf#page=49) · [ITU-R BS.1387-1 (2001), Annex 2 §4.7.2](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=64)
 
-**Limits.** Both engines expose the resulting MOV. Internal detected counts, accumulated steps, and intermediate per-channel means were not separately recorded. Whether these exact synthetic operands arise from PCM is unmeasured. A frame probability of exactly 0.5 has a strict predicted outcome. Empty modulation eligibility or a zero modulation-weight denominator has no frozen numerical expectation and remains unscored. The experiment has no gradient, final score, waveform, or audible-quality endpoint. [Frozen English specification](https://github.com/turian-2027/2f-model/blob/dfbd311/research/publications-only/spec.md#stereo-feature-reductions)
+**MEASURED on PCM.** We found a frame that distinguishes the two numerator
+readings in the [McGill v1r0 trace](../../experiments/first-slice/results/mcgill-trace-49228900211.json)
+(`sustained.historical`, retained frames 1–63). Absolute frame 6 has
+`Pc = 0.03509891994944325 ≤ 0.5` and `Qc = 0.42118787961839865 > 0`.
+We keep the five detected frames in the denominator and recompute the
+numerator over all retained frames. This raises `ADBB` from `2.25816465`
+to `2.25836650` and lowers both the raw and clipped score from `57.233`
+to `57.227` at three decimals. The [permanent verifier check](https://github.com/turian/verify2fmodel/pull/367)
+tests the archived operands and rejects a changed frame. This observation
+establishes reachability of the distinction, while the exact synthetic
+fixture values remain unverified on PCM.
+
+**Limits of the injected experiment.** Both engines expose the resulting MOV. Internal detected counts, accumulated steps, and intermediate per-channel means were not separately recorded. A frame probability of exactly 0.5 has a strict predicted outcome. Empty modulation eligibility or a zero modulation-weight denominator has no frozen numerical expectation and remains unscored. The experiment has no gradient, final score, waveform, or audible-quality endpoint. [Frozen English specification](https://github.com/turian-2027/2f-model/blob/dfbd311/research/publications-only/spec.md#stereo-feature-reductions)
 
 ## Reproduction
 

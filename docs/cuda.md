@@ -96,9 +96,11 @@ across device-constructed float64 lookup tables
 constructing all fixed float64 lookup tables on CPU and caching them per
 device.
 
-After [torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429)
-merged, all five audit sections pass on NVIDIA L4 (`PyTorch 2.14.1+cu130`,
-`CUDA 13.0`, host CPU `AVX512`) with exit code `0`:
+We tested [commit `0c80e11`](https://github.com/turian/torch2fmodel/commit/0c80e11e6d057191eb5be37137d9bd5f6d57412e)
+on NVIDIA L4 (`PyTorch 2.14.1+cu130`, `CUDA 13.0`, host CPU `AVX512`).
+The [run receipt](https://github.com/turian/torchzimtohrli/issues/229#issuecomment-7824332382)
+identifies Modal app `ap-yWJx0yVPPWGnt52q3w0jrp` and sandbox
+`sb-BCSLZEpfkCG47RdWihi4KF`. We observed exit code `0` and five passes.
 
 - `constants_parity`: **passed** (`controls_ok: true`; all `23/23` constant
   tables, cached spreading/retention tables, scalar constants, and `TwoFModel`
@@ -115,6 +117,52 @@ merged, all five audit sections pass on NVIDIA L4 (`PyTorch 2.14.1+cu130`,
   tolerances across forward, 1st-order VJP, and 2nd-order HVP).
 - `two_f_model_cuda_lifecycle`: **passed** across all 11 CPU and CUDA unit
   tests in [tests/test_cuda_metric.py](../tests/test_cuda_metric.py).
+
+## Repeating the two-device audit
+
+On an approved controller with Modal 1.7.0 we stage a Git archive. This
+dry run allocates no GPUs. The source line shows the requested commit and
+whether the controller checkout had local edits. We exclude those edits
+from the archive even when `worktree_dirty=true`.
+
+```sh
+python tools/multigpu_audit.py modal --commit HEAD --cells P0.1,P0.5 --timeout 180 --dry-run
+```
+
+For a bounded run on two L4 GPUs we remove `--dry-run` and retain the
+`LEDGER` line together with the cell results. The default image is
+`2.14.1+cu130`. We leave `2.13.0+cu126` and `2.15.0+cu132` unmeasured for
+this comparison because changing the image would confound a repeat of
+[the earlier run](https://github.com/turian/torch2fmodel/pull/489).
+
+We compare each `score_batch` Hessian-vector product with the first two
+aligned calls. Each schedule specifies the current device at forward,
+first backward and second backward, in that order. We also run the second
+backward twice on one retained graph after the sweep. If only the first
+call differs, the aligned schedule in the sweep must agree with the
+second call. We retain the first changed element, the largest ULP gap and
+both operands, since even a large ULP count can represent a small absolute
+error near zero.
+
+**MEASURED on [two L4 GPUs](https://modal.com/apps/turian/main/ap-fnNf7D8tR6fIyOz96df19y).**
+At [the tested commit](https://github.com/turian/torch2fmodel/commit/99c51bd8b80ddbc03e74050693d72e4fcb8a188b)
+the first two aligned calls on device 0 differed at 33,118 entries.
+The peak at flat index 27,245 was 32,768 ULPs
+(`0x1.d1865af7b0000p-48` to `0x1.d1865af7b8000p-48`), about
+2.585 × 10⁻²⁶ in absolute value. On the next aligned call the maximum
+gap to **each** earlier call was 64,384 ULPs. All seven shifted schedules
+gave that same maximum. Device 1 showed zero ULPs throughout.
+Both devices gave bitwise equal results when we repeated only the second
+backward pass on a retained graph. This rules out a lone first-call
+outlier and shows we can reproduce the difference without changing
+devices. We have yet to isolate the responsible operation.
+
+For the side-stream control we measure cache state before each call.
+Clearing the GPU tables leaves the pinned CPU copies warm. We check both
+that state and the fully warm state. We require a numerical mismatch or
+a specific device fault in the mutation block. The separate `ldexp-repro`
+command attempts all three probes and reports a nonzero exit on any
+failed process or value mismatch.
 
 ## Limitations
 
