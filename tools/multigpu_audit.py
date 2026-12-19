@@ -217,23 +217,24 @@ def _max_ulp_diff(lhs, rhs) -> int:
         ob = torch.bitwise_xor(rf.view(torch.int64), sign_bit)
         return _max_int64_abs_diff(oa, ob)
 
-    small_int_dtypes = tuple(
-        d
-        for d in (
-            torch.int8,
-            torch.uint8,
-            torch.int16,
-            getattr(torch, "uint16", None),
-            torch.int32,
-            getattr(torch, "uint32", None),
-        )
-        if d is not None
-    )
+    if getattr(torch, "uint16", None) is not None and lf.dtype == torch.uint16:
+        la = lf.view(torch.int16).to(torch.int64) & 0xFFFF
+        rb = rf.view(torch.int16).to(torch.int64) & 0xFFFF
+        return int((la - rb).abs().max().item())
+
+    if getattr(torch, "uint32", None) is not None and lf.dtype == torch.uint32:
+        la = lf.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
+        rb = rf.view(torch.int32).to(torch.int64) & 0xFFFFFFFF
+        return int((la - rb).abs().max().item())
+
+    small_int_dtypes = (torch.int8, torch.uint8, torch.int16, torch.int32)
     if lf.dtype in small_int_dtypes:
-        diff_mask = lf != rf
+        la = lf.to(torch.int64)
+        rb = rf.to(torch.int64)
+        diff_mask = la != rb
         if not diff_mask.any().item():
             return 0
-        return int((lf[diff_mask].to(torch.int64) - rf[diff_mask].to(torch.int64)).abs().max().item())
+        return int((la[diff_mask] - rb[diff_mask]).abs().max().item())
 
     raise TypeError(f"Unsupported dtype for _max_ulp_diff: {lhs.dtype}")
 
