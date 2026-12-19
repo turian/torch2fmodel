@@ -329,9 +329,9 @@ class ModulationAutogradEdges(unittest.TestCase):
         # Planted negative control: reverting _scale_pow2_safe to the +/-1100 clamp
         # breaks functional.hvp across all five witness regimes (and reverting the
         # normalized VJP adjoint reproduces the avg_mod_diff_1b regression).
-        def _direct_vjp(gg_x, gg_w, grad_out, x, w, means, shift_w, need_g, need_x, need_w):
+        def _direct_vjp(gg_x, gg_w, grad_out, x, w, shift_w, need_g, need_x, need_w):
             return reducers_mod._weighted_mean_bwd_vjp(
-                grad_out, x, w, means, shift_w, gg_x, gg_w, need_g, need_x, need_w
+                grad_out, x, w, shift_w, gg_x, gg_w, need_g, need_x, need_w
             )
 
         with (
@@ -568,7 +568,6 @@ class ReducerAutogradEdges(unittest.TestCase):
             torch.ones((1,), dtype=torch.float64),
             m_no_grad,
             w.detach(),
-            out_w.detach().unsqueeze(0),
             torch.tensor([[1024]], dtype=torch.int32),
             False,
         )
@@ -815,31 +814,70 @@ class ReducerAutogradEdges(unittest.TestCase):
         torch.testing.assert_close(hm_hz[:, :2], ora_hm[:, :2], rtol=1e-14, atol=0.0)
         torch.testing.assert_close(hw_hz[:, :2], ora_hw[:, :2], rtol=1e-14, atol=0.0)
 
-        # 5. Planted-mistake negative controls: reproduce the historical -inf VJP and NaN JVP failures.
-        # Control A: naive unshifted scaled_means + rescaled (x - means) / w_total_s overflows to -inf.
-        m_ctrl = torch.tensor([[25.6]], dtype=torch.float64)
-        w_ctrl = torch.tensor([[3 * ulp0]], dtype=torch.float64)
-        shift_ctrl = reducers_mod._weight_shift(w_ctrl)
-        w_s_ctrl = _scale_pow2(w_ctrl, shift_ctrl)
-        w_tot_ctrl = w_s_ctrl.cumsum(-1)[..., -1:]
-        _, ex_ctrl = torch.frexp(m_ctrl)
-        x_s_ctrl = _scale_pow2(m_ctrl, -ex_ctrl)
-        naive_means = _scale_pow2((x_s_ctrl * w_s_ctrl).cumsum(-1)[..., -1:] / w_tot_ctrl, ex_ctrl)
-        naive_grad_w = _scale_pow2((m_ctrl - naive_means) / w_tot_ctrl, shift_ctrl)
-        self.assertEqual(naive_grad_w.item(), -math.inf)
+        # 5. Bitwise Schwarz symmetry on ordinary unequal-weight inputs (both mixed and w-w blocks).
+        for case_name, m_vals, w_vals in (
+            ("unequal_2frame_mixed_diag", [[1.0, 2.0]], [[1.0, 2.0]]),
+            ("unequal_3frame_ww_and_mixed", [[1.2, 3.4, 2.1]], [[0.8, 1.5, 2.3]]),
+        ):
+            with self.subTest(case=case_name):
+                ms = torch.tensor(m_vals, dtype=torch.float64, requires_grad=True)
+                ws = torch.tensor(w_vals, dtype=torch.float64, requires_grad=True)
+                n = ms.size(1)
+                (h_mm, h_mw), (h_wm, h_ww) = torch.func.hessian(fn, argnums=(0, 1))(ms.detach(), ws.detach())
+                self.assertTrue(torch.equal(h_mm, torch.zeros_like(h_mm)))
+                self.assertTrue(torch.equal(h_mw.reshape(n, n), h_wm.reshape(n, n).T))
+                self.assertTrue(torch.equal(h_ww.reshape(n, n), h_ww.reshape(n, n).T))
 
-        # Control B: pre-sum rescaled JVP overflows opposing terms to (+inf) + (-inf) = NaN.
-        m_jvp_ctrl = torch.tensor([[0.0, 2.0]], dtype=torch.float64)
-        w_jvp_ctrl = torch.tensor([[1e-320, 1e-320]], dtype=torch.float64)
-        dw_jvp_ctrl = torch.tensor([[1.0, 1.0]], dtype=torch.float64)
-        shift_jvp = reducers_mod._weight_shift(w_jvp_ctrl)
-        w_s_jvp = _scale_pow2(w_jvp_ctrl, shift_jvp)
-        w_tot_jvp = w_s_jvp.cumsum(-1)[..., -1:]
-        means_jvp = torch.tensor([[1.0]], dtype=torch.float64)
-        _, eb_jvp = torch.frexp(dw_jvp_ctrl)
-        dw_unit_jvp = _scale_pow2(dw_jvp_ctrl, -eb_jvp)
-        naive_jvp = _scale_pow2(((m_jvp_ctrl - means_jvp) / w_tot_jvp) * dw_unit_jvp, shift_jvp + eb_jvp).cumsum(-1)[..., -1]
-        self.assertTrue(torch.isnan(naive_jvp).item())
+                # Correctly paired reverse-over-reverse entries: H[x_i, w_j] == H[w_j, x_i] and H[w_i, w_j] == H[w_j, w_i].
+                gm_s, gw_s = torch.autograd.grad(fn(ms, ws), (ms, ws), create_graph=True)
+                rev_mw = torch.stack(
+                    [torch.autograd.grad(gm_s[0, i], (ws,), retain_graph=True)[0][0] for i in range(n)]
+                )
+                rev_wm = torch.stack(
+                    [torch.autograd.grad(gw_s[0, j], (ms,), retain_graph=True)[0][0] for j in range(n)]
+                )
+                rev_ww = torch.stack(
+                    [torch.autograd.grad(gw_s[0, i], (ws,), retain_graph=True)[0][0] for i in range(n)]
+                )
+                self.assertTrue(torch.equal(rev_mw, rev_wm.T))
+                self.assertTrue(torch.equal(rev_ww, rev_ww.T))
+                self.assertTrue(torch.equal(rev_mw, h_mw.reshape(n, n)))
+                self.assertTrue(torch.equal(rev_ww, h_ww.reshape(n, n)))
+
+        # 6. Planted-mistake negative controls through the production avg_mod_diff_1b entry point:
+        # reverting anchored residuals or post-sum JVP scaling reproduces -inf VJP and NaN JVP.
+        def _naive_unshifted_delta(x, w, w_s, w_total_s):
+            x_act = torch.where(w > 0, x, 0.0)
+            amax_x = x_act.amax(dim=-1, keepdim=True)
+            pos_x = amax_x > 0
+            _, ex = torch.frexp(torch.where(pos_x, amax_x, 1.0))
+            shift_x = torch.where(pos_x, -ex, 0)
+            x_s = _scale_pow2(x_act, shift_x)
+            naive_means = _scale_pow2((x_s * w_s).cumsum(-1)[..., -1:] / w_total_s, -shift_x)
+            naive_means = torch.where(pos_x, naive_means, 0.0)
+            return x - naive_means
+
+        def _naive_presum_jvp_dw(x, w, shift_w, w_s, w_total_s, dw):
+            means = (x * w_s).cumsum(-1)[..., -1:] / w_total_s
+            _, eb = torch.frexp(dw)
+            dw_unit = _scale_pow2(dw, -eb)
+            naive_dw = _scale_pow2(((x - means) / w_total_s) * dw_unit, shift_w + eb).cumsum(-1)[..., -1:]
+            return naive_dw, torch.zeros_like(shift_w)
+
+        with patch.object(reducers_mod, "_weighted_mean_delta", _naive_unshifted_delta):
+            m_ctrl = torch.tensor([[25.6]], dtype=torch.float64)
+            w_ctrl = torch.tensor([[3 * ulp0]], dtype=torch.float64, requires_grad=True)
+            (naive_grad_w,) = torch.autograd.grad(fn(m_ctrl, w_ctrl), (w_ctrl,))
+            self.assertEqual(naive_grad_w.item(), -math.inf)
+
+        with patch.object(reducers_mod, "_weighted_mean_jvp_dw", _naive_presum_jvp_dw):
+            m_jvp_ctrl = torch.tensor([[0.0, 2.0]], dtype=torch.float64)
+            w_jvp_ctrl = torch.tensor([[1e-320, 1e-320]], dtype=torch.float64)
+            dw_jvp_ctrl = torch.tensor([[1.0, 1.0]], dtype=torch.float64)
+            _, naive_jvp = torch.func.jvp(
+                fn, (m_jvp_ctrl, w_jvp_ctrl), (torch.zeros_like(m_jvp_ctrl), dw_jvp_ctrl)
+            )
+            self.assertTrue(torch.isnan(naive_jvp).item())
 
     def test_adb_b_normal_small_total_has_finite_gradient(self):
         n = 100
