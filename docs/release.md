@@ -192,7 +192,7 @@ Hugging Face Hub commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b`
 (`turian/ODAQ-Collection`). It observes `verifier_sha`
 (`d88ce5b60887bd612db66b2e46b6a0ee1f0255a8`), `observer_sha`
 (`1be924f9123d69a8c0b8a310e7c750f53eb7ef38`) and `historical_product_sha`
-(`491f4d35d0210c5cdd0daead2003980547bd8a46`) from clean git checkouts, and it
+(`f22e46423100923636dc121b35275674caaffcab`) from clean git checkouts, and it
 writes canonical `schema_version: 2` `odaq.json` and `odaq.sha256` to
 `OUT_DIR` (or `DEVBOX_OUT_DIR`). Neither a prior aggregate nor a
 [temporary cold and warm comparison](https://github.com/turian/verify2fmodel/pull/176)
@@ -362,7 +362,7 @@ uv --no-config run --no-project --python 3.12 python experiments/cuda/modal_whee
 ### Record the CUDA evidence for each device
 
 We keep the original worker log and its SHA-256 with each GPU run. From the
-verify2fmodel checkout on an approved worker with the [release tool](https://github.com/turian/verify2fmodel/blob/90af481ce94a6e7f09dd73e1a693b9f51a3490d8/scripts/release.rs#L1293),
+verify2fmodel checkout on an approved worker with the [release tool](https://github.com/turian/verify2fmodel/blob/d88ce5b60887bd612db66b2e46b6a0ee1f0255a8/scripts/release.rs#L1293),
 we check the log digest against the run receipt and apply only that GPU's log
 to the matching entry. We use a fresh output path.
 

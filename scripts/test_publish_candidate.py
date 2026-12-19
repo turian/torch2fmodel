@@ -160,7 +160,7 @@ class Handoff(unittest.TestCase):
         cpu_peak = {"adb_b": 4.4e-16, "avg_mod_diff_1b": 1.4e-14, "clipped": 1.4e-14, "raw": 1.4e-14}
         mcgill_sha = "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a"
         manifest_sha = "42ad571d4e6d04da2bc067e900d860efbe989fd999d06a306703d695ffc5ab6d"
-        hist_sha = "491f4d35d0210c5cdd0daead2003980547bd8a46"
+        hist_sha = "f22e46423100923636dc121b35275674caaffcab"
         hub_rev = "64f2f2e7f8bc43a788d534a6c95a1372eacccf3b"
         if provenance == "fresh":
             mcgill = {
@@ -447,6 +447,16 @@ class Handoff(unittest.TestCase):
                             wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
                             verifier_cmd=[verifier_bin], prior_fresh_receipt=(prior_bytes, prior_sha),
                             prior_fresh_version=prior_ver)
+
+        # Even a consistent receipt and sidecar must fail with the legacy driver.
+        legacy = self.make_odaq_receipt()
+        legacy["historical_product_sha"] = "491f4d35d0210c5cdd0daead2003980547bd8a46"
+        legacy["runtime"]["observer_revision"] = legacy["historical_product_sha"]
+        legacy_bytes, legacy_sha = canonical_receipt_pair(legacy)
+        with self.assertRaisesRegex(ValueError, "receipt historical_product_sha"):
+            verify_odaq_receipt(legacy_bytes, legacy_sha, version=self.version, source_sha=self.sha,
+                                wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
+                                verifier_cmd=[verifier_bin])
 
         # Non-canonical pretty-printed JSON with a matching sidecar must be rejected by replay_odaq.
         pretty_bytes = (json.dumps(self.make_odaq_receipt(), indent=2, sort_keys=True) + "\n").encode("ascii")
