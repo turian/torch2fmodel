@@ -329,9 +329,9 @@ class ModulationAutogradEdges(unittest.TestCase):
         # Planted negative control: reverting _scale_pow2_safe to the +/-1100 clamp
         # breaks functional.hvp across all five witness regimes (and reverting the
         # normalized VJP adjoint reproduces the avg_mod_diff_1b regression).
-        def _direct_vjp(gg_x, gg_w, grad_out, x, w, means, shift_w, need_g, need_x, need_w):
+        def _direct_vjp(gg_x, gg_w, grad_out, x, w, shift_w, need_g, need_x, need_w):
             return reducers_mod._weighted_mean_bwd_vjp(
-                grad_out, x, w, means, shift_w, gg_x, gg_w, need_g, need_x, need_w
+                grad_out, x, w, shift_w, gg_x, gg_w, need_g, need_x, need_w
             )
 
         with (
@@ -568,7 +568,6 @@ class ReducerAutogradEdges(unittest.TestCase):
             torch.ones((1,), dtype=torch.float64),
             m_no_grad,
             w.detach(),
-            out_w.detach().unsqueeze(0),
             torch.tensor([[1024]], dtype=torch.int32),
             False,
         )
@@ -652,6 +651,233 @@ class ReducerAutogradEdges(unittest.TestCase):
         )
         self.assertTrue(torch.isfinite(t_uf).item())
         self.assertAlmostEqual(t_uf.item(), 0.5, places=15)
+
+    def test_avg_mod_diff_1b_subnormal_constant_modulation_and_jvp_cancellation(self):
+        # https://github.com/turian/torch2fmodel/issues/479
+        # These witnesses exercise supplied-operand inputs to avg_mod_diff_1b directly
+        # (distinct from waveform reachability through the full McGill front end).
+        fn = lambda x, y: avg_mod_diff_1b(x, y, warmup_frames=24)
+        ulp0 = math.ulp(0.0)
+
+        def _rational_oracle(
+            m_t: torch.Tensor,
+            w_t: torch.Tensor,
+            vm_t: torch.Tensor,
+            vw_t: torch.Tensor,
+        ) -> tuple[float, torch.Tensor, torch.Tensor, float, torch.Tensor, torch.Tensor]:
+            channels, frames = m_t.shape
+            inv_c = Fraction(1, channels)
+            out_mu = Fraction(0)
+            out_jvp = Fraction(0)
+            gm = torch.empty_like(m_t)
+            gw = torch.empty_like(w_t)
+            hm = torch.empty_like(m_t)
+            hw = torch.empty_like(w_t)
+
+            def _to_f64(val: Fraction) -> float:
+                try:
+                    return float(val)
+                except OverflowError:
+                    return math.inf if val.numerator > 0 else -math.inf
+
+            for c in range(channels):
+                m_row = [Fraction.from_float(float(v)) for v in m_t[c]]
+                w_row = [Fraction.from_float(float(v)) for v in w_t[c]]
+                vm_row = [Fraction.from_float(float(v)) for v in vm_t[c]]
+                vw_row = [Fraction.from_float(float(v)) for v in vw_t[c]]
+                w_tot = sum(w_row, Fraction(0))
+                mu = sum((m_row[j] * w_row[j] for j in range(frames)), Fraction(0)) / w_tot
+                out_mu += inv_c * mu
+                delta = [m_row[j] - mu for j in range(frames)]
+                s_vm = sum((vm_row[j] * w_row[j] for j in range(frames)), Fraction(0)) / w_tot
+                s_vw = sum(vw_row, Fraction(0))
+                d_vw = sum((delta[j] * vw_row[j] for j in range(frames)), Fraction(0))
+                out_jvp += inv_c * (s_vm + d_vw / w_tot)
+                for j in range(frames):
+                    gm[c, j] = _to_f64(inv_c * w_row[j] / w_tot)
+                    gw[c, j] = _to_f64(inv_c * delta[j] / w_tot)
+                    hm[c, j] = _to_f64(inv_c * (vw_row[j] - (w_row[j] / w_tot) * s_vw) / w_tot)
+                    hw[c, j] = _to_f64(
+                        inv_c * ((vm_row[j] - s_vm) / w_tot - (delta[j] * s_vw + d_vw) / (w_tot * w_tot))
+                    )
+            return _to_f64(out_mu), gm, gw, _to_f64(out_jvp), hm, hw
+
+        # 1. Exact counterexample from #479 plus non-dyadic constant modulation across unequal subnormal weights.
+        for x_val, mults in (
+            (25.6, (3,)),
+            (25.6, (1, 2)),
+            (25.6, (5, 7)),
+            (0.3, (3, 11)),
+            (1.0 / 3.0, (3, 7, 11)),
+            (0.1, (3,)),
+            (1e100, (3, 11)),
+        ):
+            with self.subTest(case="constant_subnormal", x_val=x_val, mults=mults):
+                m = torch.full((1, len(mults)), x_val, dtype=torch.float64, requires_grad=True)
+                w = torch.tensor([[k * ulp0 for k in mults]], dtype=torch.float64, requires_grad=True)
+                vm = torch.full_like(m.detach(), x_val)
+                vw = torch.tensor([[float(k) for k in mults]], dtype=torch.float64)
+                ora_mu, ora_gm, ora_gw, ora_jvp, ora_hm, ora_hw = _rational_oracle(m.detach(), w.detach(), vm, vw)
+
+                val = fn(m, w)
+                self.assertEqual(val.item(), ora_mu)
+                gm, gw = torch.autograd.grad(val, (m, w), create_graph=True)
+                self.assertTrue(torch.isfinite(gm).all())
+                self.assertTrue(torch.isfinite(gw).all())
+                torch.testing.assert_close(gm, ora_gm, rtol=1e-15, atol=0.0)
+                self.assertTrue(torch.equal(gw, torch.zeros_like(gw)))
+                self.assertTrue(torch.equal(ora_gw, torch.zeros_like(ora_gw)))
+
+                # Double-backward on weight gradient and functional.hvp must remain exact zero.
+                (dgw_dm, dgw_dw) = torch.autograd.grad((gw * vw).sum(), (m, w))
+                self.assertTrue(torch.equal(dgw_dm, torch.zeros_like(dgw_dm)))
+                self.assertTrue(torch.equal(dgw_dw, torch.zeros_like(dgw_dw)))
+
+                primal_jvp, tangent_jvp = torch.func.jvp(fn, (m.detach(), w.detach()), (vm, vw))
+                self.assertEqual(primal_jvp.item(), ora_mu)
+                self.assertEqual(tangent_jvp.item(), ora_jvp)
+
+                _, (hvp_m, hvp_w) = torch.autograd.functional.hvp(fn, (m.detach(), w.detach()), (vm, vw))
+                self.assertTrue(torch.equal(hvp_m, ora_hm))
+                self.assertTrue(torch.equal(hvp_w, ora_hw))
+                self.assertTrue(torch.equal(hvp_m, torch.zeros_like(hvp_m)))
+                self.assertTrue(torch.equal(hvp_w, torch.zeros_like(hvp_w)))
+
+                # Non-proportional tangent vw = [1, 0, ...] still has zero w-w second derivative on constant m.
+                vw_unit = torch.zeros_like(vw)
+                vw_unit[0, 0] = 1.0
+                _, t_w_only = torch.func.jvp(fn, (m.detach(), w.detach()), (torch.zeros_like(vm), vw_unit))
+                self.assertEqual(t_w_only.item(), 0.0)
+                _, (_, hw_only) = torch.autograd.functional.hvp(
+                    fn, (m.detach(), w.detach()), (torch.zeros_like(vm), vw_unit)
+                )
+                self.assertTrue(torch.equal(hw_only, torch.zeros_like(hw_only)))
+
+        # 2. Common-mode weight scaling (dw = c * w) has exact zero JVP and zero mixed HVP in m.
+        m_cm = torch.tensor([[25.6, 0.3, 1.0 / 3.0]], dtype=torch.float64)
+        w_cm = torch.tensor([[3 * ulp0, 7 * ulp0, 11 * ulp0]], dtype=torch.float64)
+        for vw_cm in (
+            torch.tensor([[3.0, 7.0, 11.0]], dtype=torch.float64),
+            w_cm * (2.0 ** 500),
+            w_cm.clone(),
+        ):
+            with self.subTest(case="common_mode_scaling", vw_max=vw_cm.max().item()):
+                vm_zero = torch.zeros_like(m_cm)
+                _, _, _, ora_jvp, ora_hm, ora_hw = _rational_oracle(m_cm, w_cm, vm_zero, vw_cm)
+                _, tangent_cm = torch.func.jvp(fn, (m_cm, w_cm), (vm_zero, vw_cm))
+                self.assertEqual(tangent_cm.item(), 0.0)
+                self.assertEqual(ora_jvp, 0.0)
+                _, (hm_cm, hw_cm) = torch.autograd.functional.hvp(fn, (m_cm, w_cm), (vm_zero, vw_cm))
+                self.assertTrue(torch.equal(hm_cm, torch.zeros_like(hm_cm)))
+                self.assertTrue(torch.equal(ora_hm, torch.zeros_like(ora_hm)))
+                # Finite Euler-homogeneity checks when vw = w (hw = -grad_w) or overflow agreement.
+                for j in range(m_cm.size(1)):
+                    if math.isfinite(ora_hw[0, j].item()):
+                        torch.testing.assert_close(hw_cm[0, j], ora_hw[0, j], rtol=1e-13, atol=0.0)
+                    else:
+                        self.assertEqual(hw_cm[0, j].item(), ora_hw[0, j].item())
+
+        # 3. Opposing-term JVP cancellation witnesses (2-frame and 3-frame non-proportional) return 0.0, not NaN.
+        for x_vals, w_vals, dw_vals in (
+            ([0.0, 2.0], [1e-320, 1e-320], [1.0, 1.0]),
+            ([0.0, 1.0, 2.0], [1e-320, 1e-320, 1e-320], [1.0, 0.0, 1.0]),
+        ):
+            with self.subTest(case="jvp_cancel", x_vals=x_vals):
+                mx = torch.tensor([x_vals], dtype=torch.float64)
+                wx = torch.tensor([w_vals], dtype=torch.float64)
+                dwx = torch.tensor([dw_vals], dtype=torch.float64)
+                _, t_cancel = torch.func.jvp(fn, (mx, wx), (torch.zeros_like(mx), dwx))
+                self.assertTrue(torch.isfinite(t_cancel).item())
+                self.assertEqual(t_cancel.item(), 0.0)
+                with forward_ad.dual_level():
+                    _, t_dual = forward_ad.unpack_dual(fn(mx, forward_ad.make_dual(wx, dwx)))
+                self.assertTrue(torch.isfinite(t_dual).item())
+                self.assertEqual(t_dual.item(), 0.0)
+
+        # 4. Zero-weighted huge entry must not underflow active subnormal/tiny terms in VJP, JVP, or HVP.
+        m_hz = torch.tensor([[1e-100, 2e-100, 1e308]], dtype=torch.float64, requires_grad=True)
+        w_hz = torch.tensor([[1e-250, 1e-250, 0.0]], dtype=torch.float64, requires_grad=True)
+        vm_hz = torch.tensor([[1.0, 0.0, 0.0]], dtype=torch.float64)
+        vw_hz = torch.tensor([[1e-250, 0.0, 0.0]], dtype=torch.float64)
+        ora_mu, ora_gm, ora_gw, ora_jvp, ora_hm, ora_hw = _rational_oracle(
+            m_hz.detach(), w_hz.detach(), vm_hz, vw_hz
+        )
+        out_hz = fn(m_hz, w_hz)
+        torch.testing.assert_close(out_hz, torch.tensor(ora_mu, dtype=torch.float64), rtol=1e-15, atol=0.0)
+        gm_hz, gw_hz = torch.autograd.grad(out_hz, (m_hz, w_hz))
+        torch.testing.assert_close(gm_hz, ora_gm, rtol=1e-15, atol=0.0)
+        torch.testing.assert_close(gw_hz[:, :2], ora_gw[:, :2], rtol=1e-14, atol=0.0)
+        self.assertEqual(gw_hz[0, 2].item(), math.inf)
+        _, t_hz = torch.func.jvp(fn, (m_hz.detach(), w_hz.detach()), (vm_hz, vw_hz))
+        torch.testing.assert_close(t_hz, torch.tensor(ora_jvp, dtype=torch.float64), rtol=1e-14, atol=0.0)
+        _, (hm_hz, hw_hz) = torch.autograd.functional.hvp(fn, (m_hz.detach(), w_hz.detach()), (vm_hz, vw_hz))
+        torch.testing.assert_close(hm_hz[:, :2], ora_hm[:, :2], rtol=1e-14, atol=0.0)
+        torch.testing.assert_close(hw_hz[:, :2], ora_hw[:, :2], rtol=1e-14, atol=0.0)
+
+        # 5. Bitwise Schwarz symmetry on ordinary unequal-weight inputs (both mixed and w-w blocks).
+        for case_name, m_vals, w_vals in (
+            ("unequal_2frame_mixed_diag", [[1.0, 2.0]], [[1.0, 2.0]]),
+            ("unequal_3frame_ww_and_mixed", [[1.2, 3.4, 2.1]], [[0.8, 1.5, 2.3]]),
+        ):
+            with self.subTest(case=case_name):
+                ms = torch.tensor(m_vals, dtype=torch.float64, requires_grad=True)
+                ws = torch.tensor(w_vals, dtype=torch.float64, requires_grad=True)
+                n = ms.size(1)
+                (h_mm, h_mw), (h_wm, h_ww) = torch.func.hessian(fn, argnums=(0, 1))(ms.detach(), ws.detach())
+                self.assertTrue(torch.equal(h_mm, torch.zeros_like(h_mm)))
+                self.assertTrue(torch.equal(h_mw.reshape(n, n), h_wm.reshape(n, n).T))
+                self.assertTrue(torch.equal(h_ww.reshape(n, n), h_ww.reshape(n, n).T))
+
+                # Correctly paired reverse-over-reverse entries: H[x_i, w_j] == H[w_j, x_i] and H[w_i, w_j] == H[w_j, w_i].
+                gm_s, gw_s = torch.autograd.grad(fn(ms, ws), (ms, ws), create_graph=True)
+                rev_mw = torch.stack(
+                    [torch.autograd.grad(gm_s[0, i], (ws,), retain_graph=True)[0][0] for i in range(n)]
+                )
+                rev_wm = torch.stack(
+                    [torch.autograd.grad(gw_s[0, j], (ms,), retain_graph=True)[0][0] for j in range(n)]
+                )
+                rev_ww = torch.stack(
+                    [torch.autograd.grad(gw_s[0, i], (ws,), retain_graph=True)[0][0] for i in range(n)]
+                )
+                self.assertTrue(torch.equal(rev_mw, rev_wm.T))
+                self.assertTrue(torch.equal(rev_ww, rev_ww.T))
+                self.assertTrue(torch.equal(rev_mw, h_mw.reshape(n, n)))
+                self.assertTrue(torch.equal(rev_ww, h_ww.reshape(n, n)))
+
+        # 6. Planted-mistake negative controls through the production avg_mod_diff_1b entry point:
+        # reverting anchored residuals or post-sum JVP scaling reproduces -inf VJP and NaN JVP.
+        def _naive_unshifted_delta(x, w, w_s, w_total_s):
+            x_act = torch.where(w > 0, x, 0.0)
+            amax_x = x_act.amax(dim=-1, keepdim=True)
+            pos_x = amax_x > 0
+            _, ex = torch.frexp(torch.where(pos_x, amax_x, 1.0))
+            shift_x = torch.where(pos_x, -ex, 0)
+            x_s = _scale_pow2(x_act, shift_x)
+            naive_means = _scale_pow2((x_s * w_s).cumsum(-1)[..., -1:] / w_total_s, -shift_x)
+            naive_means = torch.where(pos_x, naive_means, 0.0)
+            return x - naive_means
+
+        def _naive_presum_jvp_dw(x, w, shift_w, w_s, w_total_s, dw):
+            means = (x * w_s).cumsum(-1)[..., -1:] / w_total_s
+            _, eb = torch.frexp(dw)
+            dw_unit = _scale_pow2(dw, -eb)
+            naive_dw = _scale_pow2(((x - means) / w_total_s) * dw_unit, shift_w + eb).cumsum(-1)[..., -1:]
+            return naive_dw, torch.zeros_like(shift_w)
+
+        with patch.object(reducers_mod, "_weighted_mean_delta", _naive_unshifted_delta):
+            m_ctrl = torch.tensor([[25.6]], dtype=torch.float64)
+            w_ctrl = torch.tensor([[3 * ulp0]], dtype=torch.float64, requires_grad=True)
+            (naive_grad_w,) = torch.autograd.grad(fn(m_ctrl, w_ctrl), (w_ctrl,))
+            self.assertEqual(naive_grad_w.item(), -math.inf)
+
+        with patch.object(reducers_mod, "_weighted_mean_jvp_dw", _naive_presum_jvp_dw):
+            m_jvp_ctrl = torch.tensor([[0.0, 2.0]], dtype=torch.float64)
+            w_jvp_ctrl = torch.tensor([[1e-320, 1e-320]], dtype=torch.float64)
+            dw_jvp_ctrl = torch.tensor([[1.0, 1.0]], dtype=torch.float64)
+            _, naive_jvp = torch.func.jvp(
+                fn, (m_jvp_ctrl, w_jvp_ctrl), (torch.zeros_like(m_jvp_ctrl), dw_jvp_ctrl)
+            )
+            self.assertTrue(torch.isnan(naive_jvp).item())
 
     def test_adb_b_normal_small_total_has_finite_gradient(self):
         n = 100
