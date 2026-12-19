@@ -238,12 +238,15 @@ class PublicApiSnapshot(unittest.TestCase):
         target = torch.zeros(2, 2, 25599)
         target[:, 0] = 0.25
         preds = torch.zeros_like(target)
+        # DC against silence can stay below Pc = 0.5. A 1 kHz square wave
+        # in the prediction drives the in-band positive control.
+        preds[:, 0] = ((torch.arange(25599) // 24) % 2 * 2 - 1) * 0.5
         preds[:, 1, -1] = 0.5
         details, coverage = twof.two_f_model_details(
             reference=target, degraded=preds, channel_dim=0, return_coverage=True)
         self.assertEqual(details.active_frames.tolist(), [24, 0])
         self.assertEqual(coverage.modulation_eligible_frames.tolist(), [0, 0])
-        self.assertGreater(coverage.detected_frames[0].item(), 0)
+        self.assertEqual(coverage.detected_frames[0].item(), 24)
         self.assertEqual(coverage.detected_frames[1].item(), 0)
         self.assertEqual(coverage.last_examined_sample.tolist(), [25598, -1])
         self.assertEqual(coverage.unexamined_prediction_energy.tolist(), [0., 0.5])

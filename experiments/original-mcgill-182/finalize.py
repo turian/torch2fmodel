@@ -3,12 +3,11 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
-import struct
 import tempfile
 
 from census import (
     ARCHIVE, DATA, pair, profile, published_cases, read_rows, require_hash,
-    signal_inputs, summary,
+    score, signal_inputs, summary,
 )
 
 
@@ -19,9 +18,11 @@ def finalize(checkpoint, output, provenance, expected, signals):
     for key in expected:
         row = rows[key]
         # Numeric equality alone would hide a signed-zero change.
-        if row["feature_bits"] != [struct.pack(">d", row[k]).hex() for k in ("adb", "avg_mod_diff1")]:
-            raise ValueError(f"Feature words changed for {key}")
-        ordered.append(row)
+        values = score(row["feature_bits"])
+        if any(type(row[k]) is not float or row[k].hex() != v.hex() for k, v in values.items()):
+            raise ValueError(f"Feature words or calibration changed for {key}")
+        ordered.append(dict(**expected[key], pcm_sha256=row["pcm_sha256"],
+                            feature_bits=row["feature_bits"], **values))
     payload = "".join(json.dumps(item, allow_nan=False, separators=(",", ":")) + "\n"
                       for item in ordered).encode("utf-8")
     if output.suffix != ".jsonl":

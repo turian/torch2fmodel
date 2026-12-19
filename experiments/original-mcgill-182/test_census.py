@@ -23,7 +23,7 @@ class CensusTest(unittest.TestCase):
         second = "orig/second.wav"
         other = dict(self.row, reference=second, test=second)
         self.signals[second] = self.signals[self.key[0]]
-        self.expected[second, second] = other
+        self.expected[second, second] = dict(self.case, reference=second, test=second)
         profile = {"octave": "known"}
         with tempfile.TemporaryDirectory() as tmp:
             checkpoint = Path(tmp, "rows.jsonl")
@@ -39,12 +39,19 @@ class CensusTest(unittest.TestCase):
                 save(other, self.row, other)
             with self.assertRaisesRegex(ValueError, "Feature words"):
                 save(other, dict(self.row, adb=-0.0))
+            with self.assertRaisesRegex(ValueError, "Feature words"):
+                save(other, dict(self.row, adb=False))
             self.assertFalse(output.exists())
-            save(other, self.row)
+            save(other, dict(reversed(self.row.items())))
             self.assertEqual(list(map(json.loads, output.read_text().splitlines())),
                              [{"profile": profile}, self.row, other])
             self.assertEqual(output.with_suffix(".sha256").read_text().strip(),
                              hashlib.sha256(output.read_bytes()).hexdigest())
+            payload = output.read_bytes()
+            output.unlink()
+            output.with_suffix(".sha256").unlink()
+            save(self.row, other)
+            self.assertEqual(output.read_bytes(), payload)
             with self.assertRaises(FileExistsError):
                 save(self.row, other)
 
