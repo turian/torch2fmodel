@@ -8,6 +8,23 @@ The [CI workflow](../../.github/workflows/original-mcgill-182.yml) stages the pu
 
 Once a complete receipt exists, the ordinary run checks its membership, input hashes and score arithmetic for all 182 records, then recomputes the six controls and two additional pairs from WAV. The workflow's manual full option recomputes all 182 from WAV. Only numeric receipts enter this repository.
 
+## Exporting a complete measurement
+
+We keep the append-only checkpoint in completion order. On the measurement
+worker with the staged inputs, we export a complete checkpoint to **new**
+files in the published CSV order. For example, from the repository root we run
+
+```sh
+uv run --locked python experiments/original-mcgill-182/finalize.py --checkpoint "$DEVBOX_OUT_DIR/rows.jsonl" --output "$DEVBOX_OUT_DIR/published.jsonl"
+```
+
+We check the measurement profile, CSV, decoded PCM digests, feature words,
+score arithmetic and exact membership before writing the 182 records after the
+profile header. The sidecar `published.sha256` contains the exported file's
+SHA-256. We also accept a checkpoint with the frozen profile so CI can
+reorder a reversed copy of the archived records and compare both files byte
+for byte. Reordering a checkpoint does not authenticate a measurement.
+
 ## Measured results
 
 The untouched original driver produced both features for all 182 pairs on 14 references (182 distinct WAV paths). All six controls reproduced their archived feature words exactly before expansion. The capture used Octave 8.4.0 on x86-64 with FFTW 3.3.10 (three FFTW threads) and no explicit OMP or OpenBLAS thread override. The six wall times ranged from 60.4 to 66.7 seconds per pair with three pairs running concurrently. They predicted 63.3 minutes for the remaining 176. The complete scoring step took 64.2 minutes.

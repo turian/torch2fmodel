@@ -1,10 +1,12 @@
 """Exercise failure and reporting paths on a saturated synthetic identity."""
+import hashlib
 import json
 from pathlib import Path
 import struct
 import tempfile
 import unittest
 
+from finalize import finalize
 from census import read_rows, score, summary, validate_row
 
 
@@ -16,6 +18,42 @@ class CensusTest(unittest.TestCase):
         self.signals = {self.key[0]: "d" * 64}
         bits = [struct.pack(">d", 0.).hex()] * 2
         self.row = dict(**self.case, feature_bits=bits, **score(bits), pcm_sha256=["d" * 64] * 2)
+
+    def test_finalize_in_published_order_without_losing_words(self):
+        second = "orig/second.wav"
+        other = dict(self.row, reference=second, test=second)
+        self.signals[second] = self.signals[self.key[0]]
+        self.expected[second, second] = dict(self.case, reference=second, test=second)
+        profile = {"octave": "known"}
+        with tempfile.TemporaryDirectory() as tmp:
+            checkpoint = Path(tmp, "rows.jsonl")
+            output = Path(tmp, "published.jsonl")
+
+            def save(*rows):
+                checkpoint.write_text("".join(json.dumps(r) + "\n" for r in ({"profile": profile}, *rows)))
+                return finalize(checkpoint, output, profile, self.expected, self.signals)
+
+            with self.assertRaisesRegex(ValueError, "Missing"):
+                save(other)
+            with self.assertRaisesRegex(ValueError, "Duplicate"):
+                save(other, self.row, other)
+            with self.assertRaisesRegex(ValueError, "Feature words"):
+                save(other, dict(self.row, adb=-0.0))
+            with self.assertRaisesRegex(ValueError, "Feature words"):
+                save(other, dict(self.row, adb=False))
+            self.assertFalse(output.exists())
+            save(other, dict(reversed(self.row.items())))
+            self.assertEqual(list(map(json.loads, output.read_text().splitlines())),
+                             [{"profile": profile}, self.row, other])
+            self.assertEqual(output.with_suffix(".sha256").read_text().strip(),
+                             hashlib.sha256(output.read_bytes()).hexdigest())
+            payload = output.read_bytes()
+            output.unlink()
+            output.with_suffix(".sha256").unlink()
+            save(self.row, other)
+            self.assertEqual(output.read_bytes(), payload)
+            with self.assertRaises(FileExistsError):
+                save(self.row, other)
 
     def test_hidden_mov_change(self):
         self.assertEqual(self.row["clipped"], 100)

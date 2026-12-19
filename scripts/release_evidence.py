@@ -68,6 +68,12 @@ def one(records, key):
     return matches[0]
 
 
+def clip_region(raw):
+    # Independently distinguish the two exact boundaries, both plateaus and the interior.
+    number(raw)
+    return raw < 0, raw == 0, raw == 100, raw > 100
+
+
 def corpus(observations, expected, path):
     require(len(expected) == len(observations) == 182, f"{path}: expected 182 ordered observations")
     maxima = dict.fromkeys(LIMITS, 0.0)
@@ -82,7 +88,7 @@ def corpus(observations, expected, path):
             err = abs(value - ref[key])
             require(math.isfinite(err) and err <= limit, f"{path} {pair} {key}: {err} exceeds {limit}")
             maxima[key] = max(err, maxima[key])
-        require((obs['raw'] < 0, obs['raw'] > 100) == (ref['raw'] < 0, ref['raw'] > 100),
+        require(clip_region(obs['raw']) == clip_region(ref['raw']),
                 f"{path} {pair}: clipping decision differs")
         identity = pair[0] == pair[1]
         clipped = obs['score' if path == 'scalar' else 'clipped']
@@ -351,7 +357,7 @@ def frozen_checks(text):
         require(set(scalars) == set(LIMITS), f'{case}: frozen scalar inventory')
         for name, tol in LIMITS.items():
             close(scalars[name], expected[case]['features_and_score'][name], tol, 0)
-        require(scalars['raw'] == scalars['clipped'], f'{case}: expected interior score')
+        require(0 < scalars['raw'] == scalars['clipped'] < 100, f'{case}: expected interior score')
         frames = [line.split()[1:] for line in (folder / f'{case}.tsv').read_text().splitlines()]
         precursor_errors(case, original['max_abs_original_precursor_errors'],
                          (map(decode_word, words) for words in zip(*frames, strict=True)))
@@ -400,6 +406,7 @@ def six_checks(text):
         for field, target in targets.items():
             require(number(row['native_' + field]) == target, 'Wrong native waveform result')
             close(row['torch_' + field], target, LIMITS['avg_mod_diff1' if field == 'modulation' else field], 0)
+        require(clip_region(row['torch_raw']) == clip_region(raw), 'Six-pair clipping decision differs')
         require(row['torch_clipped'] == min(100., max(0., row['torch_raw'])), 'Wrong waveform clipping')
     return dict(pairs=6, retained=sum(n for _, n in expected), synthetic=six[0]['frames'])
 
@@ -421,6 +428,8 @@ def mono_checks(text):
             require(type(values) is list and len(values) == len(MONO_FIELDS), f'{case}: wrong {path} shape')
             for field, native, observed in zip(MONO_FIELDS, record['native'], values, strict=True):
                 close(observed, number(native), LIMITS[field], 0)
+            require(clip_region(values[-2]) == clip_region(record['native'][-2]),
+                    f'{case}: mono clipping decision differs')
             require(values[-1] == min(100., max(0., values[-2])), f'{case}: incorrect clipping')
         mono[case] = {k: record[k] for k in ('native', 'scalar', 'batch', 'channels', 'retained')}
     return mono

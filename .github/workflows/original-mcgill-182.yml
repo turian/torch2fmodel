@@ -52,6 +52,15 @@ jobs:
           curl -fsSL --retry 2 -o "$RUNNER_TEMP/targets.zip" \
             https://www.audiolabs-erlangen.de/content/resources/00_2019-WASPAA-SEBASS/ReferenceNumbers.csv.zip
           unzip -p "$RUNNER_TEMP/targets.zip" ReferenceNumbers.csv > "$DEVBOX_DATA_DIR/ReferenceNumbers.csv"
+      - name: Recover the published receipt from all 182 rows in reverse order
+        run: |
+          root=experiments/original-mcgill-182
+          if [[ -f "$root/results.jsonl" ]]; then
+            { head -n 1 "$root/results.jsonl"; tail -n +2 "$root/results.jsonl" | tac; } > "$RUNNER_TEMP/reversed.jsonl"
+            /usr/bin/python3 "$root/finalize.py" --checkpoint "$RUNNER_TEMP/reversed.jsonl" --output "$RUNNER_TEMP/published.jsonl"
+            cmp "$root/results.jsonl" "$RUNNER_TEMP/published.jsonl"
+            cmp "$root/results.sha256" "$RUNNER_TEMP/published.sha256"
+          fi
       - name: Check six anchors before expanding the original-driver census
         env:
           FULL: ${{ inputs.full }}

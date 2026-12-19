@@ -45,6 +45,24 @@ class ReleaseEvidence(unittest.TestCase):
         path = ROOT / 'experiments/six-pairs/results/sassec-native-torch.jsonl'
         self.header, *self.observed, self.summary = evidence.rows(path.read_text())
 
+    def test_exact_clipping_boundaries(self):
+        import math
+        import torch
+        from torch2fmodel.functional import _clipping_status
+
+        region = runpy.run_path(str(ROOT / "experiments/six-pairs/clipping.py"))["clip_branch"]
+        values = [-1e-12, 0., 1e-12, math.nextafter(100., 0.), 100., math.nextafter(100., 101.)]
+        self.assertEqual([region(v) for v in values],
+                         ["low", "at_zero", "interior", "interior", "at_hundred", "high"])
+        self.assertEqual(_clipping_status(torch.tensor(values, dtype=torch.float64)).tolist(),
+                         [-2, -1, 0, 0, 1, 2])
+        for before, after in ((0., -1e-12), (0., 1e-12), (100., values[3]), (100., values[5])):
+            with self.subTest(before=before, after=after):
+                self.native[0]["raw"] = before
+                self.observed[0]["raw"] = after
+                with self.assertRaisesRegex(ValueError, "clipping decision"):
+                    evidence.corpus(self.observed, self.native, "scalar")
+
     def test_published_rows_and_mutations(self):
         record = evidence.corpus(self.observed, self.native, 'scalar')
         self.assertEqual((record['pairs'], record['identities']), (182, 14))

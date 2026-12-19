@@ -18,19 +18,11 @@ from .reducers import (
     _WeightedChannelMean,
     _check_supported_device,
     _cuda_device_guard,
+    _normalize_device,
 )
 from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import _basic_retention, _temporal_spread, mcgill_retention
 from .waveform import WaveformFeatures
-
-
-def _normalize_device(device) -> torch.device:
-    target = torch.get_default_device() if device is None else torch.device(device)
-    if target.type == "cuda" and target.index is None:
-        return torch.device("cuda", torch.cuda.current_device())
-    if target.type == "cpu" and target.index is not None:
-        return torch.device("cpu")
-    return target
 
 
 @lru_cache(maxsize=1)
@@ -247,14 +239,13 @@ def _score_details_batch(
     *,
     sample_rate: int = 48000,
     chunk_frames: int = 16,
-) -> tuple[FeatureScore, WaveformFeatures, torch.Tensor]:
+) -> tuple[FeatureScore, WaveformFeatures, _BatchPrecursors]:
     rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
     device = rows.steps.device
     with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         feats = _features_from_precursors(rows)
         scores = score_from_features(*feats)
-        active_frames = rows.retained_mask.sum(dim=-1, dtype=torch.int64)
-        return scores, feats, active_frames
+        return scores, feats, rows
 
 
 @_compiler_disable

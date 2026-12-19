@@ -129,6 +129,7 @@ class PublicApiSnapshot(unittest.TestCase):
                 ("fs", kw_only, 48_000),
                 ("channel_dim", kw_only, None),
                 ("chunk_frames", kw_only, 16),
+                ("return_coverage", kw_only, False),
             ],
         )
         self.assertEqual(
@@ -211,6 +212,49 @@ class PublicApiSnapshot(unittest.TestCase):
         # Canonical two_f_model preserves exact historical parity.
         direct = twof.two_f_model(loud_square, zeros, fs=48_000)
         torch.testing.assert_close(direct, details.clipped, rtol=0, atol=0)
+
+    def test_opt_in_coverage_finds_unscored_suffix_even_with_modulation(self):
+        target = torch.zeros(65536)
+        target[:32768] = 0.25
+        preds = target.clone()
+        preds[33792:] = 1.0
+        details, coverage = twof.two_f_model_details(
+            reference=target, degraded=preds.requires_grad_(), return_coverage=True)
+        self.assertEqual(details.clipped.item(), 100.)
+        self.assertTrue(details.has_active_reference.item())
+        self.assertEqual(details.active_frames.item(), 32)
+        self.assertTrue(details.raw.requires_grad)
+        self.assertEqual(coverage.modulation_eligible_frames.item(), 8)
+        self.assertEqual(coverage.detected_frames.item(), 0)
+        self.assertEqual(coverage.last_examined_sample.item(), 33791)
+        self.assertEqual(coverage.unexamined_prediction_energy.item(), 31744.)
+        self.assertEqual(coverage.clipping_status.item(), 2)
+        self.assertTrue(all(t.shape == () and not t.requires_grad for t in coverage))
+        clean = twof.two_f_model_details(reference=target, degraded=target)
+        for actual, expected in zip(details, clean, strict=True):
+            torch.testing.assert_close(actual, expected, rtol=0, atol=0)
+
+    def test_coverage_counts_retained_frames_and_both_channels(self):
+        target = torch.zeros(2, 2, 25599)
+        target[:, 0] = 0.25
+        preds = torch.zeros_like(target)
+        # DC against silence can stay below Pc = 0.5. A 1 kHz square wave
+        # in the prediction drives the in-band positive control.
+        preds[:, 0] = ((torch.arange(25599) // 24) % 2 * 2 - 1) * 0.5
+        preds[:, 1, -1] = 0.5
+        details, coverage = twof.two_f_model_details(
+            reference=target, degraded=preds, channel_dim=0, return_coverage=True)
+        self.assertEqual(details.active_frames.tolist(), [24, 0])
+        self.assertEqual(coverage.modulation_eligible_frames.tolist(), [0, 0])
+        self.assertEqual(coverage.detected_frames[0].item(), 24)
+        self.assertEqual(coverage.detected_frames[1].item(), 0)
+        self.assertEqual(coverage.last_examined_sample.tolist(), [25598, -1])
+        self.assertEqual(coverage.unexamined_prediction_energy.tolist(), [0., 0.5])
+        target = torch.full((25600,), 0.25)
+        _, at_delay = twof.two_f_model_details(reference=target, degraded=target, return_coverage=True)
+        self.assertEqual(at_delay.modulation_eligible_frames.item(), 1)
+        with self.assertRaisesRegex(TypeError, "return_coverage"):
+            twof.two_f_model_details(reference=target, degraded=target, return_coverage=1)
 
     def test_details_matches_two_f_model_and_enforces_argument_order(self):
         t = torch.arange(8192, dtype=torch.float64) / 48_000

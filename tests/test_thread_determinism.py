@@ -16,6 +16,7 @@ from unittest.mock import patch
 
 import torch
 
+from _bitwise import same_bits
 import torch2fmodel as twof
 from torch2fmodel import detection, excitation, modulation
 
@@ -60,6 +61,12 @@ def _raw_row_pow(base: torch.Tensor, exponent: torch.Tensor, *, unsqueeze_last: 
 
 
 class ThreadDeterminism(unittest.TestCase):
+    def test_bit_comparison_distinguishes_signed_zero(self):
+        positive = torch.tensor(0., dtype=torch.float64)
+        self.assertTrue(torch.equal(positive, -positive))
+        self.assertFalse(same_bits(positive, -positive))
+        self.assertTrue(same_bits(positive, positive.clone()))
+
     def _assert_thread_invariant(
         self, preds: torch.Tensor, target: torch.Tensor, thread_counts=(1, 8), *, chunk_frames: int = 16
     ):
@@ -70,11 +77,11 @@ class ThreadDeterminism(unittest.TestCase):
         for count in thread_counts[1:]:
             scores, grad = _score_and_grad(preds, target, count, chunk_frames=chunk_frames)
             self.assertTrue(
-                torch.equal(scores, ref_scores),
+                same_bits(scores, ref_scores),
                 f"scores differ between threads={ref_threads} and threads={count}",
             )
             self.assertTrue(
-                torch.equal(grad, ref_grad),
+                same_bits(grad, ref_grad),
                 f"gradients differ between threads={ref_threads} and threads={count} "
                 f"(n_diff={(grad != ref_grad).sum().item()}, max_diff={(grad - ref_grad).abs().max().item():.3e})",
             )
@@ -87,7 +94,7 @@ class ThreadDeterminism(unittest.TestCase):
         # where setUpClass runs at 8 threads before switching to 1 thread).
         _, grad_from_1 = self._assert_thread_invariant(preds, target, (1, 2, 3, 4, 8))
         _, grad_from_8 = self._assert_thread_invariant(preds, target, (8, 1))
-        self.assertTrue(torch.equal(grad_from_1, grad_from_8))
+        self.assertTrue(same_bits(grad_from_1, grad_from_8))
 
     def test_multiple_seeds_bitwise_between_1_and_8_threads(self):
         """All seeds that previously drifted at 8 threads match bitwise between 1 and 8 threads."""
@@ -127,11 +134,11 @@ class ThreadDeterminism(unittest.TestCase):
                     torch.set_num_threads(1)
                     expected = _raw_pow(base, exp)
                     actual_1 = excitation._cpu_pow(base, exp)
-                    self.assertTrue(torch.equal(actual_1, expected))
+                    self.assertTrue(same_bits(actual_1, expected))
                     for count in (3, 8):
                         torch.set_num_threads(count)
                         actual_n = excitation._cpu_pow(base, exp)
-                        self.assertTrue(torch.equal(actual_n, expected), f"{label} threads={count}")
+                        self.assertTrue(same_bits(actual_n, expected), f"{label} threads={count}")
 
             # Broadcast row-wise pow at prime row counts (M=503 and M=41) above GRAIN_SIZE.
             bands = torch.arange(109)
@@ -143,8 +150,8 @@ class ThreadDeterminism(unittest.TestCase):
             exp_u41 = u_41.unsqueeze(-1).pow(dpos)
             for count in (1, 3, 7, 8):
                 torch.set_num_threads(count)
-                self.assertTrue(torch.equal(excitation._cpu_row_pow(u_503, 109 - bands), exp_u503))
-                self.assertTrue(torch.equal(excitation._cpu_row_pow(u_41, dpos, unsqueeze_last=True), exp_u41))
+                self.assertTrue(same_bits(excitation._cpu_row_pow(u_503, 109 - bands), exp_u503))
+                self.assertTrue(same_bits(excitation._cpu_row_pow(u_41, dpos, unsqueeze_last=True), exp_u41))
         finally:
             torch.set_num_threads(previous)
 
@@ -165,8 +172,8 @@ class ThreadDeterminism(unittest.TestCase):
                 scores_1, grad_1 = self._assert_thread_invariant(
                     preds, target, (1, 3, 8), chunk_frames=chunk_frames
                 )
-                self.assertTrue(torch.equal(scores_1, raw_scores))
-                self.assertTrue(torch.equal(grad_1, raw_grad))
+                self.assertTrue(same_bits(scores_1, raw_scores))
+                self.assertTrue(same_bits(grad_1, raw_grad))
 
     def test_stage_invariance_and_1_thread_parity_above_grain_size(self):
         """Stage invariance and 1-thread parity check for _spread, _detection, and _SafePow03 above GRAIN_SIZE."""
@@ -212,8 +219,8 @@ class ThreadDeterminism(unittest.TestCase):
                 strict=True,
             ):
                 with self.subTest(stage=name):
-                    self.assertTrue(torch.equal(a1, r1))
-                    self.assertTrue(torch.equal(a8, r1))
+                    self.assertTrue(same_bits(a1, r1))
+                    self.assertTrue(same_bits(a8, r1))
         finally:
             torch.set_num_threads(previous)
 
@@ -241,8 +248,8 @@ class ThreadDeterminism(unittest.TestCase):
 
             for count in (1, 8):
                 grad, hvp = eval_hvp(count)
-                self.assertTrue(torch.equal(grad, raw_grad))
-                self.assertTrue(torch.equal(hvp, raw_hvp))
+                self.assertTrue(same_bits(grad, raw_grad))
+                self.assertTrue(same_bits(hvp, raw_hvp))
         finally:
             torch.set_num_threads(previous)
 
@@ -304,7 +311,7 @@ class ThreadDeterminism(unittest.TestCase):
             probe = 1.0 + 1e6 * torch.rand(512, generator=torch.Generator().manual_seed(373), dtype=torch.float64)
             vec_pow = probe.pow(0.4)
             scalar_pow = torch.cat([probe[i:i + 1].pow(0.4) for i in range(512)])
-            host_has_pow_tail_drift = not torch.equal(vec_pow, scalar_pow)
+            host_has_pow_tail_drift = not same_bits(vec_pow, scalar_pow)
         finally:
             torch.set_num_threads(previous)
 

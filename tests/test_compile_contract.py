@@ -16,6 +16,9 @@ _HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 def _run_compile_subprocess(code: str) -> None:
     """Run torch.compile checks in an isolated subprocess so Dynamo weakref caches
     cannot perturb sys.settrace-based interrupt tests in the main test process."""
+    # Inject the same test helper when running outside unittest discovery.
+    helper = Path(__file__).with_name("_bitwise.py")
+    code = f"import runpy\nsame_bits = runpy.run_path({str(helper)!r})['same_bits']\n" + code
     proc = subprocess.run(
         [sys.executable, "-c", code],
         capture_output=True,
@@ -162,8 +165,8 @@ for name, fn, x_base, r_base in [
     y_c = compiled(x_c, r_base)
     (g_c,) = torch.autograd.grad(y_c, x_c)
 
-    assert torch.equal(y_e, y_c), f"{name}: forward mismatch vs eager"
-    assert torch.equal(g_e, g_c), f"{name}: backward mismatch vs eager"
+    assert same_bits(y_e, y_c), f"{name}: forward mismatch vs eager"
+    assert same_bits(g_e, g_c), f"{name}: backward mismatch vs eager"
     assert bool(torch.isfinite(y_c).all() and torch.isfinite(g_c).all())
 
 # 1b. score_from_features matches eager bitwise under aot_eager across a clean graph break
@@ -179,9 +182,9 @@ m_c = m_e.detach().clone().requires_grad_(True)
 a_c = a_e.detach().clone().requires_grad_(True)
 ys_c = torch.compile(run_score_from_features, backend="aot_eager")(m_c, a_c)
 gm_c, ga_c = torch.autograd.grad(ys_c.sum(), (m_c, a_c))
-assert torch.equal(ys_e, ys_c), "score_from_features: elementwise forward mismatch vs eager"
+assert same_bits(ys_e, ys_c), "score_from_features: elementwise forward mismatch vs eager"
 assert bool(((ys_c > 0.0) & (ys_c < 50.0)).all()), f"expected interior scaled scores, got {ys_c}"
-assert torch.equal(gm_e, gm_c) and torch.equal(ga_e, ga_c), "score_from_features: backward mismatch vs eager"
+assert same_bits(gm_e, gm_c) and same_bits(ga_e, ga_c), "score_from_features: backward mismatch vs eager"
 assert bool((gm_c != 0).all() and (ga_c != 0).all()), f"expected nonzero gradients, got {gm_c}, {ga_c}"
 assert bool(torch.isfinite(ys_c).all() and torch.isfinite(gm_c).all() and torch.isfinite(ga_c).all())
 
@@ -198,7 +201,7 @@ def unguarded_control(x, r):
     return (torch.tanh(x * 0.9) - r).square().mean()
 
 ctrl_compiled = torch.compile(unguarded_control, backend="aot_eager", fullgraph=True)
-assert torch.equal(ctrl_compiled(preds, target), unguarded_control(preds, target))
+assert same_bits(ctrl_compiled(preds, target), unguarded_control(preds, target))
 
 # 3. fullgraph=True rejects every disabled entry point naming its own boundary
 mod_f = torch.tensor([12.5, 4.0], dtype=torch.float64)
@@ -244,10 +247,10 @@ if importlib.util.find_spec("torchmetrics") is not None:
     y_c = torch.compile(step_comp, backend="aot_eager")(x_c, target)
     (g_c,) = torch.autograd.grad(y_c, x_c)
 
-    assert torch.equal(y_e, y_c)
-    assert torch.equal(g_e, g_c)
-    assert torch.equal(m_eager.sum_score, m_comp.sum_score)
-    assert torch.equal(m_eager.total, m_comp.total)
+    assert same_bits(y_e, y_c)
+    assert same_bits(g_e, g_c)
+    assert same_bits(m_eager.sum_score, m_comp.sum_score)
+    assert same_bits(m_eager.total, m_comp.total)
 
     m_fg = twof.TwoFModel()
     m_fg.update(preds, target)
@@ -305,8 +308,8 @@ for dev in devices:
     y_c = torch.compile(outer, backend="inductor")(x_c, target)
     (g_c,) = torch.autograd.grad(y_c, x_c)
 
-    assert torch.equal(y_e, y_c), f"inductor {dev} two_f_model forward mismatch"
-    assert torch.equal(g_e, g_c), f"inductor {dev} two_f_model backward mismatch"
+    assert same_bits(y_e, y_c), f"inductor {dev} two_f_model forward mismatch"
+    assert same_bits(g_e, g_c), f"inductor {dev} two_f_model backward mismatch"
 
     if has_metrics:
         m_e = twof.TwoFModel().to(dev)
@@ -319,10 +322,10 @@ for dev in devices:
             lambda x, r: m_c(outer_preprocess(x), r) * 0.5, backend="inductor"
         )(xm_c, target)
         (gm_c,) = torch.autograd.grad(ym_c, xm_c)
-        assert torch.equal(ym_e, ym_c), f"inductor {dev} TwoFModel forward mismatch"
-        assert torch.equal(gm_e, gm_c), f"inductor {dev} TwoFModel backward mismatch"
-        assert torch.equal(m_e.sum_score, m_c.sum_score)
-        assert torch.equal(m_e.total, m_c.total)
+        assert same_bits(ym_e, ym_c), f"inductor {dev} TwoFModel forward mismatch"
+        assert same_bits(gm_e, gm_c), f"inductor {dev} TwoFModel backward mismatch"
+        assert same_bits(m_e.sum_score, m_c.sum_score)
+        assert same_bits(m_e.total, m_c.total)
 """
 
 
