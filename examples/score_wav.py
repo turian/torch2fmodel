@@ -1,6 +1,9 @@
 """Score two aligned 48 kHz PCM16 WAV files. Run with reference.wav estimate.wav."""
 import argparse
 from array import array
+import errno
+import os
+import stat
 import struct
 import sys
 
@@ -9,6 +12,7 @@ import torch2fmodel as twof
 
 _SENTINEL_SIZE = 0xFFFFFFFF
 _WAVE_FORMAT_PCM = 1
+_MAX_FILE_BYTES = 512 * 1024 * 1024
 
 
 def _format_chunk_id(chunk_id):
@@ -17,9 +21,53 @@ def _format_chunk_id(chunk_id):
     return "0x" + chunk_id.hex()
 
 
+def _read_regular_bytes(path):
+    """Read raw bytes from a regular, non-symlink file up to _MAX_FILE_BYTES.
+
+    Uses os.lstat, POSIX O_NOFOLLOW | O_NONBLOCK when available, os.fstat, and
+    a bounded read. Only the final path component is checked for symlinks; on
+    Windows (which lacks O_NOFOLLOW), symlink refusal is best-effort via
+    os.lstat and os.fstat.
+    """
+    lstat = os.lstat(path)
+    if stat.S_ISLNK(lstat.st_mode):
+        raise ValueError(f"{path}: symlinked WAV input is not allowed")
+    if not stat.S_ISREG(lstat.st_mode):
+        raise ValueError(f"{path}: expected a regular WAV file")
+    if lstat.st_size > _MAX_FILE_BYTES:
+        raise ValueError(
+            f"{path}: WAV file size {lstat.st_size} exceeds maximum {_MAX_FILE_BYTES}"
+        )
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        if exc.errno == errno.ELOOP:
+            raise ValueError(f"{path}: symlinked WAV input is not allowed") from exc
+        if exc.errno == errno.EISDIR:
+            raise ValueError(f"{path}: expected a regular WAV file") from exc
+        raise
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"{path}: expected a regular WAV file")
+        if st.st_size > _MAX_FILE_BYTES:
+            raise ValueError(
+                f"{path}: WAV file size {st.st_size} exceeds maximum {_MAX_FILE_BYTES}"
+            )
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            raw = stream.read(_MAX_FILE_BYTES + 1)
+    finally:
+        os.close(fd)
+    if len(raw) > _MAX_FILE_BYTES:
+        raise ValueError(f"{path}: WAV file size exceeds maximum {_MAX_FILE_BYTES}")
+    return raw
+
+
 def read_pcm(path):
-    with open(path, "rb") as stream:
-        raw = stream.read()
+    raw = _read_regular_bytes(path)
     size = len(raw)
     if size == 0:
         raise ValueError(f"{path}: empty WAV file")

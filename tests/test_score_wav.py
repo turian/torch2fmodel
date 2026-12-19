@@ -1,9 +1,12 @@
 """Fail-closed RIFF/WAVE container checks for examples/score_wav.py."""
 from array import array
 from contextlib import redirect_stderr, redirect_stdout
+import errno
 from io import StringIO
+import os
 from pathlib import Path
 import runpy
+import stat
 import struct
 import sys
 import tempfile
@@ -122,6 +125,10 @@ def _unprotected_wave_read_pcm(path):
     if sys.byteorder != "little":
         samples.byteswap()
     return torch.tensor(samples, dtype=torch.int16).reshape(-1, channels).T
+
+
+def _fake_stat(mode, size):
+    return os.stat_result((mode, 0, 0, 1, 0, 0, size, 0, 0, 0))
 
 
 class ScoreWavGuard(unittest.TestCase):
@@ -319,6 +326,194 @@ class ScoreWavGuard(unittest.TestCase):
                     self.assertEqual(result.clipped.item(), 100.0)
                     with self.assertRaisesRegex(ValueError, pattern):
                         score_wav["read_pcm"](str(path))
+
+    def test_non_regular_and_symlinked_wav_inputs_fail_closed(self):
+        valid_bytes = _build_wav(_pcm16_bytes([1000, -1000] * 4), channels=2)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            valid_path = root / "valid.wav"
+            valid_path.write_bytes(valid_bytes)
+
+            with self.subTest(case="directory_lstat"):
+                with self.assertRaisesRegex(ValueError, r"regular WAV file"):
+                    score_wav["read_pcm"](root)
+
+            with self.subTest(case="non_regular_fstat"):
+                with (
+                    patch.object(
+                        score_wav["os"],
+                        "fstat",
+                        return_value=_fake_stat(stat.S_IFIFO | 0o600, len(valid_bytes)),
+                    ),
+                    patch.object(
+                        score_wav["os"],
+                        "fdopen",
+                        side_effect=AssertionError("os.fdopen should not run on non-regular fd"),
+                    ),
+                    self.assertRaisesRegex(ValueError, r"regular WAV file"),
+                ):
+                    score_wav["read_pcm"](valid_path)
+
+            with self.subTest(case="mocked_eloop_and_flags"):
+                seen_flags = []
+
+                def _raise_eloop(_path, flags):
+                    seen_flags.append(flags)
+                    raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+
+                with (
+                    patch.object(score_wav["os"], "open", side_effect=_raise_eloop),
+                    self.assertRaisesRegex(ValueError, r"symlinked WAV input"),
+                ):
+                    score_wav["read_pcm"](valid_path)
+                self.assertEqual(len(seen_flags), 1)
+                if hasattr(os, "O_NOFOLLOW"):
+                    self.assertTrue(seen_flags[0] & os.O_NOFOLLOW)
+                if hasattr(os, "O_NONBLOCK"):
+                    self.assertTrue(seen_flags[0] & os.O_NONBLOCK)
+
+            with self.subTest(case="mocked_eisdir"):
+                def _raise_eisdir(_path, _flags):
+                    raise OSError(errno.EISDIR, "Is a directory")
+
+                with (
+                    patch.object(score_wav["os"], "open", side_effect=_raise_eisdir),
+                    self.assertRaisesRegex(ValueError, r"regular WAV file"),
+                ):
+                    score_wav["read_pcm"](valid_path)
+
+            with self.subTest(case="unexpected_oserror_propagates"):
+                def _raise_eacces(_path, _flags):
+                    raise OSError(errno.EACCES, "Permission denied")
+
+                with (
+                    patch.object(score_wav["os"], "open", side_effect=_raise_eacces),
+                    self.assertRaises(OSError) as ctx,
+                ):
+                    score_wav["read_pcm"](valid_path)
+                self.assertEqual(ctx.exception.errno, errno.EACCES)
+
+            link_path = root / "link.wav"
+            dangling_path = root / "dangling.wav"
+            try:
+                link_path.symlink_to(valid_path)
+                dangling_path.symlink_to(root / "nonexistent.wav")
+            except (OSError, NotImplementedError):
+                if sys.platform == "win32":
+                    self.skipTest("symlinks require elevated privileges on Windows")
+                raise
+
+            for label, target in (
+                ("symlink_path", link_path),
+                ("symlink_str", str(link_path)),
+                ("dangling_symlink", dangling_path),
+            ):
+                with self.subTest(case=label):
+                    with self.assertRaisesRegex(ValueError, r"symlinked WAV input"):
+                        score_wav["read_pcm"](target)
+
+            with self.subTest(case="cli_symlink"):
+                with (
+                    patch.object(sys, "argv", ["score_wav.py", str(valid_path), str(link_path)]),
+                    redirect_stdout(StringIO()),
+                    redirect_stderr(StringIO()),
+                    self.assertRaisesRegex(ValueError, r"symlinked WAV input"),
+                ):
+                    score_wav["main"]()
+
+    def test_file_size_limit_guards_fail_closed(self):
+        max_bytes = score_wav["_MAX_FILE_BYTES"]
+        self.assertEqual(max_bytes, 512 * 1024 * 1024)
+        valid_bytes = _build_wav(_pcm16_bytes([1000, -1000] * 4), channels=2)
+        reader_globals = score_wav["_read_regular_bytes"].__globals__
+
+        with tempfile.TemporaryDirectory() as work:
+            valid_path = Path(work) / "valid.wav"
+            valid_path.write_bytes(valid_bytes)
+
+            with self.subTest(case="lstat_size_cap"):
+                with (
+                    patch.object(
+                        score_wav["os"],
+                        "lstat",
+                        return_value=_fake_stat(stat.S_IFREG | 0o644, max_bytes + 1),
+                    ),
+                    patch.object(
+                        score_wav["os"],
+                        "open",
+                        side_effect=AssertionError("os.open should not run after lstat size cap"),
+                    ),
+                    self.assertRaisesRegex(
+                        ValueError,
+                        rf"WAV file size {max_bytes + 1} exceeds maximum {max_bytes}",
+                    ),
+                ):
+                    score_wav["read_pcm"](valid_path)
+
+            with self.subTest(case="fstat_size_cap"):
+                with (
+                    patch.object(
+                        score_wav["os"],
+                        "fstat",
+                        return_value=_fake_stat(stat.S_IFREG | 0o644, max_bytes + 1),
+                    ),
+                    patch.object(
+                        score_wav["os"],
+                        "fdopen",
+                        side_effect=AssertionError("os.fdopen should not run after fstat size cap"),
+                    ),
+                    self.assertRaisesRegex(
+                        ValueError,
+                        rf"WAV file size {max_bytes + 1} exceeds maximum {max_bytes}",
+                    ),
+                ):
+                    score_wav["read_pcm"](valid_path)
+
+            with self.subTest(case="exact_boundary_accepted"):
+                with patch.dict(reader_globals, {"_MAX_FILE_BYTES": len(valid_bytes)}):
+                    decoded = score_wav["read_pcm"](valid_path)
+                self.assertEqual(decoded.shape, (2, 4))
+                self.assertEqual(decoded.dtype, torch.int16)
+
+            with self.subTest(case="after_read_size_cap"):
+                small_limit = 16
+                self.assertGreater(len(valid_bytes), small_limit + 1)
+                small_stat = _fake_stat(stat.S_IFREG | 0o644, small_limit)
+                with (
+                    patch.dict(reader_globals, {"_MAX_FILE_BYTES": small_limit}),
+                    patch.object(score_wav["os"], "lstat", return_value=small_stat),
+                    patch.object(score_wav["os"], "fstat", return_value=small_stat),
+                    self.assertRaisesRegex(
+                        ValueError,
+                        rf"WAV file size exceeds maximum {small_limit}",
+                    ),
+                ):
+                    score_wav["read_pcm"](valid_path)
+
+    def test_planted_mistake_unprotected_open_follows_symlink(self):
+        """Prove _read_regular_bytes is load-bearing by showing plain open follows a symlink."""
+        valid_bytes = _build_wav(_pcm16_bytes([-32768, 32767, 1000, -1000]), channels=2)
+        with tempfile.TemporaryDirectory() as work:
+            root = Path(work)
+            valid_path = root / "valid.wav"
+            valid_path.write_bytes(valid_bytes)
+            link_path = root / "link.wav"
+            try:
+                link_path.symlink_to(valid_path)
+            except (OSError, NotImplementedError):
+                if sys.platform == "win32":
+                    self.skipTest("symlinks require elevated privileges on Windows")
+                raise
+
+            # Historical read_pcm used unbounded open(path, "rb").read(), which follows symlinks.
+            with open(link_path, "rb") as stream:
+                raw = stream.read()
+            self.assertEqual(raw, valid_bytes)
+            expected = score_wav["read_pcm"](valid_path)
+            torch.testing.assert_close(_unprotected_wave_read_pcm(link_path), expected, rtol=0, atol=0)
+
+            with self.assertRaisesRegex(ValueError, r"symlinked WAV input"):
+                score_wav["read_pcm"](link_path)
 
 
 if __name__ == "__main__":
