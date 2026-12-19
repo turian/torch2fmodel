@@ -360,6 +360,32 @@ uv --no-config run --no-project --python 3.12 python experiments/cuda/modal_whee
   --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit"
 ```
 
+### Record the CUDA evidence for each device
+
+We keep the original worker log and its SHA-256 with each GPU run. From the
+verify2fmodel checkout on an approved worker with the [release tool](https://github.com/turian/verify2fmodel/blob/90af481ce94a6e7f09dd73e1a693b9f51a3490d8/scripts/release.rs#L1293),
+we check the log digest against the run receipt and apply only that GPU's log
+to the matching entry. We use a fresh output path.
+
+```sh
+cargo run --locked --bin release -- --cuda-apply "$entry" "$worker_log" > "$updated_entry"
+```
+
+We include the emitted entry under `qualification`, in `modal_sweep` or
+under `hugging_face` as applicable. We inspect `frozen_challenge` for the
+case identities and retained counts including D and E, `gradients[].adbb.failed`
+for each active lane, and `bilateral_finite_differences.status` and its
+fixed-step evidence. Before recording a new release we require the complete
+`cuda.json` to pass the strict schema check.
+
+```sh
+cargo run --locked --bin release -- --cuda-check "$receipt_dir/cuda.json" --require-structured
+```
+
+We report the scientific verdicts separately. A complete record can still
+document branch or gradient failures. We preserve historical receipts with
+their original digests and [identify what they cover](verification.md#what-passed-on-094).
+
 ## Publish the paired GitHub Releases only after approval
 
 Private main rehearsals skip to [publisher preflight](#promote-torch-to-pypi-separately).

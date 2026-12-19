@@ -77,8 +77,12 @@ and published the full records in [verify2fmodel v0.9.4](https://github.com/turi
   Separately, the five-section Modal L4 CUDA and `TwoFModel` audit (11/11 unit
   tests in `tests/test_cuda_metric.py`, 23/23 constant tables at `0 ULP`,
   `compute-sanitizer --tool initcheck`, deterministic NaN-fill, and 200
-  heterogeneous batches) passed on post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) `main` as documented in
-  [docs/cuda.md](cuda.md).
+  heterogeneous batches) passed on [the audited development commit](cuda.md#modal-l4-verification-results).
+  We draw the cases D and E, `ADBB` gradient and bilateral outcomes from
+  the [0.9.4 qualification report](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/README.md).
+  The archived CUDA JSON lacks these fields. We require
+  [structured evidence](release.md#record-the-cuda-evidence-for-each-device)
+  for future receipts.
 
 ## What passed on 0.9.3?
 

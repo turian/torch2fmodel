@@ -34,15 +34,19 @@ per-pair observations on the authorized worker.
 
 ## Which installation do we expect?
 
-We pin one reviewed observer commit in both Verify workflows. We set
+We pin the observer separately from the wheel in verify2fmodel. We set
 `TORCH2FMODEL_EXPECTED_VERSION` in the verifier before launching each probe,
 including the portable, mutated and restored runs. `installation.py` accepts
 any canonical `X.Y.Z` release pin supplied by the verifier's reviewed release
 or control metadata (exercised across version pins in
 [`test_installation.py`](test_installation.py)). We use **0.9.4** for the
-qualified candidate and **0.9.0** for the development and published PyPI
-controls. The installed distribution and any supplied wheel name must both
-match. In the Torch workflow we omit the variable and use the
+qualified candidate and **0.9.0** for the compatibility controls in
+[`verify-candidate.yml`](https://github.com/turian/verify2fmodel/blob/90af481ce94a6e7f09dd73e1a693b9f51a3490d8/.github/workflows/verify-candidate.yml)
+and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/90af481ce94a6e7f09dd73e1a693b9f51a3490d8/.github/workflows/odaq.yml).
+We also replay the published PyPI **0.9.4** wheel in
+[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/90af481ce94a6e7f09dd73e1a693b9f51a3490d8/.github/workflows/pinned-claims.yml).
+The installed distribution and any supplied wheel name must both match the
+expected version. In the Torch workflow we omit the variable and use the
 [project version](../../pyproject.toml) from the checkout that built the wheel.
 
 We retain the [historical ODAQ driver](https://github.com/turian/torch2fmodel/blob/491f4d35d0210c5cdd0daead2003980547bd8a46/experiments/odaq/score_stage.py)
