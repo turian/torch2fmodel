@@ -21,6 +21,7 @@ import json
 import math
 import os
 from pathlib import Path
+import shlex
 import socket
 import subprocess
 import sys
@@ -30,10 +31,10 @@ import time
 import traceback
 from typing import Any
 
-# Ensure repo root is importable when invoked as `python tools/multigpu_audit.py`.
+# Ensure repo root is importable when invoked directly as `python tools/multigpu_audit.py`.
 _REPO_ROOT = str(Path(__file__).resolve().parents[1])
-if _REPO_ROOT not in sys.path:
-    sys.path.insert(0, _REPO_ROOT)
+if __name__ == "__main__" and _REPO_ROOT not in sys.path:
+    sys.path.append(_REPO_ROOT)
 
 # Pinned container images (>= 14 days old as of 2026-12-18).
 PINNED_IMAGES: dict[str, dict[str, str]] = {
@@ -83,11 +84,16 @@ def _raw_bits(tensor):
     raise TypeError(f"Unsupported element size {size} for {tensor.dtype}")
 
 
-def _assert_bitwise_equal(lhs, rhs, label: str) -> None:
+def _assert_bitwise_equal(lhs, rhs, label: str, *, require_finite: bool = True) -> None:
+    import torch
+
     if lhs.dtype != rhs.dtype:
         raise AssertionError(f"{label}: dtype mismatch {lhs.dtype} vs {rhs.dtype}")
     if lhs.shape != rhs.shape:
         raise AssertionError(f"{label}: shape mismatch {lhs.shape} vs {rhs.shape}")
+    if require_finite and (lhs.is_floating_point() or lhs.is_complex()):
+        if not (torch.isfinite(lhs).all().item() and torch.isfinite(rhs).all().item()):
+            raise AssertionError(f"{label}: non-finite value in bitwise comparison")
     lhs_bits = _raw_bits(lhs)
     rhs_bits = _raw_bits(rhs)
     diff = lhs_bits != rhs_bits
@@ -99,33 +105,139 @@ def _assert_bitwise_equal(lhs, rhs, label: str) -> None:
         )
 
 
+def _assert_finite_close(observed: float, expected: float, *, tol: float, label: str) -> None:
+    """Assert finite numeric agreement within tolerance; never let NaN/Inf pass silently."""
+    if not isinstance(observed, (int, float)) or isinstance(observed, bool):
+        raise AssertionError(f"{label}: expected finite numeric observed value, got {observed!r}")
+    if not isinstance(expected, (int, float)) or isinstance(expected, bool):
+        raise AssertionError(f"{label}: expected finite numeric expected value, got {expected!r}")
+    if not isinstance(tol, (int, float)) or isinstance(tol, bool) or not math.isfinite(tol) or tol < 0.0:
+        raise AssertionError(f"{label}: invalid tolerance {tol!r}")
+    if not math.isfinite(observed) or not math.isfinite(expected):
+        raise AssertionError(
+            f"{label}: non-finite value (observed={observed!r}, expected={expected!r})"
+        )
+    diff = abs(float(observed) - float(expected))
+    if not math.isfinite(diff) or diff > tol:
+        raise AssertionError(
+            f"{label}: mismatch {observed!r} vs {expected!r} (abs_diff={diff!r} > tol={tol!r})"
+        )
+
+
+def _max_int64_abs_diff(a, b) -> int:
+    """Return exact max(|a - b|) over full int64 tensors without signed 64-bit overflow."""
+    import torch
+
+    diff_mask = a != b
+    if not diff_mask.any().item():
+        return 0
+    ad = a[diff_mask]
+    bd = b[diff_mask]
+    hi = torch.maximum(ad, bd)
+    lo = torch.minimum(ad, bd)
+    # Exact split: x = 2 * (x >> 1) + (x & 1) for all two's-complement int64 values.
+    # Since hi >= lo, (hi >> 1) - (lo >> 1) is in [0, 2^63 - 1], never overflowing int64.
+    h_diff = (hi >> 1) - (lo >> 1)
+    r_diff = (hi & 1) - (lo & 1)
+    max_h = h_diff.max()
+    # Because r_diff in {-1, 0, 1}, any element with h_diff <= max_h - 1 has
+    # 2 * h_diff + r_diff <= 2 * max_h - 1 <= 2 * max_h + r_diff' for every r_diff' in {-1, 0, 1}.
+    max_r = r_diff[h_diff == max_h].max()
+    return 2 * int(max_h.item()) + int(max_r.item())
+
+
 def _max_ulp_diff(lhs, rhs) -> int:
+    """Compute exact full-tensor ULP (or integer step) distance across all elements and dtypes."""
     import torch
 
     if lhs.dtype != rhs.dtype or lhs.shape != rhs.shape:
         raise AssertionError(f"shape/dtype mismatch: {lhs.shape}/{lhs.dtype} vs {rhs.shape}/{rhs.dtype}")
-    lb = _raw_bits(lhs)
-    rb = _raw_bits(rhs)
-    if lb.dtype == torch.uint64:
-        # Map IEEE-754 sign-magnitude uint64 to monotone ordered int space for ULP distance.
-        li = lb.to(torch.int64)
-        ri = rb.to(torch.int64)
-        # Convert in Python only at differing indices (usually 0 or a handful).
-        diff_mask = lb != rb
+    if lhs.numel() == 0:
+        return 0
+
+    lf = lhs.detach().cpu().contiguous().reshape(-1)
+    rf = rhs.detach().cpu().contiguous().reshape(-1)
+    if lf.is_complex():
+        lf = torch.view_as_real(lf).contiguous().reshape(-1)
+        rf = torch.view_as_real(rf).contiguous().reshape(-1)
+
+    if lf.is_floating_point():
+        if not (torch.isfinite(lf).all().item() and torch.isfinite(rf).all().item()):
+            raise ValueError(f"Non-finite values in _max_ulp_diff for dtype {lhs.dtype}")
+        if lf.dtype == torch.float64:
+            la = lf.view(torch.int64)
+            rb = rf.view(torch.int64)
+            diff_mask = la != rb
+            if not diff_mask.any().item():
+                return 0
+            la_d = la[diff_mask]
+            rb_d = rb[diff_mask]
+            # Order-preserving bijection of finite IEEE-754 binary64 into signed int64:
+            # non-negative -> [0, 2^63 - 1], negative -> [-2^63, -1] (+0.0 -> 0, -0.0 -> -1).
+            oa = torch.where(la_d < 0, (-1) - (la_d & 0x7FFFFFFFFFFFFFFF), la_d)
+            ob = torch.where(rb_d < 0, (-1) - (rb_d & 0x7FFFFFFFFFFFFFFF), rb_d)
+            return _max_int64_abs_diff(oa, ob)
+        if lf.dtype == torch.float32:
+            la = lf.view(torch.int32)
+            rb = rf.view(torch.int32)
+            diff_mask = la != rb
+            if not diff_mask.any().item():
+                return 0
+            u_a = la[diff_mask].to(torch.int64) & 0xFFFFFFFF
+            u_b = rb[diff_mask].to(torch.int64) & 0xFFFFFFFF
+            sign_mask = 1 << 31
+            full_mask = 0xFFFFFFFF
+            oa = torch.where((u_a & sign_mask) != 0, (~u_a) & full_mask, u_a | sign_mask)
+            ob = torch.where((u_b & sign_mask) != 0, (~u_b) & full_mask, u_b | sign_mask)
+            return int((oa - ob).abs().max().item())
+        if lf.dtype in (torch.float16, torch.bfloat16):
+            la = lf.view(torch.int16)
+            rb = rf.view(torch.int16)
+            diff_mask = la != rb
+            if not diff_mask.any().item():
+                return 0
+            u_a = la[diff_mask].to(torch.int64) & 0xFFFF
+            u_b = rb[diff_mask].to(torch.int64) & 0xFFFF
+            sign_mask = 1 << 15
+            full_mask = 0xFFFF
+            oa = torch.where((u_a & sign_mask) != 0, (~u_a) & full_mask, u_a | sign_mask)
+            ob = torch.where((u_b & sign_mask) != 0, (~u_b) & full_mask, u_b | sign_mask)
+            return int((oa - ob).abs().max().item())
+        raise TypeError(f"Unsupported floating dtype for _max_ulp_diff: {lhs.dtype}")
+
+    if lf.dtype == torch.bool:
+        return int((lf != rf).any().item())
+
+    if lf.dtype == torch.int64:
+        return _max_int64_abs_diff(lf, rf)
+
+    if getattr(torch, "uint64", None) is not None and lf.dtype == torch.uint64:
+        sign_bit = torch.tensor(-(1 << 63), dtype=torch.int64)
+        oa = torch.bitwise_xor(lf.view(torch.int64), sign_bit)
+        ob = torch.bitwise_xor(rf.view(torch.int64), sign_bit)
+        return _max_int64_abs_diff(oa, ob)
+
+    small_int_dtypes = tuple(
+        d
+        for d in (
+            torch.int8,
+            torch.uint8,
+            torch.int16,
+            getattr(torch, "uint16", None),
+            torch.int32,
+            getattr(torch, "uint32", None),
+        )
+        if d is not None
+    )
+    if lf.dtype in small_int_dtypes:
+        diff_mask = lf != rf
         if not diff_mask.any().item():
             return 0
-        idxs = diff_mask.nonzero(as_tuple=False).reshape(-1).tolist()
-        max_d = 0
-        for idx in idxs[:4096]:
-            a = int(lb[idx].item())
-            b = int(rb[idx].item())
-            oa = a ^ 0x8000000000000000 if (a >> 63) == 0 else (~a & 0xFFFFFFFFFFFFFFFF)
-            ob = b ^ 0x8000000000000000 if (b >> 63) == 0 else (~b & 0xFFFFFFFFFFFFFFFF)
-            d = abs(oa - ob)
-            if d > max_d:
-                max_d = d
-        return max_d
-    return int((lb != rb).any().item())
+        return int((lf[diff_mask].to(torch.int64) - rf[diff_mask].to(torch.int64)).abs().max().item())
+
+    raise TypeError(f"Unsupported dtype for _max_ulp_diff: {lhs.dtype}")
+
+
 def _alloc_count(device_index: int) -> int:
     import torch
 
@@ -133,17 +245,57 @@ def _alloc_count(device_index: int) -> int:
     return int(stats.get("allocation.all.allocated", 0))
 
 
-def _clear_all_cuda_caches() -> None:
+def _cuda_cache_tables() -> tuple[tuple[str, Any], ...]:
     from torch2fmodel import batch, excitation, power, temporal
 
-    for fn in (
-        batch._noise_weight_cuda,
-        excitation._spread_lower_cuda,
-        excitation._basic_upper_base_cuda,
-        excitation._excitation_constants_cuda,
-        power._calibrated_window_cuda,
-        temporal._basic_retention_cuda,
-    ):
+    return (
+        ("noise_weight", batch._noise_weight_cuda),
+        ("spread_lower", excitation._spread_lower_cuda),
+        ("basic_upper_base", excitation._basic_upper_base_cuda),
+        ("excitation_constants", excitation._excitation_constants_cuda),
+        ("calibrated_window", power._calibrated_window_cuda),
+        ("basic_retention", temporal._basic_retention_cuda),
+    )
+
+
+def _pinned_entry_count(cache: Any) -> int:
+    lock = getattr(cache, "_lock", None)
+    if lock is not None:
+        with lock:
+            return len(getattr(cache, "_pinned", ()))
+    return len(getattr(cache, "_pinned", ()))
+
+
+def _cuda_cache_state_snapshot(tables: tuple[tuple[str, Any], ...] | None = None) -> dict[str, dict[str, int]]:
+    """Capture both resident GPU cache sizes and retained pinned CPU copy counts."""
+    entries = _cuda_cache_tables() if tables is None else tables
+    return {
+        "gpu_entries": {name: int(cache.cache_info().currsize) for name, cache in entries},
+        "pinned_entries": {name: _pinned_entry_count(cache) for name, cache in entries},
+    }
+
+
+def _classify_cuda_cache_state(snapshot: dict[str, dict[str, int]]) -> str:
+    """Classify cache state into 'process-cold', 'warm-pinned / cold-CUDA', 'fully warm', or 'mixed'."""
+    gpu_counts = list(snapshot["gpu_entries"].values())
+    pinned_counts = list(snapshot["pinned_entries"].values())
+    if not gpu_counts or len(gpu_counts) != len(pinned_counts):
+        raise ValueError(f"Invalid CUDA cache snapshot: {snapshot!r}")
+    all_gpu_zero = all(v == 0 for v in gpu_counts)
+    all_gpu_warm = all(v > 0 for v in gpu_counts)
+    all_pinned_zero = all(v == 0 for v in pinned_counts)
+    all_pinned_warm = all(v > 0 for v in pinned_counts)
+    if all_gpu_zero and all_pinned_zero:
+        return "process-cold"
+    if all_gpu_zero and all_pinned_warm:
+        return "warm-pinned / cold-CUDA"
+    if all_gpu_warm and all_pinned_warm:
+        return "fully warm"
+    return "mixed"
+
+
+def _clear_all_cuda_caches() -> None:
+    for _, fn in _cuda_cache_tables():
         fn.cache_clear()
 
 
@@ -991,7 +1143,7 @@ def run_p0_2_replay_single(op_entry_json: str) -> dict[str, Any]:
         if st.device != ot.device:
             return {"op": op_str, "status": "FAILED_OUT_DEVICE", "got": str(st.device), "expected": str(ot.device)}
         try:
-            _assert_bitwise_equal(ot, st, f"{op_str}[{idx}]")
+            _assert_bitwise_equal(ot, st, f"{op_str}[{idx}]", require_finite=False)
         except AssertionError as exc:
             return {"op": op_str, "status": "FAILED_VALUE_MISMATCH", "detail": str(exc)}
     return {"op": op_str, "status": "OK"}
@@ -1194,6 +1346,67 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _run_p0_3_process_cold_check() -> dict[str, Any]:
+    """Verify genuine process-cold capture raises the explicit warmup RuntimeError."""
+    import torch
+    from torch2fmodel import batch
+
+    check_preflight()
+    dev1 = torch.device("cuda", 1)
+    snap_before = _cuda_cache_state_snapshot()
+    state_before = _classify_cuda_cache_state(snap_before)
+    if state_before != "process-cold":
+        raise AssertionError(
+            f"Expected genuine process-cold CUDA cache state before first capture, "
+            f"got {state_before!r} ({snap_before})"
+        )
+
+    s1 = torch.cuda.Stream(device=1)
+    with torch.cuda.device(1), torch.cuda.stream(s1):
+        _ = torch.ones(16, dtype=torch.float64, device=dev1) + 1.0
+    s1.synchronize()
+
+    g1 = torch.cuda.CUDAGraph()
+    expected_phrase = "cannot be staged for the first time during CUDA graph capture"
+    caught = False
+    error_message: str | None = None
+    torch.cuda.set_device(0)
+    with torch.cuda.stream(s1):
+        g1.capture_begin()
+        try:
+            with torch.cuda.device(0):
+                try:
+                    _ = batch._noise_weight(dev1)
+                except RuntimeError as exc:
+                    if expected_phrase in str(exc):
+                        caught = True
+                        error_message = str(exc)
+                    else:
+                        raise
+        finally:
+            try:
+                g1.capture_end()
+            except Exception:
+                pass
+    torch.cuda.synchronize(1)
+    snap_after = _cuda_cache_state_snapshot()
+    state_after = _classify_cuda_cache_state(snap_after)
+    result = {
+        "ok": caught and state_after == "process-cold",
+        "cache_state_before": state_before,
+        "cache_state_after": state_after,
+        "expected_runtime_error_caught": caught,
+        "error_message": error_message,
+        "state_before": snap_before,
+        "state_after": snap_after,
+    }
+    if not result["ok"]:
+        raise AssertionError(
+            f"Genuine process-cold capture did not raise expected warmup RuntimeError: {result}"
+        )
+    return result
+
+
 def run_p0_3() -> dict[str, Any]:
     import torch
     from torch2fmodel import batch, excitation, power, temporal
@@ -1202,7 +1415,25 @@ def run_p0_3() -> dict[str, Any]:
     dev0 = torch.device("cuda", 0)
     dev1 = torch.device("cuda", 1)
 
-    # Reference outputs aligned on cuda:1.
+    # First verify genuine process-cold capture in a fresh subprocess so both _cache and _pinned
+    # are guaranteed empty regardless of any earlier calls in this process.
+    cold_proc = subprocess.run(
+        [sys.executable, "-u", str(Path(__file__).resolve()), "_cell", "P0.3_process_cold"],
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+    process_cold_result: dict[str, Any] | None = None
+    for line in cold_proc.stdout.splitlines():
+        if line.startswith("P0_3_PROCESS_COLD "):
+            process_cold_result = json.loads(line.removeprefix("P0_3_PROCESS_COLD "))
+    if cold_proc.returncode != 0 or process_cold_result is None or not process_cold_result.get("ok"):
+        raise AssertionError(
+            f"P0.3 genuine process-cold capture check failed (rc={cold_proc.returncode}):\n"
+            f"stdout:\n{cold_proc.stdout}\nstderr:\n{cold_proc.stderr}"
+        )
+
+    # Reference outputs aligned on cuda:1 (populates both GPU _cache and retained CPU _pinned).
     with torch.cuda.device(1):
         ref_map = {
             "noise_weight": batch._noise_weight(dev1).detach().clone(),
@@ -1240,18 +1471,13 @@ def run_p0_3() -> dict[str, Any]:
                 _assert_bitwise_equal(ref_v, got_v, f"{label}.{k}")
 
     def _cache_sizes():
-        return {
-            "noise_weight": batch._noise_weight_cuda.cache_info().currsize,
-            "spread_lower": excitation._spread_lower_cuda.cache_info().currsize,
-            "basic_upper_base": excitation._basic_upper_base_cuda.cache_info().currsize,
-            "excitation_constants": excitation._excitation_constants_cuda.cache_info().currsize,
-            "calibrated_window": power._calibrated_window_cuda.cache_info().currsize,
-            "basic_retention": temporal._basic_retention_cuda.cache_info().currsize,
-        }
+        return _cuda_cache_state_snapshot()["gpu_entries"]
 
     report: dict[str, Any] = {
         "cell": "P0.3",
-        "cuda1_capturing_current0": {},
+        "cuda1_capturing_current0": {
+            "process_cold": process_cold_result,
+        },
         "cuda0_capturing_eager_cuda1": {},
         "bare_query_negative_controls": {},
     }
@@ -1268,14 +1494,27 @@ def run_p0_3() -> dict[str, Any]:
         _ = x1 + 1.0
     s1.synchronize()
 
-    # Case 3A: cuda:1 capturing on s1 while current_device == 0 (warm & cold cache).
-    for mode in ("warm", "cold"):
-        if mode == "cold":
+    # Case 3A: cuda:1 capturing on s1 while current_device == 0.
+    # Because ref_map populated _pinned above, _clear_all_cuda_caches() produces
+    # "warm-pinned / cold-CUDA" (NOT genuine "process-cold", which is verified separately above).
+    for mode, expected_state in (
+        ("fully_warm", "fully warm"),
+        ("warm_pinned_cold_cuda", "warm-pinned / cold-CUDA"),
+    ):
+        if mode == "warm_pinned_cold_cuda":
             _clear_all_cuda_caches()
         else:
             with torch.cuda.device(1):
                 _ = _call_all_6(dev1)
                 torch.cuda.synchronize(1)
+
+        snap_before = _cuda_cache_state_snapshot()
+        actual_state_before = _classify_cuda_cache_state(snap_before)
+        if actual_state_before != expected_state:
+            raise AssertionError(
+                f"P0.3 Case 3A ({mode}): expected cache state {expected_state!r}, "
+                f"got {actual_state_before!r} ({snap_before})"
+            )
 
         g1 = torch.cuda.CUDAGraph()
         buf1 = torch.zeros(109, dtype=torch.float64, device=dev1)
@@ -1326,30 +1565,47 @@ def run_p0_3() -> dict[str, Any]:
         except Exception as exc:
             capture_err = f"{type(exc).__name__}: {exc}\n{traceback.format_exc()}"
 
+        snap_after = _cuda_cache_state_snapshot()
         report["cuda1_capturing_current0"][mode] = {
             "ok": capture_err is None,
             "error": capture_err,
-            "cache_sizes_after": _cache_sizes(),
+            "cache_state_before": actual_state_before,
+            "cache_state_after": _classify_cuda_cache_state(snap_after),
+            "state_before": snap_before,
+            "cache_sizes_after": snap_after["gpu_entries"],
+            "pinned_sizes_after": snap_after["pinned_entries"],
         }
-        if mode == "warm":
+        if mode == "fully_warm":
             report["bare_query_negative_controls"]["cuda1_capturing_bare_returned"] = bare_seen_during_c1_cap
             report["bare_query_negative_controls"]["cuda1_capturing_guarded_returned"] = guarded_seen_during_c1_cap
 
-    # Case 3B: cuda:0 capturing on s0 while eager calls run for cuda:1 (warm same-thread, cold relaxed, cold cross-thread).
-    for mode in ("warm", "cold_relaxed", "cold_cross_thread"):
-        if mode.startswith("cold"):
+    # Case 3B: cuda:0 capturing on s0 while eager calls run for cuda:1.
+    for mode, expected_state, cap_mode in (
+        ("fully_warm", "fully warm", "global"),
+        ("warm_pinned_cold_cuda_relaxed", "warm-pinned / cold-CUDA", "relaxed"),
+        ("warm_pinned_cold_cuda_cross_thread", "warm-pinned / cold-CUDA", "thread_local"),
+    ):
+        if mode.startswith("warm_pinned_cold_cuda"):
             _clear_all_cuda_caches()
         else:
             with torch.cuda.device(1):
                 _ = _call_all_6(dev1)
                 torch.cuda.synchronize(1)
+
+        snap_before = _cuda_cache_state_snapshot()
+        actual_state_before = _classify_cuda_cache_state(snap_before)
+        if actual_state_before != expected_state:
+            raise AssertionError(
+                f"P0.3 Case 3B ({mode}): expected cache state {expected_state!r}, "
+                f"got {actual_state_before!r} ({snap_before})"
+            )
+
         g0 = torch.cuda.CUDAGraph()
         buf0 = torch.zeros(16, dtype=torch.float64, device=dev0)
         bare_seen_during_c0_cap = None
         guarded_seen_during_c0_cap = None
         got1 = None
         torch.cuda.set_device(0)
-        cap_mode = "relaxed" if mode == "cold_relaxed" else ("thread_local" if mode == "cold_cross_thread" else "global")
         with torch.cuda.stream(s0):
             g0.capture_begin(capture_error_mode=cap_mode)
             try:
@@ -1357,7 +1613,7 @@ def run_p0_3() -> dict[str, Any]:
                 bare_seen_during_c0_cap = bool(torch.cuda.is_current_stream_capturing())
                 with torch.cuda.device(1):
                     guarded_seen_during_c0_cap = bool(torch.cuda.is_current_stream_capturing())
-                if mode == "cold_cross_thread":
+                if mode == "warm_pinned_cold_cuda_cross_thread":
                     holder: dict[str, Any] = {}
 
                     def _t1():
@@ -1387,11 +1643,19 @@ def run_p0_3() -> dict[str, Any]:
         torch.cuda.synchronize(1)
         _assert_bitwise_equal(x0 * 3.0, buf0, f"P0.3.3B.{mode}.cuda0_replay")
         _assert_matches_ref(got1, f"P0.3.3B.{mode}.cuda1_eager")
-        sizes = _cache_sizes()
+        snap_after = _cuda_cache_state_snapshot()
+        sizes = snap_after["gpu_entries"]
         if any(v < 1 for v in sizes.values()):
             raise AssertionError(f"P0.3 Case 3B ({mode}): cuda:1 cache was wrongly bypassed during cuda:0 capture: {sizes}")
-        report["cuda0_capturing_eager_cuda1"][mode] = {"ok": True, "cache_sizes_after": sizes}
-        if mode == "warm":
+        report["cuda0_capturing_eager_cuda1"][mode] = {
+            "ok": True,
+            "cache_state_before": actual_state_before,
+            "cache_state_after": _classify_cuda_cache_state(snap_after),
+            "state_before": snap_before,
+            "cache_sizes_after": sizes,
+            "pinned_sizes_after": snap_after["pinned_entries"],
+        }
+        if mode == "fully_warm":
             report["bare_query_negative_controls"]["cuda0_capturing_bare_returned"] = bare_seen_during_c0_cap
             report["bare_query_negative_controls"]["cuda0_capturing_guarded_returned"] = guarded_seen_during_c0_cap
 
@@ -1403,10 +1667,10 @@ def run_p0_3() -> dict[str, Any]:
         raise AssertionError(f"P0.3 bare-query control 3B failed: {nc}")
 
     print("CELL_RESULT " + json.dumps(report, sort_keys=True), flush=True)
-    for mode in ("warm", "cold"):
+    for mode in ("process_cold", "fully_warm", "warm_pinned_cold_cuda"):
         if not report["cuda1_capturing_current0"][mode]["ok"]:
             raise AssertionError(
-                f"P0.3 FAILED on cuda:1 capture ({mode}): {report['cuda1_capturing_current0'][mode]['error']}"
+                f"P0.3 FAILED on cuda:1 capture ({mode}): {report['cuda1_capturing_current0'][mode].get('error')}"
             )
     return report
 
@@ -1702,17 +1966,29 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
             with torch.cuda.stream(def1):
                 torch.cuda._sleep(sleep_cycles)
         torch.cuda.set_device(0)
-        with torch.cuda.stream(s1), torch.cuda.device(0):
-            if torch.cuda.current_device() != 0 or torch.cuda.current_stream(1) != s1:
-                raise AssertionError("P0.5 side-stream setup failed")
-            sc = _twof_batch.score_batch(ref1, tst1, chunk_frames=7)
-            if torch.cuda.current_device() != 0:
-                raise AssertionError(f"P0.5 side-stream ({mode}) leaked current_device")
-            if torch.cuda.current_stream(1) != s1:
-                raise AssertionError(f"P0.5 side-stream ({mode}) leaked current_stream(1)")
-        s1.synchronize()
-        torch.cuda.synchronize(1)
-        _assert_bitwise_equal(base1, sc.raw, f"P0.5.side_stream.{mode}")
+        try:
+            with torch.cuda.stream(s1), torch.cuda.device(0):
+                if torch.cuda.current_device() != 0 or torch.cuda.current_stream(1) != s1:
+                    raise AssertionError("P0.5 side-stream setup failed")
+                sc = _twof_batch.score_batch(ref1, tst1, chunk_frames=7)
+                if torch.cuda.current_device() != 0:
+                    raise AssertionError(f"P0.5 side-stream ({mode}) leaked current_device")
+                if torch.cuda.current_stream(1) != s1:
+                    raise AssertionError(f"P0.5 side-stream ({mode}) leaked current_stream(1)")
+            s1.synchronize()
+            torch.cuda.synchronize(1)
+            _assert_bitwise_equal(base1, sc.raw, f"P0.5.side_stream.{mode}")
+        except (AssertionError, ValueError) as exc:
+            if drop_cache_sync and mode == "cold" and _is_expected_unsync_mutant_failure(type(exc).__name__, str(exc)):
+                payload = {
+                    "caught": True,
+                    "stage": "side_stream_cold_check",
+                    "mode": mode,
+                    "exc_type": type(exc).__name__,
+                    "message": str(exc),
+                }
+                print("P0_5_MUTANT_CAUGHT " + json.dumps(payload, sort_keys=True), flush=True)
+            raise
         if drop_cache_sync and mode == "cold":
             return {"cell": "P0.5_mutant_nosync", "unexpected_pass": True}
 
@@ -1821,6 +2097,83 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
     return report
 
 
+_EXPECTED_UNSYNC_VALUE_ERROR_PHRASES = (
+    "must be finite",
+    "overflow",
+    "exceed the float64 range",
+    "underflows float64",
+)
+
+
+def _is_expected_unsync_mutant_failure(exc_type: str, message: str) -> bool:
+    """Return True only for genuine cold side-stream race detection signatures."""
+    lowered = message.lower()
+    if exc_type == "AssertionError":
+        return "P0.5.side_stream.cold:" in message and (
+            "bitwise mismatch" in lowered or "non-finite" in lowered
+        )
+    if exc_type == "ValueError":
+        return any(phrase in lowered for phrase in _EXPECTED_UNSYNC_VALUE_ERROR_PHRASES)
+    return False
+
+
+def _verify_unsync_cache_mutant_result(
+    returncode: int,
+    stdout: str,
+    stderr: str,
+) -> dict[str, Any]:
+    """Verify the unsynchronized-cache mutant failed with the exact expected race signature."""
+    if returncode == 0:
+        raise AssertionError(
+            "Unsynchronized-cache mutant was NOT caught by the real side-stream check (exit 0)!\n"
+            f"stdout:\n{stdout}\nstderr:\n{stderr}"
+        )
+    marker: dict[str, Any] | None = None
+    for line in stdout.splitlines():
+        if line.startswith("P0_5_MUTANT_CAUGHT "):
+            raw_json = line.removeprefix("P0_5_MUTANT_CAUGHT ")
+            try:
+                parsed = json.loads(raw_json)
+            except json.JSONDecodeError as exc:
+                raise AssertionError(
+                    f"Malformed P0_5_MUTANT_CAUGHT marker: {raw_json!r}"
+                ) from exc
+            if isinstance(parsed, dict):
+                marker = parsed
+    if marker is None:
+        raise AssertionError(
+            f"Unsynchronized-cache mutant subprocess exited non-zero (rc={returncode}) "
+            f"without the expected side-stream detection marker (refusing to credit arbitrary crash):\n"
+            f"stdout:\n{stdout}\nstderr:\n{stderr}"
+        )
+    exc_type = marker.get("exc_type")
+    message = marker.get("message")
+    if (
+        marker.get("caught") is not True
+        or marker.get("stage") != "side_stream_cold_check"
+        or marker.get("mode") != "cold"
+        or not isinstance(exc_type, str)
+        or not isinstance(message, str)
+        or not _is_expected_unsync_mutant_failure(exc_type, message)
+    ):
+        raise AssertionError(
+            f"Unsynchronized-cache mutant reported an unexpected failure signature: {marker!r}"
+        )
+    expected_trace_line = f"{exc_type}: {message}"
+    if expected_trace_line not in stderr:
+        raise AssertionError(
+            f"Unsynchronized-cache mutant stderr does not corroborate marker {expected_trace_line!r}:\n"
+            f"stderr:\n{stderr}"
+        )
+    return {
+        "caught": True,
+        "returncode": returncode,
+        "exc_type": exc_type,
+        "message": message,
+        "stage": marker["stage"],
+    }
+
+
 def run_p0_5_orchestrated() -> dict[str, Any]:
     """Run P0.5 in default GPU order AND under CUDA_VISIBLE_DEVICES=1,0."""
     def _run_env(cvd: str | None) -> dict[str, Any]:
@@ -1851,18 +2204,17 @@ def run_p0_5_orchestrated() -> dict[str, Any]:
         )
 
     # Planted mutant negative control: omit stream.synchronize() from _CudaTableCache.__call__
-    # in an isolated subprocess and verify the real cold side-stream check catches the race.
+    # in an isolated subprocess and verify the real cold side-stream check catches the race
+    # with the exact expected failure signature (refusing arbitrary crashes like ImportError/OOM).
     mp_res = subprocess.run(
         [sys.executable, "-u", str(Path(__file__).resolve()), "_cell", "P0.5_mutant_nosync"],
         capture_output=True,
         text=True,
         timeout=60,
     )
-    if mp_res.returncode == 0:
-        raise AssertionError(
-            f"P0.5 unsynchronized-cache mutant was NOT caught by the real side-stream check!\n"
-            f"stdout:\n{mp_res.stdout}\nstderr:\n{mp_res.stderr}"
-        )
+    mutant_verification = _verify_unsync_cache_mutant_result(
+        mp_res.returncode, mp_res.stdout, mp_res.stderr
+    )
     err_tail = (mp_res.stderr or mp_res.stdout).strip().splitlines()[-3:]
 
     summary = {
@@ -1870,8 +2222,9 @@ def run_p0_5_orchestrated() -> dict[str, Any]:
         "default_order": default_res,
         "swapped_order_1_0": swapped_res,
         "uuids_swapped": True,
-        "unsync_cache_mutant_caught": True,
+        "unsync_cache_mutant_caught": mutant_verification["caught"],
         "unsync_cache_mutant_rc": mp_res.returncode,
+        "unsync_cache_mutant_signature": mutant_verification,
         "unsync_cache_mutant_tail": err_tail,
     }
     print("CELL_RESULT " + json.dumps(summary, sort_keys=True), flush=True)
@@ -1999,6 +2352,73 @@ def _p0_6_worker(rank: int, world_size: int, port: int, out_path: str) -> None:
     Path(f"{out_path}.rank{rank}.json").write_text(json.dumps(rank_report, indent=2), encoding="utf-8")
 
 
+def _verify_distributed_rank_results(
+    r0: dict[str, Any],
+    r1: dict[str, Any],
+    refs: dict[str, float],
+    *,
+    tol: float = 1e-11,
+) -> None:
+    """Validate two-rank distributed metric outputs, rejecting NaN/Inf before any comparison."""
+    required_refs = ("ref_all", "ref_first2", "ref_last2", "ref_r0_1", "ref_r1_3", "ref_epoch2")
+    for key in required_refs:
+        val = refs.get(key)
+        if not isinstance(val, (int, float)) or isinstance(val, bool) or not math.isfinite(val):
+            raise AssertionError(f"Distributed reference {key!r} is non-finite or invalid: {val!r}")
+
+    unweighted_mean = 0.5 * (refs["ref_r0_1"] + refs["ref_r1_3"])
+    unweighted_gap = abs(unweighted_mean - refs["ref_all"])
+    if not math.isfinite(unweighted_gap) or unweighted_gap < 1.0:
+        raise AssertionError(
+            f"Unweighted-mean negative control invalid or not distinct enough: gap={unweighted_gap!r}"
+        )
+
+    for rk_name, rk in (("rank0", r0), ("rank1", r1)):
+        _assert_finite_close(
+            rk["no_set_device_compute"], refs["ref_all"], tol=tol, label=f"P0.6 {rk_name} no_set_device"
+        )
+        _assert_finite_close(
+            rk["equal_compute"], refs["ref_all"], tol=tol, label=f"P0.6 {rk_name} equal"
+        )
+        _assert_finite_close(
+            rk["unequal_compute"], refs["ref_all"], tol=tol, label=f"P0.6 {rk_name} unequal"
+        )
+        _assert_finite_close(
+            rk["empty_rank0_compute"], refs["ref_last2"], tol=tol, label=f"P0.6 {rk_name} empty_rank0"
+        )
+        _assert_finite_close(
+            rk["empty_rank1_compute"], refs["ref_first2"], tol=tol, label=f"P0.6 {rk_name} empty_rank1"
+        )
+        _assert_finite_close(
+            rk["epoch2_compute"], refs["ref_epoch2"], tol=tol, label=f"P0.6 {rk_name} epoch2"
+        )
+        reset_state = rk["reset_state"]
+        if (
+            not isinstance(reset_state, list)
+            or len(reset_state) != 2
+            or not isinstance(reset_state[0], (int, float))
+            or isinstance(reset_state[0], bool)
+            or not math.isfinite(reset_state[0])
+            or reset_state[0] != 0.0
+            or isinstance(reset_state[1], bool)
+            or reset_state[1] != 0
+        ):
+            raise AssertionError(f"P0.6 {rk_name} reset_state wrong: {reset_state!r}")
+        if rk["equal_dtypes_before"] != ["torch.float64", "torch.int64"]:
+            raise AssertionError(f"P0.6 {rk_name} dtypes_before wrong: {rk['equal_dtypes_before']}")
+        if rk["equal_dtypes_after"] != ["torch.float64", "torch.int64"]:
+            raise AssertionError(f"P0.6 {rk_name} dtypes_after wrong: {rk['equal_dtypes_after']}")
+        if rk["planted_cpu_state_nccl_failed"] is not True:
+            raise AssertionError(f"P0.6 {rk_name}: planted CPU-state NCCL control did NOT fail!")
+
+    _assert_finite_close(
+        r0["nosync_compute"], refs["ref_r0_1"], tol=tol, label="P0.6 rank0 sync_on_compute=False"
+    )
+    _assert_finite_close(
+        r1["nosync_compute"], refs["ref_r1_3"], tol=tol, label="P0.6 rank1 sync_on_compute=False"
+    )
+
+
 def run_p0_6() -> dict[str, Any]:
     import torch
     import torch.multiprocessing as mp
@@ -2009,19 +2429,23 @@ def run_p0_6() -> dict[str, Any]:
     ex_p, ex_t = _make_distinct_norm_examples(4, length=16_384, seed=4428)
     with torch.cuda.device(0):
         all_scores = twof.two_f_model(ex_p.to("cuda:0"), ex_t.to("cuda:0"), channel_dim=-2, chunk_frames=7).cpu()
-    ref_all = float(all_scores.mean().item())
-    ref_first2 = float(all_scores[:2].mean().item())
-    ref_last2 = float(all_scores[2:].mean().item())
-    ref_r0_1 = float(all_scores[:1].mean().item())
-    ref_r1_3 = float(all_scores[1:].mean().item())
-    ref_epoch2 = float(torch.stack([all_scores[1], all_scores[3]]).mean().item())
+    if not torch.isfinite(all_scores).all().item():
+        raise AssertionError(f"P0.6 single-GPU reference scores contain non-finite values: {all_scores.tolist()}")
+    refs = {
+        "ref_all": float(all_scores.mean().item()),
+        "ref_first2": float(all_scores[:2].mean().item()),
+        "ref_last2": float(all_scores[2:].mean().item()),
+        "ref_r0_1": float(all_scores[:1].mean().item()),
+        "ref_r1_3": float(all_scores[1:].mean().item()),
+        "ref_epoch2": float(torch.stack([all_scores[1], all_scores[3]]).mean().item()),
+    }
 
     # Planted unweighted-mean negative control: verify (mean_r0 + mean_r1)/2 differs from true weighted mean.
-    unweighted_mean = 0.5 * (ref_r0_1 + ref_r1_3)
-    unweighted_gap = abs(unweighted_mean - ref_all)
-    if unweighted_gap < 1.0:
+    unweighted_mean = 0.5 * (refs["ref_r0_1"] + refs["ref_r1_3"])
+    unweighted_gap = abs(unweighted_mean - refs["ref_all"])
+    if not math.isfinite(unweighted_gap) or unweighted_gap < 1.0:
         raise AssertionError(
-            f"P0.6 unweighted-mean negative control not distinct enough: gap={unweighted_gap:.4f} "
+            f"P0.6 unweighted-mean negative control not distinct enough: gap={unweighted_gap!r} "
             f"(scores={all_scores.tolist()})"
         )
 
@@ -2032,39 +2456,12 @@ def run_p0_6() -> dict[str, Any]:
         r0 = json.loads(Path(f"{out_base}.rank0.json").read_text(encoding="utf-8"))
         r1 = json.loads(Path(f"{out_base}.rank1.json").read_text(encoding="utf-8"))
 
-    tol = 1e-11
-    for rk_name, rk in (("rank0", r0), ("rank1", r1)):
-        if abs(rk["no_set_device_compute"] - ref_all) > tol:
-            raise AssertionError(f"P0.6 {rk_name} no_set_device mismatch: {rk['no_set_device_compute']} vs {ref_all}")
-        if abs(rk["equal_compute"] - ref_all) > tol:
-            raise AssertionError(f"P0.6 {rk_name} equal mismatch: {rk['equal_compute']} vs {ref_all}")
-        if abs(rk["unequal_compute"] - ref_all) > tol:
-            raise AssertionError(f"P0.6 {rk_name} unequal mismatch: {rk['unequal_compute']} vs {ref_all}")
-        if abs(rk["empty_rank0_compute"] - ref_last2) > tol:
-            raise AssertionError(f"P0.6 {rk_name} empty_rank0 mismatch: {rk['empty_rank0_compute']} vs {ref_last2}")
-        if abs(rk["empty_rank1_compute"] - ref_first2) > tol:
-            raise AssertionError(f"P0.6 {rk_name} empty_rank1 mismatch: {rk['empty_rank1_compute']} vs {ref_first2}")
-        if abs(rk["epoch2_compute"] - ref_epoch2) > tol:
-            raise AssertionError(f"P0.6 {rk_name} epoch2 mismatch: {rk['epoch2_compute']} vs {ref_epoch2}")
-        if rk["reset_state"] != [0.0, 0]:
-            raise AssertionError(f"P0.6 {rk_name} reset_state wrong: {rk['reset_state']}")
-        if rk["equal_dtypes_before"] != ["torch.float64", "torch.int64"]:
-            raise AssertionError(f"P0.6 {rk_name} dtypes_before wrong: {rk['equal_dtypes_before']}")
-        if rk["equal_dtypes_after"] != ["torch.float64", "torch.int64"]:
-            raise AssertionError(f"P0.6 {rk_name} dtypes_after wrong: {rk['equal_dtypes_after']}")
-        if not rk["planted_cpu_state_nccl_failed"]:
-            raise AssertionError(f"P0.6 {rk_name}: planted CPU-state NCCL control did NOT fail!")
-
-    if abs(r0["nosync_compute"] - ref_r0_1) > tol or abs(r1["nosync_compute"] - ref_r1_3) > tol:
-        raise AssertionError(
-            f"P0.6 sync_on_compute=False mismatch: r0={r0['nosync_compute']} (exp {ref_r0_1}), "
-            f"r1={r1['nosync_compute']} (exp {ref_r1_3})"
-        )
+    _verify_distributed_rank_results(r0, r1, refs, tol=1e-11)
 
     summary = {
         "cell": "P0.6",
         "single_gpu_scores": all_scores.tolist(),
-        "ref_all": ref_all,
+        "ref_all": refs["ref_all"],
         "unweighted_mean_control": {"unweighted": unweighted_mean, "gap_from_weighted": unweighted_gap},
         "rank0": r0,
         "rank1": r1,
@@ -2114,17 +2511,69 @@ except Exception as exc:
 """
 
 
+def _parse_cells_arg(raw: str) -> list[str]:
+    """Parse and validate a --cells CLI specification; reject empty, duplicate, or unknown cells."""
+    if not isinstance(raw, str):
+        raise ValueError(f"--cells must be a string, got {type(raw).__name__}")
+    stripped = raw.strip()
+    if not stripped:
+        raise ValueError(
+            f"--cells must select at least one cell (got {raw!r}; expected 'all' or subset of {ALL_CELLS})"
+        )
+    if stripped == "all":
+        return list(ALL_CELLS)
+    tokens = [part.strip() for part in stripped.split(",")]
+    if any(not tok for tok in tokens):
+        raise ValueError(f"--cells contains an empty entry: {raw!r}")
+    unknown = [tok for tok in tokens if tok not in ALL_CELLS]
+    if unknown:
+        raise ValueError(
+            f"--cells contains unknown cell(s) {unknown!r}; valid choices are 'all' or {ALL_CELLS}"
+        )
+    seen: set[str] = set()
+    duplicates: list[str] = []
+    for tok in tokens:
+        if tok in seen and tok not in duplicates:
+            duplicates.append(tok)
+        seen.add(tok)
+    if duplicates:
+        raise ValueError(f"--cells contains duplicate cell(s) {duplicates!r}")
+    return tokens
+
+
+def _parse_versions_arg(raw: str) -> list[str]:
+    """Parse and validate a --versions CLI specification; reject empty selections."""
+    if not isinstance(raw, str):
+        raise ValueError(f"--versions must be a string, got {type(raw).__name__}")
+    stripped = raw.strip()
+    if not stripped:
+        raise ValueError(
+            f"--versions must select at least one image key or reference (got {raw!r})"
+        )
+    tokens = [part.strip() for part in stripped.split(",")]
+    if any(not tok for tok in tokens):
+        raise ValueError(f"--versions contains an empty entry: {raw!r}")
+    return tokens
+
+
 def run_cells_local(cells: list[str]) -> int:
     """Orchestrate requested cells with isolated subprocesses and strict timeouts."""
+    if not cells:
+        raise ValueError("Refusing to run zero audit cells; supply at least one valid cell")
+    unknown = [c for c in cells if c not in ALL_CELLS]
+    if unknown:
+        raise ValueError(f"Unknown audit cell(s) {unknown!r}; valid choices are {ALL_CELLS}")
     check_preflight()
     timeouts = {"P0.1": 150, "P0.2": 180, "P0.3": 120, "P0.4": 90, "P0.5": 150, "P0.6": 90}
     overall_rc = 0
+    executed_cells = 0
     results: dict[str, Any] = {}
     with tempfile.TemporaryDirectory() as tmp:
         workdir = Path(tmp)
         for cell in cells:
             print(f"\n=== Running {cell} ===", flush=True)
             t0 = time.monotonic()
+            executed_cells += 1
             if cell == "P0.2":
                 try:
                     results[cell] = run_p0_2_orchestrated(workdir)
@@ -2156,6 +2605,10 @@ def run_cells_local(cells: list[str]) -> int:
                 print(f"=== {cell} FAILED rc={p.returncode} ({time.monotonic() - t0:.1f}s) ===", flush=True)
             else:
                 print(f"=== {cell} PASSED ({time.monotonic() - t0:.1f}s) ===", flush=True)
+    if executed_cells != len(cells) or executed_cells == 0:
+        raise AssertionError(
+            f"Expected {len(cells)} executed audit cells, observed {executed_cells}"
+        )
     return overall_rc
 
 
@@ -2191,6 +2644,8 @@ def _stage_repo(repo_root: Path, dst: Path) -> None:
 
 
 def run_modal_audit(args: argparse.Namespace) -> int:
+    cells = _parse_cells_arg(args.cells)
+    cells_arg = ",".join(cells)
     import modal
 
     repo_root = Path(__file__).resolve().parents[1]
@@ -2229,12 +2684,12 @@ def run_modal_audit(args: argparse.Namespace) -> int:
             try:
                 print(
                     f"app={app.app_id} sandbox={sandbox.object_id} modal={modal.__version__} "
-                    f"image={image_ref} gpu=L4:2 cells={args.cells}",
+                    f"image={image_ref} gpu=L4:2 cells={cells_arg}",
                     flush=True,
                 )
                 cmd = (
                     "set -eu; cd /workspace; export PYTHONPATH=/workspace; "
-                    f"python -u tools/multigpu_audit.py run --cells {args.cells}"
+                    f"python -u tools/multigpu_audit.py run --cells {shlex.quote(cells_arg)}"
                 )
                 if args.also_pytest_audit:
                     cmd += " && python -u -m unittest tests/test_cuda_multigpu_audit.py -v"
@@ -2278,9 +2733,9 @@ def run_modal_audit(args: argparse.Namespace) -> int:
 
 
 def run_modal_ldexp_repro(args: argparse.Namespace) -> int:
+    keys = _parse_versions_arg(args.versions)
     import modal
 
-    keys = [k.strip() for k in args.versions.split(",") if k.strip()]
     overall = 0
     for key in keys:
         if key in PINNED_IMAGES:
@@ -2380,11 +2835,22 @@ def main(argv: list[str] | None = None) -> int:
 
     args = parser.parse_args(argv)
     if args.cmd == "run":
-        cells = list(ALL_CELLS) if args.cells == "all" else [c.strip() for c in args.cells.split(",") if c.strip()]
+        try:
+            cells = _parse_cells_arg(args.cells)
+        except ValueError as exc:
+            parser.error(str(exc))
         return run_cells_local(cells)
     if args.cmd == "modal":
+        try:
+            _parse_cells_arg(args.cells)
+        except ValueError as exc:
+            parser.error(str(exc))
         return run_modal_audit(args)
     if args.cmd == "ldexp-repro":
+        try:
+            _parse_versions_arg(args.versions)
+        except ValueError as exc:
+            parser.error(str(exc))
         return run_modal_ldexp_repro(args)
     if args.cmd == "_cell":
         if args.name == "P0.1":
@@ -2414,6 +2880,9 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.name == "P0.3":
             run_p0_3()
+            return 0
+        if args.name == "P0.3_process_cold":
+            print("P0_3_PROCESS_COLD " + json.dumps(_run_p0_3_process_cold_check(), sort_keys=True), flush=True)
             return 0
         if args.name == "P0.4":
             run_p0_4()
