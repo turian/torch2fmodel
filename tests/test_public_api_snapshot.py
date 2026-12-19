@@ -1,4 +1,4 @@
-"""Lock the unified SemVer 1.0 public API snapshot, signatures, and coverage semantics."""
+"""Check the public API, signatures, and coverage semantics."""
 
 from __future__ import annotations
 

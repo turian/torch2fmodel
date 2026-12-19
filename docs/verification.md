@@ -265,7 +265,7 @@ requires the selected mode to match the checkout.
   and it requires the current `main` commit and its exact approved tag.
   1. An off-GitHub `schema_version: 2` `odaq.json` and `odaq.sha256` receipt
      produced by `make odaq-release` at pinned
-     `verify2fmodel@c394d62ec4112feb7309c3b19aad3f0e08476dd3` and committed to
+     `verify2fmodel@d88ce5b60887bd612db66b2e46b6a0ee1f0255a8` and committed to
      verify2fmodel under `results/torch2fmodel/X.Y.Z/`.
      [Publisher](../scripts/publish_candidate.py) preflight verifies it by
      calling pinned `replay_odaq --verify-receipt`. Preflight checks schema,

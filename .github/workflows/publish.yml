@@ -59,14 +59,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/verify2fmodel
-          ref: c394d62ec4112feb7309c3b19aad3f0e08476dd3
+          ref: d88ce5b60887bd612db66b2e46b6a0ee1f0255a8
           path: .verify2fmodel-odaq-verifier
           persist-credentials: false
       - name: Build pinned replay_odaq receipt verifier
         working-directory: .verify2fmodel-odaq-verifier
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "c394d62ec4112feb7309c3b19aad3f0e08476dd3"
+          test "$(git rev-parse HEAD)" = "d88ce5b60887bd612db66b2e46b6a0ee1f0255a8"
           rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           rustup toolchain install "$rust" --profile minimal --no-self-update
@@ -147,7 +147,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/verify2fmodel
-          ref: c394d62ec4112feb7309c3b19aad3f0e08476dd3
+          ref: d88ce5b60887bd612db66b2e46b6a0ee1f0255a8
           path: .verify2fmodel-odaq-verifier
           persist-credentials: false
       - name: Build pinned replay_odaq receipt verifier
@@ -155,7 +155,7 @@ jobs:
         working-directory: .verify2fmodel-odaq-verifier
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "c394d62ec4112feb7309c3b19aad3f0e08476dd3"
+          test "$(git rev-parse HEAD)" = "d88ce5b60887bd612db66b2e46b6a0ee1f0255a8"
           rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           rustup toolchain install "$rust" --profile minimal --no-self-update

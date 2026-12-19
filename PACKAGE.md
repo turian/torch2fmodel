@@ -7,6 +7,29 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
+**torch2fmodel 0.9.5 removes the reference-first PCM functions and McGill
+internals from the top-level namespace.** Code written for 0.9.4 that calls
+`score`, `score_batch`, `features`, `features_batch`, `mcgill_read_plan`,
+`score_from_features` or another removed name raises `AttributeError`,
+`ImportError` or `TypeError` after the upgrade. `two_f_model` and `TwoFModel`
+keep their 0.9.4 signatures. Each call migrates in five steps.
+
+1. Convert PCM counts with `pcm.double() / 32768`, which is exact in `float64`.
+2. Pass both signals by keyword to `two_f_model_details(reference=..., degraded=...)`.
+3. If you passed `sample_rate=48000`, pass `fs=48_000`.
+4. Keep channels joint with `channel_dim=0` for `[channels, samples]` or
+   `channel_dim=-2` for `[batch, channels, samples]`. Without `channel_dim`,
+   each channel scores as a separate mono clip.
+5. Read `.raw`, `.clipped`, `.avg_mod_diff_1b` and `.adb_b` by name. The
+   result has six fields, so two-name unpacking such as `raw, clipped = ...`
+   raises `ValueError`.
+
+For example, `twof.score(reference_pcm, test_pcm)` becomes
+`twof.two_f_model_details(reference=reference_pcm.double() / 32768, degraded=test_pcm.double() / 32768, fs=48_000, channel_dim=0)`.
+To defer the change, pin `torch2fmodel==0.9.4`. The
+[migration guide](https://github.com/turian/torch2fmodel/blob/main/COMPATIBILITY.md#migrate-from-094-to-095)
+maps every removed name.
+
 The scorer implements the
 [April 2020 AudioLabs 2f-model recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 for [McGill `PQevalAudio` Basic v1r0](https://www.mmsp.ece.mcgill.ca/Documents/Reports/2002/KabalR2002v2.pdf)
@@ -185,10 +208,11 @@ fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).
 Scoring needs no model download, MATLAB or Octave.
 
-This matrix summarizes verified outcomes for the
+This matrix records historical outcomes for the
 [published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files)
-and for earlier qualified releases in
-[verify2fmodel](https://github.com/turian/verify2fmodel/releases).
+and earlier qualified releases in
+[verify2fmodel](https://github.com/turian/verify2fmodel/releases). It predates
+0.9.5 and reports no result for the 0.9.5 files.
 
 | Check | `0.9.4` | `0.9.3` | `0.9.2` | `0.9.1` | `0.9.0` |
 | --- | --- | --- | --- | --- | --- |

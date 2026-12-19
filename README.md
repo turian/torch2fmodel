@@ -14,6 +14,37 @@ Scoring runs in `float64` on CPU or GPU, accepts batches and provides experiment
 branch-conditioned [waveform gradients](#waveform-gradients).
 [verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies selected discrete rules of the model.
 
+> [!WARNING]
+> **torch2fmodel 0.9.5 removes the reference-first PCM functions and McGill
+> internals from the top-level namespace.** Code written for 0.9.4 that calls
+> `twof.score`, `score_batch`, `features`, `features_batch`,
+> `mcgill_read_plan`, `score_from_features` or another removed name raises
+> `AttributeError`, `ImportError` or `TypeError` after the upgrade.
+> `two_f_model` and `TwoFModel` keep their 0.9.4 signatures. To migrate,
+> divide PCM counts by 32,768, pass both signals by keyword to
+> `two_f_model_details`, rename `sample_rate=` to `fs=` and keep channels
+> joint with `channel_dim`.
+>
+> ```python
+> import torch2fmodel as twof
+>
+> # 0.9.4, removed in 0.9.5. Inputs are [channels, samples] PCM counts.
+> # raw, clipped = twof.score(reference_pcm, test_pcm)
+>
+> # 0.9.5
+> details = twof.two_f_model_details(
+>     reference=reference_pcm.double() / 32768,
+>     degraded=test_pcm.double() / 32768,
+>     fs=48_000,
+>     channel_dim=0,
+> )
+> raw, clipped = details.raw, details.clipped
+> ```
+>
+> To defer the change, pin `torch2fmodel==0.9.4`. The
+> [migration guide](COMPATIBILITY.md#migrate-from-094-to-095) maps every
+> removed name.
+
 ## Background
 
 The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
@@ -155,8 +186,9 @@ Scoring requires no model download, MATLAB or Octave.
 > `AvgModDiff1B`, `ADBB`, `active_frames` and `has_active_reference`), call
 > `two_f_model_details(reference=..., degraded=...)`. It accepts keyword
 > arguments only and rejects positional ones, so callers cannot swap the
-> asymmetric inputs. [COMPATIBILITY.md](COMPATIBILITY.md) gives the SemVer 1.0
-> contract and the `0.9.x → 1.0` migration table.
+> asymmetric inputs. [COMPATIBILITY.md](COMPATIBILITY.md) gives the public API,
+> the [0.9.4 → 0.9.5 migration guide](COMPATIBILITY.md#migrate-from-094-to-095)
+> and the versioning policy that takes effect with 1.0.0.
 
 We compare a 1 kHz square wave with itself and with silence. Each row is a mono
 clip at **48 kHz**. Predictions come first, references second.
@@ -268,7 +300,7 @@ on the remaining 31,744 samples (48.4%) can coexist with a score of 100.
 On clips shorter than 25,600 samples, no retained frame reaches absolute
 frame 24. Only ADBB can contribute a difference on those clips.
 
-On development builds we can inspect coverage in the same scoring pass:
+From 0.9.5 on, we can inspect coverage in the same scoring pass.
 
 ```python
 details, coverage = twof.two_f_model_details(
@@ -436,8 +468,9 @@ print(details.has_active_reference.item())  # True when active_frames > 0
   directly changes masking thresholds and scores.
 - To start from signed `torch.int16` PCM samples, convert with
   `pcm.to(torch.float64) / 32768.0`. The conversion is exact in IEEE-754
-  `float64` and round-trips PCM16 bitwise. See [COMPATIBILITY.md](COMPATIBILITY.md)
-  for the `0.9.x → 1.0` migration table.
+  `float64` and round-trips PCM16 bitwise. The
+  [0.9.4 → 0.9.5 migration guide](COMPATIBILITY.md#migrate-from-094-to-095)
+  maps each removed PCM function to `two_f_model_details`.
 
 ## Batch on CPU or CUDA
 
@@ -693,6 +726,8 @@ publish one qualification record per version
 [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1)
 and [historical 0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0)).
 Each record identifies the exact wheel, reference programs, inputs and numerical limits.
+These records and the table below are historical evidence for the published
+0.9.4 and earlier wheels. They do not cover 0.9.5.
 For `0.9.4`, all 37 quickstart examples passed outside the checkout across the
 six-environment
 [0.9.4 CPU compatibility matrix](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/matrix.json).
@@ -777,8 +812,8 @@ from the clean checkout used in the study.
 @software{turian_torch2fmodel,
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
-  version = {0.9.4},
-  year = {2026},
+  version = {0.9.5},
+  note = {Development snapshot},
   url = {https://github.com/turian/torch2fmodel}
 }
 ```
