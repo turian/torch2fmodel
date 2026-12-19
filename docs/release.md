@@ -80,7 +80,10 @@ hosted tests and approved CPU and GPU capacity before the one-day artifact windo
    version error. Preserve installed 0.9.0 controls. Require a no-corpus
    replay that identifies the new archives. A default run on a historical
    wheel cannot qualify them. Then pin both reusable workflows to the same
-   reviewed Verify SHA. Record each workflow's separate `observers` checkout SHA.
+   reviewed verify2fmodel SHA. At every bump, match the caller's
+   `TORCH2FMODEL_EXPECTED_VERSION` in the pinned `verify-candidate.yml` to the
+   new package version. Refresh the verifier pin and receipt checks together.
+   Record each workflow's separate `observers` checkout SHA.
    Keep observers outside the wheel. Rehearse [publisher recovery](https://github.com/turian/torch2fmodel/issues/260)
    without uploading. Check rejection of a same-size byte change, stale or
    mismatched handoff, wrong attempt, ref, reviewer or policy, and an existing version.
@@ -277,10 +280,15 @@ digest-checked candidate for measurement. ODAQ remains pending. We must run
 the final public reader below after recording the off-GitHub result.
 
 Retry only the reader on pending (3). Stop on failure (1) or blocked (2).
-On pass (0), save the JSON line, attempt URL, UTC `expires`, both file hashes,
-CPU evidence hash, independent and applicable ODAQ receipt hashes on the
-release issue. Set `artifact_id` and `artifact_sha256` from that JSON.
-Download by ID and verify the ZIP before extracting it.
+On exit 0, we save the JSON line, attempt URL and UTC `expires` on the release
+issue. The reader gives us the ZIP digest (`artifact_sha256`) and both archive
+hashes (`files`). We copy the independent verification receipt hash from the
+qualification summary. That summary also gives the hosted ODAQ receipt hash
+when requested. During acquisition we record ODAQ as pending. Only the final
+off-GitHub receipt check below adds `odaq_receipt_sha256` to the reader JSON.
+
+Set `artifact_id` and `artifact_sha256` from that JSON. Download by ID and
+verify the ZIP before extracting it.
 
 ```sh
 dest=$(mktemp -d)
@@ -292,7 +300,8 @@ cat "$dest/qualification.json"
 ```
 
 Match `qualification.json` to the receipt, Torch SHA, run, attempt, version
-and mode. Record `verifier.revision`, check it against both workflow pins
+and mode. Record its `evidence_sha256` after comparing it with the SHA-256 of
+`evidence.json`. Record `verifier.revision`, check it against both workflow pins
 and retain the observer SHA separately. Set `source_sha256`
 and `wheel_sha256` from the reviewed sdist and wheel hashes. Review every
 changed attempt. On expiry, changed commit or changed bytes, stop and
