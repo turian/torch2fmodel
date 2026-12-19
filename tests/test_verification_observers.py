@@ -93,6 +93,28 @@ class VerificationObserversContractTest(unittest.TestCase):
             cli_obs = json.loads(fake_stdout.getvalue())
             self.assertEqual(cli_obs["recipe_sha256"], parsed["recipe_sha256"])
 
+    def test_weighted_derivative_observation_shapes(self):
+        mod = _load_observer("autograd_edges")
+        case = {
+            "id": "weighted-derivatives",
+            "kind": "weighted_channel_mean_derivatives",
+            "modulation": [[1.0, 2.0]],
+            "weights": [[1.0, 2.0]],
+            "v_modulation": [[0.0, 0.0]],
+            "v_weights": [[1.0, 0.0]],
+            "warmup_frames": 24,
+            "check_hessian": True,
+        }
+        obs = json.loads(json.dumps(mod.observe_case(case), allow_nan=False))
+        self.assertEqual(obs["id"], case["id"])
+        self.assertEqual(obs["kind"], case["kind"])
+        for field in ("forward", "jvp"):
+            self.assertEqual(len(obs[field]["bits"]), 16)
+        for field in ("grad_m", "grad_w"):
+            self.assertEqual([len(row) for row in obs[field]], [2])
+        self.assertEqual([len(row) for row in obs["hessian"]], [4] * 4)
+        self.assertIsNone(mod.observe_case(dict(case, check_hessian=False))["hessian"])
+
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_metric_state_observer_json_contract(self):
         mod = _load_observer("metric_state")
