@@ -1,5 +1,9 @@
 # Which branches explain the sustained waveform gradient discrepancy?
 
+For the current CPU wheel we test a different prediction. The [release measurements](../../docs/verification.md#release-qualification-matrix) report zero failed coordinates on the sustained fixture. We run `diagnose_tied_gradients.py --expect-agreement` to require matching signs at all three observed sites and zero gradient failures for each feature and raw score across all six arms. If the native gradient already agrees, we report `both_sites_sufficient` as `null` because there is no discrepancy to explain. Without the option the CLI still requires the historical sign changes and raw-gradient failures.
+
+## Historical CPU result
+
 On the 65,536-sample stereo fixture, we recovered the scalar CPU raw-score gradient across all 131,072 sample coordinates by replacing two families of local derivatives in the batch backward pass. We kept the batch forward calculation fixed. Each family on its own left thousands of coordinates outside the original error budget. [Preregistered experiment](https://github.com/turian/torch2fmodel/issues/144#issuecomment-7731111400)
 
 The sustained lane shares the batch with a late-onset identity. Its test and reference right channels are identical. In this run their modulation-pattern difference at absolute frame 15, right channel, band 108 was +1.70e−15 in scalar evaluation and zero in batch evaluation. The derivative chosen by PyTorch for an absolute value changes from +1 to 0. We found 40 scalar-versus-batch sign differences in the test-minus-reference modulation pattern and 98 in the frame-to-frame change in compressed excitation. The first envelope difference was at frame 18, reference stream, left channel, band 42 (zero versus −1.78e−15). [CPU observation](results/sustained-cpu-49515256864.jsonl)

@@ -87,6 +87,25 @@ class DiagnoseTiedGradientsSmokeTests(unittest.TestCase):
         self.assertTrue(report["summary"]["all_forward_and_restoration_controls_passed"])
         self.assertEqual(len(emitted), 8)  # header + 6 arms + summary
 
+    def test_agreement_rejects_a_sign_change_or_a_single_failed_coordinate(self):
+        report = {
+            "header": {"switches": {site: {"count": 0} for site in diag.ABS_CALLS}},
+            "outcomes": {
+                arm: {name: {"failed": 0} for name in ("avg_mod_diff_1b", "adb_b", "raw")}
+                for arm in ("native", "same_sign", "test_envelope", "modulation", "both", "restored")
+            },
+        }
+        diag.require_agreement(report)
+        with patch.dict(report["outcomes"], clear=True):
+            with self.assertRaisesRegex(ValueError, "gradient arms"):
+                diag.require_agreement(report)
+        with patch.dict(report["header"]["switches"]["test_envelope"], count=1):
+            with self.assertRaisesRegex(ValueError, "test_envelope sign"):
+                diag.require_agreement(report)
+        with patch.dict(report["outcomes"]["restored"]["avg_mod_diff_1b"], failed=1):
+            with self.assertRaisesRegex(ValueError, "restored avg_mod_diff_1b"):
+                diag.require_agreement(report)
+
     def test_planted_flipped_signs_prove_backward_hook_intercepts_both_differentiable_sites(self):
         ref, test = _stereo_pair_fixture(32768)
         scalar = diag.observe(ref, test, batched=False)

@@ -1,4 +1,5 @@
 """Replace only selected abs derivatives in the sustained CPU batch waveform fixture."""
+import argparse
 from contextlib import nullcontext
 from dataclasses import dataclass
 import json
@@ -175,16 +176,38 @@ def run_diagnostic(
         outcomes[arm] = measures
         if emit is not None:
             emit(dict(arm=arm, gradients=measures))
-    if require_baseline_discrepancy and outcomes["native"]["raw"]["failed"] == 0:
+    discrepancy = outcomes["native"]["raw"]["failed"] > 0
+    if require_baseline_discrepancy and not discrepancy:
         raise ValueError("Baseline full-vector discrepancy was absent")
-    summary = dict(both_sites_sufficient=outcomes["both"]["raw"]["failed"] == 0,
+    summary = dict(both_sites_sufficient=(outcomes["both"]["raw"]["failed"] == 0 if discrepancy else None),
                    all_forward_and_restoration_controls_passed=True)
     if emit is not None:
         emit(summary)
     return dict(header=header, outcomes=outcomes, summary=summary)
 
 
+def require_agreement(report):
+    """The current CPU fixture must preserve all observed signs and coordinate budgets."""
+    if tuple(report["header"]["switches"]) != ABS_CALLS:
+        raise ValueError("Missing or reordered sign observations")
+    if tuple(report["outcomes"]) != ("native", "same_sign", "test_envelope", "modulation", "both", "restored"):
+        raise ValueError("Missing or reordered gradient arms")
+    for site, switches in report["header"]["switches"].items():
+        if switches["count"]:
+            raise ValueError(f"Unexpected {site} sign changes: {switches}")
+    for arm, gradients in report["outcomes"].items():
+        if tuple(gradients) != ("avg_mod_diff_1b", "adb_b", "raw"):
+            raise ValueError(f"Missing or reordered {arm} gradients")
+        for name, errors in gradients.items():
+            if errors["failed"]:
+                raise ValueError(f"Unexpected {arm} {name} gradient discrepancy: {errors}")
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--expect-agreement", action="store_true",
+                        help="Require matching signs and gradients on the current CPU wheel")
+    args = parser.parse_args()
     torch.set_num_threads(1)
     here = str(Path(__file__).resolve().parent)
     if here not in sys.path:
@@ -193,14 +216,19 @@ def main():
 
     refs, tests = mixed_fixture()
     ref, test = refs[:2], tests[:2]
-    run_diagnostic(
+    if ref.shape != (2, 2, 65536) or test.shape != ref.shape:
+        raise ValueError("Expected two 65,536-sample stereo pairs")
+    report = run_diagnostic(
         ref,
         test,
         expected_frames=64,
-        require_switches=True,
-        require_baseline_discrepancy=True,
+        require_switches=not args.expect_agreement,
+        require_baseline_discrepancy=not args.expect_agreement,
         emit=lambda record: print(json.dumps(record), flush=True),
     )
+    if args.expect_agreement:
+        require_agreement(report)
+        print("CPU agreement confirmed across all signs and six gradient arms")
 
 
 if __name__ == "__main__":

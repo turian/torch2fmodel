@@ -60,7 +60,7 @@ jobs:
       - name: Replay sustained waveform gradients and restore the original derivatives
         if: inputs.replay_diagnostics
         working-directory: ${{ runner.temp }}
-        run: python -I "$GITHUB_WORKSPACE/experiments/batch/diagnose_tied_gradients.py"
+        run: python -I "$GITHUB_WORKSPACE/experiments/batch/diagnose_tied_gradients.py" --expect-agreement
       - name: Exercise the persistent GNU Octave worker against the installed wheel
         if: inputs.replay_diagnostics
         run: |
