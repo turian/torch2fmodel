@@ -17,6 +17,69 @@ AudioLabs / Kastner (2024) calibration table; reproducing its published scores
 verifies numerical parity, not unseen perceptual generalization. The comparison
 covers neither the remaining PEAQ features nor ITU-R BS.1387 conformance.
 
+## Release qualification matrix
+
+Each published release has an archive-bound qualification record in
+[verify2fmodel](https://github.com/turian/verify2fmodel/releases). We classify
+every check strictly as **PASS**, **FAIL**, **NOT RUN**, or **NOT APPLICABLE**
+based on committed receipts:
+
+| Qualification check | [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4) | [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3) | [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2) | [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1) | [0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0) |
+| --- | --- | --- | --- | --- | --- |
+| CPU SASSEC 182 (scalar & batch vs. McGill) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.84 × 10⁻¹⁴) |
+| CPU ODAQ 210 trials (194 pairs, 121,191 frames) | **PASS** (fresh, ≤ 2.14 × 10⁻¹⁴) | **PASS** (fresh, ≤ 2.14 × 10⁻¹⁴) | **PASS** (fresh, ≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) |
+| CPU 6-env matrix & independent Rust replay | **PASS** (37 examples) | **PASS** (37 examples) | **PASS** (37 examples) | **PASS** (39 examples) | **PASS** (37 examples) |
+| CPU sustained & asymmetric gradients | **PASS** (0 failed) | **PASS** (0 failed) | **PASS** (0 failed) | **FAIL** (41,495 / 131,072) | **FAIL** (29,165 / 131,072) |
+| CUDA SASSEC 182 & native traces | **PASS** (8 GPUs, ≤ 2.85 × 10⁻¹⁴) | **PASS** (8 GPUs, ≤ 2.85 × 10⁻¹⁴) | **PASS** (8 GPUs, ≤ 2.85 × 10⁻¹⁴) | **PASS** (A100 40/80 GB) | **PASS** (A100 40 GB) |
+| CUDA frozen-challenge strict branch sign (A–C) | **FAIL** (frame 85, band 101, 8 GPUs) | **FAIL** (frame 85, band 101, 8 GPUs) | **FAIL** (frame 84, band 105, 8 GPUs) | **FAIL** (frame 84, 189 signs / 141 exp) | **FAIL** (frame 84, 189 signs / 141 exp) |
+| CUDA sustained samplewise gradient parity | **FAIL** (41,954–46,720 / 131,072, 8 GPUs) | **FAIL** (41,954–46,720 / 131,072, 8 GPUs) | **FAIL** (46,063–47,412 / 131,072, 8 GPUs) | **FAIL** (59,804 / 131,072, A100) | **FAIL** (59,804 / 131,072, A100) |
+| Multi-GPU `L4:2` wheel smoke (incl. `TwoFModel`) | **PASS** (`0.0` max abs) | **PASS** (`0.0` max abs) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Modal L4 5-section CUDA & `TwoFModel` audit ([cuda.md](cuda.md)) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) audit **PASS**, 11/11) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) audit **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Custom CUDA C++/NVRTC kernel sanitizer (`memcheck`/`racecheck`) | **NOT APPLICABLE** (pure ATen/cuFFT) | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** |
+
+## What passed on 0.9.4?
+
+We qualified [scorer commit `4d454a6`](https://github.com/turian/torch2fmodel/tree/4d454a62b067c794394d7c64a21aed7b0e818cf7)
+in [qualification run `50313467236`](https://github.com/turian/torch2fmodel/actions/runs/50313467236/attempts/1),
+verified the published PyPI archives in [reinstall run `50325212289`](https://github.com/turian/torch2fmodel/actions/runs/50325212289),
+and published the full records in [verify2fmodel v0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4).
+
+- **Reference CPU, compatibility matrix, and ODAQ** — In the [0.9.4 CPU record](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/evidence.json)
+  (Python 3.12.12, Torch 2.13.0+cpu, one Torch thread), scalar and batch calls
+  matched all 182 published SASSEC calibration scores to three decimals
+  (raw and clipped scores within 2.14 × 10⁻¹⁴ of unrounded McGill scores),
+  and **full sustained and asymmetric CPU gradients passed with 0 failed
+  coordinates and 0 branch changes**. All six environments in the
+  [0.9.4 compatibility matrix](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/matrix.json)
+  passed 37 quickstart examples outside the checkout and verified all 15
+  installed module origins. On [210 ODAQ trials](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/odaq.json)
+  (194 distinct decoded pairs, 121,191 retained frames, all fresh McGill Octave
+  runs via off-GitHub `make odaq-release`), raw and clipped scores differed from
+  McGill by at most 2.14 × 10⁻¹⁴ points (`AvgModDiff1B` ≤ 2.85 × 10⁻¹⁴,
+  `ADBB` ≤ 4.45 × 10⁻¹⁶).
+- **Eight-GPU CUDA sweep and `L4:2` multi-GPU smoke** — In the [0.9.4 CUDA record](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)
+  (`T4`, `A10`, `A100-40GB`, `L40S`, `H200` on Torch 2.13.0+cu126; `B200`,
+  `RTX-PRO-6000` and advisory `B300` on Torch 2.14.1+cu130), all eight GPUs
+  matched all 182 published SASSEC calibration scores to three decimals (raw
+  and clipped scores within 2.85 × 10⁻¹⁴ of unrounded McGill scores), all six
+  native traces (2,748 rows), and both asymmetric gradient trials (0 failed
+  coordinates). On the tie-sensitive sustained fixture, samplewise CUDA
+  gradients differed from scalar gradients at 41,954 of 131,072 coordinates
+  (max abs 2.22 × 10⁻⁶) on `T4`, `A100-40GB`, `L40S`, `H200`, `B200` and
+  `B300`, and at 46,720 coordinates (max abs 2.63 × 10⁻⁶) on `A10` and
+  `RTX-PRO-6000` (`ADBB` gradients and bilateral finite differences passed on
+  all eight GPUs). On the frozen challenge, cases D and E passed on all eight
+  GPUs while cases A, B and C failed strict `signed_dB` sign comparison at
+  frame 85 (band 101) identically across all eight architectures. In the same
+  `cuda.json` receipt, the `L4:2` multi-GPU smoke check verified `0.0` max
+  absolute difference between non-current `cuda:1` and `cuda:0` across scoring,
+  feature extraction, gradients, `TwoFModel`, and `score_from_features`.
+  Separately, the five-section Modal L4 CUDA and `TwoFModel` audit (11/11 unit
+  tests in `tests/test_cuda_metric.py`, 23/23 constant tables at `0 ULP`,
+  `compute-sanitizer --tool initcheck`, deterministic NaN-fill, and 200
+  heterogeneous batches) passed on post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) `main` as documented in
+  [docs/cuda.md](cuda.md).
+
 ## What passed on 0.9.3?
 
 We qualified [scorer commit `151f265`](https://github.com/turian/torch2fmodel/tree/151f26571a025bab0f99623c0cbd24ce830db983)
@@ -219,8 +282,10 @@ publication we compare both served hashes and test the downloaded wheel.
 
 ### Read the versioned CPU record
 
-We identify a run of `0.9.0` by the source commit and the SHA-256 of **both**
-archives. In [`evidence.json`](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/evidence.json), `reference_cpu.scalar` and `reference_cpu.batch`
+We identify each qualified release run (`0.9.0` through `0.9.4`) by the source
+commit and the SHA-256 of **both** archives (for example, the latest
+[0.9.4 `evidence.json`](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/evidence.json)
+and the historical [0.9.0 `evidence.json`](https://github.com/turian/verify2fmodel/blob/f9a58b4e4c980e4d9d8265991d5bdb4483dcd257/results/torch2fmodel/0.9.0/evidence.json)). In `evidence.json`, `reference_cpu.scalar` and `reference_cpu.batch`
 give the maximum absolute differences from unrounded McGill features and
 scores for the two paths separately. The collector recomputes them from 182
 ordered waveform pairs, checks both decoded PCM hashes for every pair and
@@ -229,8 +294,11 @@ references. The 188 supplied-feature comparisons above use two overlapping
 sources. The 182 waveform comparisons also include those six development
 pairs. Acquire the original files as described in the [corpus instructions](../experiments/original-mcgill-182/README.md). The scalar census calls the internal `torch2fmodel.waveform.features` and `torch2fmodel.score.score_from_features` functions. The six detailed pairs also exercise `torch2fmodel.waveform.score` directly.
 
-The CPU record marks CUDA **unmeasured**. We use the [separate GPU
-receipt](#a100-comparisons) for claims about the A100.
+The CPU record marks CUDA **unmeasured** in its own JSON payload. We use the
+per-release `cuda.json` receipts (such as the
+[0.9.4 eight-GPU and `L4:2` receipt](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)
+and the historical [0.9.0 A100 receipt](#a100-comparisons)) alongside the
+five-section L4 audit in [docs/cuda.md](cuda.md) for GPU claims.
 
 The reference CPU job runs the [collector](../scripts/release_evidence.py)
 after all input-producing commands exit successfully. With their outputs in

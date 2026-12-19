@@ -54,9 +54,12 @@ Pass nonempty, finite `float32` or `float64` waveforms in `[−1, 1]`. We return
 one clipped `[0, 100]` score per leading index in `[..., time]`. For joint
 stereo use `channel_dim=-2` on `[..., 2, time]`. We scale both signals by
 32,768 and cap both at 32,767 counts. We round targets to nearest-even PCM16.
-Predictions retain fractional counts below saturation; for samples in
-`(32767/32768, 1]`, we clamp forward values to 32,767 counts while passing the
-one-sided inward derivative. Spectral power uses a hardcoded
+Predictions retain fractional counts below saturation; on `(32767/32768, 1]`,
+the forward map `min(32768 * x, 32767)` is constant (so its actual local
+inward derivative at `x = 1.0` and interior derivative on `(32767/32768, 1)`
+are `0`), and we clamp forward values to 32,767 counts while passing a
+straight-through surrogate using the `32767/32768` boundary slope (`32,768`
+counts per unit input). Spectral power uses a hardcoded
 **`L_p = 92 dB SPL`** full-scale sine calibration
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 [`torch2fmodel/power.py:26`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/power.py#L26))
@@ -103,6 +106,17 @@ persistent state updates (`forward` still returns the batch mean), only
 `merge_state`, `reset` and `load_state_dict` outside), and saved-tensor reads
 outside backward are not caught.
 
+**Stereo and mono polarity blind spot.** Because PEAQ Basic compares per-channel
+magnitude spectra independently, polarity inversion is invisible to the scorer:
+both mono `(-x, x)` and single-channel stereo polarity reversal (`[x, -x]`
+against `[x, x]` with `channel_dim=-2`) achieve a perfect `100.0` score in
+torch2fmodel and McGill `PQevalAudio` on active frames even though the stereo
+prediction cancels completely to silence under mono downmix
+(`preds.mean(0) == 0`). For stereo codecs, spatial rendering, or source
+separation, pair torch2fmodel with phase-sensitive or interchannel-coherence
+checks/losses (such as mono-downmix energy or mid/side losses) rather than
+relying on the 2f-model score alone.
+
 **GPU `float64` throttling.** Because torch2fmodel computes in `float64`,
 datacenter GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio (such as
 NVIDIA A100, H200 and B200; measured on A100 40 GB) accelerate batched
@@ -116,7 +130,22 @@ local derivatives with discrete decisions (frame selection, truncation, maxima
 and absolute-value signs) held fixed. `two_f_model()` (and `TwoFModel`)
 returns clipped `[0, 100]` scores whose gradient is identically zero on the
 saturation plateau; use `two_f_model_details(reference=target, degraded=preds).raw`
-for unclipped local gradients. For `torch.func` transforms on `two_f_model` and
+for unclipped local gradients. **Local derivative correctness does not imply
+optimization utility:** inside a `torch.trunc(signed_db)` cell
+([`detection.py:100-101`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/detection.py#L100-L101)),
+`trunc_db` has zero local derivative while the `sensitivity` denominator
+remains differentiable, so autograd can point opposite to genuine perceptual
+improvement. In [`tests/test_gradient_direction.py`](https://github.com/turian/torch2fmodel/blob/main/tests/test_gradient_direction.py)
+([issue 333](https://github.com/turian/torch2fmodel/issues/333)), on an
+8,192-sample noise reference attenuated by `-1`, `-3`, `-6`, and `-12 dB`, a
+`+1 dB` gain step toward the reference raises the score by `> 0.5` points while
+local finite differences and autograd both report a negative log-gain slope
+(`< -1`), and 41 steps of `Adam(lr=3e-5)` ascending `two_f_model(preds, target)`
+from `-6 dB` fail to raise the score or move `preds` closer to the reference.
+We intentionally preserve the true local derivatives of the historical formula
+rather than silently replacing `torch.trunc` with a straight-through estimator;
+pair `two_f_model_details(...).raw` with smooth complementary losses rather than
+optimizing torch2fmodel standalone. For `torch.func` transforms on `two_f_model` and
 `two_f_model_details`, we support `grad`, `vjp`, `jacrev` and `hessian`. We do
 not support `torch.func.vmap` (both reject `vmap` inputs with a `RuntimeError`);
 for per-example gradients, differentiate `.sum()` on a batched call. The
@@ -134,20 +163,29 @@ fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).
 Scoring needs no model download, MATLAB or Octave.
 
-For the [published 0.9.3 files](https://pypi.org/project/torch2fmodel/0.9.3/#files),
-CPU and eight tested CUDA GPUs reproduced all 182 published SASSEC calibration
-scores (verifying numerical parity with the AudioLabs reference table, not
-unseen generalization), and CPU reproduced all 210 ODAQ trials within
-2.14 × 10⁻¹⁴ points of McGill. In 0.9.3, full sustained CPU gradients passed
-with 0 failed coordinates, whereas CUDA sustained gradients differed from
-scalar gradients at 41,954–46,720 of 131,072 coordinates across eight GPUs and
-strict CPU-vs-CUDA sign agreement failed on frozen-challenge cases A–C at
-frame 85 (historically in 0.9.0, sustained gradients failed on both CPU at
-29,165 coordinates and A100 at 59,804). Matching McGill on these two features
-does not establish ITU-R BS.1387 conformance (the remaining PEAQ features are
+For the [published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files)
+(and earlier qualified releases in
+[verify2fmodel](https://github.com/turian/verify2fmodel/releases)), our
+versioned qualification matrix summarizes verified outcomes across releases:
+
+| Check | `0.9.4` | `0.9.3` | `0.9.2` | `0.9.1` | `0.9.0` |
+| --- | --- | --- | --- | --- | --- |
+| CPU SASSEC 182 & ODAQ 210 vs. McGill | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) |
+| CPU sustained & asymmetric gradients | **PASS** (0 failed) | **PASS** (0 failed) | **PASS** (0 failed) | **FAIL** (41,495 / 131,072) | **FAIL** (29,165 / 131,072) |
+| CUDA SASSEC 182 & native traces | **PASS** (8 GPUs) | **PASS** (8 GPUs) | **PASS** (8 GPUs) | **PASS** (A100 40/80 GB) | **PASS** (A100 40 GB) |
+| CUDA frozen-challenge strict branch sign (A–C) | **FAIL** (frame 85, 8 GPUs) | **FAIL** (frame 85, 8 GPUs) | **FAIL** (frame 84, 8 GPUs) | **FAIL** (frame 84, A100) | **FAIL** (frame 84, A100) |
+| CUDA sustained samplewise gradients | **FAIL** (41,954–46,720 / 131,072) | **FAIL** (41,954–46,720 / 131,072) | **FAIL** (46,063–47,412 / 131,072) | **FAIL** (59,804 / 131,072) | **FAIL** (59,804 / 131,072) |
+| Multi-GPU `L4:2` smoke (incl. `TwoFModel`) | **PASS** (`0.0` max abs) | **PASS** (`0.0` max abs) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Modal L4 5-section CUDA & `TwoFModel` audit | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) **PASS**, 11/11) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Custom CUDA kernel sanitizer (`memcheck`/`racecheck`) | **NOT APPLICABLE** (pure ATen/cuFFT) | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** |
+
+Reproducing SASSEC verifies numerical parity with the AudioLabs reference table,
+not unseen perceptual generalization; matching McGill on these two features does
+not establish ITU-R BS.1387 conformance (the remaining PEAQ features are
 unimplemented), unseen perceptual generalization or training utility.
-[verify2fmodel v0.9.3](https://github.com/turian/verify2fmodel/releases/tag/v0.9.3)
-links the full qualification records and verifier revision.
+[verify2fmodel v0.9.4](https://github.com/turian/verify2fmodel/releases/tag/v0.9.4)
+and [docs/verification.md](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md)
+link the full qualification records and verifier revisions.
 
 Original project code is licensed under Apache-2.0. See the accompanying
 third-party notices for the historical band table, calibration and verification materials.

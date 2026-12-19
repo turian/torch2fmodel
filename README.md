@@ -55,18 +55,20 @@ verification of their specifications or reference code.
 ## Our contribution
 
 torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
-to three decimal places on CPU and across eight tested CUDA GPUs in 0.9.3
-(verifying numerical parity with the AudioLabs reference table, not unseen
-generalization). In a separate A100 benchmark of eight 1.37-second stereo
-pairs, batched PyTorch on A100 (`176.8 clips/s`) delivered [7.6× the forward
-throughput of sequential batch-1 PyTorch on A100 (`23.3 clips/s`)](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
+to three decimal places on CPU and across eight tested CUDA GPUs in 0.9.4
+(and 0.9.2–0.9.3; verifying numerical parity with the AudioLabs reference table,
+not unseen generalization). In a separate A100 benchmark of eight 1.37-second
+stereo pairs, batched PyTorch on A100 (`176.8 clips/s`) delivered [7.6× the
+forward throughput of sequential batch-1 PyTorch on A100 (`23.3 clips/s`)](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md),
 whereas batch-1 A100 trailed one-thread CPU (`28.1 clips/s`) and no native C
 or Rust scorer was timed in that study.
 
 [Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
-passed with fixed branches. In 0.9.3, full sustained CPU gradients passed with
-zero failed coordinates, whereas CUDA sustained gradients still differed beyond
-tolerance at 41,954–46,720 of 131,072 coordinates across eight GPUs.
+passed with fixed branches. In 0.9.4 (as in 0.9.3), full sustained CPU
+gradients passed with zero failed coordinates, whereas CUDA sustained gradients
+still differed beyond tolerance at 41,954–46,720 of 131,072 coordinates across
+eight GPUs (in 0.9.2, CPU also passed with zero failed coordinates while CUDA
+differed at 46,063–47,412 of 131,072 coordinates).
 
 In [verify2fmodel](https://github.com/turian/verify2fmodel) we use
 [Lean proofs](https://github.com/turian/verify2fmodel/blob/main/formal/aeneas/GateRefinement.lean)
@@ -81,19 +83,20 @@ any audio was compared).
   interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
   identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
 - **CUDA batching can change gradients on tie-sensitive signals.** In
-  [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3),
-  full sustained CPU gradients passed with 0 failed coordinates and 0 branch
-  changes, whereas samplewise CUDA gradients differed from scalar gradients at
-  41,954–46,720 of 131,072 samples across eight GPUs
-  ([0.9.3 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/cuda.json)).
+  [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4)
+  (as in 0.9.3), full sustained CPU gradients passed with 0 failed coordinates
+  and 0 branch changes, whereas samplewise CUDA gradients differed from scalar
+  gradients at 41,954–46,720 of 131,072 samples across eight GPUs
+  ([0.9.4 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)).
   Historically in 0.9.0,
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
   at 29,165 samples on CPU and 59,804 on an A100 when compared with
   [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
 - **Detector decisions can differ across devices.** In the
-  [0.9.3 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/cuda.json),
-  frozen-challenge cases A–C failed strict `signed_dB` sign comparison at
-  frame 85 (band 101) identically across all eight GPUs; historically in 0.9.0,
+  [0.9.4 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)
+  (as in 0.9.3), frozen-challenge cases A–C failed strict `signed_dB` sign
+  comparison at frame 85 (band 101) identically across all eight GPUs;
+  historically in 0.9.0,
   [five synthetic A100 tests](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333)
   disagreed with CPU at 141 detector positions (both devices assigned zero
   detection probability at every affected position).
@@ -205,9 +208,13 @@ backward graph task that this check does not catch.
 
 We multiply by 32,768 in float64, round the target to nearest-even PCM16 and
 cap both signals at 32,767 counts. Predictions keep fractional counts and
-local gradients through the selected branches; for samples in
-(32767/32768, 1], we clamp forward values to 32,767 counts while passing
-the one-sided inward derivative. Spectral power is calibrated to a hardcoded
+local gradients through the selected branches; on `(32767/32768, 1]`, the
+forward map `min(32768 * x, 32767)` is constant (so its actual local inward
+derivative at `x = 1.0` and interior derivative on `(32767/32768, 1)` are `0`),
+and we clamp forward values to 32,767 counts while passing a straight-through
+surrogate using the `32767/32768` boundary slope (`32,768` counts per unit
+input, verified against local finite differences in
+[`tests/test_gradient_direction.py`](tests/test_gradient_direction.py)). Spectral power is calibrated to a hardcoded
 **`L_p = 92 dB SPL`** full-scale sine level
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 [`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)), with no gain or
@@ -323,8 +330,16 @@ metrics.reset()
 
 We verified `MetricCollection`, mixed-precision preservation, `merge_state()`,
 two-rank unequal-size synchronization and DDP buffer-broadcast isolation on CPU
-with the `gloo` backend. Separate CUDA wrapper verification of `TwoFModel`
-remains tracked in [issue 189](https://github.com/turian/torch2fmodel/issues/189).
+with the `gloo` backend. On CUDA, we verified `TwoFModel` across all 11
+CPU/CUDA lifecycle and dtype-cast unit tests in
+[`tests/test_cuda_metric.py`](tests/test_cuda_metric.py) and all five CUDA
+audit sections on NVIDIA L4 ([docs/cuda.md](docs/cuda.md), closing
+[issue 189](https://github.com/turian/torch2fmodel/issues/189)), and verified
+non-current `cuda:1` `TwoFModel` parity in the exact-wheel `L4:2` multi-GPU
+smoke checks for `0.9.3` and `0.9.4`
+([0.9.4 CUDA record](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)).
+Multi-rank NCCL distributed synchronization of `TwoFModel` remains unmeasured
+here.
 
 ## Choose an interface
 
@@ -435,6 +450,32 @@ at the exact `0` and `100` endpoints); use `two_f_model_details(reference=target
 for unclipped local gradients. We have not validated these derivatives as a
 perceptual training objective.
 
+> [!WARNING]
+> **Local derivative correctness does not imply optimization utility: autograd
+> can actively push predictions away from the reference.** Inside a
+> `torch.trunc(signed_db)` cell ([`torch2fmodel/detection.py:100-101`](torch2fmodel/detection.py#L100-L101)),
+> `trunc_db` has zero local derivative while the denominator `sensitivity`
+> remains differentiable with respect to prediction level. Raising a quieter
+> prediction toward the reference lowers `sensitivity`, raises
+> `steps = trunc_db.abs() / sensitivity` (and `ADBB`), and therefore lowers the
+> score locally—yielding a sawtooth curve whose true local derivative points
+> opposite to global improvement. In [`tests/test_gradient_direction.py`](tests/test_gradient_direction.py)
+> (`LevelDirection`, tracked in [issue 333](https://github.com/turian/torch2fmodel/issues/333)),
+> on an 8,192-sample noise reference (`< 24` retained frames, `ADBB`-only
+> regime) attenuated by `-1`, `-3`, `-6`, and `-12 dB`, a `+1 dB` gain step
+> toward the reference raises the score by `> 0.5` points while both local
+> centered finite differences (`eps = 1e-6`) and autograd report a negative
+> log-gain slope (`< -1`); running 41 steps of `torch.optim.Adam(lr=3e-5)` to
+> maximize `two_f_model(preds, target)` from `-6 dB` fails to raise the score
+> or reduce error to the reference (whereas a test-only straight-through
+> `torch.trunc` control restores positive slope and convergent ascent). We
+> intentionally preserve the true local derivatives of the historical formula
+> rather than silently substituting a straight-through estimator for
+> `torch.trunc`. Do not treat standalone torch2fmodel gradients as a drop-in
+> training loss; pair `two_f_model_details(...).raw` with smooth complementary
+> waveform or spectral losses and verify optimization direction on your target
+> task.
+
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not
 support `torch.func.vmap` because scoring uses data-dependent frame selection
@@ -537,7 +578,13 @@ McGill `PQevalAudio-v1r0` / ITU-R BS.1387-1:
 - **Polarity invariance (mono and single-channel stereo):** `polarity_invert
   (x, -x)` and `stereo_single_ch_polarity (L, -R)` both score `100.0000` in
   both McGill and torch2fmodel (channel swap `(R, L)` scores `2.94` and mono
-  collapse scores `13.02`).
+  collapse scores `13.02`). In particular, stereo `[x, -x]` against `[x, x]`
+  achieves a perfect `100.0` score on active frames despite complete
+  mono-downmix cancellation (`preds.mean(0) == 0`, tested in
+  [`tests/test_band_limits.py`](tests/test_band_limits.py)). For stereo codecs,
+  spatial rendering, or source separation, pair torch2fmodel with phase-sensitive
+  or interchannel-coherence checks/losses (such as mono-downmix energy or
+  mid/side losses) rather than relying on the 2f-model score alone.
 - **Level and SPL dependence below `92 dB SPL`:** jointly scaling a fixed
   `20 dB SNR` degraded pair from `0 dBFS` down to `-48 dBFS` shifts the score
   from `21.12` (`0 dBFS`) → `23.50` (`-12 dBFS`) → `29.92` (`-24 dBFS`) →
@@ -581,35 +628,52 @@ We implement the [April 2020 AudioLabs recalibration](https://www.audiolabs-erla
 with the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
 v2, 2003; derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in
 2023).
-We publish 0.9.4 qualification records alongside earlier [verify2fmodel releases](https://github.com/turian/verify2fmodel/releases),
-including the [0.9.3 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3),
-the [0.9.2 report](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2),
-the [0.9.1 report](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1)
-and the [historical 0.9.0 report](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0),
+We publish per-version qualification records in
+[verify2fmodel releases](https://github.com/turian/verify2fmodel/releases):
+[0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4),
+[0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3),
+[0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2),
+[0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1),
+and [historical 0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0),
 each identifying the exact wheel, reference programs, inputs and numerical limits.
-During qualification, all 37 quickstart examples passed outside the checkout
-across the six-environment
-[0.9.3 CPU compatibility matrix](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/matrix.json);
-after publication, the [post-publish reinstall check](https://github.com/turian/torch2fmodel/actions/runs/50231672436)
-downloaded the served 0.9.3 archives, matched both SHA-256 digests and re-ran
+For `0.9.4`, all 37 quickstart examples passed outside the checkout across the
+six-environment
+[0.9.4 CPU compatibility matrix](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/matrix.json);
+after publication, the [0.9.4 post-publish reinstall check](https://github.com/turian/torch2fmodel/actions/runs/50325212289)
+downloaded the served `0.9.4` archives, matched both SHA-256 digests and re-ran
 those 37 quickstart examples outside the checkout in the single reference
 environment (Python 3.12.12, Torch 2.13.0+cpu).
 
-We tested on Linux x86-64. The 0.9.3 full SASSEC CPU run used Python 3.12.12,
-Torch 2.13.0+cpu and one Torch thread. The 0.9.3 eight-GPU CUDA sweep tested
-`T4`, `A10`, `A100-40GB`, `L40S` and `H200` on Torch 2.13.0+cu126 and `B200`,
-`RTX-PRO-6000` and advisory `B300` on Torch 2.14.1+cu130. The
-[installed CPU matrix](https://github.com/turian/verify2fmodel/blob/v0.9.3/results/torch2fmodel/0.9.3/matrix.json)
-lists the other tested combinations. The installation requirements alone
-do not establish compatibility with every Python and Torch version.
+We tested on Linux x86-64 (plus cross-platform smoke checks on Linux arm64,
+macOS arm64, and Windows x86-64 and the lowest-floor Python 3.11.14 / Torch
+2.8.0+cpu / TorchMetrics 1.7.0 CI leg introduced in `0.9.4`). Each full SASSEC
+CPU run used Python 3.12.12, Torch 2.13.0+cpu and one Torch thread. The
+`0.9.2`–`0.9.4` eight-GPU CUDA sweeps tested `T4`, `A10`, `A100-40GB`, `L40S`
+and `H200` on Torch 2.13.0+cu126 and `B200`, `RTX-PRO-6000` and advisory `B300`
+on Torch 2.14.1+cu130. The
+[0.9.4 installed CPU matrix](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/matrix.json)
+lists the other tested combinations. The installation requirements alone do not
+establish compatibility with every Python and Torch version.
 
-| Test on the released 0.9.3 wheel | Result |
-| --- | --- |
-| CPU, individual and batched | All 182 published SASSEC calibration scores matched to three decimals across 14 references, with raw and clipped scores within 2.14 × 10⁻¹⁴ of unrounded McGill scores (verifies numerical parity, not unseen generalization). |
-| CPU, ODAQ | Across 210 trials and 194 distinct decoded pairs (121,191 retained frames), raw and clipped scores differed from McGill by at most 2.14 × 10⁻¹⁴ points. |
-| CUDA, 8-GPU sweep (batched) | All 8 GPUs matched all 182 published SASSEC calibration scores to three decimals (raw and clipped scores within 2.85 × 10⁻¹⁴ of unrounded McGill scores) and all 6 native traces. |
-| [CUDA, five separate frozen cases](docs/verification.md#a100-comparisons) | Cases D and E passed on all 8 GPUs; cases A–C failed strict `signed_dB` sign comparison at frame 85 (band 101) identically across all 8 GPUs (historically in 0.9.0, A100 showed 189 sign differences and 141 detector changes). |
-| [Gradients](#waveform-gradients) | Fixed-branch checks and full sustained CPU gradients passed with 0 failed coordinates. On the sustained signal, samplewise CUDA gradients differed from scalar gradients at 41,954–46,720 of 131,072 coordinates across 8 GPUs (historically in 0.9.0, both CPU at 29,165 and A100 at 59,804 failed tolerance). |
+| Qualification check | [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4) | [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3) | [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2) | [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1) | [0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0) |
+| --- | --- | --- | --- | --- | --- |
+| CPU SASSEC 182 (scalar & batch vs. McGill) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.84 × 10⁻¹⁴) |
+| CPU ODAQ 210 trials (194 distinct pairs, 121,191 frames) | **PASS** (fresh, ≤ 2.14 × 10⁻¹⁴) | **PASS** (fresh, ≤ 2.14 × 10⁻¹⁴) | **PASS** (fresh, ≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) |
+| CPU 6-env matrix & independent Rust replay | **PASS** (37 examples) | **PASS** (37 examples) | **PASS** (37 examples) | **PASS** (39 examples) | **PASS** (37 examples) |
+| CPU sustained & asymmetric gradients | **PASS** (0 failed) | **PASS** (0 failed) | **PASS** (0 failed) | **FAIL** (41,495 / 131,072) | **FAIL** (29,165 / 131,072) |
+| CUDA SASSEC 182 & native traces | **PASS** (8 GPUs, ≤ 2.85 × 10⁻¹⁴) | **PASS** (8 GPUs, ≤ 2.85 × 10⁻¹⁴) | **PASS** (8 GPUs, ≤ 2.85 × 10⁻¹⁴) | **PASS** (A100 40/80 GB) | **PASS** (A100 40 GB) |
+| CUDA frozen-challenge strict branch sign (cases A–C) | **FAIL** (frame 85, band 101, 8 GPUs) | **FAIL** (frame 85, band 101, 8 GPUs) | **FAIL** (frame 84, band 105, 8 GPUs) | **FAIL** (frame 84, 189 signs / 141 exp) | **FAIL** (frame 84, 189 signs / 141 exp) |
+| CUDA sustained samplewise gradient parity | **FAIL** (41,954–46,720 / 131,072, 8 GPUs) | **FAIL** (41,954–46,720 / 131,072, 8 GPUs) | **FAIL** (46,063–47,412 / 131,072, 8 GPUs) | **FAIL** (59,804 / 131,072, A100) | **FAIL** (59,804 / 131,072, A100) |
+| Multi-GPU `L4:2` wheel smoke (incl. `TwoFModel`) | **PASS** (`0.0` max abs) | **PASS** (`0.0` max abs) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Modal L4 5-section CUDA & `TwoFModel` audit ([docs/cuda.md](docs/cuda.md)) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) audit **PASS**, 11/11) | **NOT RUN** on wheel (post-[torch2fmodel#429](https://github.com/turian/torch2fmodel/pull/429) audit **PASS**, 11/11) | **NOT RUN** | **NOT RUN** | **NOT RUN** |
+| Custom CUDA C++/NVRTC kernel sanitizer (`memcheck`/`racecheck`) | **NOT APPLICABLE** (pure ATen/cuFFT) | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** | **NOT APPLICABLE** |
+
+The SASSEC calibration checks verify numerical parity with the AudioLabs
+reference table, not unseen perceptual generalization. In `0.9.2`–`0.9.4`,
+frozen-challenge cases D and E passed on all eight tested GPUs, and `ADBB`
+gradients and bilateral finite differences passed on all eight tested GPUs. See
+[docs/verification.md](docs/verification.md#release-qualification-matrix) for
+exact per-version commits, run IDs and receipt links.
 
 At raw scores exactly 0 and 100, the derivative through clipping depends
 on the Torch build. We observed a slope of one on the CPU reference and

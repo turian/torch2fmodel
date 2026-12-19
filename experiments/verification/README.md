@@ -36,11 +36,13 @@ per-pair observations on the authorized worker.
 
 We pin one reviewed observer commit in both Verify workflows. We set
 `TORCH2FMODEL_EXPECTED_VERSION` in the verifier before launching each probe,
-including the portable, mutated and restored runs. We use **0.9.1** for
-the qualified candidate and **0.9.0** for the development and published
-PyPI controls. We take this value from the verifier's reviewed release or
-control metadata. The installed distribution and any supplied wheel name
-must both match. In the Torch workflow we omit the variable and use the
+including the portable, mutated and restored runs. `installation.py` accepts
+any canonical `X.Y.Z` release pin supplied by the verifier's reviewed release
+or control metadata (exercised across version pins in
+[`test_installation.py`](test_installation.py)). We use **0.9.4** for the
+qualified candidate and **0.9.0** for the development and published PyPI
+controls. The installed distribution and any supplied wheel name must both
+match. In the Torch workflow we omit the variable and use the
 [project version](../../pyproject.toml) from the checkout that built the wheel.
 
 We retain the [historical ODAQ driver](https://github.com/turian/torch2fmodel/blob/491f4d35d0210c5cdd0daead2003980547bd8a46/experiments/odaq/score_stage.py)
