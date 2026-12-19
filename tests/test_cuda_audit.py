@@ -107,7 +107,8 @@ class CudaAuditNegativeControlsTests(unittest.TestCase):
         cls.mod = _load_cuda_audit()
 
     def test_planted_old_correlated_schedule_is_rejected_with_missing_cells(self):
-        # Reproduce the historical correlated formula from issue #480 over 200 batches.
+        # Reproduce the historical correlated formula from
+        # https://github.com/turian/torch2fmodel/issues/480 over 200 batches.
         tracker = self.mod._empty_coverage_tracker()
         all_lengths = self.mod.ALL_LENGTHS
         chunks = self.mod.CHUNK_CHOICES

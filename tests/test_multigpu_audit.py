@@ -216,6 +216,18 @@ class MultiGpuAuditMaxUlpDiffTests(unittest.TestCase):
                 b = torch.tensor([1, 5, 2], dtype=int_dtype)
                 self.assertEqual(self.mod._max_ulp_diff(a, b), 8)
 
+        for unsigned_name, hi_val, lo_val in (
+            ("uint16", (1 << 16) - 1, 0),
+            ("uint32", (1 << 32) - 1, 0),
+            ("uint64", (1 << 64) - 1, 0),
+        ):
+            u_dtype = getattr(torch, unsigned_name, None)
+            if u_dtype is not None:
+                with self.subTest(dtype=u_dtype):
+                    a = torch.tensor([hi_val, 5], dtype=u_dtype)
+                    b = torch.tensor([lo_val, 5], dtype=u_dtype)
+                    self.assertEqual(self.mod._max_ulp_diff(a, b), hi_val - lo_val)
+
         self.assertEqual(
             self.mod._max_ulp_diff(torch.tensor([True, False]), torch.tensor([True, False])), 0
         )
@@ -257,10 +269,11 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
         )
         res = self.mod._verify_unsync_cache_mutant_result(
             returncode=1,
-            stdout=marker_assert + "\n",
+            stdout=f"P0_5_COLD_SIDE_STREAM_ENTER\n{marker_assert}\n",
             stderr=f"Traceback...\nAssertionError: {msg_assert}\n",
         )
         self.assertTrue(res["caught"])
+        self.assertEqual(res["detection_kind"], "python_check")
         self.assertEqual(res["exc_type"], "AssertionError")
 
         msg_val = "AvgModDiff1B must be finite"
@@ -276,30 +289,89 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
         )
         res_val = self.mod._verify_unsync_cache_mutant_result(
             returncode=1,
-            stdout=marker_val + "\n",
+            stdout=f"P0_5_COLD_SIDE_STREAM_ENTER\n{marker_val}\n",
             stderr=f"Traceback...\nValueError: {msg_val}\n",
         )
         self.assertTrue(res_val["caught"])
+        self.assertEqual(res_val["detection_kind"], "python_check")
         self.assertEqual(res_val["exc_type"], "ValueError")
 
+    def test_accepts_cuda_fault_signature_only_strictly_inside_cold_side_stream_block(self):
+        cuda_fault_cases = [
+            (
+                "sigabrt_device_side_assert",
+                -6,
+                "CUDA error: device-side assert triggered\nCUDA_ERROR_ASSERT\n",
+            ),
+            (
+                "sigabrt_xid_43",
+                -6,
+                "NVRM: Xid (PCI:0000:00:05): 43, pid=1234\n",
+            ),
+            (
+                "rc1_accelerator_error_illegal_access",
+                1,
+                "torch.AcceleratorError: CUDA error: an illegal memory access was encountered\n",
+            ),
+            (
+                "rc134_cuda_error",
+                134,
+                "RuntimeError: CUDA error: misaligned address\n",
+            ),
+        ]
+        for label, rc, err in cuda_fault_cases:
+            with self.subTest(case=label, state="inside_block"):
+                res = self.mod._verify_unsync_cache_mutant_result(
+                    returncode=rc,
+                    stdout="PREFLIGHT {}\nP0_5_COLD_SIDE_STREAM_ENTER\n",
+                    stderr=err,
+                )
+                self.assertTrue(res["caught"])
+                self.assertEqual(res["detection_kind"], "cuda_fault")
+                self.assertEqual(res["returncode"], rc)
+
+            with self.subTest(case=label, state="missing_entry_marker"):
+                with self.assertRaises(AssertionError):
+                    self.mod._verify_unsync_cache_mutant_result(
+                        returncode=rc,
+                        stdout="PREFLIGHT {}\n",
+                        stderr=err,
+                    )
+
+            with self.subTest(case=label, state="after_exit_marker"):
+                with self.assertRaises(AssertionError):
+                    self.mod._verify_unsync_cache_mutant_result(
+                        returncode=rc,
+                        stdout="P0_5_COLD_SIDE_STREAM_ENTER\nP0_5_COLD_SIDE_STREAM_EXIT\n",
+                        stderr=err,
+                    )
+
     def test_rejects_arbitrary_crashes_and_unexpected_passes(self):
-        # Planted negative controls: every non-race crash or exit 0 must fail verification.
+        # Planted negative controls: every non-race crash or exit 0 must fail verification,
+        # even when occurring after P0_5_COLD_SIDE_STREAM_ENTER.
+        enter = "P0_5_COLD_SIDE_STREAM_ENTER\n"
         bad_cases = [
-            ("unexpected_pass_rc0", 0, "", ""),
-            ("import_error", 1, "", "ModuleNotFoundError: No module named 'torch2fmodel'\n"),
-            ("cuda_oom", 1, "", "torch.OutOfMemoryError: CUDA out of memory.\n"),
-            ("sigkill_oom_killer", -9, "", ""),
+            ("unexpected_pass_rc0", 0, enter + "P0_5_COLD_SIDE_STREAM_EXIT\n", ""),
+            ("import_error_before_enter", 1, "", "ModuleNotFoundError: No module named 'torch2fmodel'\n"),
+            ("import_error_after_enter", 1, enter, "ImportError: cannot import name 'foo'\n"),
+            ("cuda_oom_before_enter", 1, "", "torch.OutOfMemoryError: CUDA out of memory.\n"),
+            ("cuda_oom_after_enter", 1, enter, "torch.OutOfMemoryError: CUDA out of memory.\n"),
+            ("cuda_error_oom_after_enter", 1, enter, "RuntimeError: CUDA error: out of memory\n"),
+            ("sigkill_oom_killer_after_enter", -9, enter, ""),
             ("preflight_failed", 1, "", "RuntimeError: PREFLIGHT FAILED: expected >= 2 CUDA devices\n"),
+            ("unrelated_runtime_error_after_enter", 1, enter, "RuntimeError: unrelated failure\n"),
+            ("sigabrt_empty_stderr_after_enter", -6, enter, ""),
             (
                 "malformed_marker",
                 1,
-                "P0_5_MUTANT_CAUGHT {not-valid-json\n",
+                enter + "P0_5_MUTANT_CAUGHT {not-valid-json\n",
                 "AssertionError: P0.5.side_stream.cold: bitwise mismatch\n",
             ),
             (
                 "wrong_assertion_message",
                 1,
-                "P0_5_MUTANT_CAUGHT "
+                enter
+                + "P0_5_MUTANT_CAUGHT "
                 + json.dumps(
                     {
                         "caught": True,
@@ -315,7 +387,8 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
             (
                 "uncorroborated_marker_with_import_error_stderr",
                 1,
-                "P0_5_MUTANT_CAUGHT "
+                enter
+                + "P0_5_MUTANT_CAUGHT "
                 + json.dumps(
                     {
                         "caught": True,

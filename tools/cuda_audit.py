@@ -654,7 +654,8 @@ def _make_heterogeneous_batch(
 
     # 5. Single-silent-channel stereo (decoupled left=0 and right=1) or extra active mono clip
     if stereo:
-        assert spec.silent_ch in SILENT_CHANNEL_CHOICES
+        if spec.silent_ch not in SILENT_CHANNEL_CHOICES:
+            raise ValueError(f"Expected stereo silent_ch in {SILENT_CHANNEL_CHOICES}, got {spec.silent_ch!r}")
         sc_p, sc_t = normal_wave(720.0 + (batch_idx % 9) * 60.0, 0.25, 0.08)
         sc_t = sc_t.clone()
         sc_p = sc_p.clone()

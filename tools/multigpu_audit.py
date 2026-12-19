@@ -1957,7 +1957,8 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
                     f"stale={stale_observed}, final={final_copied}"
                 )
 
-    # Now test real cold & warm cache on side stream s1 with delayed default_stream(1) and current=0.
+    # Now test warm-pinned / cold-CUDA & fully warm cache on side stream s1 with delayed
+    # default_stream(1) and current=0 (base1 above already populated _pinned).
     for mode in ("cold", "warm"):
         if mode == "cold":
             _clear_all_cuda_caches()
@@ -1966,6 +1967,8 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
             with torch.cuda.stream(def1):
                 torch.cuda._sleep(sleep_cycles)
         torch.cuda.set_device(0)
+        if drop_cache_sync and mode == "cold":
+            print("P0_5_COLD_SIDE_STREAM_ENTER", flush=True)
         try:
             with torch.cuda.stream(s1), torch.cuda.device(0):
                 if torch.cuda.current_device() != 0 or torch.cuda.current_stream(1) != s1:
@@ -1990,6 +1993,7 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
                 print("P0_5_MUTANT_CAUGHT " + json.dumps(payload, sort_keys=True), flush=True)
             raise
         if drop_cache_sync and mode == "cold":
+            print("P0_5_COLD_SIDE_STREAM_EXIT", flush=True)
             return {"cell": "P0.5_mutant_nosync", "unexpected_pass": True}
 
     # 5B: 8-thread multi-GPU barrier (cold caches, opposite current_device per thread).
@@ -2099,9 +2103,25 @@ def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
 
 _EXPECTED_UNSYNC_VALUE_ERROR_PHRASES = (
     "must be finite",
-    "overflow",
+    "overflow the raw 2f score",
     "exceed the float64 range",
     "underflows float64",
+)
+_EXPECTED_UNSYNC_CUDA_FAULT_PHRASES = (
+    "illegal memory access",
+    "device-side assert",
+    "cuda error",
+    "cuda_error_assert",
+    "acceleratorerror",
+    "nvrm: xid",
+    "misaligned address",
+)
+_DISALLOWED_MUTANT_CRASH_PHRASES = (
+    "out of memory",
+    "outofmemoryerror",
+    "importerror",
+    "modulenotfounderror",
+    "preflight failed",
 )
 
 
@@ -2122,14 +2142,43 @@ def _verify_unsync_cache_mutant_result(
     stdout: str,
     stderr: str,
 ) -> dict[str, Any]:
-    """Verify the unsynchronized-cache mutant failed with the exact expected race signature."""
+    """Verify the unsynchronized-cache mutant failed with an expected cold-block race signature.
+
+    Accepts either:
+    - a corroborated Python numerical/bitwise mismatch marker (`P0_5_MUTANT_CAUGHT`) emitted
+      inside the cold side-stream block, or
+    - a CUDA fault signature (e.g. device-side assert / illegal memory access / CUDA error /
+      AcceleratorError with rc 1, -6, or 134) strictly between `P0_5_COLD_SIDE_STREAM_ENTER`
+      and `P0_5_COLD_SIDE_STREAM_EXIT`.
+
+    Always rejects exit 0, ImportError, OOM, preflight failures, SIGKILL, and failures
+    outside the cold side-stream block.
+    """
     if returncode == 0:
         raise AssertionError(
             "Unsynchronized-cache mutant was NOT caught by the real side-stream check (exit 0)!\n"
             f"stdout:\n{stdout}\nstderr:\n{stderr}"
         )
+
+    stderr_lower = stderr.lower()
+    for forbidden in _DISALLOWED_MUTANT_CRASH_PHRASES:
+        if forbidden in stderr_lower:
+            raise AssertionError(
+                f"Unsynchronized-cache mutant hit disallowed crash ({forbidden!r}, rc={returncode}); "
+                f"refusing to credit unrelated failure:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+            )
+    if returncode == -9:
+        raise AssertionError(
+            f"Unsynchronized-cache mutant was killed by SIGKILL (rc={returncode}); "
+            f"refusing to credit external kill:\nstdout:\n{stdout}\nstderr:\n{stderr}"
+        )
+
+    stdout_lines = stdout.splitlines()
+    entered = any(line.strip() == "P0_5_COLD_SIDE_STREAM_ENTER" for line in stdout_lines)
+    exited = any(line.strip() == "P0_5_COLD_SIDE_STREAM_EXIT" for line in stdout_lines)
+
     marker: dict[str, Any] | None = None
-    for line in stdout.splitlines():
+    for line in stdout_lines:
         if line.startswith("P0_5_MUTANT_CAUGHT "):
             raw_json = line.removeprefix("P0_5_MUTANT_CAUGHT ")
             try:
@@ -2140,38 +2189,61 @@ def _verify_unsync_cache_mutant_result(
                 ) from exc
             if isinstance(parsed, dict):
                 marker = parsed
-    if marker is None:
+
+    if not entered or exited:
         raise AssertionError(
-            f"Unsynchronized-cache mutant subprocess exited non-zero (rc={returncode}) "
-            f"without the expected side-stream detection marker (refusing to credit arbitrary crash):\n"
+            f"Unsynchronized-cache mutant failure occurred outside the cold side-stream block "
+            f"(entered={entered}, exited={exited}, rc={returncode}):\n"
             f"stdout:\n{stdout}\nstderr:\n{stderr}"
         )
-    exc_type = marker.get("exc_type")
-    message = marker.get("message")
-    if (
-        marker.get("caught") is not True
-        or marker.get("stage") != "side_stream_cold_check"
-        or marker.get("mode") != "cold"
-        or not isinstance(exc_type, str)
-        or not isinstance(message, str)
-        or not _is_expected_unsync_mutant_failure(exc_type, message)
-    ):
-        raise AssertionError(
-            f"Unsynchronized-cache mutant reported an unexpected failure signature: {marker!r}"
-        )
-    expected_trace_line = f"{exc_type}: {message}"
-    if expected_trace_line not in stderr:
-        raise AssertionError(
-            f"Unsynchronized-cache mutant stderr does not corroborate marker {expected_trace_line!r}:\n"
-            f"stderr:\n{stderr}"
-        )
-    return {
-        "caught": True,
-        "returncode": returncode,
-        "exc_type": exc_type,
-        "message": message,
-        "stage": marker["stage"],
-    }
+
+    if marker is not None:
+        exc_type = marker.get("exc_type")
+        message = marker.get("message")
+        if (
+            marker.get("caught") is not True
+            or marker.get("stage") != "side_stream_cold_check"
+            or marker.get("mode") != "cold"
+            or not isinstance(exc_type, str)
+            or not isinstance(message, str)
+            or not _is_expected_unsync_mutant_failure(exc_type, message)
+        ):
+            raise AssertionError(
+                f"Unsynchronized-cache mutant reported an unexpected failure signature: {marker!r}"
+            )
+        expected_trace_line = f"{exc_type}: {message}"
+        if expected_trace_line not in stderr:
+            raise AssertionError(
+                f"Unsynchronized-cache mutant stderr does not corroborate marker {expected_trace_line!r}:\n"
+                f"stderr:\n{stderr}"
+            )
+        return {
+            "caught": True,
+            "detection_kind": "python_check",
+            "returncode": returncode,
+            "exc_type": exc_type,
+            "message": message,
+            "stage": marker["stage"],
+        }
+
+    # Unsynchronized H2D of int64 index tables frequently triggers a sticky CUDA fault
+    # (e.g. device-side assert / illegal memory access / SIGABRT rc=-6) inside the cold block.
+    if returncode in (1, -6, 134):
+        for phrase in _EXPECTED_UNSYNC_CUDA_FAULT_PHRASES:
+            if phrase in stderr_lower:
+                return {
+                    "caught": True,
+                    "detection_kind": "cuda_fault",
+                    "returncode": returncode,
+                    "matched_phrase": phrase,
+                    "stage": "side_stream_cold_check",
+                }
+
+    raise AssertionError(
+        f"Unsynchronized-cache mutant subprocess exited non-zero (rc={returncode}) "
+        f"without an expected Python or CUDA-fault race signature (refusing to credit arbitrary crash):\n"
+        f"stdout:\n{stdout}\nstderr:\n{stderr}"
+    )
 
 
 def run_p0_5_orchestrated() -> dict[str, Any]:
