@@ -14,6 +14,7 @@ from packaging.metadata import Metadata
 
 ROOT = Path(__file__).resolve().parents[1]
 PRIVATE = "Private :: Do Not Upload"
+GPU_CAPABILITIES = b'{"schema":"gpu-capabilities-v1","tier":"base","kernels":[]}\n'
 
 
 def check_metadata(data, description):
@@ -89,7 +90,8 @@ def check_dist(root, dist, mode, checksums=None):
         "__init__", "_basic_bands", "batch", "detection", "excitation", "frames", "functional", "metric",
         "modulation", "power", "read_plan", "reducers", "score", "temporal", "waveform",
     )}
-    package_files = modules | {f"{name}/py.typed"}
+    capabilities = f"{name}/gpu-capabilities.json"
+    package_files = modules | {f"{name}/py.typed", capabilities}
     licenses = {"LICENSE", "THIRD_PARTY_NOTICES.md"}
     with tarfile.open(source) as sdist, zipfile.ZipFile(wheel) as whl:
         if any(not (item.isreg() or item.isdir()) for item in sdist):
@@ -107,6 +109,9 @@ def check_dist(root, dist, mode, checksums=None):
                     package_files | {f"{info}/{p}" for p in metadata})
         check_files([p.filename for p in whl.infolist() if p.is_dir()],
                     {f"{name}/", f"{info}/", f"{info}/licenses/"})
+        if (whl.read(capabilities) != GPU_CAPABILITIES
+                or sdist.extractfile(f"{base}/{capabilities}").read() != GPU_CAPABILITIES):
+            raise ValueError("Unexpected GPU capability manifest")
         # uv preserves the original and emits a TOML 1.0-compatible copy.
         config = (root / "pyproject.toml").read_bytes()
         if sdist.extractfile(f"{base}/pyproject.toml.orig").read() != config:

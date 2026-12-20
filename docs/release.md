@@ -9,6 +9,15 @@ Use a fresh Bash session per version in a clean Torch checkout on a warm
 Linux devbox with Git, authenticated `gh`, `jq`, `unzip`, `sha256sum`, Python
 3.12 and uv 0.13.10. Run blocks individually and stop on errors.
 
+## Which CUDA kernels do we ship?
+
+We compare the [GPU manifest](../torch2fmodel/gpu-capabilities.json)
+with the expected bytes in both the wheel and the source archive.
+The base tier ships no custom CUDA kernels. PyTorch may still load NVRTC internally.
+We check the pinned wheel independently in
+[verify2fmodel](https://github.com/turian/verify2fmodel/issues/239).
+Only runtime observations establish which code actually ran.
+
 ## Complete the existing 0.9.0 pair
 
 For [0.9.0](https://github.com/turian/torch2fmodel/issues/268) we preserve
