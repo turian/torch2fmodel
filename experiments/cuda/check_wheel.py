@@ -26,6 +26,27 @@ EXPECTED_ENVIRONMENTS = {
 }
 
 
+# Effective memory varies with driver reservations. These per-model GiB
+# bands distinguish device classes. Preserve the exact bytes in the receipt.
+DEVICES = {
+    "T4": (("Tesla T4",), 14, 16),
+    "A10": (("NVIDIA A10", "NVIDIA A10G"), 21, 24),
+    "A100-40GB": (("NVIDIA A100-SXM4-40GB", "NVIDIA A100-PCIE-40GB"), 37, 41),
+    "L40S": (("NVIDIA L40S",), 43, 48),
+    "H100!": (("NVIDIA H100 80GB HBM3", "NVIDIA H100 PCIe"), 77, 81),
+    "H200": (("NVIDIA H200",), 137, 142),
+    "B200": (("NVIDIA B200",), 176, 192),
+    "B300": (("NVIDIA B300 SXM6 AC",), 264, 288),
+    "RTX-PRO-6000": (("NVIDIA RTX PRO 6000 Blackwell Server Edition",), 93, 96),
+}
+
+
+def check_device(sku, name, memory_bytes):
+    names, minimum, maximum = DEVICES[sku]
+    if name not in names or not minimum * 2**30 <= memory_bytes <= maximum * 2**30:
+        raise RuntimeError(f"Expected {sku} with {minimum}–{maximum} GiB, found {name} ({memory_bytes} bytes)")
+
+
 def check_installation(dist, module, install):
     if (dist.version != VERSION or module != install / "torch2fmodel/__init__.py"
             or dist.locate_file("torch2fmodel/__init__.py").resolve() != module):
@@ -40,7 +61,7 @@ def parse_cc(text):
 
 
 def check_cuda_environment(torch_version, cuda_version, image_profile, device_count, observed_cc,
-                           expected_cc, gpu_name, memory_bytes):
+                           expected_cc, gpu_name, memory_bytes, *, sku):
     if image_profile not in EXPECTED_ENVIRONMENTS:
         raise ValueError(f"Unsupported image profile {image_profile!r}")
     expected_env = EXPECTED_ENVIRONMENTS[image_profile]
@@ -57,10 +78,10 @@ def check_cuda_environment(torch_version, cuda_version, image_profile, device_co
             f"found {device_count} devices and {gpu_name} cc={observed_tuple[0]}.{observed_tuple[1]} "
             f"({memory_bytes} bytes)"
         )
+    check_device(sku, gpu_name, memory_bytes)
 
 
-def check(wheel, expected, commit, work, *, expected_cc="8.0", image_profile="cu126",
-          diagnose_frozen=False, diagnose_decisions=False):
+def install_wheel(wheel, expected, work):
     if wheel.name != f"torch2fmodel-{VERSION}-py3-none-any.whl":
         raise ValueError("Worker wheel name differs from the reviewed project")
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
@@ -70,7 +91,6 @@ def check(wheel, expected, commit, work, *, expected_cc="8.0", image_profile="cu
     subprocess.run([sys.executable, "-I", "-m", "pip", "--isolated", "install", "--no-deps",
                     "--no-index", "--no-compile", "--target", str(install), str(wheel)], check=True)
     sys.path.insert(0, str(install))
-    import torch
     import torch2fmodel
 
     dist = metadata.distribution("torch2fmodel")
@@ -82,6 +102,14 @@ def check(wheel, expected, commit, work, *, expected_cc="8.0", image_profile="cu
         for name in scorer_files:
             if (install / name).read_bytes() != archive.read(name):
                 raise ValueError(f"Installed {name} differs from the identified wheel")
+    return dist, digest, module
+
+
+def check(wheel, expected, commit, work, *, sku, expected_cc="8.0", image_profile="cu126",
+          diagnose_frozen=False, diagnose_decisions=False):
+    dist, digest, module = install_wheel(wheel, expected, work)
+    import torch
+
     if not torch.cuda.is_available():
         raise RuntimeError("Expected a live CUDA GPU")
     props = torch.cuda.get_device_properties(0)
@@ -99,6 +127,7 @@ def check(wheel, expected, commit, work, *, expected_cc="8.0", image_profile="cu
         expected_cc,
         gpu,
         memory,
+        sku=sku,
     )
     torch.set_num_threads(1)
     driver = subprocess.check_output(["nvidia-smi", "--query-gpu=driver_version",
@@ -171,6 +200,7 @@ def parse_args(argv=None):
     parser.add_argument("wheel", type=Path)
     parser.add_argument("expected")
     parser.add_argument("commit")
+    parser.add_argument("--gpu", choices=tuple(DEVICES), default="A100-40GB")
     parser.add_argument("--expected-cc", default="8.0",
                         help="Expected CUDA compute capability major.minor (default: 8.0)")
     parser.add_argument("--image-profile", choices=tuple(EXPECTED_ENVIRONMENTS), default="cu126",
@@ -189,5 +219,5 @@ if __name__ == "__main__":
     args = parse_args()
     with tempfile.TemporaryDirectory() as temp:
         check(args.wheel, args.expected, args.commit, Path(temp),
-              expected_cc=args.expected_cc, image_profile=args.image_profile,
+              sku=args.gpu, expected_cc=args.expected_cc, image_profile=args.image_profile,
               diagnose_frozen=args.diagnose_frozen, diagnose_decisions=args.diagnose_decisions)
