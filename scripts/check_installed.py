@@ -54,10 +54,14 @@ def check_modules(wheel, dist):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--python", required=True)
-    parser.add_argument("--torch", required=True, choices=("2.13.0+cpu", "2.15.0+cpu"))
+    parser.add_argument("--torch", required=True)
     args = parser.parse_args()
-    if (args.python == "3.13.18") != (args.torch == "2.15.0+cpu"):
-        parser.error("The shared CPU job requires Python 3.13.18 with Torch 2.15.0+cpu")
+    supported = {
+        "3.13.18": ("2.14.1+cpu", "2.15.0+cpu"),
+        "3.15.0": ("2.15.0+cpu",),
+    }
+    if args.torch not in supported.get(args.python, ("2.13.0+cpu",)):
+        parser.error(f"Unexpected CPU job: Python {args.python} with Torch {args.torch}")
     root = Path(__file__).resolve().parents[1]
     dist = metadata.distribution("torch2fmodel")
     wheel, = (root / "dist").glob("*.whl")

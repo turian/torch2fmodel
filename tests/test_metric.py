@@ -2,9 +2,6 @@
 import importlib.util
 import inspect
 import re
-import signal
-import subprocess
-import sys
 import unittest
 from unittest.mock import patch
 import warnings
@@ -18,11 +15,6 @@ HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 if HAS_TORCHMETRICS:
     import torchmetrics
     from torch2fmodel import metric as metric_module
-
-_PY315_TORCH213 = (
-    sys.version_info[:3] == (3, 15, 0)
-    and torch.__version__.split("+", 1)[0] == "2.13.0"
-)
 
 
 class AudioMetric(unittest.TestCase):
@@ -363,22 +355,24 @@ class MetricCheckpointRecomputation(unittest.TestCase):
                 self.assertTrue(torch.equal(y_reset.grad, y_ref.grad))
 
                 # 3. Direct .forward() inside nested checkpoints counts once and matches gradients.
-                nested = twof.TwoFModel()
-                y_nested = preds[1:].clone().requires_grad_()
-                nested_loss = torch.utils.checkpoint.checkpoint(
-                    lambda a: torch.utils.checkpoint.checkpoint(
-                        lambda b: nested.forward(b, target[1:]).square(),
-                        a,
+                # Also replay a reentrant checkpoint inside a non-reentrant one.
+                for inner_reentrant in ((True,) if use_reentrant else (False, True)):
+                    nested = twof.TwoFModel()
+                    y_nested = preds[1:].clone().requires_grad_()
+                    nested_loss = torch.utils.checkpoint.checkpoint(
+                        lambda a: torch.utils.checkpoint.checkpoint(
+                            lambda b: nested.forward(b, target[1:]).square(),
+                            a,
+                            use_reentrant=inner_reentrant,
+                        ),
+                        y_nested,
                         use_reentrant=use_reentrant,
-                    ),
-                    y_nested,
-                    use_reentrant=use_reentrant,
-                )
-                nested_loss.backward()
-                self.assertEqual(nested.total.item(), 2)
-                self.assertEqual(nested.update_count, 1)
-                self.assertTrue(torch.equal(nested.sum_score, ref_nested.sum_score))
-                self.assertTrue(torch.equal(y_nested.grad, y_nested_ref.grad))
+                    )
+                    nested_loss.backward()
+                    self.assertEqual(nested.total.item(), 2)
+                    self.assertEqual(nested.update_count, 1)
+                    self.assertTrue(torch.equal(nested.sum_score, ref_nested.sum_score))
+                    self.assertTrue(torch.equal(y_nested.grad, y_nested_ref.grad))
 
     def test_checkpoint_direct_update_and_dist_sync_on_step_count_once(self):
         preds, target = self._pairs()
@@ -446,80 +440,33 @@ class MetricCheckpointRecomputation(unittest.TestCase):
     def test_checkpoint_nonreentrant_debug_mode_matches_saved_tensors(self):
         # Verify use_reentrant=False with debug=True (saved-tensor parity check)
         # for both default forward and dist_sync_on_step=True.
-        def _run_debug_checks() -> None:
-            preds, target = self._pairs()
-            for sync_on_step in (False, True):
-                kwargs = (
-                    {
-                        "dist_sync_on_step": True,
-                        "distributed_available_fn": lambda: True,
-                        "dist_sync_fn": lambda value, group=None: [value],
-                    }
-                    if sync_on_step
-                    else {}
-                )
-                ref_metric = twof.TwoFModel(**kwargs)
-                y_ref = preds.clone().requires_grad_()
-                ref_metric(y_ref, target).square().backward()
-
-                metric = twof.TwoFModel(**kwargs)
-                y = preds.clone().requires_grad_()
-                torch.utils.checkpoint.checkpoint(
-                    lambda x: metric(x, target).square(),
-                    y,
-                    use_reentrant=False,
-                    debug=True,
-                ).backward()
-                self.assertTrue(torch.equal(metric.total, ref_metric.total))
-                self.assertEqual(metric.update_count, 1)
-                self.assertTrue(torch.equal(metric.sum_score, ref_metric.sum_score))
-                self.assertTrue(torch.equal(y.grad, y_ref.grad))
-
-        if not _PY315_TORCH213:
-            _run_debug_checks()
-            return
-
-        # Python 3.15.0 + Torch 2.13.0+cpu crashed with SIGSEGV under
-        # torch.utils.checkpoint(..., use_reentrant=False, debug=True) in CI.
-        # Isolate debug=True in a subprocess with faulthandler so a native crash
-        # does not kill the suite while any Python error or mismatch still fails.
-        probe = (
-            "import torch, torch2fmodel as twof\n"
-            "i = torch.arange(4096, dtype=torch.float64)\n"
-            "rows_p, rows_t = [], []\n"
-            "for rp, ra, dp, da in ((23, 8200, 9, 9500), (37, 6000, 7, 22000), (19, 7500, 5, 28000)):\n"
-            "    ref = ra * (2 * ((i // rp) % 2) - 1) / 32768.0\n"
-            "    pred = ref.clone()\n"
-            "    pred[:1536] = da * (2 * ((i[:1536] // dp) % 2) - 1) / 32768.0\n"
-            "    rows_p.append(pred.float()); rows_t.append(ref.float())\n"
-            "preds, target = torch.stack(rows_p), torch.stack(rows_t)\n"
-            "for sync in (False, True):\n"
-            "    kw = dict(dist_sync_on_step=True, distributed_available_fn=lambda: True,\n"
-            "              dist_sync_fn=lambda v, g=None: [v]) if sync else {}\n"
-            "    ref_m = twof.TwoFModel(**kw)\n"
-            "    yr = preds.clone().requires_grad_()\n"
-            "    ref_m(yr, target).square().backward()\n"
-            "    m = twof.TwoFModel(**kw)\n"
-            "    y = preds.clone().requires_grad_()\n"
-            "    torch.utils.checkpoint.checkpoint(\n"
-            "        lambda x: m(x, target).square(), y, use_reentrant=False, debug=True\n"
-            "    ).backward()\n"
-            "    assert torch.equal(m.total, ref_m.total) and m.update_count == 1\n"
-            "    assert torch.equal(m.sum_score, ref_m.sum_score)\n"
-            "    assert torch.equal(y.grad, yr.grad)\n"
-        )
-        run = subprocess.run(
-            [sys.executable, "-I", "-X", "faulthandler", "-c", probe],
-            capture_output=True,
-            text=True,
-            timeout=120,
-        )
-        if run.returncode == -signal.SIGSEGV:
-            print("checkpoint debug=True SIGSEGV on Python 3.15.0 + Torch 2.13.0:\n" + run.stderr[-1500:])
-            self.skipTest(
-                "Python 3.15.0 + Torch 2.13.0 SIGSEGV under torch.utils.checkpoint(..., debug=True)"
+        preds, target = self._pairs()
+        for sync_on_step in (False, True):
+            kwargs = (
+                {
+                    "dist_sync_on_step": True,
+                    "distributed_available_fn": lambda: True,
+                    "dist_sync_fn": lambda value, group=None: [value],
+                }
+                if sync_on_step
+                else {}
             )
-        self.assertEqual(run.returncode, 0, f"stdout:\n{run.stdout}\nstderr:\n{run.stderr}")
+            ref_metric = twof.TwoFModel(**kwargs)
+            y_ref = preds.clone().requires_grad_()
+            ref_metric(y_ref, target).square().backward()
+
+            metric = twof.TwoFModel(**kwargs)
+            y = preds.clone().requires_grad_()
+            torch.utils.checkpoint.checkpoint(
+                lambda x: metric(x, target).square(),
+                y,
+                use_reentrant=False,
+                debug=True,
+            ).backward()
+            self.assertTrue(torch.equal(metric.total, ref_metric.total))
+            self.assertEqual(metric.update_count, 1)
+            self.assertTrue(torch.equal(metric.sum_score, ref_metric.sum_score))
+            self.assertTrue(torch.equal(y.grad, y_ref.grad))
 
     def test_checkpoint_merge_state_after_backward(self):
         preds, target = self._pairs()

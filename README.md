@@ -157,7 +157,14 @@ any audio was compared).
 
 ## Install
 
-We require Python 3.11+ and PyTorch 2.8+ for the base scorer. For CUDA,
+We require PyTorch 2.8+ on Python 3.11–3.14 and PyTorch 2.15+ on
+Python 3.15 and later. Earlier PyTorch builds can
+[crash in a worker thread](https://github.com/turian/torch2fmodel/issues/330)
+on Python 3.15, even in a single tensor operation. We check concurrent
+scoring with PyTorch 2.13 on Python 3.11–3.14, 2.14.1 and 2.15 on
+Python 3.13, and 2.15 on Python 3.15 in Linux CPU CI.
+
+For CUDA,
 install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
 first.
 
@@ -232,7 +239,8 @@ into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips
 `TwoFModel` does not double-count under `torch.utils.checkpoint.checkpoint`.
 This holds for `use_reentrant=True` and `use_reentrant=False`, including
 `early_stop=False`, `dist_sync_on_step=True`, downstream operations that save
-the metric output and direct `update` calls. We detect the active backward
+the metric output and direct `update` calls. We also test a reentrant checkpoint
+inside a non-reentrant one. We detect the active backward
 graph task with `torch._C._current_graph_task_id() != -1`. During that task,
 `forward` runs unchanged, which preserves the exact autograd graph and saved
 tensors, and then restores persistent state (`sum_score`, `total`,

@@ -122,11 +122,18 @@ jobs:
         # Only the reference job runs the full corpus, including on pull requests.
         python: >-
           ${{ fromJSON(github.event_name != 'pull_request'
-            && '["3.11.14","3.12.12","3.13.9","3.14.0","3.15.0"]'
-            || '["3.11.14","3.12.12","3.15.0"]') }}
+            && '["3.11.14","3.12.12","3.13.9","3.14.0"]'
+            || '["3.11.14","3.12.12"]') }}
         torch: ["2.13.0+cpu"]
-        # A single combination shared with torchzimtohrli. Preserve all locked rows.
+        # The 3.15 lock uses the worker-safe Torch floor. Test both adjacent
+        # Torch minors on the shared 3.13 interpreter as well.
         include:
+          - python: "3.15.0"
+            torch: "2.15.0+cpu"
+          - python: "3.13.18"
+            torch: "2.14.1+cpu"
+            wheel: "https://download-r2.pytorch.org/whl/cpu/torch-2.14.1%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl"
+            sha256: "331fa474e26e428e2e6af1143b2fdab19cee492d7d21897b8899ce1c14755662"
           - python: "3.13.18"
             torch: "2.15.0+cpu"
             wheel: "https://download-r2.pytorch.org/whl/cpu/torch-2.15.0%2Bcpu-cp313-cp313-manylinux_2_28_x86_64.whl"
