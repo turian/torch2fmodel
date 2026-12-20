@@ -233,7 +233,7 @@ Scoring requires no model download, MATLAB or Octave.
 > the [0.9.4 → 0.9.5 migration guide](COMPATIBILITY.md#migrate-from-094-to-095)
 > and the versioning policy that takes effect with 1.0.0.
 
-**We check how many frames contributed before we average.** All package
+**We check how many frames contributed before we average.** All top-level
 scorers use the historical `mcgill_v1r0_audiolabs2020` rule. The reference
 selects the boundaries. Neither `reference=` nor `return_coverage=True`
 switches profiles. We compare two mono pairs at 48 kHz.
@@ -268,7 +268,9 @@ establish waveform equality or inaudibility, even when frames contributed.
 [Torcoli et al. (§2.1)](https://arxiv.org/pdf/2107.10151#page=2) disabled
 boundary detection for a different 2f variant. We [compare the schedules](https://github.com/turian/verify2fmodel/pull/413)
 separately. We use one rule across a dataset because even an active
-reference can leave an addition outside the retained frames.
+reference can leave an addition outside the retained frames. In this
+development checkout we can [compare both schedules](#experimental-full-clip-comparison)
+without writing a private activity detector.
 
 Use aligned, nonempty, dense strided float32 or float64 tensors of the same
 shape on the same CPU or CUDA device. Sparse, jagged and nested layouts raise
@@ -394,6 +396,59 @@ For the **active-only** statistic, one of the two opening pairs contributes.
 100.0
 
 ```
+
+### Experimental full-clip comparison
+
+For aligned pairs where the prediction can add sound before onset, after
+offset or throughout a silent reference, we can evaluate every item using
+`full_clip_details`. To audit the difference we can instead call
+`compare_profiles`. It runs both schedules and keeps each result separate.
+These evaluation-only calls in `torch2fmodel.experimental` are outside
+the stable API. We use a build of this checkout, not the published 0.9.5
+wheel. With the same inputs as the opening example we get
+
+```pycon
+>>> from torch2fmodel.experimental import compare_profiles, full_clip_details
+>>> report = compare_profiles(reference=target, degraded=preds, fs=48_000)
+>>> report.historical_profile, report.full_clip.profile
+('mcgill_v1r0_audiolabs2020', 'full_clip_audiolabs2020')
+>>> report.historical.active_frames.tolist(), report.full_clip.retained_frames.tolist()
+([46, 0], [46, 46])
+>>> [round(x, 2) for x in report.full_clip.clipped.tolist()]
+[100.0, 11.48]
+>>> report.residual_mse.tolist()
+[0.0, 0.0625]
+
+```
+
+For a single experimental pass we call
+`full_clip_details(reference=target, degraded=preds, fs=48_000)`.
+For either call we keep the original gain and alignment, use `channel_dim=-2`
+for joint stereo and pass at least 1,024 samples per clip. We use no
+extra silence to equalize different lengths. The full-clip schedule starts
+at frame zero and retains `samples // 1024` frames even for silence. As in
+McGill Basic, each 2,048-sample window is zero-filled past the file end.
+The modulation delay and April 2020 coefficients stay fixed.
+
+With a checkout and its installed wheel we can also run the same comparison
+on two aligned 48 kHz PCM16 WAV files.
+
+```sh
+python -I examples/compare_2f.py reference.wav degraded.wav
+```
+
+The report includes historical coverage and the mean squared difference of
+the original samples over time and joint channels. We use the same schedule
+for every item in a series. We never substitute the experimental score only
+when the historical count is zero. Even when every window is included,
+masking, window weights and clipping can leave a changed signal at 100.
+
+**What we verified.** We [replay the original and adapted drivers](experiments/verification/README.md#compare-scoring-schedules)
+with the same inputs. The second is our reproduction of the boundary choice
+in [Torcoli et al. §2.1](https://arxiv.org/pdf/2107.10151#page=2).
+We found no new McGill release or author-supplied calibration for sparse
+subbands. We use these results as diagnostics. We have no listener evidence
+that the full-clip scores are more accurate in this setting.
 
 ### Mixed precision, distributed evaluation and TorchMetrics
 

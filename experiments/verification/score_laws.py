@@ -28,6 +28,8 @@ def observe(pair, device="cpu"):
     if reference.shape != test.shape:
         raise ValueError("Expected equal lengths")
     if pair.get("compare_schedules"):
+        if normalized or pair["compare_schedules"] is not True:
+            raise ValueError("Expected mono PCM16 for the schedule comparison")
         from torch2fmodel.experimental import compare_profiles
 
         inputs = dict(reference=reference[0].to(device, torch.float64) / 32768,

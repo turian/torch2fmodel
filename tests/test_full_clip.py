@@ -1,6 +1,12 @@
 """Coverage and full-clip scoring through the installed, normalized interfaces."""
+import json
 import math
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
+import wave
 
 import torch
 import torch2fmodel as twof
@@ -104,3 +110,23 @@ class QuietReferences(unittest.TestCase):
             full_clip_details(reference=x, degraded=x, fs=44100)
         with self.assertRaisesRegex(ValueError, "finite"):
             full_clip_details(reference=x, degraded=x + float("nan"))
+
+    def test_installed_wav_comparison(self):
+        script = Path(__file__).resolve().parents[1] / "examples" / "compare_2f.py"
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = [Path(tmp) / name for name in ("reference.wav", "degraded.wav")]
+            for path, sample in zip(paths, (0, 8192), strict=True):
+                with wave.open(str(path), "wb") as out:
+                    out.setparams((1, 2, 48_000, 48_000, "NONE", "NONE"))
+                    period = b"".join(x.to_bytes(2, "little", signed=True) * 24
+                                      for x in (-sample, sample))
+                    out.writeframes(period * 1000)
+            result = subprocess.run([sys.executable, "-I", str(script), *map(str, paths)],
+                                    text=True, capture_output=True, check=True, cwd=tmp)
+        report = json.loads(result.stdout)
+        self.assertFalse(report["historical"]["has_active_reference"])
+        self.assertEqual(report["historical"]["clipped"], 100.)
+        self.assertEqual(report["full_clip"]["retained_frames"], 46)
+        self.assertAlmostEqual(report["full_clip"]["clipped"], 11.48432110896, places=7)
+        self.assertEqual(report["residual_mse"], 0.0625)
+        self.assertIn("No historical frames", result.stderr)

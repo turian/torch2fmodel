@@ -47,7 +47,7 @@ def full_clip_details(
 ) -> FullClipDetails:
     """Score the full aligned clip, including silence, without activity trimming.
 
-    Evaluation only. Experimental implementation of the boundary choice in Torcoli et al.
+    We implement the boundary choice described by Torcoli et al.
     (WASPAA 2021, §2.1), with the April 2020 AudioLabs mapping held fixed.
     Inputs follow two_f_model_details and must span at least 1024 samples.
     The profile retains floor(samples / 1024) frames from frame zero even on
