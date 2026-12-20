@@ -16,6 +16,7 @@ def _load(name, relative_path):
 
 modal_wheel = _load("modal_wheel_under_test", "experiments/cuda/modal_wheel.py")
 check_wheel = _load("check_wheel_under_test", "experiments/cuda/check_wheel.py")
+decisions = _load("decisions_under_test", "experiments/cuda/decisions.py")
 
 CU126_IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
 CU130_IMAGE = "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44"
@@ -108,6 +109,24 @@ class ModalWheelHarnessTests(unittest.TestCase):
         self.assertEqual(parsed.expected_cc, "12.0")
         self.assertEqual(parsed.image_profile, "cu130")
         self.assertTrue(parsed.diagnose_frozen)
+        self.assertFalse(parsed.diagnose_decisions)
+
+    def test_decision_diagnostic_is_opt_in(self):
+        cli = ["--wheel", "example.whl", "--sha256", "a" * 64, "--commit", "b" * 40]
+        for enabled in (False, True):
+            args = modal_wheel.parse_args(cli + (["--diagnose-decisions"] if enabled else []))
+            worker = modal_wheel.build_worker_args(args, modal_wheel.resolve_runtime())
+            parsed = check_wheel.parse_args(worker)
+            self.assertEqual(parsed.diagnose_decisions, enabled)
+            self.assertFalse(parsed.diagnose_frozen)
+
+    def test_forward_budgets_reject_incomplete_and_nonfinite_rows(self):
+        decisions.controls()
+        expected = [0.] * 4
+        for bad in (expected[:3], expected + [0.], [0., 0., float("nan"), 0.]):
+            with self.assertRaises(ValueError):
+                decisions.compare(bad, expected)
+        self.assertEqual(list(decisions.BUDGETS.values()), [1e-8, 1e-9, 4e-8, 4e-8])
 
     def test_launcher_and_worker_image_profiles_stay_in_sync(self):
         launcher_envs = {

@@ -256,6 +256,10 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
     Use int16 reference samples and int16 or float64 test samples in PCM counts,
     at 48 kHz with one or two channels. chunk_frames bounds the spectral forward
     work per tile. Gradients through earlier chunks and frames are retained.
+    The weighted mean assumes waveform-derived finite nonnegative weights
+    with positive totals on eligible rows, finite modulation products and
+    finite float64 cumulative sums of weights and products. Supplying private
+    precursors such as modulation 1e10 and weight 1e300 exceeds this domain.
     At ties, rounding in different kernels can select different subgradients.
     Under torch.compile, scoring executes eagerly across a clean graph break.
     """
