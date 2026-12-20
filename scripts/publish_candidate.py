@@ -22,7 +22,7 @@ PROJECT = "torch2fmodel"
 WORKFLOW = ".github/workflows/release-qualification.yml"
 ODAQ_JOB = "ODAQ full-reference replay / ODAQ original-driver comparison"
 ODAQ_CALLER_JOB = "ODAQ full-reference replay"
-PINNED_VERIFIER_SHA = "d88ce5b60887bd612db66b2e46b6a0ee1f0255a8"
+PINNED_VERIFIER_SHA = "b94d743c3895a2790ea007cdc9e10a8bfbc13f9b"
 PINNED_OBSERVER_SHA = "1be924f9123d69a8c0b8a310e7c750f53eb7ef38"
 ROOT = Path(__file__).resolve().parents[1]
 

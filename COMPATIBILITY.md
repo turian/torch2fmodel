@@ -1,8 +1,8 @@
 # Compatibility and Semantic Versioning Policy
 
-This document gives the public API of torch2fmodel 0.9.5, the steps to
-migrate code written for 0.9.4 and the versioning policy that takes effect
-with `1.0.0`.
+We keep the public API of torch2fmodel 0.9.5 in 0.9.6. Code using the 0.9.5
+public API needs no migration. We describe how to migrate from 0.9.4 and
+which versioning policy takes effect with `1.0.0`.
 
 > [!WARNING]
 > **torch2fmodel 0.9.5 is a micro release that breaks code written for
@@ -81,7 +81,7 @@ The table maps each 0.9.4 call to its 0.9.5 replacement.
 
 ## Public API surface
 
-In 0.9.5, the public namespace of torch2fmodel consists of exactly the four names
+In 0.9.5 and 0.9.6, the public namespace consists of exactly the four names
 exported in `torch2fmodel.__all__` and the lazily resolved
 `torch2fmodel.__version__` attribute. We omit `__version__` from `__all__` so
 that `from torch2fmodel import *` does not overwrite a caller's `__version__`.
@@ -105,7 +105,7 @@ including a minor or patch release in `1.x`.
 ## Semantic Versioning (`1.x`): API + reference-tolerance SemVer
 
 This policy takes effect with `1.0.0`. Releases before `1.0.0`, including
-0.9.5, carry no compatibility guarantee.
+0.9.6, carry no compatibility guarantee.
 
 Across `1.x` we follow **API + reference-tolerance Semantic Versioning**. A
 version number tracks the public API and agreement with the pinned reference

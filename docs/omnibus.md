@@ -9,6 +9,11 @@ and a [0.9.5 qualification report](https://github.com/turian/verify2fmodel/tree/
 The [versioned qualification matrix](verification.md#release-qualification-matrix)
 lists receipts and verifier revisions.
 
+We are [preparing 0.9.6](https://github.com/turian/torch2fmodel/issues/526)
+and [its matching verifier](https://github.com/turian/verify2fmodel/issues/410)
+with the same public scoring API as 0.9.5. Each release needs its own
+[archive checks](release.md#review-the-next-pair-before-freezing-the-archives).
+
 We propose to keep the [public scoring API](../README.md#what-we-plan-to-keep-stable-in-1x)
 in 1.x. We [migrate PCM callers](../COMPATIBILITY.md#migrate-from-094-to-095)
 before upgrading from 0.9.4. We check reference coverage and clipping before
