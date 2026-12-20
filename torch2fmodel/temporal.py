@@ -42,13 +42,7 @@ def _basic_retention(tau_100: float, device) -> torch.Tensor:
     if target.type == "cpu":
         return _basic_retention_cpu(key)
     if target.type == "cuda":
-        cached = _basic_retention_cuda.peek(key, target)
-        if cached is not None:
-            return cached
-        with torch.cuda.device(target):
-            if not torch.cuda.is_current_stream_capturing():
-                return _basic_retention_cuda(key, target)
-            return _basic_retention_cuda.transfer_capturing(key, target)
+        return _basic_retention_cuda(key, target)
     return _basic_retention_cpu(key).to(device=target)
 
 

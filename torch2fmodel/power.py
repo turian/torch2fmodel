@@ -56,13 +56,7 @@ def _calibrated_window(device):
     if target.type == "cpu":
         return _calibrated_window_cpu()
     if target.type == "cuda":
-        cached = _calibrated_window_cuda.peek(target)
-        if cached is not None:
-            return cached
-        with torch.cuda.device(target):
-            if not torch.cuda.is_current_stream_capturing():
-                return _calibrated_window_cuda(target)
-            return _calibrated_window_cuda.transfer_capturing(target)
+        return _calibrated_window_cuda(target)
     return _calibrated_window_cpu().to(device=target)
 
 

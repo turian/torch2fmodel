@@ -40,13 +40,7 @@ def _noise_weight(device) -> torch.Tensor:
     if target.type == "cpu":
         return _noise_weight_cpu()
     if target.type == "cuda":
-        cached = _noise_weight_cuda.peek(target)
-        if cached is not None:
-            return cached
-        with torch.cuda.device(target):
-            if not torch.cuda.is_current_stream_capturing():
-                return _noise_weight_cuda(target)
-            return _noise_weight_cuda.transfer_capturing(target)
+        return _noise_weight_cuda(target)
     return _noise_weight_cpu().to(device=target)
 
 

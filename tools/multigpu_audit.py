@@ -19,7 +19,6 @@ Modes:
 from __future__ import annotations
 
 import argparse
-from contextlib import nullcontext
 from datetime import datetime, timedelta, timezone
 import importlib.util
 import json
@@ -36,12 +35,6 @@ import threading
 import time
 import traceback
 from typing import Any
-
-# Append only for direct invocation so an installed wheel takes precedence.
-# Modal sets PYTHONPATH to the staged archive root to test that exact source.
-_REPO_ROOT = str(Path(__file__).resolve().parents[1])
-if __name__ == "__main__" and _REPO_ROOT not in sys.path:
-    sys.path.append(_REPO_ROOT)
 
 # Pinned container images (>= 14 days old as of 2026-12-18).
 PINNED_IMAGES: dict[str, dict[str, str]] = {
@@ -804,26 +797,37 @@ def run_p0_1() -> dict[str, Any]:
     _assert_bitwise_equal(d4_outputs[0], d4_outputs[2], "D4.0_vs_0_again")
     results["d4_checked"] = True
 
-    # Planted negative controls for P0.1:
-    # 1) 1-ULP difference caught by _assert_bitwise_equal
-    one = torch.tensor([1.0], dtype=torch.float64, device="cuda:1")
-    one_plus_ulp = torch.nextafter(one, torch.tensor([2.0], dtype=torch.float64, device="cuda:1"))
+    # Plant both mistakes inside a real shifted schedule. Perturb the
+    # reported clipped score only so backward still uses the real raw score.
+    from unittest.mock import patch
+    original = _twof_score.score_from_features
+    schedule = (0, 0, 0)
+    _, _, clean = _run_api_schedule("score_from_features", 1, schedule)
+
+    def misplaced_call(*args):
+        score = original(*args)
+        torch.empty((16,), dtype=torch.float64, device="cuda:0")
+        changed = torch.nextafter(score.clipped.detach(), torch.full_like(score.clipped, float("inf")))
+        return score._replace(clipped=changed)
+
+    violations = results["other_gpu_alloc_violations"]
+    prior = len(violations)
+    with patch.object(_twof_score, "score_from_features", misplaced_call):
+        _, _, changed = _run_api_schedule("score_from_features", 1, schedule)
+    if len(violations) != prior + 1 or violations[-1]["alloc_delta"] <= 0:
+        raise AssertionError("Planted other-GPU allocation control was NOT caught!")
+    results["negative_controls"]["other_gpu_alloc_witness"] = violations.pop()
+    results["negative_controls"]["other_gpu_alloc_caught"] = True
     try:
-        _assert_bitwise_equal(one, one_plus_ulp, "planted_1ulp")
-        raise AssertionError("Planted 1-ULP control was NOT caught!")
+        _assert_bitwise_equal(clean[1], changed[1], "planted_1ulp")
     except AssertionError as exc:
         if "bitwise mismatch" not in str(exc):
             raise
         results["negative_controls"]["1_ulp_caught"] = True
-
-    # 2) Stray allocation on other GPU caught by _alloc_count
-    before = _alloc_count(0)
-    _stray = torch.empty((16,), dtype=torch.float64, device="cuda:0")
-    after = _alloc_count(0)
-    del _stray
-    if after - before <= 0:
-        raise AssertionError("Planted other-GPU allocation control was NOT caught!")
-    results["negative_controls"]["other_gpu_alloc_caught"] = True
+    else:
+        raise AssertionError("Planted 1-ULP control was NOT caught!")
+    _, _, restored = _run_api_schedule("score_from_features", 1, schedule)
+    _assert_bitwise_equal(clean[1], restored[1], "restored clipped score")
 
     if results["other_gpu_alloc_violations"]:
         raise AssertionError(
@@ -852,8 +856,6 @@ def _serialize_arg(x: Any) -> Any:
             "is_complex": x.is_complex(),
             "is_floating": x.is_floating_point(),
             "is_bool": x.dtype == torch.bool,
-            "min": 0.0,
-            "max": 1.0,
         }
     if isinstance(x, (int, float, bool, str, type(None))):
         return x
@@ -884,17 +886,11 @@ def _reconstruct_arg(spec: Any, dev, rng):
                 im = torch.randn(shape, generator=rng, dtype=torch.float64)
                 t = torch.complex(re, im).to(dtype=dtype, device=tdev)
             elif spec["is_floating"]:
-                lo = spec["min"]
-                hi = spec["max"]
-                if lo >= 0.0:
-                    # Strictly positive safe range avoids domain errors in log/pow/div.
-                    t = (torch.rand(shape, generator=rng, dtype=torch.float64) * 2.0 + 0.5).to(dtype=dtype, device=tdev)
-                else:
-                    t = (torch.randn(shape, generator=rng, dtype=torch.float64) * 0.5).to(dtype=dtype, device=tdev)
+                # Synthetic positive inputs keep log, pow and div in domain.
+                t = (torch.rand(shape, generator=rng, dtype=torch.float64) * 2.0 + 0.5).to(dtype=dtype, device=tdev)
             else:
-                lo = int(max(-8, min(0, spec["min"])))
-                hi = int(max(lo + 2, min(8, spec["max"] + 1)))
-                t = torch.randint(lo, hi, shape, generator=rng, dtype=torch.int64).to(dtype=dtype, device=tdev)
+                # Exercise more than binary values without widening bool inputs.
+                t = torch.randint(0, 8, shape, generator=rng, dtype=torch.int64).to(dtype=dtype, device=tdev)
             return t
         if "__dtype__" in spec:
             return getattr(torch, spec["__dtype__"].replace("torch.", ""))
@@ -1052,7 +1048,6 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
     if not canary_in_prof:
         raise AssertionError("Planted backward canary op was NOT seen by torch.profiler!")
 
-    l2_packet_names = {entry["op"].split(".")[0] for entry in l2_ops.values()}
     profiler_short = {k.removeprefix("aten::") for k in profiler_aten}
     # Normalize profiler names (ignore internal helpers like _local_scalar_dense / to / empty_strided).
     l2_short = {entry["op"].removeprefix("aten.").split(".")[0] for entry in l2_ops.values()}
@@ -1290,7 +1285,7 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
     ctrl_ldexp = _run_ctrl("ldexp")
     ctrl_add = _run_ctrl("add")
     if not ctrl_ldexp.get("caught"):
-        raise AssertionError(f"P0.2 positive control (unguarded torch.ldexp) did NOT fail: {ctrl_ldexp}")
+        raise AssertionError(f"Unguarded torch.ldexp now passes. Check whether upstream PyTorch fixed the device bug and reconsider the guard: {ctrl_ldexp}")
     if not ctrl_add.get("passed"):
         raise AssertionError(f"P0.2 clean control (aten.add) failed: {ctrl_add}")
 
@@ -1406,10 +1401,23 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
+def _table_calls(device):
+    from torch2fmodel import batch, excitation, power, temporal
+
+    return {
+        "noise_weight": lambda: batch._noise_weight(device),
+        "spread_lower": lambda: excitation._spread_lower(109, device),
+        "basic_upper_base": lambda: excitation._basic_upper_base(device),
+        "excitation_constants": lambda: excitation._excitation_constants(device),
+        "calibrated_window": lambda: power._calibrated_window(device),
+        "basic_retention_030": lambda: temporal._basic_retention(0.030, device),
+        "basic_retention_050": lambda: temporal._basic_retention(0.050, device),
+    }
+
+
 def _run_p0_3_process_cold_check() -> dict[str, Any]:
     """Verify genuine process-cold capture raises the explicit warmup RuntimeError."""
     import torch
-    from torch2fmodel import batch
 
     check_preflight()
     dev1 = torch.device("cuda", 1)
@@ -1428,35 +1436,41 @@ def _run_p0_3_process_cold_check() -> dict[str, Any]:
 
     g1 = torch.cuda.CUDAGraph()
     expected_phrase = "cannot be staged for the first time during CUDA graph capture"
-    caught = False
-    error_message: str | None = None
+    calls = _table_calls(dev1)
+    rejected = {}
+    marker = torch.zeros(1, device=dev1)
+    torch.cuda.synchronize(1)
     torch.cuda.set_device(0)
     with torch.cuda.stream(s1):
         g1.capture_begin()
         try:
             with torch.cuda.device(0):
-                try:
-                    _ = batch._noise_weight(dev1)
-                except RuntimeError as exc:
-                    if expected_phrase in str(exc):
-                        caught = True
-                        error_message = str(exc)
+                for name, call in calls.items():
+                    try:
+                        call()
+                    except RuntimeError as exc:
+                        if expected_phrase not in str(exc) or "eager warmup call on CUDA" not in str(exc):
+                            raise
+                        rejected[name] = str(exc)
                     else:
-                        raise
+                        raise AssertionError(f"{name}: first use during capture did not request warmup")
+                    if torch.cuda.current_device() != 0:
+                        raise AssertionError(f"{name}: rejection changed the current device")
+            marker.add_(1)
         finally:
-            try:
-                g1.capture_end()
-            except Exception:
-                pass
-    torch.cuda.synchronize(1)
+            g1.capture_end()
+        g1.replay()
+    s1.synchronize()
+    if marker.item() != 1:
+        raise AssertionError("Capture did not survive the warmup errors")
     snap_after = _cuda_cache_state_snapshot()
     state_after = _classify_cuda_cache_state(snap_after)
     result = {
-        "ok": caught and state_after == "process-cold",
+        "ok": len(rejected) == 7 and state_after == "process-cold",
         "cache_state_before": state_before,
         "cache_state_after": state_after,
-        "expected_runtime_error_caught": caught,
-        "error_message": error_message,
+        "rejected": rejected,
+        "marker": marker.item(),
         "state_before": snap_before,
         "state_after": snap_after,
     }
@@ -1467,9 +1481,62 @@ def _run_p0_3_process_cold_check() -> dict[str, Any]:
     return result
 
 
+def _replay_after_eviction(device, stream, mode):
+    """Exercise a real warm table and a planted borrowed-address control in one graph."""
+    import torch
+    from torch2fmodel import excitation
+
+    cache = excitation._spread_lower_cuda
+    cache.cache_clear()
+    warm = excitation._spread_lower(109, device).remaining
+    expected = torch.arange(109, 0, -1, device=device, dtype=torch.int64)
+    graph = torch.cuda.CUDAGraph()
+    torch.cuda.synchronize(device)
+    with torch.cuda.stream(stream):
+        graph.capture_begin()
+        try:
+            with torch.cuda.device(0):
+                current = excitation._spread_lower(109, device).remaining
+            observed = current.clone()
+            borrowed = warm.clone()
+        finally:
+            graph.capture_end()
+    del current
+
+    with torch.cuda.device(device):
+        graph.replay()
+        _assert_bitwise_equal(observed, expected, f"{mode}.baseline")
+        _assert_bitwise_equal(borrowed, expected, f"{mode}.control.baseline")
+        if mode == "clear":
+            cache.cache_clear()
+        elif mode == "fifo":
+            for n in range(1, cache.cache_info().maxsize + 1):
+                excitation._spread_lower(n, device)
+        else:
+            raise ValueError(mode)
+        with cache._lock:
+            if (109, device) in cache._cache:
+                raise AssertionError(f"{mode}: the captured key was not evicted")
+        # Keep the old allocation alive so its reuse is deterministic and safe.
+        # Overwrite exactly its bytes, then replay and restore both paths.
+        warm.fill_(7)
+        observed.zero_()
+        graph.replay()
+        _assert_bitwise_equal(observed, expected, f"{mode}.after_reuse")
+        _assert_bitwise_equal(borrowed, torch.full_like(expected, 7), f"{mode}.control.after_reuse")
+        result = dict(mode=mode, entries=cache.cache_info().currsize, observed=observed.tolist(),
+                      borrowed=borrowed.tolist())
+        warm.copy_(expected)
+        observed.zero_()
+        graph.replay()
+        _assert_bitwise_equal(observed, expected, f"{mode}.restored")
+        _assert_bitwise_equal(borrowed, expected, f"{mode}.control.restored")
+        result["restored"] = borrowed.tolist()
+    return result
+
+
 def run_p0_3() -> dict[str, Any]:
     import torch
-    from torch2fmodel import batch, excitation, power, temporal
 
     check_preflight()
     dev0 = torch.device("cuda", 0)
@@ -1493,29 +1560,16 @@ def run_p0_3() -> dict[str, Any]:
             f"stdout:\n{cold_proc.stdout}\nstderr:\n{cold_proc.stderr}"
         )
 
-    # Reference outputs aligned on cuda:1 (populates both GPU _cache and retained CPU _pinned).
+    def _call_tables(target_dev):
+        return {key: call() for key, call in _table_calls(target_dev).items()}
+
+    # Aligned eager reference copies outlive all cache resets.
     with torch.cuda.device(1):
         ref_map = {
-            "noise_weight": batch._noise_weight(dev1).detach().clone(),
-            "spread_lower": tuple(t.detach().clone() for t in excitation._spread_lower(109, dev1)),
-            "basic_upper_base": excitation._basic_upper_base(dev1).detach().clone(),
-            "excitation_constants": tuple(t.detach().clone() for t in excitation._excitation_constants(dev1)),
-            "calibrated_window": power._calibrated_window(dev1).detach().clone(),
-            "basic_retention_030": temporal._basic_retention(0.030, dev1).detach().clone(),
-            "basic_retention_050": temporal._basic_retention(0.050, dev1).detach().clone(),
+            key: tuple(t.detach().clone() for t in val) if isinstance(val, tuple) else val.detach().clone()
+            for key, val in _call_tables(dev1).items()
         }
         torch.cuda.synchronize(1)
-
-    def _call_all_6(target_dev):
-        return {
-            "noise_weight": batch._noise_weight(target_dev),
-            "spread_lower": excitation._spread_lower(109, target_dev),
-            "basic_upper_base": excitation._basic_upper_base(target_dev),
-            "excitation_constants": excitation._excitation_constants(target_dev),
-            "calibrated_window": power._calibrated_window(target_dev),
-            "basic_retention_030": temporal._basic_retention(0.030, target_dev),
-            "basic_retention_050": temporal._basic_retention(0.050, target_dev),
-        }
 
     def _assert_matches_ref(got_map, label: str):
         for k, ref_v in ref_map.items():
@@ -1529,9 +1583,6 @@ def run_p0_3() -> dict[str, Any]:
                 if got_v.device != dev1:
                     raise AssertionError(f"{label}.{k} on {got_v.device}, expected {dev1}")
                 _assert_bitwise_equal(ref_v, got_v, f"{label}.{k}")
-
-    def _cache_sizes():
-        return _cuda_cache_state_snapshot()["gpu_entries"]
 
     report: dict[str, Any] = {
         "cell": "P0.3",
@@ -1565,7 +1616,7 @@ def run_p0_3() -> dict[str, Any]:
             _clear_all_cuda_caches()
         else:
             with torch.cuda.device(1):
-                _ = _call_all_6(dev1)
+                _ = _call_tables(dev1)
                 torch.cuda.synchronize(1)
 
         snap_before = _cuda_cache_state_snapshot()
@@ -1590,7 +1641,7 @@ def run_p0_3() -> dict[str, Any]:
                         bare_seen_during_c1_cap = bool(torch.cuda.is_current_stream_capturing())
                         with torch.cuda.device(1):
                             guarded_seen_during_c1_cap = bool(torch.cuda.is_current_stream_capturing())
-                        got = _call_all_6(dev1)
+                        got = _call_tables(dev1)
                         if torch.cuda.current_device() != 0:
                             raise AssertionError("P0.3 Case 3A leaked current_device")
                         with torch.cuda.device(1):
@@ -1605,10 +1656,7 @@ def run_p0_3() -> dict[str, Any]:
                             )
                             buf1.copy_(acc)
                 finally:
-                    try:
-                        g1.capture_end()
-                    except Exception:
-                        pass
+                    g1.capture_end()
             with torch.cuda.device(1):
                 g1.replay()
                 torch.cuda.synchronize(1)
@@ -1649,7 +1697,7 @@ def run_p0_3() -> dict[str, Any]:
             _clear_all_cuda_caches()
         else:
             with torch.cuda.device(1):
-                _ = _call_all_6(dev1)
+                _ = _call_tables(dev1)
                 torch.cuda.synchronize(1)
 
         snap_before = _cuda_cache_state_snapshot()
@@ -1679,7 +1727,7 @@ def run_p0_3() -> dict[str, Any]:
                     def _t1():
                         try:
                             torch.cuda.set_device(0)
-                            holder["got"] = _call_all_6(dev1)
+                            holder["got"] = _call_tables(dev1)
                             holder["dev"] = torch.cuda.current_device()
                         except Exception as exc:
                             holder["err"] = exc
@@ -1693,7 +1741,7 @@ def run_p0_3() -> dict[str, Any]:
                         raise AssertionError("P0.3 Case 3B cross-thread leaked current_device")
                     got1 = holder["got"]
                 else:
-                    got1 = _call_all_6(dev1)
+                    got1 = _call_tables(dev1)
                     if torch.cuda.current_device() != 0:
                         raise AssertionError("P0.3 Case 3B leaked current_device")
             finally:
@@ -1718,6 +1766,8 @@ def run_p0_3() -> dict[str, Any]:
         if mode == "fully_warm":
             report["bare_query_negative_controls"]["cuda0_capturing_bare_returned"] = bare_seen_during_c0_cap
             report["bare_query_negative_controls"]["cuda0_capturing_guarded_returned"] = guarded_seen_during_c0_cap
+
+    report["replay_after_eviction"] = [_replay_after_eviction(dev1, s1, mode) for mode in ("clear", "fifo")]
 
     # Verify planted bare-query controls actually inverted as expected!
     nc = report["bare_query_negative_controls"]
@@ -1915,43 +1965,19 @@ def run_p0_4() -> dict[str, Any]:
 
 
 def _install_nosync_cache_mutant() -> None:
-    """Monkeypatch _CudaTableCache.__call__ to omit stream.synchronize() (isolated negative control)."""
-    import torch
+    """Omit just the publication barrier in the isolated mutant process."""
+    import inspect
+    import textwrap
     from torch2fmodel import reducers
 
-    def _call_without_sync(self, *args: Any) -> Any:
-        with self._lock:
-            val = self._cache.get(args)
-            if val is not None:
-                self._hits += 1
-                return val
-        device = args[-1]
-        cpu_args = args[:-1]
-        exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-        with exit_inference, torch.no_grad(), torch.cuda.device(device):
-            cpu_val = self._cpu_fn(*cpu_args)
-            with self._lock:
-                pinned = self._pinned.get(cpu_args)
-            if pinned is None:
-                pinned = reducers._pin_tree(cpu_val)
-                with self._lock:
-                    self._pinned.setdefault(cpu_args, pinned)
-            stream = torch.cuda.default_stream(device)
-            with torch.cuda.stream(stream):
-                gpu_val = reducers._to_device_tree(pinned, device, non_blocking=True)
-            # Deliberately omit stream.synchronize() for negative-control testing.
-        with self._lock:
-            existing = self._cache.get(args)
-            if existing is not None:
-                self._hits += 1
-                return existing
-            if len(self._cache) >= self._maxsize:
-                self._cache.pop(next(iter(self._cache)))
-            self._cache[args] = gpu_val
-            self._misses += 1
-            return gpu_val
-
-    reducers._CudaTableCache.__call__ = _call_without_sync  # type: ignore[method-assign]
+    method = reducers._CudaTableCache.__call__
+    source = textwrap.dedent(inspect.getsource(method))
+    barrier = "stream.synchronize()"
+    if source.count(barrier) != 1:
+        raise AssertionError("Expected exactly one CUDA table upload barrier")
+    namespace = {}
+    exec(source.replace(barrier, "pass"), vars(reducers), namespace)
+    reducers._CudaTableCache.__call__ = namespace["__call__"]
 
 
 def run_p0_5_body(*, drop_cache_sync: bool = False) -> dict[str, Any]:
@@ -2344,6 +2370,8 @@ def run_p0_5_orchestrated() -> dict[str, Any]:
     # Planted mutant negative control: omit stream.synchronize() from _CudaTableCache.__call__
     # in an isolated subprocess and verify the real cold side-stream check catches the race
     # with the exact expected failure signature (refusing arbitrary crashes like ImportError/OOM).
+    # This isolated negative control can deliberately trigger a GPU error
+    # (including Xid 43). Correlate health alerts with the cold-block markers.
     mp_res = subprocess.run(
         [sys.executable, "-u", str(Path(__file__).resolve()), "_cell", "P0.5_mutant_nosync"],
         capture_output=True,
@@ -2477,7 +2505,9 @@ def _p0_6_worker(rank: int, world_size: int, port: int, out_path: str) -> None:
         cpu_err = None
         try:
             _ = m_cpu.compute()
-        except Exception as exc:
+        except RuntimeError as exc:
+            if "cpu" not in str(exc).lower() or "backend" not in str(exc).lower():
+                raise
             cpu_failed = True
             cpu_err = f"{type(exc).__name__}: {exc}"
         rank_report["planted_cpu_state_nccl_failed"] = cpu_failed
@@ -2595,6 +2625,13 @@ def run_p0_6() -> dict[str, Any]:
         r1 = json.loads(Path(f"{out_base}.rank1.json").read_text(encoding="utf-8"))
 
     _verify_distributed_rank_results(r0, r1, refs, tol=1e-11)
+    try:
+        _verify_distributed_rank_results({**r0, "unequal_compute": unweighted_mean}, r1, refs)
+    except AssertionError as exc:
+        if "rank0 unequal: mismatch" not in str(exc):
+            raise
+    else:
+        raise AssertionError("Accepted a mean of rank means on unequal partitions")
 
     summary = {
         "cell": "P0.6",
@@ -2773,6 +2810,13 @@ def _stage_repo(repo_root: Path, archive: Path, revision: str) -> tuple[str, boo
     return commit, dirty
 
 
+def _modal_client():
+    import modal
+    if modal.__version__ != "1.7.0":
+        raise RuntimeError(f"Expected Modal 1.7.0, got {modal.__version__}")
+    return modal
+
+
 def run_modal_audit(args: argparse.Namespace) -> int:
     cells = _parse_cells_arg(args.cells)
     cells_arg = ",".join(cells)
@@ -2788,7 +2832,7 @@ def run_modal_audit(args: argparse.Namespace) -> int:
         if args.dry_run:
             return 0
 
-        import modal
+        modal = _modal_client()
 
         image = (
             modal.Image.from_registry(image_ref)
@@ -2820,7 +2864,15 @@ def run_modal_audit(args: argparse.Namespace) -> int:
                 )
                 cmd = (
                     "set -eu; mkdir /tmp/audit; cd /tmp/audit; "
-                    "tar -xzf /inputs/source.tar.gz; export PYTHONPATH=/tmp/audit; "
+                    "tar -xzf /inputs/source.tar.gz; "
+                    # Build from the committed tree without fetching dependencies.
+                    # Move the package away so no child can import it from cwd.
+                    "python -m pip install --no-index --no-build-isolation --no-deps --break-system-packages .; "
+                    "mv torch2fmodel /tmp/expected-package; "
+                    "installed=$(python -I -c 'from pathlib import Path; import torch2fmodel; "
+                    "print(Path(torch2fmodel.__file__).resolve().parent)'); "
+                    "diff -r -x __pycache__ /tmp/expected-package \"$installed\"; "
+                    "echo INSTALLED_PACKAGE \"$installed\"; "
                     f"python -u tools/multigpu_audit.py run --cells {shlex.quote(cells_arg)}"
                 )
                 if args.also_pytest_audit:
@@ -2837,12 +2889,6 @@ def run_modal_audit(args: argparse.Namespace) -> int:
                         " tests/test_ambient.py"
                         " tests/test_api.py -v"
                         " && CUDA_VISIBLE_DEVICES='' python -u -m unittest tests/test_cuda_multigpu_audit.py -v"
-                    )
-                if args.check_dist:
-                    cmd += (
-                        " && mkdir -p /tmp/dist"
-                        " && python -u -c 'import uv_build; uv_build.build_sdist(\"/tmp/dist\"); uv_build.build_wheel(\"/tmp/dist\")'"
-                        " && python -u scripts/check_dist.py --mode public --dist-dir /tmp/dist"
                     )
                 proc = sandbox.exec("sh", "-c", cmd)
                 for line in proc.stdout:
@@ -2867,7 +2913,7 @@ def run_modal_audit(args: argparse.Namespace) -> int:
 
 def run_modal_ldexp_repro(args: argparse.Namespace) -> int:
     keys = _parse_versions_arg(args.versions)
-    import modal
+    modal = _modal_client()
 
     overall = 0
     for key in keys:
@@ -2955,7 +3001,6 @@ def main(argv: list[str] | None = None) -> int:
     p_modal.add_argument("--timeout", type=int, default=420)
     p_modal.add_argument("--also-pytest-audit", action="store_true")
     p_modal.add_argument("--also-existing-multigpu", action="store_true")
-    p_modal.add_argument("--check-dist", action="store_true")
 
     p_ldexp = sub.add_parser("ldexp-repro", help="Run minimal PyTorch-only torch.ldexp repro on Modal L4:2")
     p_ldexp.add_argument(

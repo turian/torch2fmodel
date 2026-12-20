@@ -217,13 +217,7 @@ def _spread_lower(n: int, device) -> _SpreadLowerConstants:
     if target.type == "cpu":
         return _spread_lower_cpu(n)
     if target.type == "cuda":
-        cached = _spread_lower_cuda.peek(n, target)
-        if cached is not None:
-            return cached
-        with torch.cuda.device(target):
-            if not torch.cuda.is_current_stream_capturing():
-                return _spread_lower_cuda(n, target)
-            return _spread_lower_cuda.transfer_capturing(n, target)
+        return _spread_lower_cuda(n, target)
     return _SpreadLowerConstants(*(t.to(device=target) for t in _spread_lower_cpu(n)))
 
 
@@ -243,13 +237,7 @@ def _basic_upper_base(device) -> torch.Tensor:
     if target.type == "cpu":
         return _basic_upper_base_cpu()
     if target.type == "cuda":
-        cached = _basic_upper_base_cuda.peek(target)
-        if cached is not None:
-            return cached
-        with torch.cuda.device(target):
-            if not torch.cuda.is_current_stream_capturing():
-                return _basic_upper_base_cuda(target)
-            return _basic_upper_base_cuda.transfer_capturing(target)
+        return _basic_upper_base_cuda(target)
     return _basic_upper_base_cpu().to(device=target)
 
 
@@ -387,13 +375,7 @@ def _excitation_constants(device) -> _ExcitationConstants:
     if target.type == "cpu":
         return _excitation_constants_cpu()
     if target.type == "cuda":
-        cached = _excitation_constants_cuda.peek(target)
-        if cached is not None:
-            return cached
-        with torch.cuda.device(target):
-            if not torch.cuda.is_current_stream_capturing():
-                return _excitation_constants_cuda(target)
-            return _excitation_constants_cuda.transfer_capturing(target)
+        return _excitation_constants_cuda(target)
     return _ExcitationConstants(*(t.to(device=target) for t in _excitation_constants_cpu()))
 
 

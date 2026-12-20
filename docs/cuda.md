@@ -140,6 +140,35 @@ For a bounded run on two L4 GPUs we remove `--dry-run` and retain the
 this comparison because changing the image would confound a repeat of
 [the earlier run](https://github.com/turian/torch2fmodel/pull/489).
 
+### CUDA graph replay after clearing constant tables
+
+Before capturing a constant-table lookup, we run it eagerly once on CUDA.
+This stages pinned CPU data for each key. Attempting a first lookup during
+capture raises a warmup error. During capture, even a warm lookup copies
+from pinned memory into the graph's allocation pool. Clearing the eager GPU
+cache or evicting a key leaves the pinned source alive for replay. This
+extra host-to-device transfer applies on each graph replay. The check covers
+private constant-table lookups only. It makes no claim that an entire
+scoring call supports CUDA graph capture.
+
+```sh
+MODAL_PROFILE=turian uv run --script tools/multigpu_audit.py modal --cells P0.3 --commit HEAD --timeout 120
+```
+
+We install a wheel built from the selected commit and check its package
+files against the staged source. In a fresh process we require a warmup error
+for seven keys across six helpers, then replay a marker in the same graph.
+After warmup we capture the remaining-band counts from 109 down to 1. After
+a clear and separately after FIFO eviction, we overwrite the retired buffer
+with sevens, replay, restore and replay again. We hold the retired allocation
+to make the overwrite deterministic. A control that borrows its address
+must read the sevens while the real lookup still returns the original counts.
+We run this on two GPUs because capture on device 1 must work with device 0
+current. Hosted CPU checks cover the error and cache classification, with
+live graph replay reserved for this bounded run.
+
+### Device comparisons
+
 We compare each `score_batch` Hessian-vector product with the first two
 aligned calls. Each schedule specifies the current device at forward,
 first backward and second backward, in that order. We also run the second

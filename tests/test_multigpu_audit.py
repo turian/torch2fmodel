@@ -432,6 +432,16 @@ class MultiGpuAuditCliAndCellSelectionTests(unittest.TestCase):
     def setUpClass(cls):
         cls.mod = _load_multigpu_audit()
 
+    def test_integer_replay_is_not_binary(self):
+        source = torch.arange(64, dtype=torch.int64)
+        spec = self.mod._serialize_arg(source)
+        self.assertNotIn("min", spec)
+        self.assertNotIn("max", spec)
+        rebuilt = self.mod._reconstruct_arg(spec, source.device, torch.Generator().manual_seed(44200))
+        self.assertEqual(rebuilt.dtype, source.dtype)
+        self.assertGreater(rebuilt.max().item(), 1)
+        self.assertLess(rebuilt.max().item(), 8)
+
     def test_parse_cells_arg_accepts_valid_and_rejects_empty_or_invalid(self):
         self.assertEqual(self.mod._parse_cells_arg("all"), list(self.mod.ALL_CELLS))
         self.assertEqual(self.mod._parse_cells_arg("P0.1, P0.5"), ["P0.1", "P0.5"])
