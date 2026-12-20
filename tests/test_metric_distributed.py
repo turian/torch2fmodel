@@ -165,6 +165,16 @@ class TorchMetricsAndDtypeHardening(unittest.TestCase):
         self.assertTrue(torch.isnan(empty_col["two_f"]).item())
         self.assertTrue(torch.isnan(empty_col["stereo"]).item())
 
+    def test_identical_metrics_can_share_a_compute_group(self):
+        first, second = _joint_stereo_batches()
+        collection = MetricCollection({"a": twof.TwoFModel(), "b": twof.TwoFModel()})
+        collection.update(*first)
+        self.assertEqual(len(collection.compute_groups), 1)
+        collection.update(*second)
+        expected = torch.cat([two_f_model(*pair).flatten() for pair in (first, second)]).mean()
+        for result in collection.compute().values():
+            torch.testing.assert_close(result, expected, rtol=1e-12, atol=1e-12)
+
     def test_metric_collection_mono_then_stereo_prevents_grouping_corruption(self):
         (p1, t1), (p2, t2) = _joint_stereo_batches()
         # [B, 1, T] mono batch where TwoFModel() and TwoFModel(channel_dim=-2) match identically,
@@ -721,6 +731,69 @@ def _run_dist_worker(rank: int, store_path: str) -> None:
         dist.destroy_process_group()
 
 
+class _Gain(torch.nn.Module):
+    def __init__(self, device):
+        super().__init__()
+        self.gain = torch.nn.Parameter(torch.tensor(0.85, device=device))
+
+    def forward(self, x):
+        return self.gain * x
+
+
+def _check_uneven_gradient(rank, preds, target):
+    """DDP averages gradients across ranks, so weight each local mean by its count."""
+    device = preds.device
+    model = torch.nn.parallel.DistributedDataParallel(
+        _Gain(device), device_ids=[rank] if device.type == "cuda" else None
+    )
+    gain = model.module.gain.detach().clone().requires_grad_()
+    scores = two_f_model(gain * preds, target, channel_dim=-2)
+    naive = (scores[:1].mean() + scores[1:].mean()) / 2
+    wrong, = torch.autograd.grad(naive, gain, retain_graph=True)
+    expected, = torch.autograd.grad(scores.mean(), gain)
+    assert expected.abs() > 1e-7
+    assert not torch.isclose(wrong, expected, rtol=1e-4, atol=1e-7)
+
+    shard = slice(0, 1) if rank == 0 else slice(1, 3)
+    metric = twof.TwoFModel(channel_dim=-2).to(device)
+    mean = metric(model(preds[shard]), target[shard])
+    count = len(preds[shard])
+    assert metric.total.item() == count
+    (mean * (dist.get_world_size() * count / len(preds))).backward()
+    torch.testing.assert_close(model.module.gain.grad, expected, rtol=1e-4, atol=1e-7)
+    torch.testing.assert_close(metric.compute(), scores.detach().mean(), rtol=1e-6, atol=1e-7)
+
+
+def _check_rank_overflow(rank, device):
+    limit = torch.iinfo(torch.int64).max
+    metric = twof.TwoFModel().to(device)
+    for count, value, field in (
+        (limit if rank == 0 else 1, 1.0, "total"),
+        (1, 1e308, "sum_score"),
+    ):
+        metric.reset()
+        metric.merge_state({
+            "total": torch.tensor(count, dtype=torch.int64),
+            "sum_score": torch.tensor(value, dtype=torch.float64),
+        })
+        for action in (metric.sync, metric.compute):
+            with unittest.TestCase().assertRaisesRegex(OverflowError, field):
+                action()
+            assert not metric._is_synced and metric._cache is None
+            assert metric._computed is None
+            assert metric.total.device == metric.sum_score.device == device
+            assert metric.total.item() == count and metric.sum_score.item() == value
+
+    # Same group and metric recover at the exact int64 limit.
+    metric.reset()
+    metric.total.fill_(limit - 1 if rank == 0 else 1)
+    metric.sum_score.fill_(1)
+    metric.sync()
+    assert metric.total.item() == limit and metric.sum_score.item() == 2
+    metric.unsync()
+    assert metric.total.item() == (limit - 1 if rank == 0 else 1)
+
+
 def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gloo") -> None:
     torch.set_num_threads(1)
     if backend == "nccl":
@@ -787,6 +860,9 @@ def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gl
         assert local_only._computed is cached_local
         assert local_only.compute() is cached_local
 
+        _check_uneven_gradient(rank, p2, t2)
+        _check_rank_overflow(rank, device)
+
         dist.barrier()
     finally:
         dist.destroy_process_group()
@@ -810,27 +886,46 @@ class DistributedTwoFModel(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as work:
             store_path = os.path.join(work, "dist_store")
-            procs = [
-                subprocess.Popen(
-                    [*base_cmd, script, worker_flag, str(rank), store_path],
-                    env=env,
-                    stdout=subprocess.PIPE,
-                    stderr=subprocess.PIPE,
-                    text=True,
-                )
-                for rank in range(2)
-            ]
-            outputs = []
+            commands = [[*base_cmd, script, worker_flag, str(rank), store_path] for rank in range(2)]
+            self._run_workers(commands, env, timeout)
+
+    def _run_workers(self, commands, env, timeout):
+        # Drain both workers without blocking on a full pipe from the other rank.
+        with tempfile.TemporaryFile() as first, tempfile.TemporaryFile() as second:
+            logs = [first, second]
+            procs = []
+            timed_out = False
             try:
+                for cmd, log in zip(commands, logs, strict=True):
+                    procs.append(subprocess.Popen(cmd, env=env, stdout=log, stderr=subprocess.STDOUT))
                 for proc in procs:
-                    out, err = proc.communicate(timeout=timeout)
-                    outputs.append((proc.returncode, out, err))
-            except Exception:
+                    proc.wait(timeout=timeout)
+            except subprocess.TimeoutExpired:
+                timed_out = True
+            finally:
                 for proc in procs:
-                    proc.kill()
-                raise
-            for rank, (code, out, err) in enumerate(outputs):
-                self.assertEqual(code, 0, f"rank {rank} exited {code}\nstdout:\n{out}\nstderr:\n{err}")
+                    if proc.poll() is None:
+                        proc.kill()
+                    proc.wait()
+            if timed_out or any(p.returncode for p in procs):
+                lines = [f"timeout after {timeout}s" if timed_out else "worker failure"]
+                for rank, (proc, log) in enumerate(zip(procs, logs, strict=True)):
+                    log.seek(max(0, log.seek(0, os.SEEK_END) - 8192))
+                    tail = log.read().decode(errors="replace")
+                    lines.append(f"rank {rank} exited {proc.returncode}\n{tail}")
+                self.fail("\n".join(lines))
+
+    def test_peer_error_keeps_both_rank_diagnostics(self):
+        commands = [
+            [sys.executable, "-c", "raise ConnectionResetError('peer reset')"],
+            [sys.executable, "-c", "print('x' * 100000, flush=True); raise ValueError('primary failure')"],
+        ]
+        with self.assertRaises(AssertionError) as error:
+            self._run_workers(commands, os.environ.copy(), 30)
+        report = str(error.exception)
+        for detail in ("rank 0 exited 1", "peer reset", "rank 1 exited 1", "primary failure"):
+            self.assertIn(detail, report)
+        self.assertLess(len(report), 17000)
 
     @unittest.skipUnless(
         dist.is_available() and dist.is_gloo_available(),
@@ -856,6 +951,22 @@ class DistributedTwoFModel(unittest.TestCase):
     )
     def test_two_rank_nccl_uneven_updates_after_compute_without_reset(self):
         self._run_two_rank_subprocess("--dist-uneven-cache-nccl-worker", timeout=45)
+
+    def test_rank_total_can_overflow_to_a_positive_number(self):
+        limit = torch.iinfo(torch.int64).max
+        metric = twof.TwoFModel(distributed_available_fn=lambda: True)
+        metric.total.fill_(limit)
+        metric.sum_score.fill_(1)
+
+        def triple(value, group=None):
+            return [value, value, value]
+
+        # A check of the reduced sign alone would accept this wrapped total.
+        assert torch.stack(triple(metric.total)).sum().item() == limit - 2
+        with self.assertRaisesRegex(OverflowError, "total"):
+            metric.sync(dist_sync_fn=triple)
+        assert metric.total.item() == limit and metric.sum_score.item() == 1
+        assert not metric._is_synced and metric._cache is None
 
     def test_distributed_compute_cache_bypass_and_negative_control(self):
         (p1, t1), (p2, t2) = _joint_stereo_batches()
@@ -1188,7 +1299,8 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                                     sys.settrace(None)
                                     # Interrupts injected inside torch.amp.autocast.__enter__ can
                                     # leave PyTorch's thread-local autocast nesting counter elevated.
-                                    _restore_autocast()
+                                    if points[stop - 1][0] == "autocast_mode.py":
+                                        _restore_autocast()
                                 self.assertTrue(
                                     raised,
                                     f"{mode}@{stop} ({points[stop - 1]}) swallowed KeyboardInterrupt",

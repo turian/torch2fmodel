@@ -13,6 +13,7 @@ import torch.distributed as dist
 
 try:
     from torchmetrics import Metric
+    from torchmetrics.utilities.distributed import gather_all_tensors
 except ModuleNotFoundError as exc:
     if exc.name == "torchmetrics" or (exc.name or "").startswith("torchmetrics."):
         raise ModuleNotFoundError(
@@ -415,8 +416,8 @@ class TwoFModel(Metric):
         guard = _RestoreOnError(self, always_restore=True) if recomputing else self._restore_on_error()
         prev_recomputing = getattr(self, "_recomputing_forward", False)
         with _cuda_device_guard(self.sum_score.device), _autocast_disabled(self.sum_score.device), guard:
-            self._recomputing_forward = recomputing
             try:
+                self._recomputing_forward = recomputing
                 value = super().forward(preds, target)
             finally:
                 self._recomputing_forward = prev_recomputing
@@ -428,6 +429,38 @@ class TwoFModel(Metric):
                     self._forward_cache = self._forward_cache.detach()
                 self._detach_state()
             return value
+
+    def sync(
+        self,
+        dist_sync_fn: Callable | None = None,
+        process_group: Any = None,
+        should_sync: bool = True,
+        distributed_available: Callable | None = None,
+    ) -> None:
+        """Reject overflowing rank reductions and restore the local state on failure."""
+        gather = gather_all_tensors if dist_sync_fn is None else dist_sync_fn
+        counts = None
+
+        def collect(value: Tensor, group: Any = None) -> list[Tensor]:
+            nonlocal counts
+            gathered = gather(value, group=group)
+            if value.dtype == torch.int64:
+                counts = gathered
+            return gathered
+
+        with _cuda_device_guard(self.sum_score.device), self._restore_on_error():
+            super().sync(collect, process_group, should_sync, distributed_available)
+            if counts is None:  # TorchMetrics skipped synchronization.
+                return
+            # Finish both collectives before checking. A wrapped sum can be
+            # positive again with three ranks, so add the counts as Python ints.
+            totals = torch.stack(counts).tolist()
+            if any(count < 0 for count in totals):
+                raise ValueError("Expected non-negative 'total' counts during sync")
+            if sum(totals) > _INT64_MAX:
+                raise OverflowError("Accumulated 'total' overflows int64 during sync")
+            if not math.isfinite(_scalar_float(self.sum_score)):
+                raise OverflowError("Accumulated 'sum_score' overflows float64 during sync")
 
     def _restore_on_error(self) -> _RestoreOnError:
         return _RestoreOnError(self)

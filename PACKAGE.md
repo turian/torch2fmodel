@@ -130,6 +130,10 @@ retaining the backward graph on the metric. Use `update` to accumulate only,
 `compute` for the example-weighted mean and `reset` between evaluations.
 `compute` synchronizes `float64` `sum_score` and `int64` `total` across an
 initialized `torch.distributed` process group, and it returns `NaN` when empty.
+While distributed synchronization is active, every `compute()` is a collective.
+We call it on all ranks every time, even on ranks without new examples. We use
+`compute_groups=False` in `MetricCollection` when metrics with different
+settings can produce identical states on the first batch.
 Running states keep `float64` and `int64` precision across module dtype casts,
 `.type(...)`, `.set_dtype(...)` and combined device/dtype moves. Keep
 `TwoFModel` outside `DistributedDataParallel` (or set `broadcast_buffers=False`

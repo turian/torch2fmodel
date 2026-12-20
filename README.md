@@ -410,7 +410,11 @@ dataless `meta` cross-device merges with `RuntimeError`. Before mutating state,
 `update()`, `forward()` and `merge_state()` check `int64` count addition and
 `float64` sum finiteness. They raise `OverflowError` on overflow and
 `ValueError` on non-finite or negative batch sums or states, and they leave
-prior totals and cached results unchanged.
+prior totals and cached results unchanged. If the cross-rank count or sum
+overflows, `sync()` and synchronized `compute()` raise `OverflowError` and
+restore the local state. For training with a local batch mean and DDP's default
+gradient averaging, we multiply the loss by `world_size * local_count / global_count`
+before backward to give each example equal weight on unequal shards.
 
 Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`, or pass
 `broadcast_buffers=False` on DDP-wrapped modules that hold registered buffers.
@@ -449,8 +453,10 @@ audit sections on NVIDIA L4 ([docs/cuda.md](docs/cuda.md), closing
 exact-wheel `L4:2` multi-GPU smoke checks for `0.9.3` and `0.9.4` also verified
 non-current `cuda:1` `TwoFModel` parity
 ([0.9.4 CUDA record](https://github.com/turian/verify2fmodel/blob/v0.9.4/results/torch2fmodel/0.9.4/cuda.json)).
-Multi-rank NCCL distributed synchronization of `TwoFModel` remains unmeasured
-here.
+We also ran the [two-rank NCCL test](tests/test_metric_distributed.py) on two
+NVIDIA L4 GPUs using the [0.9.5 sources](https://github.com/turian/torch2fmodel/commit/2c4e9a1ecf5352f378223ea4f9bbc333f62b4cc1).
+Both ranks returned the expected means after alternating one-sided updates
+and repeated `compute()` calls without a reset.
 
 ## Choose an interface
 
