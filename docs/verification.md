@@ -271,8 +271,8 @@ requires the selected mode to match the checkout.
   The publisher rejects any public promotion that lacks valid ODAQ evidence,
   and it requires the current `main` commit and its exact approved tag.
   1. An off-GitHub `schema_version: 2` `odaq.json` and `odaq.sha256` receipt
-     produced by `make odaq-release` at pinned
-     `verify2fmodel@d88ce5b60887bd612db66b2e46b6a0ee1f0255a8` and committed to
+     produced by `make odaq-release` at the
+     [pinned verifier revision](release.md#qualify-once-on-reviewed-torch-main) and committed to
      verify2fmodel under `results/torch2fmodel/X.Y.Z/`.
      [Publisher](../scripts/publish_candidate.py) preflight verifies it by
      calling pinned `replay_odaq --verify-receipt`. Preflight checks schema,
