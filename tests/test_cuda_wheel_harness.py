@@ -16,6 +16,7 @@ def _load(name, relative_path):
 
 modal_wheel = _load("modal_wheel_under_test", "experiments/cuda/modal_wheel.py")
 check_wheel = _load("check_wheel_under_test", "experiments/cuda/check_wheel.py")
+isolation = _load("isolation_under_test", "experiments/cuda/modal_isolation.py")
 decisions = _load("decisions_under_test", "experiments/cuda/decisions.py")
 
 CU126_IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
@@ -98,6 +99,8 @@ class ModalWheelHarnessTests(unittest.TestCase):
                 "/inputs/torch2fmodel-0.9.2-py3-none-any.whl",
                 sha,
                 commit,
+                "--gpu",
+                "RTX-PRO-6000",
                 "--expected-cc",
                 "12.0",
                 "--image-profile",
@@ -106,6 +109,7 @@ class ModalWheelHarnessTests(unittest.TestCase):
             ],
         )
         parsed = check_wheel.parse_args(worker_args)
+        self.assertEqual(parsed.gpu, "RTX-PRO-6000")
         self.assertEqual(parsed.expected_cc, "12.0")
         self.assertEqual(parsed.image_profile, "cu130")
         self.assertTrue(parsed.diagnose_frozen)
@@ -145,40 +149,91 @@ class CheckWheelValidationTests(unittest.TestCase):
             with self.subTest(bad=bad), self.assertRaises(ValueError):
                 check_wheel.parse_cc(bad)
 
-    def test_check_cuda_environment_enforces_profile_count_and_cc_without_vram_hardcode(self):
-        # Accepts diverse VRAM sizes (16 GiB T4, 80 GiB A100, 192 GiB B200) when CC & profile match.
-        check_wheel.check_cuda_environment(
-            "2.13.0+cu126", "12.6", "cu126", 1, (7, 5), "7.5", "Tesla T4", 15 * 2**30
-        )
-        check_wheel.check_cuda_environment(
-            "2.13.0+cu126", "12.6", "cu126", 1, (8, 0), "8.0", "NVIDIA A100-SXM4-80GB", 80 * 2**30
-        )
-        check_wheel.check_cuda_environment(
-            "2.14.1+cu130", "13.0", "cu130", 1, (10, 0), "10.0", "NVIDIA B200", 192 * 2**30
-        )
+    def test_device_name_and_memory_for_every_sku(self):
+        # Published 0.9.5 receipts plus a synthetic H100! example.
+        observed = {
+            "T4": ("Tesla T4", 15651373056),
+            "A10": ("NVIDIA A10G", 23707451392),
+            "A100-40GB": ("NVIDIA A100-SXM4-40GB", 42434232320),
+            "L40S": ("NVIDIA L40S", 47719186432),
+            "H100!": ("NVIDIA H100 80GB HBM3", 80 * 2**30),
+            "H200": ("NVIDIA H200", 150123511808),
+            "B200": ("NVIDIA B200", 191512838144),
+            "B300": ("NVIDIA B300 SXM6 AC", 287438405632),
+            "RTX-PRO-6000": ("NVIDIA RTX PRO 6000 Blackwell Server Edition", 102038896640),
+        }
+        self.assertEqual(set(observed), set(modal_wheel.GPU_SPECS))
+        self.assertEqual(set(observed), set(check_wheel.DEVICES))
+        for sku, (name, size) in observed.items():
+            runtime = modal_wheel.resolve_runtime(sku)
+            cc = runtime["expected_cc"]
+            env = (runtime["torch"], runtime["cuda"], runtime["image_profile"], 1, check_wheel.parse_cc(cc), cc)
+            with self.subTest(sku=sku):
+                check_wheel.check_cuda_environment(*env, name, size, sku=sku)
+                for bad in (("unrecognized", size), (name, size // 2), (name, size * 2)):
+                    with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "Expected " + sku):
+                        check_wheel.check_cuda_environment(*env, *bad, sku=sku)
+
+    def test_reject_type_substitutions_with_same_compute_capability(self):
+        for sku, name, memory, cc in (
+            ("A100-40GB", "NVIDIA A100-SXM4-80GB", 80, "8.0"),
+            ("A100-40GB", "NVIDIA A30", 24, "8.0"),
+            ("H100!", "NVIDIA H200", 141, "9.0"),
+            ("H200", "NVIDIA H100 PCIe", 80, "9.0"),
+        ):
+            with self.subTest(sku=sku, name=name), self.assertRaisesRegex(RuntimeError, "Expected " + sku):
+                check_wheel.check_cuda_environment(
+                    "2.13.0+cu126", "12.6", "cu126", 1, check_wheel.parse_cc(cc), cc, name, memory * 2**30, sku=sku
+                )
+
+    def test_check_cuda_environment_enforces_profile_count_and_cc(self):
         # Rejects wrong torch/cuda pair, wrong device count, wrong CC, and unknown profile.
         with self.assertRaisesRegex(RuntimeError, "Expected pinned PyTorch"):
             check_wheel.check_cuda_environment(
-                "2.13.0+cu126", "12.6", "cu130", 1, (10, 0), "10.0", "NVIDIA B200", 192 * 2**30
+                "2.13.0+cu126", "12.6", "cu130", 1, (10, 0), "10.0", "NVIDIA B200", 192 * 2**30, sku="B200"
             )
         with self.assertRaisesRegex(RuntimeError, "compute capability 8.0"):
             check_wheel.check_cuda_environment(
-                "2.13.0+cu126", "12.6", "cu126", 1, (9, 0), "8.0", "NVIDIA H200", 141 * 2**30
+                "2.13.0+cu126", "12.6", "cu126", 1, (9, 0), "8.0", "NVIDIA H200", 141 * 2**30, sku="A100-40GB"
             )
         with self.assertRaisesRegex(RuntimeError, "compute capability 8.9"):
             check_wheel.check_cuda_environment(
-                "2.13.0+cu126", "12.6", "cu126", 2, (8, 9), "8.9", "NVIDIA L40S", 48 * 2**30
+                "2.13.0+cu126", "12.6", "cu126", 2, (8, 9), "8.9", "NVIDIA L40S", 48 * 2**30, sku="L40S"
             )
         with self.assertRaisesRegex(ValueError, "Unsupported image profile"):
             check_wheel.check_cuda_environment(
-                "2.13.0+cu126", "12.6", "cu999", 1, (8, 0), "8.0", "NVIDIA A100", 40 * 2**30
+                "2.13.0+cu126", "12.6", "cu999", 1, (8, 0), "8.0", "NVIDIA A100", 40 * 2**30, sku="A100-40GB"
             )
 
     def test_check_wheel_cli_defaults_stay_backwards_compatible(self):
         parsed = check_wheel.parse_args(["/inputs/w.whl", "a" * 64, "b" * 40])
+        self.assertEqual(parsed.gpu, "A100-40GB")
         self.assertEqual(parsed.expected_cc, "8.0")
         self.assertEqual(parsed.image_profile, "cu126")
         self.assertFalse(parsed.diagnose_frozen)
+
+
+class IsolationTests(unittest.TestCase):
+    def test_compare_both_devices_and_cumulative_counts(self):
+        empty = dict(allocations=5, bytes=0, reserved=4096, plans=0)
+        active = dict(allocations=6, bytes=512, reserved=4096, plans=1)
+        before = [empty, empty]
+        isolation.isolation(before, [empty, active], 1)
+        isolation.isolation(before, [active, empty], 0)
+        for key in empty:
+            peer = {**empty, key: empty[key] + 1}
+            with self.subTest(key=key), self.assertRaisesRegex(RuntimeError, "Peer CUDA state changed"):
+                isolation.isolation(before, [peer, active], 1)
+        with self.assertRaisesRegex(RuntimeError, "No target allocation"):
+            isolation.isolation(before, [empty, empty], 1)
+        with self.assertRaisesRegex(RuntimeError, "No target cuFFT plan"):
+            isolation.isolation(before, [empty, dict(active, plans=0)], 1)
+
+    def test_nvrtc_library_paths_deduplicated(self):
+        files = ["/lib/libnvrtc.so.13", "/lib/libnvrtc-builtins.so.13.0"]
+        mapped = files + files + ["/lib/libnvrtc.so.debug", "/lib/libnvrtc_wrapper.so", "[heap]"]
+        maps = "\n".join("1000-2000 r-xp 00000000 00:01 123 " + path for path in mapped)
+        self.assertEqual(isolation.libraries(maps), sorted(files))
 
 
 if __name__ == "__main__":

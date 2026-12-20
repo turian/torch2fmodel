@@ -71,6 +71,8 @@ def build_worker_args(args, runtime):
         f"/inputs/{args.wheel.name}",
         args.sha256,
         args.commit,
+        "--gpu",
+        runtime["gpu"],
         "--expected-cc",
         runtime["expected_cc"],
         "--image-profile",

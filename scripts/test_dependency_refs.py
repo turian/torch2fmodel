@@ -29,6 +29,7 @@ class DependencyRefs(unittest.TestCase):
         self.assertEqual(pins("experiments/octave-fuzz/modal_fuzz.py"),
                          {modal, ("PyPI", "torch", "2.13.0"), ("PyPI", "hypothesis", "6.177.1"),
                           ("PyPI", "numpy", "2.5.5")})
+        self.assertEqual(pins("experiments/cuda/modal_isolation.py"), {modal, ("PyPI", "torchmetrics", "1.9.0")})
         for path in ("experiments/cuda/modal_stress.py", "experiments/cuda/modal_wheel.py"):
             self.assertEqual(pins(path), {modal})
 
