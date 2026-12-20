@@ -21,7 +21,11 @@ sandbox timeout. Supported `--gpu` SKUs are `T4` (`7.5`), `A10` (`8.6`), `A100-4
 `RTX-PRO-6000` (`12.0`). Pre-Blackwell GPUs default to `--image-profile cu126` and accept
 explicit `--image-profile cu130` (pinned PyTorch 2.14.1+cu130). Blackwell GPUs (`B200`, `B300`,
 `RTX-PRO-6000`) default to and require `--image-profile cu130`. The worker enforces the
-expected compute capability and pinned Torch/CUDA versions and records the observed GPU name,
+requested model name, model-specific GiB range, compute capability and pinned Torch/CUDA versions.
+We allow for driver reservations in the memory ranges in [check_wheel.py](check_wheel.py).
+An 80 GB A100 or A30 cannot stand in for the 40 GB A100, and an H200 cannot stand in for
+`H100!`. Use the launcher from the same revision as the worker for historical replays,
+since older workers lack the `--gpu` argument. We record the observed GPU name,
 VRAM, compute capability, SM count, driver version, `torch.__version__`, `torch.version.cuda`,
 and `torch.cuda.get_arch_list()` in its JSON header. Each invocation makes one
 attempt and terminates the sandbox. Save stdout, the exit status and Modal app ID with
@@ -34,6 +38,39 @@ The [earlier A100 receipt](https://github.com/turian/torch2fmodel/issues/127#iss
 covers the predecessor package. We need a passing run on the identified release wheel
 to claim CUDA qualification for those bytes. The [release environment decision](https://github.com/turian/torch2fmodel/issues/136)
 records the scope and funding requirement.
+
+## Checking the installed wheel on two L40S devices
+
+To test [device isolation](https://github.com/turian/torch2fmodel/issues/397), we separately pin
+the release metadata and synthetic tests (`--commit`) and the probe (`--probe`). We stage
+only those files and the wheel. From the probe revision, run
+
+~~~sh
+uv run --script experiments/cuda/modal_isolation.py --wheel "$wheel" --sha256 "$wheel_sha256" \
+  --commit "$release_commit" --probe "$(git rev-parse HEAD)"
+~~~
+
+Append `--run` for one funded attempt on two L40S devices with four CPU cores,
+16 GiB host memory and a 180-second sandbox timeout. We use the cu130 image above
+with TorchMetrics 1.9.0 and install the wheel offline. Keep the `ISOLATION` JSON,
+`LEDGER` and test output together. The public synthetic probe complements the
+corpus qualification and covers only this wheel, fixture and runtime.
+
+We score a stereo batch with two active items and one silent item. For each target we
+make the other device current, clear the target cuFFT cache, then compare synchronized
+snapshots around scoring and differentiation. We require new allocations and cuFFT
+plans on the target, unchanged peer plan count, live and reserved bytes and cumulative
+PyTorch allocation count. A temporary peer allocation must fail the same check.
+These counters exclude allocations outside PyTorch's allocator and cannot detect
+plan replacement at constant cache size.
+
+We compare float64 scores and gradient bytes in both directions under eager execution,
+non-reentrant checkpointing and bfloat16 autocast, then repeat on device 1 with TF32
+allowed for matmul and cuDNN. We also run the release multi-GPU suite and the metric
+cast and autocast test. We sample `/proc/self/maps` before import, after installation,
+before scoring, inside and after forward and backward. A mapping already present
+before scoring gives no evidence that Jiterator loaded the library during scoring.
+The snapshots cannot establish whether any kernel was compiled.
 
 ## Diagnosing the frozen detection branches
 
