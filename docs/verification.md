@@ -20,6 +20,9 @@ ITU-R BS.1387 conformance.
 
 ## Release qualification matrix
 
+For 0.9.5 see the [tested environments and numerical limits](support-matrix.md).
+The table below covers the earlier wheels through 0.9.4.
+
 Each published release has an archive-bound qualification record in
 [verify2fmodel](https://github.com/turian/verify2fmodel/releases). From the
 committed receipts, we classify every check strictly as **PASS**, **FAIL**,

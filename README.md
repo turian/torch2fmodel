@@ -796,6 +796,9 @@ on Torch 2.14.1+cu130. The
 lists the other tested combinations. The installation requirements alone do not
 establish compatibility with every Python and Torch version.
 
+See the [0.9.5 hardware and dependency matrix](docs/support-matrix.md)
+for the tested releases of Torch, driver versions and CUDA gradient failures.
+
 | Qualification check | [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4) | [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3) | [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2) | [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1) | [0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0) |
 | --- | --- | --- | --- | --- | --- |
 | CPU SASSEC 182 (scalar & batch vs. McGill) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.85 × 10⁻¹⁴) | **PASS** (≤ 2.14 × 10⁻¹⁴) | **PASS** (≤ 2.84 × 10⁻¹⁴) |
