@@ -105,6 +105,7 @@ def diagnose():
     ref, test = map(torch.stack, zip(*pairs, strict=True))
     cpu, cpu_scores = observe(ref, test, batched=True)
     cuda, cuda_scores = observe(ref.cuda(), test.cuda(), batched=True)
+    results = {}
     for i, (case, pair) in enumerate(zip(CASES, pairs, strict=True)):
         scalar, scalar_score = observe(*pair, batched=False)
         frames = saved["cases"][case]["stored"]
@@ -119,4 +120,6 @@ def diagnose():
                       cpu_scalar=scalar_score[0].tolist(), cpu_batch=cpu_scores[i].tolist(),
                       cuda_batch=cuda_scores[i].tolist())
         report(case, times.start, *rows, scores)
+        results[case] = scores
     print("DETECTION_DIAGNOSIS_COMPLETE", "ABCDE", flush=True)
+    return results
