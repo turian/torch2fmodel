@@ -149,7 +149,7 @@ For the `1.x` contract we compare CPU and CUDA separately with McGill on
 aligned 48 kHz PCM16 inputs represented in `float64`. We use the same ordered
 channels, retained frames and calibration in both paths. We check absolute
 error on **each** active example before averaging. The limits include their
-endpoints. We allow no additional relative error.
+endpoints. The relative tolerance is zero.
 
 | Field | Maximum absolute difference |
 | --- | ---: |
@@ -158,11 +158,12 @@ endpoints. We allow no additional relative error.
 | `raw` | `4e-8` points |
 | `clipped` | `4e-8` points |
 
-We check [both scores and both features](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/checks.rs).
+We check [both scores and both features](https://github.com/turian/verify2fmodel/blob/01e202022ff7cb846dcb2a55d80176d6e25a45d0/adapters/odaq/checks.rs).
 Two predictions can both clip to 100 while their raw scores disagree.
-The [182 SASSEC targets](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-the-182-comparisons-measure)
+The [182 SASSEC targets](https://github.com/turian/verify2fmodel/blob/01e202022ff7cb846dcb2a55d80176d6e25a45d0/docs/comparison.md#what-the-182-comparisons-measure)
 use a separate comparison because the published table rounds scores to
-three decimals.
+three decimals. We accept an absolute difference of at most `0.0005` points
+on each of 168 interior targets and require exactly 100 on all 14 identity pairs.
 
 We report discrete decisions and local waveform gradients separately.
 For example, [the 0.9.5 CUDA runs](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
@@ -178,7 +179,7 @@ Every release that changes floating-point evaluation, discrete tie-breaking,
 gradient numerics, or edge-case behavior documents the exact change, witness,
 and measured drift against `mcgill_v1r0_audiolabs2020` in the GitHub Release
 notes and records pinned-reference findings in
-[verify2fmodel's reference ledger](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md).
+[verify2fmodel's reference ledger](https://github.com/turian/verify2fmodel/blob/01e202022ff7cb846dcb2a55d80176d6e25a45d0/docs/reference-bugs.md).
 
 ### Zero-active-frame coverage contract
 
