@@ -233,30 +233,42 @@ Scoring requires no model download, MATLAB or Octave.
 > the [0.9.4 → 0.9.5 migration guide](COMPATIBILITY.md#migrate-from-094-to-095)
 > and the versioning policy that takes effect with 1.0.0.
 
-We compare a 1 kHz square wave with itself and with silence. Each row is a mono
-clip at **48 kHz**. Predictions come first, references second.
+**We check how many frames contributed before we average.** All package
+scorers use the historical `mcgill_v1r0_audiolabs2020` rule. The reference
+selects the boundaries. Neither `reference=` nor `return_coverage=True`
+switches profiles. We compare two mono pairs at 48 kHz.
 
 ```pycon
 >>> import torch
 >>> import torch2fmodel as twof
->>> wave = ((torch.arange(5120) // 24) % 2 * 2 - 1).float() * 0.25
+>>> wave = ((torch.arange(48_000) // 24) % 2 * 2 - 1).float() * 0.25
 >>> preds = torch.stack([wave, wave])
 >>> target = torch.stack([wave, torch.zeros_like(wave)])
->>> twof.two_f_model(preds, target, fs=48000).tolist()
+>>> details, coverage = twof.two_f_model_details(
+...     reference=target, degraded=preds, fs=48_000, return_coverage=True)
+>>> details.clipped.tolist()
 [100.0, 100.0]
+>>> details.active_frames.tolist()
+[46, 0]
+>>> mean = details.clipped.mean() if details.has_active_reference.all() else None
+>>> print(mean)
+None
+>>> (preds.double() - target.double()).square().mean(-1).tolist()
+[0.0, 0.0625]
 
 ```
 
-The first pair is identical. In the second, the silent reference leaves
-no frames to compare, so the historical score saturates at 100.
-[Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
-noted this inactive-reference behavior and used a boundary-disabled variant
-for dialogue remixing.
-[ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67)
-permits excluding inactive reference frames. torch2fmodel preserves
-McGill’s active `DataBounds=1` profile for reference parity. Callers
-should [exclude that pair from the mean](#check-coverage-before-averaging)
-and check separately for audible output during silence.
+The first pair matches. In the second, the prediction adds a 1 kHz square
+wave to silence. Both score 100, but the second score used no frames.
+We withhold the all-pairs mean. If the study concerns additions during
+silence, we keep every pair and report the aligned mean squared difference
+at the original gain. It measures physical change. A score of 100 cannot
+establish waveform equality or inaudibility, even when frames contributed.
+
+[Torcoli et al. (§2.1)](https://arxiv.org/pdf/2107.10151#page=2) disabled
+boundary detection for a different 2f variant. We [compare the schedules](https://github.com/turian/verify2fmodel/pull/413)
+separately. We use one rule across a dataset because even an active
+reference can leave an addition outside the retained frames.
 
 Use aligned, nonempty, dense strided float32 or float64 tensors of the same
 shape on the same CPU or CUDA device. Sparse, jagged and nested layouts raise
@@ -330,12 +342,11 @@ active `DataBounds=1` profile for reference parity.
 Call `twof.two_f_model_details(reference=target, degraded=preds, fs=48_000)` to
 inspect `details.active_frames` (retained McGill frame count per example) and
 `details.has_active_reference` (`active_frames > 0`) alongside canonical
-historical `raw` and `clipped` scores in a single pass. Filter **both** tensors
-on `details.has_active_reference` before calling `TwoFModel` or its `update`
-method, because both calls count every example supplied. Skip batches with no eligible
-pairs. Report the eligible count and total, and check for audible output on
-silent targets separately. If no pairs qualify across the entire group, report
-the mean as unavailable and skip `compute()`.
+historical `raw` and `clipped` scores in a single pass. If we specifically want an **active-only mean**, we
+report the eligible count and total. We filter both inputs before calling
+`TwoFModel` or `update` because the metric counts every example supplied.
+We skip empty batches and withhold that mean if none qualify. Filtering
+changes the population and can hide the additions under study.
 
 An active reference can still leave a prediction suffix outside the score.
 For example, when activity ends at sample 32,767 of a 65,536-sample clip,
@@ -357,7 +368,9 @@ For each example, `last_examined_sample` gives the inclusive zero-based end
 of the planned physical scoring windows, including preroll (−1 if empty).
 Batch tiles can process extra masked frames. We sum squared normalized input
 predictions across channels after that end, before PCM scaling or saturation.
-This energy can flag an ignored output even on an inactive reference.
+With zero frames this energy covers the entire prediction, including any
+quiet background that was already in the reference. It does not measure
+the difference between the two signals.
 `modulation_eligible_frames` counts retained frames at or after frame 24.
 `detected_frames` counts retained frames with detection probability above 0.5.
 `clipping_status` distinguishes raw scores below 0 (−2), exactly 0 (−1),
@@ -370,8 +383,7 @@ Runnable recipes using the unified API:
 - [`examples/distributed_eval.py`](examples/distributed_eval.py): multi-rank `TwoFModel` evaluation with uneven shards and coverage filtering.
 - [`examples/score_batch.py`](examples/score_batch.py): 44.1 → 48 kHz resampling and coverage reporting across six edge cases (2/6 eligible, then 0/4 eligible with no mean).
 
-Only the first pair in our opening example contributes. With the base Torch-only
-package we can inspect coverage and average eligible pairs directly:
+For the **active-only** statistic, one of the two opening pairs contributes.
 
 ```pycon
 >>> details = twof.two_f_model_details(reference=target, degraded=preds, fs=48000)

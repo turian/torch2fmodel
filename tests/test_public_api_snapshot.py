@@ -227,6 +227,43 @@ class PublicApiSnapshot(unittest.TestCase):
         direct = twof.two_f_model(loud_square, zeros, fs=48_000)
         torch.testing.assert_close(direct, details.clipped, rtol=0, atol=0)
 
+    @torch.no_grad()
+    def test_quiet_bands_alone_and_permuted(self):
+        t = torch.arange(48_000, dtype=torch.float64) / 48_000
+        for hz in (1000, 15000):
+            tone = torch.sin(2 * torch.pi * hz * t).float()
+            quiet = 1e-6 * tone
+            loud = quiet + 0.5 * tone
+            for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+                with self.subTest(hz=hz, device=device):
+                    ref = torch.stack([quiet, quiet, loud, loud]).to(device)
+                    deg = torch.stack([quiet, loud, quiet, loud]).to(device)
+                    order = [2, 0, 3, 1]
+                    batch = dict(reference=ref[order], degraded=deg[order], fs=48_000)
+                    details, coverage = twof.two_f_model_details(**batch, return_coverage=True)
+                    self.assertEqual(details.active_frames.tolist(), [46, 0, 46, 0])
+                    self.assertEqual(details.has_active_reference.tolist(), [True, False, True, False])
+                    self.assertEqual(details.clipped[1:].tolist(), [100., 100., 100.])
+                    self.assertLess(details.clipped[0].item(), 100.)
+                    self.assertEqual(coverage.last_examined_sample.tolist(), [47999, -1, 47999, -1])
+                    expected_energy = deg[order].double().square().sum(-1)
+                    expected_energy[details.has_active_reference] = 0
+                    torch.testing.assert_close(coverage.unexamined_prediction_energy, expected_energy,
+                                               rtol=1e-12, atol=0)
+                    self.assertGreater(coverage.unexamined_prediction_energy[3].item(), 6000)
+                    # Residuals cover the entire aligned pair, even when no frame was retained.
+                    residual = (deg[order].double() - ref[order].double()).square().mean(-1)
+                    torch.testing.assert_close(residual, residual.new_tensor([0.125, 0., 0., 0.125]),
+                                               rtol=1e-6, atol=0)
+                    for i, j in enumerate(order):
+                        pair = dict(reference=ref[j], degraded=deg[j], fs=48_000)
+                        single, info = twof.two_f_model_details(**pair, return_coverage=True)
+                        for group, scalar in ((details, single), (coverage, info)):
+                            for values, value in zip(group, scalar, strict=True):
+                                torch.testing.assert_close(values[i], value, rtol=0, atol=1e-10)
+                        if j < 2:
+                            self.assertAlmostEqual(single.raw.item(), 118.53089282462454, places=10)
+
     def test_opt_in_coverage_finds_unscored_suffix_even_with_modulation(self):
         target = torch.zeros(65536)
         target[:32768] = 0.25
@@ -442,6 +479,17 @@ class RunnableExamplesSmoke(unittest.TestCase):
         summary = ns["evaluate_batch"](*ns["make_synthetic_batch"]())
         self.assertEqual(summary["has_active_reference"], [True, True, False])
         self.assertEqual(summary["eligible"], 2)
+        self.assertIsNone(summary["all_pairs_mean"])
+        self.assertEqual(summary["residual_mse"][0], 0.)
+        self.assertGreater(summary["residual_mse"][2], 0.)
+        preds, target = ns["make_synthetic_batch"]()
+        direct = twof.two_f_model(preds, target, fs=48_000, channel_dim=-2)
+        self.assertEqual(summary["clipped"], direct.tolist())
+        active = ns["evaluate_batch"](preds[:2], target[:2])
+        self.assertEqual(active["all_pairs_mean"], active["active_mean"])
+        empty = ns["evaluate_batch"](preds[2:], target[2:])
+        self.assertIsNone(empty["all_pairs_mean"])
+        self.assertIsNone(empty["active_mean"])
 
     def test_train_recipe(self):
         out = StringIO()
