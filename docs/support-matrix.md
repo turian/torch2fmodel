@@ -1,19 +1,22 @@
 # Where did we test torch2fmodel 0.9.5?
 
 **Use the reference CPU environment for numerical comparisons.** On CUDA
-we reproduced the published scores, but all eight devices failed the strict
+we matched the 182 published SASSEC targets, but all eight devices failed the strict
 branch and sustained gradient checks. We qualify only the configurations
 and comparisons below. Other combinations remain unmeasured.
 
-We tested [this release](https://github.com/turian/torch2fmodel/releases/tag/v0.9.5)
-with [verify2fmodel](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5).
+We recorded [this release](https://github.com/turian/torch2fmodel/releases/tag/v0.9.5)
+in [verify2fmodel](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5).
 The wheel SHA-256 was `2989e0cf7995253ff23c9b40abcc4ab5854bfa5f2ab65affb3e8aefc470c93f2`.
 The [published metadata](https://github.com/turian/torch2fmodel/blob/v0.9.5/pyproject.toml)
 allows Python ≥3.11, Torch ≥2.8 and optional TorchMetrics ≥1.7.
-Wheel availability depends on the interpreter and platform.
-On Python 3.15 use Torch ≥2.15 because of the
-[worker-thread crash](https://github.com/turian/torch2fmodel/issues/330).
-The older Linux result below covers the tests we ran at release time.
+Torch wheel availability depends on the interpreter and platform.
+
+**Python 3.15 warning.** We observed a [worker-thread crash](https://github.com/turian/torch2fmodel/issues/330)
+on Linux with Python 3.15.0 and Torch 2.13.0+cpu on 0.9.1.
+The 317 passing tests below do not establish worker safety. A separate
+[development build](https://github.com/turian/torch2fmodel/pull/515)
+passed the [waveform tests on 3.15.0 with Torch 2.15.0+cpu](https://github.com/turian/torch2fmodel/actions/runs/50651598913/job/156294283939).
 
 ## CPU
 
@@ -25,12 +28,11 @@ The older Linux result below covers the tests we ran at release time.
 | [Linux x86-64 minimum versions](https://github.com/turian/torch2fmodel/actions/runs/50551325540/job/155980946038) | 3.11.14 | 2.8.0+cpu | Installation and smoke tests passed with and without TorchMetrics 1.7.0 |
 | [macOS arm64, Windows x86-64 and Linux arm64](https://github.com/turian/torch2fmodel/actions/runs/50551325540) | 3.12.12 | 2.13.0 on macOS, 2.13.0+cpu elsewhere | Installation and CPU smoke tests passed |
 
-The last two rows used a [separate CI build](https://github.com/turian/torch2fmodel/commit/f555f3b46ffafcad22e1dc1a0347018396e4ee42).
-We exclude skips and expected failures from the pass counts. In the
-[separate CPU ODAQ replay](https://github.com/turian/verify2fmodel/blob/v0.9.5/results/torch2fmodel/0.9.5/odaq.json)
+The installed wheel test counts include the metrics extra and exclude
+skips and expected failures. The last two rows used a [separate CI build](https://github.com/turian/torch2fmodel/commit/f555f3b46ffafcad22e1dc1a0347018396e4ee42).
+In the [separate CPU ODAQ replay](https://github.com/turian/verify2fmodel/blob/v0.9.5/results/torch2fmodel/0.9.5/odaq.json)
 on Python 3.13.5 and Torch 2.13.0+cpu, scalar and batch scores agreed
-exactly across 210 trials. All 194 distinct
-pairs used fresh McGill comparisons.
+exactly across 210 trials. All 194 distinct pairs used fresh McGill comparisons.
 
 ## CUDA
 
@@ -46,10 +48,10 @@ coordinates outside tolerance on the sustained signal.
 | A10G (8.6), A100-SXM4-40GB (8.0), L40S (8.9) | 2.13.0+cu126 | 12.6 | 46,720 |
 | B200 (10.0), RTX PRO 6000 Blackwell Server Edition (12.0), advisory B300 (10.3) | 2.14.1+cu130 | 13.0 | 41,954 |
 
-On **two L4s** (8.9) with the same Python and driver, Torch 2.14.1+cu130
+On [two L4s](https://github.com/turian/verify2fmodel/blob/v0.9.5/results/torch2fmodel/0.9.5/cuda.json#L2458)
+(8.9) with the same Python and driver, Torch 2.14.1+cu130
 and TorchMetrics 1.9.0, [all 16 device tests passed without skips](https://github.com/turian/torch2fmodel/issues/141#issuecomment-7880045496).
-This establishes device behavior for that pair. We have no driver minimum
-or two-L40S result from this wheel.
+We have no driver minimum or two-L40S result from this wheel.
 
 ## What remains for 1.0?
 
@@ -58,6 +60,7 @@ from the [proposed expansion](https://github.com/turian/torch2fmodel/issues/397)
 No row above qualifies a new artifact.
 
 1. **Before publication**, check the dependency limits in both archives.
+   Check the installed API and examples and document the limits of training use.
    Repeat the minimum, Linux CPU and cross-platform installs, including
    a worker-thread operation and scoring on Python 3.15 with Torch ≥2.15.
    For each claimed GPU, record the actual model, memory, compute capability,
