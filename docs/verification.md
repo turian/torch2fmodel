@@ -212,10 +212,14 @@ checkout. The optional timing study is separate from acceptance.
 Our [shared CPU job](https://github.com/turian/torch2fmodel/issues/210)
 targets CPython 3.13.18 and Torch 2.15.0+cpu on Linux x86-64. We replace
 only Torch, require the [wheel SHA-256](../.github/workflows/waveform-score.yml)
-and check dependencies and actual versions. We keep the
-[earlier 2.14.1 result](https://github.com/turian/torch2fmodel/issues/136#issuecomment-7729094135)
-separate. We check that the [sdist and wheel metadata](../scripts/test_check_dist.py)
-retain Python ≥3.11 and Torch ≥2.13 without upper bounds. We use the
+and check dependencies and actual versions. We also run Torch 2.14.1+cpu
+on that interpreter. On Python 3.15.0 we install Torch 2.15.0+cpu from the
+lock and require a Torch worker thread, concurrent scores and checkpoint
+recomputation to succeed. This covers the
+[worker crash](https://github.com/turian/torch2fmodel/issues/330) and
+[related upstream report](https://github.com/pytorch/pytorch/issues/200779).
+We check that the [sdist and wheel metadata](../scripts/test_check_dist.py)
+require Torch ≥2.8 on Python 3.11–3.14 and ≥2.15 on Python ≥3.15. We use the
 general Python 3 classifier and list the exact tested versions in the
 matrix. The shared job exercises this package alone. It does not test
 co-installation with torchzimtohrli.

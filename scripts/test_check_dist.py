@@ -92,17 +92,26 @@ class ArchiveTests(unittest.TestCase):
                     self.assertEqual(
                         metadata.requires_dist,
                         [
-                            Requirement("torch>=2.8"),
+                            Requirement("torch>=2.8; python_full_version < '3.15'"),
+                            Requirement("torch>=2.15; python_full_version >= '3.15'"),
                             Requirement('torchmetrics>=1.7; extra == "metrics"'),
                         ],
                     )
                     self.assertEqual(metadata.requires_python, SpecifierSet(">=3.11"))
-                    torch_spec = metadata.requires_dist[0].specifier
-                    self.assertIsNone(metadata.requires_dist[0].marker)
-                    self.assertNotIn("2.7.99", torch_spec)
-                    for version in ("2.8.0+cpu", "2.13.0+cpu", "2.15.0+cpu", "3.0.0"):
-                        self.assertIn(version, torch_spec)
-                    tm_req = metadata.requires_dist[1]
+                    for python, old_allowed in (
+                        ("3.11.0", True), ("3.14.9", True), ("3.15.0", False), ("3.16.0", False),
+                    ):
+                        with self.subTest(python=python):
+                            torch_spec, = (
+                                req.specifier for req in metadata.requires_dist
+                                if req.name == "torch" and req.marker.evaluate({"python_full_version": python})
+                            )
+                            self.assertNotIn("2.7.99", torch_spec)
+                            for version in ("2.8.0+cpu", "2.13.0+cpu", "2.14.1+cpu"):
+                                self.assertEqual(version in torch_spec, old_allowed)
+                            for version in ("2.15.0+cpu", "3.0.0"):
+                                self.assertIn(version, torch_spec)
+                    tm_req = metadata.requires_dist[2]
                     self.assertIsNotNone(tm_req.marker)
                     self.assertFalse(tm_req.marker.evaluate({"extra": ""}))
                     self.assertTrue(tm_req.marker.evaluate({"extra": "metrics"}))
@@ -127,6 +136,7 @@ class ArchiveTests(unittest.TestCase):
             (b"Classifier: Topic :: Multimedia :: Sound/Audio :: Analysis",
              b"Classifier: Topic :: Utilities", "Classifier metadata"),
             (b"Requires-Dist: torch>=2.8", b"Requires-Dist: torch>=2.7", "Requires-Dist metadata"),
+            (b"Requires-Dist: torch>=2.15", b"Requires-Dist: torch>=2.13", "Requires-Dist metadata"),
             (b"Requires-Dist: torchmetrics>=1.7 ; extra == 'metrics'",
              b"Requires-Dist: torchmetrics>=1.7", "Requires-Dist metadata"),
             (b"Summary: ", b"Provides-Extra: unexpected\nSummary: ", "Provides-Extra metadata"),

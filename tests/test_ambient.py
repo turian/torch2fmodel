@@ -1,6 +1,5 @@
 """Ambient process state: settings that must not change a score, and state a call must not change."""
 import math
-import signal
 import subprocess
 import sys
 import unittest
@@ -40,15 +39,6 @@ with ThreadPoolExecutor(max_workers=4) as pool:
     scores = pool.map(lambda job: torch2fmodel.two_f_model(*job, channel_dim=-2).item(), jobs)
     print(*(x.hex() for x in scores))
 """
-# Python 3.15.0 with Torch 2.13.0 crashed in CI inside at::movedim on every
-# worker-thread call, also without torch2fmodel. On that observed combination
-# we require exactly that SIGSEGV and then skip with the issue link, so a fix,
-# a timeout or a wrong score fails loudly while the summary marks it skipped.
-# https://github.com/turian/torch2fmodel/issues/330
-WORKER_THREADS_CRASH = (
-    sys.version_info[:3] == (3, 15, 0)
-    and torch.__version__.split("+", 1)[0] == "2.13.0"
-)
 
 
 def in_fresh_interpreter(code):
@@ -78,16 +68,6 @@ class AmbientState(unittest.TestCase):
 
     def setUp(self):
         self.saved = snapshot()
-
-    def assertWorkerThreadOutcome(self, returncode, output, expected, stderr):
-        if WORKER_THREADS_CRASH:
-            self.assertEqual(returncode, -signal.SIGSEGV, stderr)
-            self.skipTest(
-                "known Python 3.15.0 + Torch 2.13.0 worker-thread SIGSEGV "
-                "(https://github.com/turian/torch2fmodel/issues/330)"
-            )
-        else:
-            self.assertEqual((returncode, output), (0, expected), stderr)
 
     def tearDown(self):
         rng, threads, _, dtype, filters, grad, deterministic, _ = self.saved
@@ -181,12 +161,6 @@ print(*(x.hex() for x in torch2fmodel.two_f_model(*fixture(), channel_dim=-2).to
         # any last-bit drift explicitly (https://github.com/turian/torch2fmodel/issues/360).
         returncode, scores, stderr = in_fresh_interpreter(POOL)
         print("thread pool exit status", returncode)
-        if WORKER_THREADS_CRASH:
-            self.assertEqual(returncode, -signal.SIGSEGV, stderr)
-            self.skipTest(
-                "known Python 3.15.0 + Torch 2.13.0 worker-thread SIGSEGV "
-                "(https://github.com/turian/torch2fmodel/issues/330)"
-            )
         self.assertEqual(returncode, 0, stderr)
         expected_vals = self.expected.tolist() * 4
         self.assertEqual(len(scores), len(expected_vals), stderr)
@@ -217,4 +191,4 @@ worker.join()
 """
         returncode, output, stderr = in_fresh_interpreter(code)
         print("Torch worker-thread control exit status", returncode)
-        self.assertWorkerThreadOutcome(returncode, output, ["15.0"], stderr)
+        self.assertEqual((returncode, output), (0, ["15.0"]), stderr)

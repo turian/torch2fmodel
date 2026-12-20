@@ -40,7 +40,14 @@ later superseded that recommendation.
 and [Kastner (2024 PhD thesis, §§7.8.1–7.8.3)](https://open.fau.de/server/api/core/bitstreams/5945068f-8675-43db-826d-0439457c9519/content)
 document the model.
 
-We require Python 3.11+ and PyTorch 2.8+ for the base scorer. For CUDA,
+We require PyTorch 2.8+ on Python 3.11–3.14 and PyTorch 2.15+ on
+Python 3.15 and later. Earlier PyTorch builds can
+[crash in a worker thread](https://github.com/turian/torch2fmodel/issues/330)
+on Python 3.15, even in a single tensor operation. We check concurrent
+scoring with PyTorch 2.13 on Python 3.11–3.14, 2.14.1 and 2.15 on
+Python 3.13, and 2.15 on Python 3.15 in Linux CPU CI.
+
+For CUDA,
 install a compatible [PyTorch build](https://pytorch.org/get-started/locally/)
 first.
 
