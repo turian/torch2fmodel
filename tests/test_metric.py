@@ -1394,6 +1394,22 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
             self.assertEqual(m_f64.update_count, 0)
             self.assertIs(m_f64._computed, f64_cached)
 
-        # 5. Planted-mistake negative control: unchecked PyTorch int64 wraps negative and float64 hits +inf.
-        self.assertEqual((torch.tensor(int64_max, dtype=torch.int64) + 1).item(), -(1 << 63))
-        self.assertTrue(torch.isinf(torch.tensor(1e308, dtype=torch.float64) + 1e308).item())
+        # 5. Remove only the addition guard, leaving real scoring and state reduction in place.
+        class Unchecked(twof.TwoFModel):
+            @patch.object(metric_module, "_check_state_addition", lambda *args, **kwargs: None)
+            def update(self, preds, target):
+                super().update(preds, target)
+
+            @patch.object(metric_module, "_check_state_addition", lambda *args, **kwargs: None)
+            def _reduce_states(self, incoming_state):
+                super()._reduce_states(incoming_state)
+
+        unchecked = Unchecked()
+        unchecked.total.fill_(int64_max)
+        unchecked.update(silent, silent)
+        self.assertEqual(unchecked.total.item(), -(1 << 63))
+        unchecked.total.fill_(int64_max)
+        unchecked.sum_score.fill_(1e308)
+        unchecked.merge_state(unchecked)
+        self.assertEqual(unchecked.total.item(), -2)
+        self.assertEqual(unchecked.sum_score.item(), float("inf"))
