@@ -136,16 +136,42 @@ baseline, defined as follows.
 - **Calibration:** April 2020 AudioLabs Erlangen recalibration coefficients for
   `AvgModDiff1B` and `ADBB` fitted on SASSEC (Kastner & Herre, WASPAA 2019;
   Kastner, 2024 PhD thesis §§7.8.1–7.8.3).
-- **Numerical tolerances:** Within `1.x`, ordinary active-reference `float64`
-  CPU and CUDA scores remain locked to the pinned `mcgill_v1r0_audiolabs2020`
-  reference budgets verified by [verify2fmodel](https://github.com/turian/verify2fmodel)
-  (`AvgModDiff1B ≤ 1e-8`, `ADBB ≤ 1e-9`, `raw` and `clipped ≤ 4e-8` on
-  canonical PCM-equivalent operands; SASSEC 182-pair calibration scores match
-  published three-decimal targets).
+- **Numerical tolerances:** We apply the [forward checks](#how-we-check-forward-scores)
+  to the pinned reference profile for ordinary active-reference inputs.
 - **No cross-version bitwise guarantee:** Compiler, PyTorch, BLAS/FFT library,
   and kernel changes across `1.x` (or across CPU vs. CUDA and GPU
   architectures) can shift trailing IEEE-754 bits or tie-sensitive discrete
   detector branches without constituting a SemVer breaking change.
+
+### How we check forward scores
+
+For the `1.x` contract we compare CPU and CUDA separately with McGill on
+aligned 48 kHz PCM16 inputs represented in `float64`. We use the same ordered
+channels, retained frames and calibration in both paths. We check absolute
+error on **each** active example before averaging. The limits include their
+endpoints. The relative tolerance is zero.
+
+| Field | Maximum absolute difference |
+| --- | ---: |
+| `avg_mod_diff_1b` | `1e-8` |
+| `adb_b` | `1e-9` |
+| `raw` | `4e-8` points |
+| `clipped` | `4e-8` points |
+
+We check [both scores and both features](https://github.com/turian/verify2fmodel/blob/01e202022ff7cb846dcb2a55d80176d6e25a45d0/adapters/odaq/checks.rs).
+Two predictions can both clip to 100 while their raw scores disagree.
+The [182 SASSEC targets](https://github.com/turian/verify2fmodel/blob/01e202022ff7cb846dcb2a55d80176d6e25a45d0/docs/comparison.md#what-the-182-comparisons-measure)
+use a separate comparison because the published table rounds scores to
+three decimals. We accept an absolute difference of at most `0.0005` points
+on each of 168 interior targets and require exactly 100 on all 14 identity pairs.
+
+We report discrete decisions and local waveform gradients separately.
+For example, [the 0.9.5 CUDA runs](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+met the SASSEC targets on all eight GPU models. All eight disagreed with
+the scalar CPU path on three frozen detector cases and on the sustained
+samplewise gradient. We retain these failures in the record. We treat
+backpropagation as experimental and check the effect of a branch change
+on the forward fields before claiming score agreement.
 
 ### Numerical-behavior release notes
 
@@ -153,7 +179,7 @@ Every release that changes floating-point evaluation, discrete tie-breaking,
 gradient numerics, or edge-case behavior documents the exact change, witness,
 and measured drift against `mcgill_v1r0_audiolabs2020` in the GitHub Release
 notes and records pinned-reference findings in
-[verify2fmodel's reference ledger](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md).
+[verify2fmodel's reference ledger](https://github.com/turian/verify2fmodel/blob/01e202022ff7cb846dcb2a55d80176d6e25a45d0/docs/reference-bugs.md).
 
 ### Zero-active-frame coverage contract
 
