@@ -78,6 +78,7 @@ class DiagnoseTiedGradientsSmokeTests(unittest.TestCase):
             expected_frames=n_frames,
             require_switches=False,
             require_baseline_discrepancy=False,
+            fixed_coordinates=((1, 26605),),
             emit=emitted.append,
         )
         self.assertEqual(
@@ -86,6 +87,11 @@ class DiagnoseTiedGradientsSmokeTests(unittest.TestCase):
         )
         self.assertTrue(report["summary"]["all_forward_and_restoration_controls_passed"])
         self.assertEqual(len(emitted), 8)  # header + 6 arms + summary
+        for arm in report["outcomes"].values():
+            fixed, = arm["raw"]["fixed"]
+            self.assertEqual(fixed["index"], (1, 26605))
+            self.assertEqual(fixed["scalar"], scalar.gradients["raw"][1, 26605].item())
+        self.assertEqual(report["header"]["batch"], baseline.values[:, 0].tolist())
 
     def test_agreement_rejects_a_sign_change_or_a_single_failed_coordinate(self):
         report = {

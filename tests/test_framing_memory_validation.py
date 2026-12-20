@@ -262,7 +262,8 @@ class BatchReducerStability(unittest.TestCase):
         torch.testing.assert_close(w3.grad, torch.tensor([[[0.0, 0.0]]], dtype=torch.float64),
                                    rtol=0, atol=0)
 
-        # Case 4: non-dyadic constant modulation with subnormal weights (#479) must not overflow w.grad to -inf.
+        # Non-dyadic constant modulation with subnormal weights must not overflow w.grad to -inf.
+        # https://github.com/turian/torch2fmodel/issues/479
         ulp0 = math.ulp(0.0)
         m4 = torch.tensor([[[25.6]]], dtype=torch.float64, requires_grad=True)
         w4 = torch.tensor([[[3 * ulp0]]], dtype=torch.float64, requires_grad=True)

@@ -363,8 +363,9 @@ def _project_x_tangent(
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Return (num_m, num_e) representing w_total_u * r - sum(w_s_u * r) on anchored r = x - x_ref.
 
-    Preserves exact zeros on constant active slices and matches _project_weight_tangent
-    bitwise along one-hot basis directions so mixed second partials are bitwise symmetric.
+    Preserves exact zeros on constant active slices. Bitwise symmetry with
+    _project_weight_tangent applies to one-hot basis directions with a linear
+    upstream cotangent (dg is None) in the normal range.
     """
     pos, x_ref = _anchor_active_ref(x, w)
     r = x - x_ref

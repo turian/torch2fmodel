@@ -59,7 +59,8 @@ def check_cuda_environment(torch_version, cuda_version, image_profile, device_co
         )
 
 
-def check(wheel, expected, commit, work, *, expected_cc="8.0", image_profile="cu126", diagnose_frozen=False):
+def check(wheel, expected, commit, work, *, expected_cc="8.0", image_profile="cu126",
+          diagnose_frozen=False, diagnose_decisions=False):
     if wheel.name != f"torch2fmodel-{VERSION}-py3-none-any.whl":
         raise ValueError("Worker wheel name differs from the reviewed project")
     digest = hashlib.sha256(wheel.read_bytes()).hexdigest()
@@ -110,6 +111,11 @@ def check(wheel, expected, commit, work, *, expected_cc="8.0", image_profile="cu
                           arch_list=arch_list, driver=driver, threads=torch.get_num_threads())),
           flush=True)
 
+    if diagnose_decisions:
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from decisions import run
+        run()
+        return
     if diagnose_frozen:
         sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "frozen-challenge"))
         from diagnose_detection import diagnose
@@ -169,7 +175,10 @@ def parse_args(argv=None):
                         help="Expected CUDA compute capability major.minor (default: 8.0)")
     parser.add_argument("--image-profile", choices=tuple(EXPECTED_ENVIRONMENTS), default="cu126",
                         help="Pinned PyTorch CUDA image profile to enforce (default: cu126)")
-    parser.add_argument("--diagnose-frozen", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--diagnose-decisions", action="store_true",
+                      help="Probe forward budgets and sustained backward signs outside qualification")
+    mode.add_argument("--diagnose-frozen", action="store_true",
                         help="Inventory frozen detection differences without running the qualification gate")
     args = parser.parse_args(argv)
     parse_cc(args.expected_cc)
@@ -181,4 +190,4 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory() as temp:
         check(args.wheel, args.expected, args.commit, Path(temp),
               expected_cc=args.expected_cc, image_profile=args.image_profile,
-              diagnose_frozen=args.diagnose_frozen)
+              diagnose_frozen=args.diagnose_frozen, diagnose_decisions=args.diagnose_decisions)

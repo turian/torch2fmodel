@@ -1,4 +1,4 @@
-"""Replace only selected abs derivatives in the sustained CPU batch waveform fixture."""
+"""Replace selected abs derivatives in the sustained batch using CPU scalar signs."""
 import argparse
 from contextlib import nullcontext
 from dataclasses import dataclass
@@ -137,9 +137,13 @@ def run_diagnostic(
     expected_frames=None,
     require_switches=True,
     require_baseline_discrepancy=True,
+    fixed_coordinates=(),
     emit=None,
 ):
-    scalar = observe(ref, test, batched=False)
+    scalar = observe(ref.cpu(), test.cpu(), batched=False)
+    for table in (scalar.operands, scalar.gradients):
+        for name, tensor in table.items():
+            table[name] = tensor.to(test.device)
     baseline = observe(ref, test, batched=True)
     switches = {}
     for site in ABS_CALLS:
@@ -157,7 +161,8 @@ def run_diagnostic(
         else:
             switches[site] = dict(count=0)
     header = dict(torch=torch.__version__, python=platform.python_version(), threads=torch.get_num_threads(),
-                  raw=baseline.values[2, 0].item(), switches=switches)
+                  raw=baseline.values[2, 0].item(), switches=switches,
+                  cpu_scalar=scalar.values.tolist(), batch=baseline.values[:, 0].tolist())
     if emit is not None:
         emit(header)
     outcomes = {}
@@ -173,6 +178,12 @@ def run_diagnostic(
             if arm in ("same_sign", "restored") or name == "adb_b":
                 require_identical(f"{arm} {name} native backward control", actual.gradients[name], baseline.gradients[name])
         measures = {name: errors(value, scalar.gradients[name]) for name, value in actual.gradients.items()}
+        if fixed_coordinates:
+            measures["raw"]["fixed"] = [
+                dict(index=coord, scalar=scalar.gradients["raw"][coord].item(),
+                     batch=actual.gradients["raw"][coord].item())
+                for coord in fixed_coordinates
+            ]
         outcomes[arm] = measures
         if emit is not None:
             emit(dict(arm=arm, gradients=measures))

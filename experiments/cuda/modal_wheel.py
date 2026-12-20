@@ -78,6 +78,8 @@ def build_worker_args(args, runtime):
     ]
     if args.diagnose_frozen:
         worker_args.append("--diagnose-frozen")
+    if args.diagnose_decisions:
+        worker_args.append("--diagnose-decisions")
     return worker_args
 
 
@@ -138,7 +140,10 @@ def parse_args(argv=None):
     parser.add_argument("--image-profile", choices=tuple(IMAGE_PROFILES), default=None,
                         help="Pinned PyTorch CUDA image profile (default: cu126 on sm_75..sm_90, cu130 on Blackwell)")
     parser.add_argument("--run", action="store_true", help="Allocate the metered sandbox after staging")
-    parser.add_argument("--diagnose-frozen", action="store_true",
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--diagnose-decisions", action="store_true",
+                      help="Probe forward budgets and sustained backward signs outside qualification")
+    mode.add_argument("--diagnose-frozen", action="store_true",
                         help="Inventory frozen detection differences without running the qualification gate")
     return parser.parse_args(argv)
 
