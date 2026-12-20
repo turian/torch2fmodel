@@ -149,6 +149,17 @@ class ArchiveTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, message):
                     check_dist(ROOT, self.dist, self.mode)
 
+    def test_gpu_capabilities(self):
+        path = "torch2fmodel/gpu-capabilities.json"
+        check_dist(ROOT, self.dist, self.mode)
+        for changed, diagnostic in ((None, "Unexpected archive contents"),
+                                    (b'{"tier":"custom"}', "Unexpected GPU capability manifest")):
+            with self.subTest(changed=changed):
+                shutil.copyfile(ROOT / "dist" / self.wheel.name, self.wheel)
+                self.change_wheel(lambda name, data: changed if name == path else data)
+                with self.assertRaisesRegex(ValueError, diagnostic):
+                    check_dist(ROOT, self.dist, self.mode)
+
     def test_archive_inventory(self):
         self.change_wheel(lambda name, data: None if name == "torch2fmodel/batch.py" else data)
         with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
