@@ -63,3 +63,27 @@ We can check version pins and swapped installations and filenames with
 `uv run --locked python -I experiments/verification/test_installation.py`
 on a warm devbox. These controls exercise the guards only. We still need
 the installed replays for evidence about either wheel.
+
+## Compare scoring schedules
+
+We use the [independent Rust fixtures and checker](https://github.com/turian/verify2fmodel/blob/47e56b124a1cfbe7cb2850e9f992672e54f44e34/verification/README.md#compare-the-historical-and-full-clip-schedules)
+to exercise both the wheel and two reference drivers. The observer receives
+only input samples. We run on a worker with pipe failure propagation. We set
+`verifier` to the built `score-laws` binary, `wheel` to the isolated installation's
+wheel file and `archive` to the local McGill Basic v1r0 archive. The reference
+replay uses GNU Octave 9.4 and a single FFTW thread.
+
+```sh
+"$verifier" full-clip-inputs | python -IB experiments/verification/mcgill_schedules.py "$archive" | "$verifier" full-clip-check
+"$verifier" full-clip-inputs | python -IB experiments/verification/score_laws.py "$wheel" cpu | "$verifier" full-clip-check
+"$verifier" full-clip-inputs | python -IB experiments/verification/score_laws.py "$wheel" cuda | "$verifier" full-clip-check
+```
+
+We verify the archive digest and both driver digests. The historical copy
+uses the shipped `DataBounds=1`. In a separate temporary copy we change
+`PQopt.DataBounds = 1;` to `PQopt.DataBounds = 0;` and `Lim = [Starts(1),`
+to `Lim = [StartS(1),`. We use each driver's stored columns and re-average
+its precursors at full precision. We check that the rounded results match
+the two MOVs printed by that driver. We apply the same April 2020 mapping.
+[The ledger](https://github.com/turian/verify2fmodel/blob/47e56b124a1cfbe7cb2850e9f992672e54f44e34/docs/reference-bugs.md#what-changes-when-we-include-silence)
+gives the original observations and the scope of the Lean statement.

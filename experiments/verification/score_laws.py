@@ -21,12 +21,29 @@ def signal(samples, normalized):
     return sha256(data).hexdigest(), torch.frombuffer(data, dtype=torch.int16).reshape(1, -1)
 
 
-def observe(pair):
+def observe(pair, device="cpu"):
     normalized = pair.get("normalized", False)
     ref_hash, reference = signal(pair["reference"], normalized)
     test_hash, test = signal(pair["estimate"], normalized)
     if reference.shape != test.shape:
         raise ValueError("Expected equal lengths")
+    if pair.get("compare_schedules"):
+        from torch2fmodel.experimental import compare_profiles
+
+        inputs = dict(reference=reference[0].to(device, torch.float64) / 32768,
+                      degraded=test[0].to(device, torch.float64) / 32768)
+        report = compare_profiles(**inputs)
+        historical, full = report.historical, report.full_clip
+
+        def row(result, retained):
+            return dict(reference_sha256=ref_hash, estimate_sha256=test_hash,
+                        retained=retained.item(), avg_mod_diff_1b=result.avg_mod_diff_1b.item(),
+                        adb_b=result.adb_b.item(), raw=result.raw.item(), clipped=result.clipped.item())
+
+        return dict(profile=full.profile, historical=row(historical, historical.active_frames),
+                    full_clip=row(full, full.retained_frames))
+    if device != "cpu":
+        raise ValueError("Device selection requires the schedule comparison")
     if normalized:
         quality = product.two_f_model(test, reference, fs=48000)
         return dict(reference_sha256=ref_hash, estimate_sha256=test_hash, clipped=quality.item())
@@ -44,5 +61,8 @@ if __name__ == "__main__":
 
     check_installation(Path(sys.argv[1]))
     torch.set_num_threads(1)
+    device = sys.argv[2] if len(sys.argv) > 2 else "cpu"
+    if device not in ("cpu", "cuda") or len(sys.argv) > 3:
+        raise ValueError("Expected a wheel path and optionally cpu or cuda")
     for line in sys.stdin:
-        print(json.dumps(observe(json.loads(line)), allow_nan=False), flush=True)
+        print(json.dumps(observe(json.loads(line), device), allow_nan=False), flush=True)

@@ -1,4 +1,4 @@
-"""Fixed-length batches for the historical 48 kHz McGill waveform scorer."""
+"""Fixed-length batches for the 48 kHz McGill waveform scorer."""
 from contextlib import nullcontext
 from functools import lru_cache
 from typing import NamedTuple
@@ -59,7 +59,7 @@ def _check_chunk_frames(chunk_frames) -> None:
         raise ValueError("chunk_frames must be a positive integer")
 
 
-def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
+def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, full_clip=False):
     _check_sample_rate(sample_rate)
     if not isinstance(reference, torch.Tensor) or reference.layout != torch.strided or reference.is_nested:
         raise TypeError("Batch reference requires dense decoded int16 PCM")
@@ -80,9 +80,16 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
     with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         if test.dtype == torch.float64 and not ((test >= -32768) & (test <= 32767)).all():
             raise ValueError("Test samples must be finite and in the PCM-count range [-32768, 32767]")
-        # One whole-batch transfer preserves the checked integer selector and avoids
-        # synchronization at every search block on CUDA.
-        plans = tuple(mcgill_read_plan(clip) for clip in reference.cpu())
+        if full_clip:
+            # McGill Basic with DataBounds disabled. EndMin is still one hop.
+            length = reference.size(-1)
+            if length < 1024:
+                raise ValueError("Full-clip scoring requires at least 1024 samples")
+            plan = McGillReadPlan((0, length - 1), reference.shape[1:], range(length // 1024))
+            plans = (plan,) * reference.size(0)
+        else:
+            # Transfer once for the historical integer activity selector.
+            plans = tuple(mcgill_read_plan(clip) for clip in reference.cpu())
         active = [i for i, p in enumerate(plans) if p.retained]
         stop = max((plans[i].retained.stop for i in active), default=0)
         frame = torch.arange(stop, device=device)
@@ -233,8 +240,10 @@ def _score_details_batch(
     *,
     sample_rate: int = 48000,
     chunk_frames: int = 16,
+    full_clip: bool = False,
 ) -> tuple[FeatureScore, WaveformFeatures, _BatchPrecursors]:
-    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
+    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames,
+                             full_clip=full_clip)
     device = rows.steps.device
     with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         feats = _features_from_precursors(rows)
