@@ -7,7 +7,11 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
-**torch2fmodel 0.9.5 removes the reference-first PCM functions and McGill
+**torch2fmodel 0.9.6 keeps the public API of 0.9.5.** We continue to pass
+the estimate first to `two_f_model(preds, target)` and `TwoFModel`. We use
+keyword arguments for `two_f_model_details(reference=target, degraded=preds)`.
+
+**torch2fmodel 0.9.5 removed the reference-first PCM functions and McGill
 internals from the top-level namespace.** Code written for 0.9.4 that calls
 `score`, `score_batch`, `features`, `features_batch`, `mcgill_read_plan`,
 `score_from_features` or another removed name raises `AttributeError`,
@@ -219,11 +223,14 @@ fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).
 Scoring needs no model download, MATLAB or Octave.
 
-This matrix records historical outcomes for the
-[published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files)
-and earlier qualified releases in
-[verify2fmodel](https://github.com/turian/verify2fmodel/releases). It predates
-0.9.5 and reports no result for the 0.9.5 files.
+We track [0.9.6 qualification](https://github.com/turian/torch2fmodel/issues/526)
+separately. The [0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+covers only the [published 0.9.5 files](https://pypi.org/project/torch2fmodel/0.9.5/#files).
+On Linux with Python 3.12.12, Torch 2.13.0+cpu and one thread, the maximum
+score difference from McGill was 2.14 × 10⁻¹⁴ points across 182 SASSEC pairs
+and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
+85, band 101 in three frozen cases. Sustained gradients exceeded tolerance
+at 41,954–46,720 of 131,072 samples. The table covers earlier releases.
 
 | Check | `0.9.4` | `0.9.3` | `0.9.2` | `0.9.1` | `0.9.0` |
 | --- | --- | --- | --- | --- | --- |
@@ -240,7 +247,7 @@ Reproducing SASSEC verifies numerical parity with the AudioLabs reference table.
 Matching McGill on these two features does not establish ITU-R BS.1387
 conformance, because we have not implemented the remaining PEAQ features. It
 also does not establish unseen perceptual generalization or training utility.
-[verify2fmodel v0.9.4](https://github.com/turian/verify2fmodel/releases/tag/v0.9.4)
+[verify2fmodel v0.9.5](https://github.com/turian/verify2fmodel/releases/tag/v0.9.5)
 and [docs/verification.md](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md)
 link the full qualification records and verifier revisions.
 

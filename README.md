@@ -14,8 +14,12 @@ Scoring runs in `float64` on CPU or GPU, accepts batches and provides experiment
 branch-conditioned [waveform gradients](#waveform-gradients).
 [verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies selected discrete rules of the model.
 
+We are [preparing 0.9.6](https://github.com/turian/torch2fmodel/issues/526)
+with the same public API as 0.9.5. We report [0.9.5 results](#implementation-status)
+separately from checks of the new archives.
+
 > [!WARNING]
-> **torch2fmodel 0.9.5 removes the reference-first PCM functions and McGill
+> **torch2fmodel 0.9.5 removed the reference-first PCM functions and McGill
 > internals from the top-level namespace.** Code written for 0.9.4 that calls
 > `twof.score`, `score_batch`, `features`, `features_batch`,
 > `mcgill_read_plan`, `score_from_features` or another removed name raises
@@ -864,8 +868,8 @@ from the clean checkout used in the study.
 @software{turian_torch2fmodel,
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
-  version = {0.9.5},
-  year = {2026},
+  version = {0.9.6},
+  note = {Development snapshot},
   url = {https://github.com/turian/torch2fmodel}
 }
 ```
