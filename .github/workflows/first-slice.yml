@@ -4,6 +4,12 @@ on:
   pull_request:
   push:
     branches: [main]
+  workflow_dispatch:
+    inputs:
+      external_page:
+        description: External links page to check on main (32 per page, 0 for local and companion links only)
+        type: number
+        default: 0
 
 permissions:
   contents: read
@@ -21,6 +27,8 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      - name: Check all tracked Markdown links
+        uses: turian/verify2fmodel@fa10cd74436b361daef9d100a83e40ad3b33539b
       - name: Check frame comparison and reject disabled verification assertions
         run: python3 experiments/first-slice/test_replay_integrity.py -v
       - &install-torch

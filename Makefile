@@ -3,10 +3,11 @@
 
 help:
 	@$(info make compare-six and compare-existing run six pairs. make compare-sassec runs audioeval-rs on all 182.)
-	@$(info make verify (or check) checks the report against published main after merge.)
+	@$(info make verify (or check) waits for hosted checks at HEAD and compares the report with published main.)
 	@$(info make test runs the PyTorch feature and gradient checks on CI or a warm Python devbox.)
 
 verify:
+	@bakery ci-wait -workflow 'First-slice verification'
 	@gh api 'repositories/1494958476/contents/docs/research.md?ref=main' --jq 'if .sha == "$(shell git hash-object docs/research.md)" then .html_url else error("The published report differs from the local file") end'
 
 check: verify
