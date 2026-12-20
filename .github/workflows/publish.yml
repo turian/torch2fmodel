@@ -59,14 +59,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/verify2fmodel
-          ref: d88ce5b60887bd612db66b2e46b6a0ee1f0255a8
+          ref: b94d743c3895a2790ea007cdc9e10a8bfbc13f9b
           path: .verify2fmodel-odaq-verifier
           persist-credentials: false
       - name: Build pinned replay_odaq receipt verifier
         working-directory: .verify2fmodel-odaq-verifier
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "d88ce5b60887bd612db66b2e46b6a0ee1f0255a8"
+          test "$(git rev-parse HEAD)" = "b94d743c3895a2790ea007cdc9e10a8bfbc13f9b"
           rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           rustup toolchain install "$rust" --profile minimal --no-self-update
@@ -88,20 +88,27 @@ jobs:
           def checkout(job, path, expected):
               refs = [s["with"]["ref"] for s in job["steps"] if s.get("with", {}).get("path") == path]
               require(refs == [expected], f"Unexpected checkout for {path}")
+          version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+          def check_versions(expected, control):
+              caller = re.fullmatch(r"\$\{\{\s*github\.repository == 'turian/torch2fmodel' && '([^']+)' \|\| '([^']+)'\s*\}\}", expected)
+              require(caller and caller.groups() == (version, control),
+                      f"Expected torch2fmodel {version} and control {control}, got {expected}")
           qualify = jobs(workflows / "release-qualification.yml")
           for caller, name, job in (("independent", "verify-candidate.yml", "verify"), ("odaq", "odaq.yml", "compare")):
               expected = f"turian/verify2fmodel/.github/workflows/{name}@{PINNED_VERIFIER_SHA}"
               require(qualify[caller]["uses"] == expected, f"Unexpected verifier for {caller}")
-              checkout(jobs(verifier / name)[job], "observers", PINNED_OBSERVER_SHA)
+              called = jobs(verifier / name)[job]
+              checkout(called, "observers", PINNED_OBSERVER_SHA)
+              check_versions(called["env"]["TORCH2FMODEL_EXPECTED_VERSION"], "0.9.0")
           publish = jobs(workflows / "publish.yml")
           for job in ("controls", "preflight"):
               checkout(publish[job], ".verify2fmodel-odaq-verifier", PINNED_VERIFIER_SHA)
-          version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
           candidate = jobs(verifier / "verify-candidate.yml")["verify"]
-          expected = candidate["env"]["TORCH2FMODEL_EXPECTED_VERSION"]
-          caller = re.fullmatch(r"\$\{\{\s*github\.repository == 'turian/torch2fmodel' && '([^']+)' \|\| '[^']+'\s*\}\}", expected)
-          require(caller and caller[1] == version,
-                  f"Refresh the pinned verifier for torch2fmodel {version}, got {expected}")
+          checkout(candidate, "claim-observers", "d44b8c686d53fb2654c2122bed6b43bf0580b41f")
+          # The metric and autograd replay uses its own published wheel in verifier CI.
+          replay, = [step["env"] for step in candidate["steps"]
+                     if {"TORCH2FMODEL_EXPECTED_VERSION", "WHEEL_SHA"} <= step.get("env", {}).keys()]
+          check_versions(replay["TORCH2FMODEL_EXPECTED_VERSION"], "0.9.5")
           PY
       - name: Remove temporary verifier checkout before handoff controls
         run: rm -rf .verify2fmodel-odaq-verifier
@@ -147,7 +154,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/verify2fmodel
-          ref: d88ce5b60887bd612db66b2e46b6a0ee1f0255a8
+          ref: b94d743c3895a2790ea007cdc9e10a8bfbc13f9b
           path: .verify2fmodel-odaq-verifier
           persist-credentials: false
       - name: Build pinned replay_odaq receipt verifier
@@ -155,7 +162,7 @@ jobs:
         working-directory: .verify2fmodel-odaq-verifier
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "d88ce5b60887bd612db66b2e46b6a0ee1f0255a8"
+          test "$(git rev-parse HEAD)" = "b94d743c3895a2790ea007cdc9e10a8bfbc13f9b"
           rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           rustup toolchain install "$rust" --profile minimal --no-self-update
