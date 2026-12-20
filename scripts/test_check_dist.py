@@ -131,6 +131,30 @@ class ArchiveTests(unittest.TestCase):
                     dest.writestr(entry, value)
         original.unlink()
 
+    def change_sdist(self, path, change):
+        """Rebuild the scratch copy from the original, changing only the named member."""
+        archive, = self.dist.glob("*.tar.gz")
+        member = f"{archive.name.removesuffix('.tar.gz')}/{path}"
+        with tarfile.open(ROOT / "dist" / archive.name) as source, tarfile.open(archive, "w:gz") as dest:
+            before = source.extractfile(member).read()
+            after = change(before)
+            self.assertNotEqual(before, after)
+            for item in source:
+                if item.name == member:
+                    if after is None:
+                        continue
+                    item.size = len(after)
+                    # A PAX size overrides TarInfo.size and can truncate the description.
+                    item.pax_headers.pop("size", None)
+                    dest.addfile(item, io.BytesIO(after))
+                else:
+                    dest.addfile(item, source.extractfile(item) if item.isfile() else None)
+        with tarfile.open(archive) as changed:
+            if after is None:
+                self.assertNotIn(member, changed.getnames())
+            else:
+                self.assertEqual(changed.extractfile(member).read(), after)
+
     def test_changed_classifiers_and_project_metadata(self):
         for old, new, message in (
             (b"Classifier: Topic :: Multimedia :: Sound/Audio :: Analysis",
@@ -159,6 +183,30 @@ class ArchiveTests(unittest.TestCase):
                 self.change_wheel(lambda name, data: changed if name == path else data)
                 with self.assertRaisesRegex(ValueError, diagnostic):
                     check_dist(ROOT, self.dist, self.mode)
+
+    def test_sdist_gpu_capabilities_independent_of_wheel(self):
+        archive, = self.dist.glob("*.tar.gz")
+        path = "torch2fmodel/gpu-capabilities.json"
+        wheel = self.wheel.read_bytes()
+        for change, message in (
+            (lambda data: None, "Unexpected archive contents"),
+            (lambda data: data.replace(b'"base"', b'"test"'), "Unexpected GPU capability manifest"),
+        ):
+            with self.subTest(message=message):
+                self.change_sdist(path, change)
+                self.assertEqual(self.wheel.read_bytes(), wheel)
+                with self.assertRaisesRegex(ValueError, message):
+                    check_dist(ROOT, self.dist, self.mode)
+        shutil.copyfile(ROOT / "dist" / archive.name, archive)
+        check_dist(ROOT, self.dist, self.mode)
+
+    def test_sdist_torch_marker(self):
+        self.change_sdist("PKG-INFO", lambda data: data.replace(
+            b"torch>=2.15 ; python_full_version >= '3.15'",
+            b"torch>=2.15 ; python_full_version >= '3.16'",
+        ))
+        with self.assertRaisesRegex(ValueError, "Unexpected Requires-Dist metadata"):
+            check_dist(ROOT, self.dist, self.mode)
 
     def test_archive_inventory(self):
         self.change_wheel(lambda name, data: None if name == "torch2fmodel/batch.py" else data)
@@ -191,25 +239,9 @@ class ArchiveTests(unittest.TestCase):
 
     def test_changed_sdist_version(self):
         changed_version = f"{self.version}.post1"
-        archive, = self.dist.glob("*.tar.gz")
-        original = archive.rename(archive.with_suffix(".original"))
-        with tarfile.open(original) as source, tarfile.open(archive, "w:gz") as dest:
-            for item in source:
-                data = source.extractfile(item) if item.isfile() else None
-                if item.name.endswith("/PKG-INFO"):
-                    before = data.read()
-                    metadata = before.replace(f"\nVersion: {self.version}\n".encode(),
-                                              f"\nVersion: {changed_version}\n".encode(), 1)
-                    self.assertNotEqual(metadata, before)
-                    item.size = len(metadata)
-                    # A PAX size overrides TarInfo.size and can truncate the description.
-                    item.pax_headers.pop("size", None)
-                    data = io.BytesIO(metadata)
-                dest.addfile(item, data)
-        original.unlink()
-        with tarfile.open(archive) as changed:
-            self.assertEqual(changed.extractfile(f"{archive.name.removesuffix('.tar.gz')}/PKG-INFO").read(),
-                             metadata)
+        self.change_sdist("PKG-INFO", lambda data: data.replace(
+            f"\nVersion: {self.version}\n".encode(), f"\nVersion: {changed_version}\n".encode(), 1,
+        ))
         with self.assertRaises(ValueError) as rejected:
             check_dist(ROOT, self.dist, self.mode)
         self.assertEqual(str(rejected.exception),

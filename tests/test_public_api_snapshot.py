@@ -12,6 +12,7 @@ import re
 import runpy
 import subprocess
 import sys
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -70,6 +71,8 @@ class PublicApiSnapshot(unittest.TestCase):
             self.assertEqual(twof.__version__, "0+unknown")
         else:
             self.assertEqual(twof.__version__, installed_version)
+            with (REPO_ROOT / "pyproject.toml").open("rb") as stream:
+                self.assertEqual(installed_version, tomllib.load(stream)["project"]["version"])
 
     def test_version_fallback_when_distribution_uninstalled(self):
         had_cached = "__version__" in twof.__dict__
@@ -184,6 +187,16 @@ class PublicApiSnapshot(unittest.TestCase):
                 _sig_spec(cls.compute),
                 [("self", pos_or_kw, empty)],
             )
+            self.assertEqual(
+                _sig_spec(cls.sync),
+                [
+                    ("self", pos_or_kw, empty),
+                    ("dist_sync_fn", pos_or_kw, None),
+                    ("process_group", pos_or_kw, None),
+                    ("should_sync", pos_or_kw, True),
+                    ("distributed_available", pos_or_kw, None),
+                ],
+            )
 
     def test_details_rejects_positional_arguments(self):
         x = torch.zeros(4096, dtype=torch.float32)
@@ -245,6 +258,15 @@ class PublicApiSnapshot(unittest.TestCase):
         preds[:, 1, -1] = 0.5
         details, coverage = twof.two_f_model_details(
             reference=target, degraded=preds, channel_dim=0, return_coverage=True)
+        self.assertEqual(coverage._fields, (
+            "modulation_eligible_frames", "detected_frames", "last_examined_sample",
+            "unexamined_prediction_energy", "clipping_status",
+        ))
+        self.assertEqual([v.dtype for v in details], [torch.float64] * 4 + [torch.int64, torch.bool])
+        self.assertEqual([v.dtype for v in coverage], [torch.int64] * 3 + [torch.float64, torch.int64])
+        for value in (*details, *coverage):
+            self.assertEqual(value.shape, (2,))
+            self.assertEqual(value.device, preds.device)
         self.assertEqual(details.active_frames.tolist(), [24, 0])
         self.assertEqual(coverage.modulation_eligible_frames.tolist(), [0, 0])
         self.assertEqual(coverage.detected_frames[0].item(), 24)

@@ -3,7 +3,9 @@ from importlib import metadata, util
 from pathlib import Path
 import runpy
 import sys
+import tempfile
 from unittest.mock import patch
+import zipfile
 
 
 def main():
@@ -14,6 +16,24 @@ def main():
     observe = runpy.run_path(str(root / "experiments/verification/installation.py"))["check_installation"]
     count = check(wheel, dist)
     observe(wheel)
+    # Change only the wheel copy. Keep the installed package and both RECORDs intact.
+    manifest = "torch2fmodel/gpu-capabilities.json"
+    with tempfile.TemporaryDirectory() as tmp:
+        altered = Path(tmp) / wheel.name
+        with zipfile.ZipFile(wheel) as original, zipfile.ZipFile(altered, "w") as changed:
+            for entry in original.infolist():
+                data = original.read(entry)
+                if entry.filename == manifest:
+                    data = data.replace(b'"base"', b'"test"')
+                changed.writestr(entry, data)
+        try:
+            check(altered, dist)
+        except RuntimeError as exc:
+            if str(exc) != f"Installed file differs from wheel RECORD or payload: {manifest}":
+                raise
+        else:
+            raise AssertionError("A changed GPU manifest passed as the installed file")
+
     name = "torch2fmodel.power"
     spec = util.spec_from_file_location(name, root / "torch2fmodel/power.py")
     module = util.module_from_spec(spec)

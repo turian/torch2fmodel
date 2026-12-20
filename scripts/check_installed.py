@@ -16,19 +16,25 @@ import torch2fmodel
 
 
 def check_modules(wheel, dist):
-    """Match each loaded module to the source bytes and RECORD in the exact wheel."""
+    """Match installed modules and GPU manifest to the bytes and RECORD in the exact wheel."""
     with zipfile.ZipFile(wheel) as archive:
         record_name = f"torch2fmodel-{dist.version}.dist-info/RECORD"
         with archive.open(record_name) as data:
             rows = {name: (digest, size) for name, digest, size in csv.reader(io.TextIOWrapper(data))}
-        paths = {name for name in archive.namelist() if name.startswith("torch2fmodel/") and name.endswith(".py")}
+        modules = {name for name in archive.namelist() if name.startswith("torch2fmodel/") and name.endswith(".py")}
+        manifest = "torch2fmodel/gpu-capabilities.json"
+        if manifest not in archive.namelist():
+            raise RuntimeError("Missing GPU manifest in wheel")
+        paths = modules | {manifest}
         installed = {p.as_posix(): p for p in dist.files or () if p.as_posix() in paths}
         if "torch2fmodel/__init__.py" not in paths or set(installed) != paths:
-            raise RuntimeError("Installed RECORD does not contain every wheel module")
+            raise RuntimeError("Installed RECORD does not contain every module and the GPU manifest")
         for name in sorted(paths):
             fullname = name.removesuffix(".py").replace("/", ".").removesuffix(".__init__")
             expected_origin = Path(installed[name].locate()).resolve()
-            if fullname == "torch2fmodel.metric" and util.find_spec("torchmetrics") is None:
+            if name == manifest:
+                origin = Path(torch2fmodel.__file__).with_name("gpu-capabilities.json").resolve()
+            elif fullname == "torch2fmodel.metric" and util.find_spec("torchmetrics") is None:
                 try:
                     import_module(fullname)
                 except ModuleNotFoundError as exc:
@@ -47,8 +53,8 @@ def check_modules(wheel, dist):
                     or installed[name].hash is None or installed[name].hash.mode != "sha256"
                     or installed[name].hash.value != digest
                     or installed[name].size != len(data) or data != archive.read(name)):
-                raise RuntimeError(f"Installed module differs from wheel RECORD: {fullname}")
-    return len(paths)
+                raise RuntimeError(f"Installed file differs from wheel RECORD or payload: {name}")
+    return len(modules)
 
 
 def main():
@@ -72,7 +78,7 @@ def main():
             or wheel.name != f"torch2fmodel-{dist.version}-py3-none-any.whl"):
         raise RuntimeError(f"Wrong installation or checkout import: {module}")
     count = check_modules(wheel, dist)
-    print(f"Verified {count} installed module origins and wheel RECORD digests")
+    print(f"Verified {count} installed module origins and wheel RECORD digests, plus the GPU manifest")
     print(f"Python {sys.version}, Torch {torch.__version__}, torch2fmodel {dist.version} at {module}")
     expected = (args.python, args.torch)
     actual = (platform.python_version(), torch.__version__)
