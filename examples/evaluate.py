@@ -1,9 +1,7 @@
 """Evaluate aligned 48 kHz mono and stereo batches with explicit coverage filtering.
 
-Demonstrates the unified PyTorch/TorchMetrics ``(preds, target)`` API
-(``two_f_model``) alongside the keyword-only diagnostic helper
-(``two_f_model_details``) so silent or inactive references never silently
-average a historical 100.0 score into evaluation tables.
+Report waveform changes for every pair, even if the historical 2f
+schedule is empty. A conditional mean describes only the active subset.
 """
 
 from __future__ import annotations
@@ -37,9 +35,7 @@ def make_synthetic_batch(samples: int = 8192) -> tuple[torch.Tensor, torch.Tenso
 @torch.no_grad()
 def evaluate_batch(preds: torch.Tensor, target: torch.Tensor) -> dict[str, object]:
     """Score a stereo [B, 2, T] batch and return coverage-aware summary statistics."""
-    scores = twof.two_f_model(preds, target, fs=FS, channel_dim=-2)
     details = twof.two_f_model_details(reference=target, degraded=preds, fs=FS, channel_dim=-2)
-    assert torch.equal(scores, details.clipped)
 
     keep = details.has_active_reference
     eligible = int(keep.sum().item())
@@ -58,7 +54,9 @@ def evaluate_batch(preds: torch.Tensor, target: torch.Tensor) -> dict[str, objec
         "has_active_reference": keep.tolist(),
         "eligible": eligible,
         "total": int(keep.numel()),
+        "all_pairs_mean": active_mean if eligible == keep.numel() else None,
         "active_mean": active_mean,
+        "residual_mse": (preds.double() - target.double()).square().mean((-2, -1)).tolist(),
         "metric_mean": metric_mean,
         "output_peaks": preds.abs().amax(dim=(1, 2)).tolist(),
     }
@@ -68,9 +66,11 @@ def main() -> None:
     preds, target = make_synthetic_batch()
     summary = evaluate_batch(preds, target)
     print("Clipped scores (preds, target):", [round(v, 3) for v in summary["clipped"]])
+    print("All-pairs 2f mean (requires coverage on every pair):", summary["all_pairs_mean"])
+    print("Mean squared waveform difference per pair:", summary["residual_mse"])
     print("Active frames per example:     ", summary["active_frames"])
     print("Has active reference:          ", summary["has_active_reference"])
-    print(f"Eligible {summary['eligible']}/{summary['total']}   Active mean: {summary['active_mean']:.3f}")
+    print(f"Eligible {summary['eligible']}/{summary['total']}   Active mean:", summary["active_mean"])
     if summary["metric_mean"] is not None:
         print(f"TwoFModel active mean:          {summary['metric_mean']:.3f}")
     print("Output peaks (check silent targets separately):", [round(v, 4) for v in summary["output_peaks"]])

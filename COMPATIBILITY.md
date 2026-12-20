@@ -195,10 +195,14 @@ not inflate benchmark averages unnoticed.
 - `two_f_model_details(reference=target, degraded=preds, ...)` explicitly
   exposes `active_frames` (`int64`, retained McGill frame count) and
   `has_active_reference` (`bool`, `active_frames > 0`).
-- When clips may contain silent targets, evaluation scripts and `TwoFModel`
-  callers should filter both tensors on `details.has_active_reference` before
-  averaging or calling `metric.update(...)`. They should inspect output peaks
-  on excluded silent-target clips separately.
+- When every pair must contribute, we withhold the mean if
+  `details.has_active_reference.all()` is false. For an active-only statistic
+  we filter both inputs before `metric.update(...)` and report how many pairs
+  qualified out of the total. A positive count can still miss an addition
+  near either end. For physical changes we report the aligned waveform
+  difference over every pair, including silent targets.
+- The public calls have no profile switch. We document the
+  [frame choice and its limits](README.md#score-normalized-model-outputs).
 
 With `return_coverage=True` we also return a named tuple of detached tensors
 with the same example shape and device. The fields are

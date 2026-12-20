@@ -77,11 +77,21 @@ import torch2fmodel as twof
 samples = torch.arange(32768, dtype=torch.float64)
 target = (12000 * torch.sin(2 * torch.pi * 440 * samples / 48000)).round() / 32768
 preds = (0.7 * target).requires_grad_()
-quality = twof.two_f_model(preds, target, fs=48_000)
-details = twof.two_f_model_details(reference=target, degraded=preds, fs=48_000)
-print(quality.item(), details.active_frames.item(), details.has_active_reference.item())
+details, coverage = twof.two_f_model_details(
+    reference=target, degraded=preds, fs=48_000, return_coverage=True
+)
+print(details.active_frames, coverage.last_examined_sample)
+mean = details.clipped.mean() if details.has_active_reference.all() else None
+print(mean, (preds.double() - target.double()).square().mean(-1))
 details.raw.backward()  # Unclipped local waveform gradient with respect to preds.
 ```
+
+All public scorers use `mcgill_v1r0_audiolabs2020`. The details call
+reports the same score with its frame counts. A zero-frame 100 can hide
+a loud addition. We withhold the all-pairs mean if any count is zero.
+We report the aligned mean squared difference across every pair when
+changes during silence matter. It measures physical change without
+predicting audibility. [See the two-pair example](https://github.com/turian/torch2fmodel#score-normalized-model-outputs).
 
 ## Prepare the inputs
 
@@ -116,8 +126,8 @@ for dialogue remixing.
 [ITU-R BS.1387-1 §5.2.4.4](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf#page=67)
 permits excluding inactive reference frames. torch2fmodel preserves McGill’s
 active `DataBounds=1` profile for reference parity. A valid identity can also
-score 100, so filtering out every 100 would discard genuine matches. Inspect
-`two_f_model_details(reference=target, degraded=preds)` and filter both tensors
+score 100, so filtering out every 100 would discard genuine matches. For an
+**active-only** mean, filter both tensors
 on `details.has_active_reference` (or `details.active_frames > 0`) before
 averaging or calling `TwoFModel.update`. Report the eligible count and total,
 and check output peaks on excluded silent targets separately.
