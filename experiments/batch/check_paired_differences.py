@@ -14,7 +14,7 @@ from torch2fmodel.score import score_from_features
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from diagnose_tied_gradients import errors, require_identical
-from paired_differences import adjusted
+from paired_differences import adjusted, same_power, windows
 from probe_gradients import asymmetric
 from verify import mixed_fixture
 
@@ -127,6 +127,14 @@ def main():
     torch.set_num_threads(1)
     emit(torch=torch.__version__, gpu=torch.cuda.get_device_name(), version=twof.__version__)
     sustained = tuple(x[:2] for x in mixed_fixture())
+    frames = windows(sustained[1], 0, 64)
+    matches = same_power(frames[1:], frames[:-1]).nonzero()
+    if [[i + 1, ch] for i, ch in matches.tolist()] != [[18, 0], [26, 1], [55, 0]]:
+        raise ValueError("Unexpected signed reversal witnesses")
+    altered = frames[18, 0].clone()
+    altered[1] = torch.nextafter(altered[1], torch.zeros_like(altered[1]))
+    if same_power(altered, frames[17, 0]):
+        raise ValueError("Accepted a one-ULP change as an exact signed reversal")
     check("sustained", sustained, omissions=("envelope", "modulation"))
     check("asymmetric", asymmetric(), off_tie=True)
     for hz in (750, 751, 187.5):

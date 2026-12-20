@@ -77,27 +77,35 @@ def spread_difference(x, y, delta, constants):
     return power_difference(ax, ay, da, 2.5) / constants.normalization
 
 
-@torch.no_grad()
-def excitation_differences(frames):
-    """Yield bounded tiles of pairs. Scratch scales with 8 frames and at most two channels."""
-    constants = excitation._excitation_constants(frames.device)
-    for i in range(1, len(frames), 8):
-        stop = min(i + 8, len(frames))
-        a, b = frames[i:stop], frames[i - 1:stop - 1]
+def windows(samples, first, count):
+    start, length = 1024 * first, 1024 * (count + 1)
+    tile = samples[0, :, start:start + length].detach().double()
+    if tile.size(-1) < length:
+        tile = torch.nn.functional.pad(tile, (0, length - tile.size(-1)))
+    return tile.unfold(-1, 2048, 1024).transpose(0, 1)
+
+
+def excitation_differences(reference, test):
+    """Yield at most two adjacent pairs per tile, including the overlap across tiles."""
+    constants = excitation._excitation_constants(test.device)
+    frames = (test.size(-1) + 1023) // 1024
+    for i in range(1, frames, 2):
+        count = min(2, frames - i) + 1
+        ref = windows(reference, i - 1, count)
+        samples = windows(test, i - 1, count)
+        a, b = samples[1:], samples[:-1]
         delta = spread_difference(*pitch_pair(a, b, constants), constants)
-        yield from torch.where(same_power(a, b)[..., None], 0., delta).unbind()
-
-
-def windows(samples):
-    return torch.nn.functional.pad(samples[0].detach().double(), (0, 1024)).unfold(-1, 2048, 1024).transpose(0, 1)
+        reverse_ref = same_power(ref[1:], ref[:-1])
+        reverse_test = same_power(a, b)
+        delta = torch.where(reverse_test[..., None], 0., delta)
+        yield from zip(delta.unbind(), reverse_ref.unbind(), reverse_test.unbind(), strict=True)
 
 
 class Decisions:
     """Track lane zero from physical frame zero, including all preroll."""
 
     def __init__(self, reference, test, batched, skip):
-        self.ref, self.test = windows(reference), windows(test)
-        self.deltas = excitation_differences(self.test)
+        self.deltas = excitation_differences(reference, test)
         self.batched = batched
         self.skip = skip
         self.frame = 0
@@ -117,7 +125,10 @@ class Decisions:
         if not torch.is_grad_enabled():
             return result
         x = self.lane(es)
-        self.delta = x.detach() if self.frame == 0 else next(self.deltas)
+        if self.frame:
+            self.delta, self.reverse_ref, self.reverse_test = next(self.deltas)
+        else:
+            self.delta = x.detach()
         self.gap = retention * (self.gap - self.delta)
         if self.skip == "temporal":
             return result
@@ -133,10 +144,9 @@ class Decisions:
         r, t = self.lane(ref.compressed), self.lane(test.compressed)
         dr = torch.abs(r - self.lane(ref_state.compressed))
         dt = torch.abs(t - self.lane(test_state.compressed))
-        i = self.frame
-        if i:
-            dr = torch.where(same_power(self.ref[i], self.ref[i - 1])[:, None], 0., dr)
-            dt = torch.where(same_power(self.test[i], self.test[i - 1])[:, None], 0., dt)
+        if self.frame:
+            dr = torch.where(self.reverse_ref[:, None], 0., dr)
+            dt = torch.where(self.reverse_test[:, None], 0., dt)
         self.change = retention * self.change + (1 - retention) * (48000 / 1024) * (dt - dr)
         self.average = retention * self.average + (1 - retention) * (t - r)
         a, b, c = map(self.lane, (ref.average, test.average, ref.change))
@@ -154,6 +164,8 @@ class Decisions:
         def absolute(x):
             site = ("reference", "envelope", "modulation")[len(sites)]
             sites.append(site)
+            if (site == "reference") == torch.is_grad_enabled() or self.lane(x).shape != sign.shape:
+                raise ValueError("Modulation absolute-value site changed")
             if site == "reference" or site == self.skip:
                 return native_abs(x)
             slope = self.delta.sign() if site == "envelope" else sign
