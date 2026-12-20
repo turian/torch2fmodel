@@ -3,11 +3,17 @@
 We score an estimate against an aligned 48 kHz reference with the
 [installed PyTorch scorer](../README.md#install). This guide maps each question
 about that score to the document that answers it. The latest
-[published 0.9.4 files](https://pypi.org/project/torch2fmodel/0.9.4/#files)
-have a [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.4)
-and a [0.9.4 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4).
+[published 0.9.5 files](https://pypi.org/project/torch2fmodel/0.9.5/#files)
+have a [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.5)
+and a [0.9.5 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5).
 The [versioned qualification matrix](verification.md#release-qualification-matrix)
-lists `0.9.0`–`0.9.4` receipts and verifier revisions.
+lists receipts and verifier revisions.
+
+We propose to keep the [public scoring API](../README.md#what-we-plan-to-keep-stable-in-1x)
+in 1.x. We [migrate PCM callers](../COMPATIBILITY.md#migrate-from-094-to-095)
+before upgrading from 0.9.4. We check reference coverage and clipping before
+using scores. [Waveform gradients](../README.md#waveform-gradients) remain
+experimental even for active references and unclipped scores.
 
 | To understand | Read |
 | --- | --- |

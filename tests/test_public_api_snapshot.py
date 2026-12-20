@@ -8,6 +8,7 @@ import importlib.util
 import inspect
 from io import StringIO
 from pathlib import Path
+import re
 import runpy
 import subprocess
 import sys
@@ -364,7 +365,51 @@ class PublicApiSnapshot(unittest.TestCase):
         torch.testing.assert_close(hessian, hessian.T, rtol=0, atol=1e-9 * hessian.abs().max().item())
 
 
+def _python_examples(name):
+    lines = (REPO_ROOT / name).read_text(encoding="utf-8").splitlines()
+    markdown = "\n".join(line.removeprefix("> ") if line != ">" else "" for line in lines)
+    blocks = re.findall(r"^```python\n(.*?)\n```$", markdown, re.MULTILINE | re.DOTALL)
+    return [compile(block, name, "exec") for block in blocks]
+
+
 class RunnableExamplesSmoke(unittest.TestCase):
+    def test_pcm_migration_examples(self):
+        # The README supplies the two PCM tensors assumed in the migration guide.
+        inputs = {}
+        for name in ("README.md", "COMPATIBILITY.md"):
+            with self.subTest(name=name):
+                namespace = inputs.copy()
+                exec(_python_examples(name)[0], namespace)
+                inputs = {key: namespace[key] for key in ("reference_pcm", "test_pcm")}
+                # Swapping the active reference and silent estimate loses all active frames.
+                details = namespace["details"]
+                self.assertTrue(details.has_active_reference.item())
+                score = twof.two_f_model(inputs["test_pcm"].double() / 32768,
+                                         inputs["reference_pcm"].double() / 32768, channel_dim=0)
+                self.assertEqual(score.shape, ())
+                self.assertEqual(score.dtype, torch.float64)
+                torch.testing.assert_close(namespace["clipped"], score, rtol=0, atol=0)
+                torch.testing.assert_close(namespace["raw"], details.raw, rtol=0, atol=0)
+
+    def test_readme_diagnostics_and_collection(self):
+        _, coverage, collection, diagnostics = _python_examples("README.md")
+        target = torch.full((5120,), 0.25)
+        preds = torch.zeros_like(target)
+        namespace = dict(twof=twof, preds=preds, target=target)
+        with redirect_stdout(StringIO()):
+            exec(coverage, namespace)
+            self.assertEqual(namespace["coverage"].unexamined_prediction_energy.item(), 0)
+            exec(diagnostics, namespace)
+            self.assertTrue(namespace["details"].has_active_reference.item())
+        if HAS_TORCHMETRICS:
+            batch = (preds.repeat(1, 2, 1), target.repeat(1, 2, 1))
+            namespace.update(device="cpu", local_loader=[batch])
+            exec(collection, namespace)
+            means = namespace["global_means"]
+            torch.testing.assert_close(means["two_f_mono"], twof.two_f_model(*batch).mean())
+            torch.testing.assert_close(means["two_f_stereo"],
+                                       twof.two_f_model(*batch, channel_dim=-2).mean())
+
     def test_evaluate_recipe(self):
         out = StringIO()
         with redirect_stdout(out):
