@@ -232,7 +232,7 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
                 or (
                     len(chain) == 2
                     and chain[0] in cuda_table_caches
-                    and chain[1] in ("peek", "transfer_capturing")
+                    and chain[1] == "transfer_capturing"
                 )
             ):
                 dev_expr = inner.args[-1] if inner.args else None
@@ -355,19 +355,27 @@ class MultiGpuAuditRuntimeTests(unittest.TestCase):
         spec.loader.exec_module(mod)
         return mod
 
-    def test_p0_1_device_context_differential_sweep(self):
+    def test_device_context_differential_sweep(self):
         mod = self._load_audit_module()
         res = mod.run_p0_1()
         self.assertGreaterEqual(res["schedules_checked"], 112)
         self.assertEqual(res["other_gpu_alloc_violations"], [])
         self.assertTrue(res["d4_checked"])
 
-    def test_p0_3_live_multigpu_graph_capture(self):
+    def test_live_multigpu_graph_capture(self):
         mod = self._load_audit_module()
         res = mod.run_p0_3()
         c1 = res["cuda1_capturing_current0"]
         self.assertTrue(c1["process_cold"]["ok"])
         self.assertEqual(c1["process_cold"]["cache_state_before"], "process-cold")
+        self.assertEqual(set(c1["process_cold"]["rejected"]), set(mod._table_calls(torch.device("cuda", 1))))
+        self.assertEqual(c1["process_cold"]["marker"], 1)
+        replay = res["replay_after_eviction"]
+        self.assertEqual([(row["mode"], row["entries"]) for row in replay], [("clear", 0), ("fifo", 16)])
+        for row in replay:
+            self.assertEqual(row["observed"], list(range(109, 0, -1)))
+            self.assertEqual(row["borrowed"], [7] * 109)
+            self.assertEqual(row["restored"], row["observed"])
         self.assertTrue(c1["fully_warm"]["ok"])
         self.assertEqual(c1["fully_warm"]["cache_state_before"], "fully warm")
         self.assertTrue(c1["warm_pinned_cold_cuda"]["ok"])
@@ -381,20 +389,23 @@ class MultiGpuAuditRuntimeTests(unittest.TestCase):
         self.assertTrue(c0["warm_pinned_cold_cuda_cross_thread"]["ok"])
         self.assertEqual(c0["warm_pinned_cold_cuda_cross_thread"]["cache_state_before"], "warm-pinned / cold-CUDA")
 
-    def test_p0_4_mixed_device_guard_d5(self):
+    def test_mixed_device_validation_order(self):
         mod = self._load_audit_module()
         res = mod.run_p0_4()
         self.assertEqual(res["functional_ops_launched_before_error"], [])
         self.assertTrue(res["context_clean_after"])
 
-    def test_p0_5_side_stream_barrier_mid_epoch_and_cvd(self):
+    def test_side_stream_barrier_mid_epoch_and_cvd(self):
         mod = self._load_audit_module()
         res = mod.run_p0_5_orchestrated()
         self.assertTrue(res["uuids_swapped"])
-        self.assertTrue(res["unsync_cache_mutant_caught"])
+        signature = res["unsync_cache_mutant_signature"]
+        self.assertIn(signature["detection_kind"], ("python_check", "cuda_fault"))
+        self.assertEqual(signature["stage"], "side_stream_cold_check")
+        self.assertNotEqual(signature["returncode"], 0)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
-    def test_p0_6_two_rank_nccl_ddp_smoke(self):
+    def test_two_rank_nccl_ddp_smoke(self):
         tools_path = Path(__file__).resolve().parents[1] / "tools" / "multigpu_audit.py"
         if not tools_path.is_file():
             raise unittest.SkipTest(f"tools/multigpu_audit.py not present at {tools_path}")

@@ -93,20 +93,18 @@ class _CudaTableCache:
         self._hits = 0
         self._misses = 0
 
-    def peek(self, *args: Any) -> Any:
-        with self._lock:
-            val = self._cache.get(args)
-            if val is not None:
-                self._hits += 1
-            return val
-
     def __call__(self, *args: Any) -> Any:
+        device = args[-1]
+        # Capture records raw addresses. An eager cache hit can be evicted
+        # before replay, so even warm captures need graph-owned storage.
+        with torch.cuda.device(device):
+            if torch.cuda.is_current_stream_capturing():
+                return self.transfer_capturing(*args)
         with self._lock:
             val = self._cache.get(args)
             if val is not None:
                 self._hits += 1
                 return val
-        device = args[-1]
         cpu_args = args[:-1]
         exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
         with exit_inference, torch.no_grad(), torch.cuda.device(device):
@@ -133,7 +131,7 @@ class _CudaTableCache:
             return gpu_val
 
     def transfer_capturing(self, *args: Any) -> Any:
-        """Copy into graph-pool memory on a cold-cache miss during CUDA graph capture.
+        """Copy into graph-pool memory on both warm and cold GPU caches.
 
         Requires a prior non-capturing CUDA call in this process so a pinned CPU
         copy is already staged; first-ever use during capture raises an explicit
@@ -153,9 +151,8 @@ class _CudaTableCache:
     def cache_clear(self) -> None:
         """Clear resident GPU entries while retaining staged pinned CPU copies.
 
-        A cached constant table returned via peek() must outlive any captured CUDA
-        graph referencing it; avoid clearing the cache while captured graphs remain
-        live for replay.
+        Graphs replay from the retained pinned copies into their own memory.
+        Neither this operation nor FIFO eviction releases those source buffers.
         """
         with self._lock:
             self._cache.clear()
