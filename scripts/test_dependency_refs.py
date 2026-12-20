@@ -12,6 +12,12 @@ from dependencies import inventory, remote_ref, require_setup_uv_checksum
 
 
 class DependencyRefs(unittest.TestCase):
+    def test_link_checker_uses_the_exact_commit_in_osv(self):
+        repo, sha = "turian/verify2fmodel", "ab" * 20
+        rows, queries = dependencies.audit_queries(set(), {(repo, sha)})
+        self.assertEqual(rows, [("Git commit", repo, sha)])
+        self.assertEqual(queries, [{"commit": sha}])
+
     def test_remote_launcher_pins(self):
         def pins(path):
             return dependencies.extract_script_packages((dependencies.ROOT / path).read_text(), path)
