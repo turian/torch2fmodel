@@ -7,6 +7,7 @@ from importlib import metadata
 import importlib.util
 import inspect
 from io import StringIO
+import math
 from pathlib import Path
 import re
 import runpy
@@ -222,10 +223,44 @@ class PublicApiSnapshot(unittest.TestCase):
         self.assertEqual(details.adb_b.item(), 0.0)
         self.assertAlmostEqual(details.raw.item(), 118.530892825, places=8)
         self.assertEqual(details.clipped.item(), 100.0)
+        self.assertTrue(torch.isnan(details.score_or_nan))
+        with self.assertRaisesRegex(ValueError, "No retained reference frames"):
+            details.require_score()
 
         # Canonical two_f_model preserves exact historical parity.
         direct = twof.two_f_model(loud_square, zeros, fs=48_000)
         torch.testing.assert_close(direct, details.clipped, rtol=0, atol=0)
+
+    @torch.no_grad()
+    def test_measurements_follow_retained_frames_at_the_pcm_boundary(self):
+        # Every five-sample absolute sum is 199, 200 or 201 counts.
+        # Only 201 exceeds the threshold, even though each identity scores 100.
+        counts = torch.tensor([[40, -40, 40, -40, n] for n in (39, 40, 41)])
+        samples = counts.repeat(1, 1024).float() / 32768
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                values = samples[[2, 0, 1]].to(device)
+                details = twof.two_f_model_details(reference=values, degraded=values)
+                self.assertEqual(details.profile, "mcgill_v1r0_audiolabs2020")
+                self.assertEqual(details.active_frames.tolist(), [5, 0, 0])
+                self.assertEqual(details.has_active_reference.tolist(), [True, False, False])
+                measured = details.score_or_nan
+                self.assertEqual(measured.device, values.device)
+                self.assertEqual(measured.dtype, torch.float64)
+                self.assertEqual(measured[0].item(), 100.)
+                self.assertEqual(measured.isnan().tolist(), [False, True, True])
+                self.assertTrue(measured.mean().isnan())
+                with self.assertRaisesRegex(ValueError, "No retained reference frames"):
+                    details.require_score()
+                self.assertEqual(details.clipped.tolist(), [100., 100., 100.])
+                for i, pair in enumerate(values):
+                    one = twof.two_f_model_details(reference=pair, degraded=pair)
+                    torch.testing.assert_close(one.score_or_nan, measured[i], equal_nan=True)
+                    if i == 0:
+                        self.assertEqual(one.require_score().item(), 100.)
+                    else:
+                        with self.assertRaises(ValueError):
+                            one.require_score()
 
     @torch.no_grad()
     def test_quiet_bands_alone_and_permuted(self):
@@ -243,6 +278,8 @@ class PublicApiSnapshot(unittest.TestCase):
                     details, coverage = twof.two_f_model_details(**batch, return_coverage=True)
                     self.assertEqual(details.active_frames.tolist(), [46, 0, 46, 0])
                     self.assertEqual(details.has_active_reference.tolist(), [True, False, True, False])
+                    self.assertEqual(details.score_or_nan.isnan().tolist(), [False, True, False, True])
+                    self.assertEqual(details.score_or_nan[0].item(), details.clipped[0].item())
                     self.assertEqual(details.clipped[1:].tolist(), [100., 100., 100.])
                     self.assertLess(details.clipped[0].item(), 100.)
                     self.assertEqual(coverage.last_examined_sample.tolist(), [47999, -1, 47999, -1])
@@ -274,6 +311,8 @@ class PublicApiSnapshot(unittest.TestCase):
         self.assertEqual(details.clipped.item(), 100.)
         self.assertTrue(details.has_active_reference.item())
         self.assertEqual(details.active_frames.item(), 32)
+        self.assertEqual(details.require_score().item(), 100.)
+        self.assertTrue(details.score_or_nan.requires_grad)
         self.assertTrue(details.raw.requires_grad)
         self.assertEqual(coverage.modulation_eligible_frames.item(), 8)
         self.assertEqual(coverage.detected_frames.item(), 0)
@@ -305,6 +344,9 @@ class PublicApiSnapshot(unittest.TestCase):
             self.assertEqual(value.shape, (2,))
             self.assertEqual(value.device, preds.device)
         self.assertEqual(details.active_frames.tolist(), [24, 0])
+        self.assertEqual(details.score_or_nan.isnan().tolist(), [False, True])
+        with self.assertRaises(ValueError):
+            details.require_score()
         self.assertEqual(coverage.modulation_eligible_frames.tolist(), [0, 0])
         self.assertEqual(coverage.detected_frames[0].item(), 24)
         self.assertEqual(coverage.detected_frames[1].item(), 0)
@@ -477,12 +519,20 @@ class RunnableExamplesSmoke(unittest.TestCase):
         self.assertIn("Eligible 2/3", text)
         self.assertIn("Has active reference:", text)
         summary = ns["evaluate_batch"](*ns["make_synthetic_batch"]())
+        self.assertEqual(summary["profile"], "mcgill_v1r0_audiolabs2020")
         self.assertEqual(summary["has_active_reference"], [True, True, False])
         self.assertEqual(summary["eligible"], 2)
         self.assertIsNone(summary["all_pairs_mean"])
         self.assertEqual(summary["residual_mse"][0], 0.)
         self.assertGreater(summary["residual_mse"][2], 0.)
         preds, target = ns["make_synthetic_batch"]()
+        # Direct sum over all stereo samples, independent of the tensor reduction.
+        expected = [
+            math.fsum((a - b) ** 2 for a, b in zip(p.flatten().tolist(), t.flatten().tolist(), strict=True))
+            / p.numel() for p, t in zip(preds, target, strict=True)
+        ]
+        for actual, value in zip(summary["residual_mse"], expected, strict=True):
+            self.assertAlmostEqual(actual, value, places=14)
         direct = twof.two_f_model(preds, target, fs=48_000, channel_dim=-2)
         self.assertEqual(summary["clipped"], direct.tolist())
         active = ns["evaluate_batch"](preds[:2], target[:2])

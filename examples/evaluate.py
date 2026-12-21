@@ -39,7 +39,7 @@ def evaluate_batch(preds: torch.Tensor, target: torch.Tensor) -> dict[str, objec
 
     keep = details.has_active_reference
     eligible = int(keep.sum().item())
-    active_mean = details.clipped[keep].mean().item() if eligible else None
+    active_mean = details.score_or_nan[keep].mean().item() if eligible else None
 
     metric_mean = None
     if importlib.util.find_spec("torchmetrics") is not None and eligible:
@@ -48,13 +48,14 @@ def evaluate_batch(preds: torch.Tensor, target: torch.Tensor) -> dict[str, objec
         metric_mean = metric.compute().item()
 
     return {
+        "profile": details.profile,
         "clipped": details.clipped.tolist(),
         "raw": details.raw.tolist(),
         "active_frames": details.active_frames.tolist(),
         "has_active_reference": keep.tolist(),
         "eligible": eligible,
         "total": int(keep.numel()),
-        "all_pairs_mean": active_mean if eligible == keep.numel() else None,
+        "all_pairs_mean": details.require_score().mean().item() if eligible == keep.numel() else None,
         "active_mean": active_mean,
         "residual_mse": (preds.double() - target.double()).square().mean((-2, -1)).tolist(),
         "metric_mean": metric_mean,
@@ -65,7 +66,7 @@ def evaluate_batch(preds: torch.Tensor, target: torch.Tensor) -> dict[str, objec
 def main() -> None:
     preds, target = make_synthetic_batch()
     summary = evaluate_batch(preds, target)
-    print("Clipped scores (preds, target):", [round(v, 3) for v in summary["clipped"]])
+    print("Historical clipped scores", summary["profile"], [round(v, 3) for v in summary["clipped"]])
     print("All-pairs 2f mean (requires coverage on every pair):", summary["all_pairs_mean"])
     print("Mean squared waveform difference per pair:", summary["residual_mse"])
     print("Active frames per example:     ", summary["active_frames"])

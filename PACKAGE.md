@@ -7,7 +7,7 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
-**torch2fmodel 0.9.6 keeps the public API of 0.9.5.** We continue to pass
+**This revision adds coverage checks to the details result.** We continue to pass
 the estimate first to `two_f_model(preds, target)` and `TwoFModel`. We use
 keyword arguments for `two_f_model_details(reference=target, degraded=preds)`.
 
@@ -81,7 +81,7 @@ details, coverage = twof.two_f_model_details(
     reference=target, degraded=preds, fs=48_000, return_coverage=True
 )
 print(details.active_frames, coverage.last_examined_sample)
-mean = details.clipped.mean() if details.has_active_reference.all() else None
+mean = details.require_score().mean()
 print(mean, (preds.double() - target.double()).square().mean(-1))
 details.raw.backward()  # Unclipped local waveform gradient with respect to preds.
 ```
@@ -118,7 +118,11 @@ masking thresholds and scores. Group equal-length clips instead of padding
 shorter clips with trailing zeros. Extra trailing zeros can change the
 historical end-of-file boundary and frame schedule.
 
-**Check coverage before averaging.** A silent, quiet or short reference
+**Check coverage before averaging.** We use `details.require_score()` to
+raise `ValueError` if any example retained zero frames. To keep every row,
+use `details.score_or_nan` with the mask `details.has_active_reference`.
+For replication we record `details.profile`, `details.raw` and
+`details.clipped`. A silent, quiet or short reference
 can retain no frames and yield 100 even with an audible estimate.
 [Torcoli et al. (WASPAA 2021, §2.1)](https://arxiv.org/pdf/2107.10151#page=2)
 noted this boundary-detection behavior and used a boundary-disabled variant
@@ -129,8 +133,9 @@ active `DataBounds=1` profile for reference parity. A valid identity can also
 score 100, so filtering out every 100 would discard genuine matches. For an
 **active-only** mean, filter both tensors
 on `details.has_active_reference` (or `details.active_frames > 0`) before
-averaging or calling `TwoFModel.update`. Report the eligible count and total,
-and check output peaks on excluded silent targets separately.
+averaging or calling `TwoFModel.update`. Report the eligible count and total.
+For waveform changes we report the aligned mean squared difference on
+every pair. Output peaks describe only the level of the prediction.
 
 Even with active frames, the historical score can ignore a long prediction
 tail. Clips shorter than 25,600 samples have zero modulation-eligible frames,
