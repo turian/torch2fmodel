@@ -129,8 +129,9 @@ active `DataBounds=1` profile for reference parity. A valid identity can also
 score 100, so filtering out every 100 would discard genuine matches. For an
 **active-only** mean, filter both tensors
 on `details.has_active_reference` (or `details.active_frames > 0`) before
-averaging or calling `TwoFModel.update`. Report the eligible count and total,
-and check output peaks on excluded silent targets separately.
+averaging or calling `TwoFModel.update`. Report the eligible count and total.
+For waveform changes we report the aligned mean squared difference on
+every pair. Output peaks describe only the level of the prediction.
 
 Even with active frames, the historical score can ignore a long prediction
 tail. Clips shorter than 25,600 samples have zero modulation-eligible frames,
