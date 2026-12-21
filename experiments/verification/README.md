@@ -10,6 +10,12 @@ checks the observations against its own expectations.
   channel, and reports the installed module, read plan, features and score.
 - `observe_gate.py` reads five-sample windows or portable calibration and
   boundary recipes. It records the wheel and input hashes.
+- `observe_window.py` reads one JSON object per line with mono PCM16 integer
+  arrays `reference` and `test`. We record actual reads, pre-window samples,
+  FFT inputs and the features and scores from the same CPU waveform call.
+  The observer runs in a dedicated process because it wraps functions during
+  the call. The [weight investigation](https://github.com/turian/verify2fmodel/issues/424)
+  defines the comparisons and their limits.
 - `odaq.py` records batch and scalar calls, intermediate decisions and
   historical driver outputs. We use `test_observation.py` for the synthetic
   preflight, including observing calls during an interruption.
