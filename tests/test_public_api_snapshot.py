@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from importlib import metadata
 import importlib.util
 import inspect
+import math
 from io import StringIO
 from pathlib import Path
 import re
@@ -226,6 +227,25 @@ class PublicApiSnapshot(unittest.TestCase):
         # Canonical two_f_model preserves exact historical parity.
         direct = twof.two_f_model(loud_square, zeros, fs=48_000)
         torch.testing.assert_close(direct, details.clipped, rtol=0, atol=0)
+
+    @torch.no_grad()
+    def test_nonzero_reference_at_the_pcm_activity_threshold(self):
+        # Each five-sample window has the same absolute PCM16 sum, even
+        # across repetitions. McGill retains only sums strictly above 200.
+        counts = torch.tensor([[40, -40, 40, -40, n] for n in (39, 40, 41)])
+        samples = counts.repeat(1, 1024).float() / 32768
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                values = samples[[2, 0, 1]].to(device)
+                details = twof.two_f_model_details(reference=values, degraded=values)
+                self.assertEqual(details.active_frames.tolist(), [5, 0, 0])
+                self.assertEqual(details.has_active_reference.tolist(), [True, False, False])
+                self.assertEqual(details.clipped.tolist(), [100., 100., 100.])
+                for i, pair in enumerate(values):
+                    one = twof.two_f_model_details(reference=pair, degraded=pair)
+                    self.assertEqual(one.active_frames.item(), details.active_frames[i].item())
+                    self.assertEqual(one.has_active_reference.item(), i == 0)
+                    self.assertEqual(one.clipped.item(), 100.)
 
     @torch.no_grad()
     def test_quiet_bands_alone_and_permuted(self):
@@ -483,6 +503,13 @@ class RunnableExamplesSmoke(unittest.TestCase):
         self.assertEqual(summary["residual_mse"][0], 0.)
         self.assertGreater(summary["residual_mse"][2], 0.)
         preds, target = ns["make_synthetic_batch"]()
+        # Direct sum over all stereo samples, independent of the tensor reduction.
+        expected = [
+            math.fsum((a - b) ** 2 for a, b in zip(p.flatten().tolist(), t.flatten().tolist(), strict=True))
+            / p.numel() for p, t in zip(preds, target, strict=True)
+        ]
+        for actual, value in zip(summary["residual_mse"], expected, strict=True):
+            self.assertAlmostEqual(actual, value, places=14)
         direct = twof.two_f_model(preds, target, fs=48_000, channel_dim=-2)
         self.assertEqual(summary["clipped"], direct.tolist())
         active = ns["evaluate_batch"](preds[:2], target[:2])
