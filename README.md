@@ -14,8 +14,8 @@ Scoring runs in `float64` on CPU or GPU, accepts batches and provides experiment
 branch-conditioned [waveform gradients](#waveform-gradients).
 [verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies selected discrete rules of the model.
 
-We are [preparing 0.9.6](https://github.com/turian/torch2fmodel/issues/526)
-with the same public API as 0.9.5. We report [0.9.5 results](#implementation-status)
+[0.9.6](https://github.com/turian/torch2fmodel/issues/526) keeps the
+public API of 0.9.5. We report [0.9.5 results](#implementation-status)
 separately from checks of the new archives.
 
 > [!WARNING]
@@ -885,7 +885,7 @@ from the clean checkout used in the study.
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
   version = {0.9.6},
-  note = {Development snapshot},
+  year = {2026},
   url = {https://github.com/turian/torch2fmodel}
 }
 ```
