@@ -216,6 +216,9 @@ jobs:
             python -I "$observers/observe.py" install.json > stereo.tsv
           test -s stereo.tsv
           head -c 10 /dev/zero | python -I "$observers/observe_gate.py" "$wheel" | jq -e '.rows[0]' >/dev/null
+          jq -nc '{reference: [range(1024) | 201], test: [range(1024) | 1]}' |
+            python -IB "$observers/observe_window.py" "$wheel" |
+            jq -se '.[1].calls[1].weighted[0][0] | length == 2048' >/dev/null
           python -I "$observers/observe_gate.py" "$wheel" --portable \
             <<< '[{"stage":"calibration","recipe":{"AvgModDiff1B":1,"ADBB":0}}]' | jq -se '.[1]' >/dev/null
           printf '%s\n' '{"synthetic":true}' '{"indices":[0,1,2],"separate":false}' |
