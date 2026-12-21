@@ -259,7 +259,11 @@ switches profiles. We compare two mono pairs at 48 kHz.
 >>> match = twof.two_f_model_details(reference=wave, degraded=wave)
 >>> match.require_score().item()
 100.0
->>> twof.two_f_model(wave, wave).item()  # Same result on this covered pair
+>>> mean = details.clipped.mean() if details.has_active_reference.all() else None
+>>> print(mean)
+None
+>>> if details.has_active_reference[0]:
+...     twof.two_f_model(preds[0], target[0]).item()
 100.0
 >>> (preds.double() - target.double()).square().mean(-1).tolist()
 [0.0, 0.0625]
@@ -271,7 +275,8 @@ wave to silence. The historical output is 100 in both cases. Only the
 first comparison retained any frames. We withhold the all-pairs mean.
 If the study concerns additions during
 silence, we keep every pair and report the aligned mean squared difference
-at the original gain. It measures physical change. A score of 100 cannot
+at the original gain. It measures physical change. An output peak describes
+only the level of the prediction. A score of 100 cannot
 establish waveform equality or inaudibility, even when frames contributed.
 
 [Torcoli et al. (§2.1)](https://arxiv.org/pdf/2107.10151#page=2) disabled

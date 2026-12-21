@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from importlib import metadata
 import importlib.util
 import inspect
+import math
 from io import StringIO
 import math
 from pathlib import Path
@@ -232,9 +233,9 @@ class PublicApiSnapshot(unittest.TestCase):
         torch.testing.assert_close(direct, details.clipped, rtol=0, atol=0)
 
     @torch.no_grad()
-    def test_measurements_follow_retained_frames_at_the_pcm_boundary(self):
-        # Every five-sample absolute sum is 199, 200 or 201 counts.
-        # Only 201 exceeds the threshold, even though each identity scores 100.
+    def test_nonzero_reference_at_the_pcm_activity_threshold(self):
+        # Each five-sample window has the same absolute PCM16 sum, even
+        # across repetitions. McGill retains only sums strictly above 200.
         counts = torch.tensor([[40, -40, 40, -40, n] for n in (39, 40, 41)])
         samples = counts.repeat(1, 1024).float() / 32768
         for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
@@ -255,6 +256,9 @@ class PublicApiSnapshot(unittest.TestCase):
                 self.assertEqual(details.clipped.tolist(), [100., 100., 100.])
                 for i, pair in enumerate(values):
                     one = twof.two_f_model_details(reference=pair, degraded=pair)
+                    self.assertEqual(one.active_frames.item(), details.active_frames[i].item())
+                    self.assertEqual(one.has_active_reference.item(), i == 0)
+                    self.assertEqual(one.clipped.item(), 100.)
                     torch.testing.assert_close(one.score_or_nan, measured[i], equal_nan=True)
                     if i == 0:
                         self.assertEqual(one.require_score().item(), 100.)
