@@ -14,8 +14,8 @@ Scoring runs in `float64` on CPU or GPU, accepts batches and provides experiment
 branch-conditioned [waveform gradients](#waveform-gradients).
 [verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies selected discrete rules of the model.
 
-We are [preparing 0.9.6](https://github.com/turian/torch2fmodel/issues/526)
-with the same public API as 0.9.5. We report [0.9.5 results](#implementation-status)
+[0.9.6](https://github.com/turian/torch2fmodel/issues/526) keeps the
+public API of 0.9.5. We report [0.9.5 results](#implementation-status)
 separately from checks of the new archives.
 
 > [!WARNING]
@@ -233,7 +233,7 @@ Scoring requires no model download, MATLAB or Octave.
 > the [0.9.4 → 0.9.5 migration guide](COMPATIBILITY.md#migrate-from-094-to-095)
 > and the versioning policy that takes effect with 1.0.0.
 
-**We check how many frames contributed before we average.** All top-level
+**We [check coverage before averaging](#check-coverage-before-averaging).** All package
 scorers use the historical `mcgill_v1r0_audiolabs2020` rule. The reference
 selects the boundaries. Neither `reference=` nor `return_coverage=True`
 switches profiles. We compare two mono pairs at 48 kHz.
@@ -253,6 +253,9 @@ switches profiles. We compare two mono pairs at 48 kHz.
 >>> mean = details.clipped.mean() if details.has_active_reference.all() else None
 >>> print(mean)
 None
+>>> if details.has_active_reference[0]:
+...     twof.two_f_model(preds[0], target[0]).item()
+100.0
 >>> (preds.double() - target.double()).square().mean(-1).tolist()
 [0.0, 0.0625]
 
@@ -262,15 +265,17 @@ The first pair matches. In the second, the prediction adds a 1 kHz square
 wave to silence. Both score 100, but the second score used no frames.
 We withhold the all-pairs mean. If the study concerns additions during
 silence, we keep every pair and report the aligned mean squared difference
-at the original gain. It measures physical change. A score of 100 cannot
+at the original gain. It measures physical change. An output peak describes
+only the level of the prediction. A score of 100 cannot
 establish waveform equality or inaudibility, even when frames contributed.
 
 [Torcoli et al. (§2.1)](https://arxiv.org/pdf/2107.10151#page=2) disabled
 boundary detection for a different 2f variant. We [compare the schedules](https://github.com/turian/verify2fmodel/pull/413)
-separately. We use one rule across a dataset because even an active
-reference can leave an addition outside the retained frames. In this
-development checkout we can [compare both schedules](#experimental-full-clip-comparison)
-without writing a private activity detector.
+separately. We use one rule across a dataset. Switching only on empty
+rows would miss additions outside the boundaries of active references.
+In this development checkout we can
+[compare both schedules](#experimental-full-clip-comparison) without writing a
+private activity detector.
 
 Use aligned, nonempty, dense strided float32 or float64 tensors of the same
 shape on the same CPU or CUDA device. Sparse, jagged and nested layouts raise
@@ -380,7 +385,7 @@ inside (0), exactly 100 (1) and above 100 (2). We leave these observations
 detached from the score gradient.
 
 Runnable recipes using the unified API:
-- [`examples/evaluate.py`](examples/evaluate.py): stereo/mono batch evaluation with `two_f_model` and `two_f_model_details` coverage filtering.
+- [`examples/evaluate.py`](examples/evaluate.py) reports scores and coverage from one details call. We check the optional metric separately on eligible pairs.
 - [`examples/train.py`](examples/train.py): experimental waveform optimization through `two_f_model_details(...).raw`.
 - [`examples/distributed_eval.py`](examples/distributed_eval.py): multi-rank `TwoFModel` evaluation with uneven shards and coverage filtering.
 - [`examples/score_batch.py`](examples/score_batch.py): 44.1 → 48 kHz resampling and coverage reporting across six edge cases (2/6 eligible, then 0/4 eligible with no mean).
@@ -936,7 +941,7 @@ from the clean checkout used in the study.
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
   version = {0.9.6},
-  note = {Development snapshot},
+  year = {2026},
   url = {https://github.com/turian/torch2fmodel}
 }
 ```

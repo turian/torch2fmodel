@@ -1,0 +1,64 @@
+name: Weekly numerical discovery
+on:
+  schedule:
+    - cron: '53 3 * * 0'
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/weekly.yml
+      - experiments/weekly/**
+
+permissions:
+  contents: read
+concurrency:
+  group: weekly-discovery-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  OMP_NUM_THREADS: "1"
+  MKL_NUM_THREADS: "1"
+  OPENBLAS_NUM_THREADS: "1"
+
+jobs:
+  discovery:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          version: "0.13.10"
+          checksum: bf65ac1a0af10f92c522d91ac096c7c0a39657647b155577e7836c2cbbb4526c
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - name: Install the wheel from this checkout
+        id: wheel
+        run: |
+          uv sync --locked --extra metrics --no-install-project
+          uv build --wheel --no-sources --no-create-gitignore
+          sha256sum dist/*.whl
+          uv pip install --no-deps --no-index --python .venv/bin/python dist/*.whl
+          uv run --locked --no-sync python -I -c 'import torch2fmodel as model, torch; print(model.__file__, torch.__version__)'
+      - name: Check generated numerical cases and derivatives
+        run: |
+          uv run --locked --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 \
+            --with jaxtyping==0.3.11 --with beartype==0.23.1 \
+            python -I experiments/weekly/numerics.py
+      - name: Compare fixed and fresh signals with McGill in GNU Octave
+        if: ${{ !cancelled() && steps.wheel.outcome == 'success' }}
+        timeout-minutes: 25
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -qy install --no-install-recommends octave ffmpeg
+          octave --version
+          for seed in 20260417 "$GITHUB_RUN_ID"; do
+            mode=hunt
+            if [[ "$seed" == 20260417 ]]; then mode=all; fi
+            uv run --locked --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
+              python -I experiments/octave-fuzz/fuzz_driver.py --mode "$mode" --seed "$seed" --examples 200 \
+              --scorer-commit "$GITHUB_SHA" --output-json "$RUNNER_TEMP/result.json" > "$RUNNER_TEMP/discovery.log" 2>&1
+            jq -e '.hunt | select(.executed_examples == 200 and (.divergences | length) == 0) |
+              {executed_examples, post_warmup_examples, active_adb_examples, active_mod_examples}' "$RUNNER_TEMP/result.json"
+          done

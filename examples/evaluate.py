@@ -73,7 +73,7 @@ def main() -> None:
     print(f"Eligible {summary['eligible']}/{summary['total']}   Active mean:", summary["active_mean"])
     if summary["metric_mean"] is not None:
         print(f"TwoFModel active mean:          {summary['metric_mean']:.3f}")
-    print("Output peaks (check silent targets separately):", [round(v, 4) for v in summary["output_peaks"]])
+    print("Output peaks (prediction level only):", [round(v, 4) for v in summary["output_peaks"]])
 
 
 if __name__ == "__main__":
