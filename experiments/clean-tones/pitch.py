@@ -7,12 +7,15 @@ import torch
 import torch2fmodel as twof
 
 torch.set_num_threads(1)
-t = torch.arange(16384, dtype=torch.float64) / 48000
+# The modulation feature skips 24 frames, so shorter clips would test only distortion.
+t = torch.arange(48000, dtype=torch.float64) / 48000
 CENTS = (-1200, -700, -400, -200, -100, -50, 50, 100, 200, 400, 700, 1200)
-trunc, phase, counts = torch.trunc, float(sys.argv[1]), {}
+trunc, phase, counts, zeros = torch.trunc, float(sys.argv[1]), {}, {}
 
 
 def count(name, slope, cents):
+    if slope == 0:
+        zeros[name] = zeros.get(name, 0) + 1
     right, total = counts.get(name, (0, 0))
     counts[name] = (right + int(slope * cents > 0), total + 1)
 
@@ -38,4 +41,4 @@ for f0 in map(float, sys.argv[2:]):
                     count(f"{part}, change over 10 cents", (v[12] - v[11]).item(), cents)
 torch.trunc = trunc
 for name, (right, total) in counts.items():
-    print(f"pitch | phase {phase:g} | {name} | {right}/{total}", flush=True)
+    print(f"pitch | phase {phase:g} | {name} | {right}/{total} | zero {zeros.get(name, 0)}", flush=True)

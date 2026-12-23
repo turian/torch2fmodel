@@ -17,7 +17,16 @@ source = inspect.getsource(modulation._modulation_stream) + "\n" + inspect.getso
 assert source.count(FRAME) == source.count(STREAM) == 1
 source = source.replace(FRAME, "hold(compressed - previous.compressed, 'frame')")
 source = source.replace(STREAM, "hold(test_pattern - ref_pattern, 'stream')")
-mode, saved, calls = "save", {}, {}
+mode, saved, calls, floor = "save", {}, {}, 0.0
+power_backward = modulation._SafePow03Backward.forward
+
+
+def floored(scale, es, out):
+    """Limit the 0.3 power's slope in quiet bands. Forward values are unchanged."""
+    return scale * 0.3 * (es + floor).pow(-0.7) * (es > 0) if floor else power_backward(scale, es, out)
+
+
+modulation._SafePow03Backward.forward = staticmethod(floored)
 
 
 def hold(value, key):
@@ -45,14 +54,14 @@ def gradient(preds, target, setting):
 for f in map(float, sys.argv[1:]):
     target = (0.3 * torch.sin(2 * math.pi * f * t) * 32768).round() / 32768
     preds = target / 2
-    base = gradient(preds, target, "save")
-    assert len({key for key, _ in saved}) == 2
-    for setting in ("neither", "frame", "stream", "both"):
-        assert torch.equal(gradient(preds, target, setting), base) or setting != "neither"
+    for setting, floor in (("neither", 0), ("frame", 0), ("stream", 0), ("both", 0), ("both", 1), ("both", 100), ("both", 1e4), ("neither", 1e4)):
+        base = gradient(preds, target, "save")
+        assert len({key for key, _ in saved}) == 2
+        assert torch.equal(gradient(preds, target, "neither"), base)
         for h in (1e-7, 1e-5):
             cosines = []
             for seed in range(3):
                 noise = torch.randn(SAMPLES, generator=torch.Generator().manual_seed(seed), dtype=torch.float64)
                 other = gradient(preds + h * noise, target, setting)
                 cosines.append((base @ other / (base.norm() * other.norm())).item())
-            print(f"signs | {f:g} Hz | held {setting} | noise {h:.0e} |", " ".join(f"{c:.2f}" for c in cosines), flush=True)
+            print(f"signs | {f:g} Hz | held {setting} | floor {floor:g} | noise {h:.0e} |", " ".join(f"{c:.2f}" for c in cosines), flush=True)
