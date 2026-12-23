@@ -339,6 +339,7 @@ class HopPeriodic(unittest.TestCase):
         nearby = preds * (1 + 1e-12 * torch.randn(self.n, generator=rng, dtype=torch.float64))
         return _gain_slope(preds, target)[2], _gain_slope(nearby, target)[2]
 
+    # We accept this limit and keep PyTorch's gradient. See the linked measurements.
     @unittest.expectedFailure  # https://github.com/turian/torch2fmodel/issues/335
     def test_gradient_is_continuous_at_hop_periodic_prediction(self):
         here, nearby = self._gradients(750.0)

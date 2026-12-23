@@ -616,12 +616,30 @@ build at the exact `0` and `100` endpoints. For unclipped local gradients, use
 `two_f_model_details(reference=target, degraded=preds).raw`. We have not
 validated these derivatives as a perceptual training objective.
 
-**A quiet estimate can also have zero gradient without clipping.** In a
-[0.9.1 CPU probe](https://github.com/turian/torch2fmodel/issues/309), we
-scaled an active reference by a gain of 2⁻⁴⁰. The estimate scored 8.970288285,
-the same as silence. Every prediction gradient entry was zero. At gain 2⁻¹⁶
-we saw 26,940 nonzero entries. These two observations give no general
-threshold for training.
+**A nearly silent estimate can have zero gradient even in `.raw`.** The scorer
+raises the power in each critical band to at least 10⁻¹². When every band of
+the estimate stays below it, the score equals the score of silence, so a zero
+gradient is correct. In [four examples](https://github.com/turian/torch2fmodel/issues/309),
+scaled estimates were flat up to peaks between -216 and -196 dBFS. Peak level
+does not decide this. A single 16-bit count within the first few samples,
+at -90 dBFS, was also flat because the analysis window nearly removes it.
+Above the floor the slope can be tiny, and it can favor silence. The clipped
+score has its own plateau. One example stayed at 0 with zero clipped gradient
+even at -72 dBFS.
+
+**The gradient can change direction after a tiny step on clean tones.**
+One cause is an estimate that repeats every 1,024 samples.
+The score takes the absolute value of the change between frames, and an exact
+repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
+10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
+[Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
+vibrato tones, after random noise smaller than one 16-bit step. Broadband
+noise did not. We do not know the cause for those tones. Avoid relying on
+individual gradient samples for such signals. For exact repeats, we
+[kept PyTorch's gradient](https://github.com/turian/torch2fmodel/issues/335).
+One alternative took about 2.5 times as long in our instrumented run and still
+jumped. Ignoring near-ties smooths this example, but we have not tested how
+that affects training.
 
 > [!WARNING]
 > **A correct local derivative does not make a useful optimization direction.
