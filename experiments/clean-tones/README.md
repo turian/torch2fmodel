@@ -102,17 +102,16 @@ Noise smaller than one 16-bit step can turn the whole waveform gradient in an
 traced this in the modulation feature on four sine tones (440, 751, 997 and
 1,000 Hz), each compared with a copy at half its amplitude, with three noise
 seeds. We report the cosine between that feature's gradient before and after
-adding noise. One means the
-direction is unchanged.
+adding noise. One means the direction is unchanged.
 
 | Noise | Released gradient | Both signs held | Slope limited | Both |
 | ---: | ---: | ---: | ---: | ---: |
 | 10⁻⁷ | -0.19 to 1.00 | 1.00 | 0.94 to 1.00 | 1.00 |
 | 10⁻⁵ | -0.19 to 0.10 | 0.10 to 0.43 | 0.03 to 0.58 | 0.66 to 0.79 |
 
-- **At the smaller noise, sign flips are enough to explain the change.** The feature takes two
-  absolute values, one across frames and one between the two signals. At this
-  noise the direction changed for 440 and 1,000 Hz. Holding both signs fixed
+- **At the smaller noise, sign flips are enough to explain the change.** The
+  feature takes two absolute values, one across frames and one between the two
+  signals. At this noise the direction changed for 440 and 1,000 Hz. Holding both signs fixed
   restored it. Holding either alone did not.
 - **A steep slope makes the flips matter.** The feature raises band energy to the
   power 0.3, which is steepest in quieter bands. Limiting that slope alone
@@ -123,8 +122,8 @@ direction is unchanged.
   less than 0.1. The rest is unexplained.
 
 The slopes that matter for the tone are steadier. For the complete raw score at
-10⁻⁵, the pitch and phase slopes moved by less than 3%, while gain moved by 5 to 38%. Most of the
-scrambled gradient lies in directions that barely affect the tone.
+10⁻⁵, the pitch and phase slopes moved by less than 3%, while gain moved by 5 to
+38%. Most of the scrambled gradient lies in directions that barely affect the tone.
 
 This is a partial answer for 2f to a question the paper leaves open, why the
 search space is "apparently bumpy at very fine resolutions".
@@ -141,8 +140,8 @@ search space is "apparently bumpy at very fine resolutions".
 - We tested stationary sine tones only. Real recordings may behave differently.
   We plan to test them [separately](https://github.com/turian/torchzimtohrli/issues/426).
 - We ran no optimizer, so we have not measured any effect on training.
-- In the pitch and level tests, 2f clips last one second. Zimtohrli clips last about a third of a second,
-  because its gradients stop at 16,384 samples.
+- In the pitch and level tests, 2f clips last one second. Zimtohrli clips
+  last about a third of a second, because its gradients stop at 16,384 samples.
 - We lower levels by 10 dB so that the largest step does not clip.
 - We measured CPU only, and sign flips at four frequencies.
 

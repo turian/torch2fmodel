@@ -67,7 +67,7 @@ help: clean-tones-help
 clean-tones-help:
 	@echo "make clean-tones reruns the clean-tone gradient study on a warm Python devbox, in about 20 minutes."
 
-clean-tones: check-uv
+clean-tones:
 	@uv sync --locked --no-dev --no-install-project
 	@uv pip install --no-config --python .venv --no-deps --only-binary :all: --require-hashes -r experiments/clean-tones/requirements.txt
 	@cd experiments/clean-tones && export PYTHONPATH=../..; pids=; \
