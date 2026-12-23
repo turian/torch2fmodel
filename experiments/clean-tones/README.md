@@ -15,7 +15,8 @@ have the same weakness.
 
 We follow their section 3.3. Each trial draws a target tone and a predicted
 tone, with frequencies log-uniform over 30–4,000 Hz, levels uniform over 25 dB
-and random phases. We then ask whether each measure points from the prediction
+and random phases. "dB" here follows the paper's equation 4, 25 log₁₀ of the
+amplitude, so 25 dB is 20 dB in the usual convention. We then ask whether each measure points from the prediction
 toward the target:
 
 - **Gradient:** does the derivative along pitch or level have the right sign?
@@ -62,12 +63,14 @@ at its ends by default (`center=True`). That lowered the MSS gradient from
 
 - **Neither gradient knows pitch.** Both score at chance.
 - **The scores know more.** Accuracy rises to about 0.70 for 2f and 0.67 for
-  Zimtohrli over a 600-cent step, nearly all from pairs within an octave.
+  Zimtohrli over a 600-cent step. Pairs within an octave supply about two-thirds
+  of the 2f gain over guessing and three-quarters of the Zimtohrli gain.
 - **2f loses some of its own level information.** The modulation difference
   points the right way in 65% of trials. The complete score does not.
 - **Passing gradients through truncation does not help pitch.**
   [That training aid](https://github.com/turian/torch2fmodel/issues/550) stays
-  at chance here. We test it separately on quieter and clipped audio.
+  at chance here. It does raise distortion alone from 0.456 to 0.631 within an
+  octave, but the complete score does not follow.
 
 ### Does it matter how far apart the tones are?
 
@@ -96,26 +99,31 @@ little (0.581 and 0.709 for 2f).
 
 Noise smaller than one 16-bit step can turn the whole waveform gradient in an
 [unrelated direction](https://github.com/turian/torch2fmodel/issues/552). We
-traced this in the modulation feature on four tones (440, 751, 997 and
-1,000 Hz), each compared with a copy at half its amplitude. We report the
-cosine between the gradient before and after adding noise. One means the
+traced this in the modulation feature on four sine tones (440, 751, 997 and
+1,000 Hz), each compared with a copy at half its amplitude, with three noise
+seeds. We report the cosine between that feature's gradient before and after
+adding noise. One means the
 direction is unchanged.
 
-| Noise | Released gradient | Both signs held | Signs held, quiet bands flattened |
-| ---: | ---: | ---: | ---: |
-| 10⁻⁷ | -0.19 to 1.00 | 1.00 | 1.00 |
-| 10⁻⁵ | -0.19 to 0.10 | 0.10 to 0.43 | 0.66 to 0.79 |
+| Noise | Released gradient | Both signs held | Slope limited | Both |
+| ---: | ---: | ---: | ---: | ---: |
+| 10⁻⁷ | -0.19 to 1.00 | 1.00 | 0.94 to 1.00 | 1.00 |
+| 10⁻⁵ | -0.19 to 0.10 | 0.10 to 0.43 | 0.03 to 0.58 | 0.66 to 0.79 |
 
-- **At the smaller noise, sign flips explain the change.** The feature takes two
+- **At the smaller noise, sign flips are enough to explain the change.** The feature takes two
   absolute values, one across frames and one between the two signals. At this
   noise the direction changed for 440 and 1,000 Hz. Holding both signs fixed
   restored it. Holding either alone did not.
-- **At the larger noise, they explain part of it.** The feature also raises band
-  energy to the power 0.3, which is very steep in nearly empty bands.
-  Flattening that slope recovers more. The rest is unexplained.
+- **A steep slope makes the flips matter.** The feature raises band energy to the
+  power 0.3, which is steepest in quieter bands. Limiting that slope alone
+  nearly restored the direction at the smaller noise.
+- **At the larger noise, the two explain part of it.** The limit that helped
+  is a floor of 10,000 internal power units, which reaches well beyond nearly
+  empty bands. With both signs held, floors of 1 and 100 moved the cosine by
+  less than 0.1. The rest is unexplained.
 
-The slopes that matter for the tone are steadier. At 10⁻⁵ the pitch and phase
-slopes moved by less than 3%, while gain moved by 5 to 38%. Most of the
+The slopes that matter for the tone are steadier. For the complete raw score at
+10⁻⁵, the pitch and phase slopes moved by less than 3%, while gain moved by 5 to 38%. Most of the
 scrambled gradient lies in directions that barely affect the tone.
 
 This is a partial answer for 2f to a question the paper leaves open, why the
@@ -126,13 +134,14 @@ search space is "apparently bumpy at very fine resolutions".
 - Use 2f and Zimtohrli to score audio. Do not expect either gradient to teach a
   model pitch. Pair it with a loss that handles pitch.
 - We keep the released 2f gradient. Smoothing it would misstate the score, and
-  neither fix we tried recovered pitch.
+  passing gradients through truncation did not recover pitch.
 
 ## Limits
 
 - We tested stationary sine tones only. Real recordings may behave differently.
   We plan to test them [separately](https://github.com/turian/torchzimtohrli/issues/426).
-- 2f clips last one second. Zimtohrli clips last about a third of a second,
+- We ran no optimizer, so we have not measured any effect on training.
+- In the pitch and level tests, 2f clips last one second. Zimtohrli clips last about a third of a second,
   because its gradients stop at 16,384 samples.
 - We lower levels by 10 dB so that the largest step does not clip.
 - We measured CPU only, and sign flips at four frequencies.
@@ -149,6 +158,6 @@ python3 experiments/clean-tones/orientation.py total FILE
 
 [`calibrate.py`](calibrate.py) searches the paper's settings,
 [`orientation.py`](orientation.py) tests the two scorers, and
-[`signs.py`](signs.py) holds signs and slopes fixed. The tables come from commit
+[`signs.py`](signs.py) holds signs fixed and limits slopes. The tables come from commit
 [`fbcfc1d`](https://github.com/turian/torch2fmodel/commit/fbcfc1d16388b23d3acea9c0c3e1177d854e7731)
 with Torch 2.13.0 and torchzimtohrli 0.9.5.
