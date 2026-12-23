@@ -15,9 +15,9 @@ have the same weakness.
 
 We follow their section 3.3. Each trial draws a target tone and a predicted
 tone, with frequencies log-uniform over 30–4,000 Hz, levels uniform over 25 dB
-and random phases. "dB" here follows the paper's equation 4, 25 log₁₀ of the
-amplitude, so 25 dB is 20 dB in the usual convention. We then ask whether each measure points from the prediction
-toward the target:
+and random phases. For 2f and Zimtohrli, "dB" follows the paper's equation 4, 25
+log₁₀ of the amplitude, so 25 dB is 20 dB in the usual convention. We then ask
+whether each measure points from the prediction toward the target:
 
 - **Gradient:** does the derivative along pitch or level have the right sign?
 - **Fine and coarse steps:** is the prediction closer than a tone moved 30 or
@@ -27,29 +27,39 @@ Guessing gives 0.50. With 1,000 trials the 95% interval is at most ±0.031.
 
 ## Does our version of the test reproduce the paper?
 
-Closely, after a search. The paper states the window sizes, overlap and window
-shape. It does not state the clip length, edge padding or transform scaling.
-We searched those settings using only the paper's own spectrogram and
-multi-scale spectrogram (MSS), without 2f or Zimtohrli. We tried 60
-combinations for MSS and 20 for the spectrogram.
+Yes, for the spectrogram and multi-scale spectrogram (MSS), with the settings of
+its original code. The code squares the spectrograms, uses 2.5-second clips
+without padding or window scaling, computes in 32 bits, and draws new random
+phases for each distance. The paper does not state these choices. The code also
+computes levels as 20 log₁₀ of the amplitude, not the 25 log₁₀ printed in
+equation 4. We wrote our own test from these settings.
+
+Before running it, we required all 12 accuracies to lie within 0.044 of the
+published ones, the 95% limit for the difference between two runs of 1,000
+trials. The largest gap was 0.041. The other rows each change the settings named.
 
 | Distance | Pitch, gradient | 30 cents | 600 cents | Level, gradient | 2 dB | 10 dB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
 | MSS, published | 0.771 | 0.905 | 0.978 | 0.550 | 0.530 | 0.531 |
-| MSS, our closest | 0.741 | 0.919 | 0.963 | 0.540 | 0.548 | 0.558 |
-| Same with mirrored edges | 0.561 | 0.898 | 0.963 | 0.540 | 0.547 | 0.558 |
+| **MSS, original settings** | 0.780 | 0.912 | 0.977 | 0.547 | 0.570 | 0.545 |
+| MSS, mirrored edges | 0.539 | 0.838 | 0.969 | 0.547 | 0.570 | 0.545 |
+| MSS, magnitudes instead of squares | 0.575 | 0.744 | 0.912 | 0.593 | 0.607 | 0.602 |
 | Spectrogram, published | 0.617 | 0.574 | 0.695 | 0.535 | 0.518 | 0.514 |
-| Spectrogram, our closest | 0.583 | 0.590 | 0.643 | 0.500 | 0.504 | 0.506 |
+| **Spectrogram, original settings** | 0.593 | 0.554 | 0.736 | 0.537 | 0.559 | 0.537 |
+| Spectrogram, 64-bit | 0.604 | 0.623 | 0.878 | 0.537 | 0.559 | 0.537 |
+| Spectrogram, 64-bit and same phases | 0.604 | 0.655 | 0.951 | 0.537 | 0.559 | 0.537 |
 
-Both closest settings use one-second clips and no padding. The MSS match
-squares the magnitudes and divides by the window's energy. The spectrogram
-match uses plain magnitudes. The paper describes both the same way, so we have
-not identified its exact settings. The match does show that our tones, steps
-and sign checks behave as intended.
+- **Rounding hides pitch information in the single spectrogram.** At 600 cents,
+  64-bit arithmetic raised its accuracy from 0.736 to 0.878. Reusing the same
+  phases for both distances raised it further, but only in 64 bits. MSS changed
+  by at most 0.022.
+- **Edge handling alone can hide a pitch gradient.** `torch.stft` mirrors the
+  clip at its ends by default (`center=True`). That lowered the MSS gradient
+  from 0.780 to 0.539.
+- **Squaring matters for MSS.** Plain magnitudes lowered its pitch gradient to
+  0.575.
 
-**Edge handling alone can hide a pitch gradient.** `torch.stft` mirrors the clip
-at its ends by default (`center=True`). That lowered the MSS gradient from
-0.741 to 0.561 and barely changed the coarser steps.
+One-second clips changed no accuracy by more than 0.036.
 
 ## What do 2f and Zimtohrli know about pitch and level?
 
@@ -142,7 +152,12 @@ search space is "apparently bumpy at very fine resolutions".
 - We ran no optimizer, so we have not measured any effect on training.
 - In the pitch and level tests, 2f clips last one second. Zimtohrli clips
   last about a third of a second, because its gradients stop at 16,384 samples.
-- We lower levels by 10 dB so that the largest step does not clip.
+- For 2f and Zimtohrli, we lower levels by 10 dB so that the largest step does
+  not clip. The original code instead redraws such trials.
+- The 2f and Zimtohrli tests do not use the original code's settings. They keep
+  the printed level formula and reuse the same phases for both distances. The 2f
+  test runs in 64 bits, so we have not measured whether 32-bit rounding hides its
+  pitch information too.
 - We measured CPU only, and sign flips at four frequencies.
 
 ## Run it again
@@ -151,12 +166,12 @@ On a warm Python devbox, `make clean-tones` runs everything in about 20 minutes.
 Save its output to `FILE`, then print the tables:
 
 ```sh
-python3 experiments/clean-tones/calibrate.py total FILE
+python3 experiments/clean-tones/paper.py total FILE
 python3 experiments/clean-tones/orientation.py total FILE
 ```
 
-[`calibrate.py`](calibrate.py) searches the paper's settings,
+[`paper.py`](paper.py) tests the paper's settings,
 [`orientation.py`](orientation.py) tests the two scorers, and
 [`signs.py`](signs.py) holds signs fixed and limits slopes. The tables come from commit
-[`fbcfc1d`](https://github.com/turian/torch2fmodel/commit/fbcfc1d16388b23d3acea9c0c3e1177d854e7731)
+[`5a256a8`](https://github.com/turian/torch2fmodel/commit/5a256a8b4f1d749c322c979faa2ab919ab0f3bca)
 with Torch 2.13.0 and torchzimtohrli 0.9.5.

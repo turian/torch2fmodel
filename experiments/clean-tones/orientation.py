@@ -1,7 +1,7 @@
 """Gradient orientation on two stationary sinusoids, following Turian and Henry (2020), section 3.3.
 
 https://arxiv.org/abs/2012.04572
-calibrate.py checks this protocol against the paper's own spectrogram distances.
+paper.py reruns the paper's own spectrogram distances with its original settings.
 Run one shard with `orientation.py SHARD SHARDS`. Combine saved output with `orientation.py total FILE`.
 """
 import json
