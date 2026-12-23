@@ -69,3 +69,9 @@ clean-tones:
 	for args in "signs.py 440 751" "signs.py 997 1000" $(foreach k,0 1 2 3 4 5 6 7,"orientation.py $(k) 8"); do \
 	    ../../.venv/bin/python -W ignore $$args & pids="$$pids $$!"; done; \
 	status=0; for pid in $$pids; do wait $$pid || status=1; done; exit $$status
+
+.PHONY: clean-tones-calibrate
+clean-tones-calibrate:
+	@uv sync --locked --no-dev --no-install-project
+	@pids=; for k in 0 1 2 3 4 5 6 7; do .venv/bin/python -W ignore experiments/clean-tones/calibrate.py $$k 8 & pids="$$pids $$!"; done; \
+	status=0; for pid in $$pids; do wait $$pid || status=1; done; exit $$status
