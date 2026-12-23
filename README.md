@@ -616,25 +616,27 @@ build at the exact `0` and `100` endpoints. For unclipped local gradients, use
 `two_f_model_details(reference=target, degraded=preds).raw`. We have not
 validated these derivatives as a perceptual training objective.
 
-**An extremely quiet estimate can also have zero gradient without clipping.**
-There the score itself is flat, so autograd is right. We scaled four active
-references of 26,941 samples in steps of 12 or 24 dB. At or below -204 dBFS
-peak, three of them scored exactly the same as silence. The fourth, a
-tone, was flat at -229 dBFS. By -168 dBFS all four had nonzero gradients at
-nearly every sample, and at that level the gradient along gain matched a
-centered difference. One 16-bit step is about -90 dBFS, so nonzero 16-bit audio is far
-above the flat region. Above it the slope can still be tiny. It can also
-favor silence, as it did for the tone and the quietest reference. [We
-measured these cases](https://github.com/turian/torch2fmodel/issues/309) on the 0.9.6 CPU
-wheel. They are examples and set no general threshold.
+**A nearly silent estimate can have zero gradient even in `.raw`.** The scorer
+raises the power in each critical band to a floor of 10⁻¹². When every band of
+the estimate stays below it, the score equals the score of silence, so a zero
+gradient is correct. In [four examples](https://github.com/turian/torch2fmodel/issues/309),
+scaled estimates were flat up to peaks between -216 and -196 dBFS. Peak level
+does not decide this. A single 16-bit count within the first few samples,
+at -90 dBFS, was also flat because the analysis window nearly removes it.
+Above the floor the slope can be tiny, and it can favor silence. The clipped
+score has its own plateau. One example stayed at 0 with zero clipped gradient
+even at -72 dBFS.
 
-**The gradient can jump when an estimate repeats exactly every 1,024 samples.**
-The score compares each frame with the previous one through an absolute value.
-An exact repeat sits on its kink. For a 750 Hz tone, moving the estimate by a
-relative 10⁻¹² left a gradient cosine of 0.11, while the slope along gain
-agreed. We [tested another convention](https://github.com/turian/torch2fmodel/issues/335).
-It took about 2.5 times as long in our instrumented run and still jumped,
-so we keep PyTorch's gradient. Avoid relying on individual samples of the gradient for such signals.
+**The gradient can jump when an estimate nearly repeats every 1,024 samples.**
+The score takes the absolute value of the change between frames, and an exact
+repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
+10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
+Adding a little noise does not remove the problem. What matters is whether an
+optimizer step is comparable to the distance from an exact repeat. We
+[kept PyTorch's gradient](https://github.com/turian/torch2fmodel/issues/335).
+One alternative took about 2.5 times as long in our instrumented run and still
+jumped. Ignoring near-ties smooths this example, but we have not tested how
+that affects training.
 
 > [!WARNING]
 > **A correct local derivative does not make a useful optimization direction.
