@@ -16,7 +16,9 @@ branch-conditioned [waveform gradients](#waveform-gradients).
 
 [0.9.6](https://github.com/turian/torch2fmodel/issues/526) keeps the
 public API of 0.9.5. We report [0.9.5 results](#implementation-status)
-separately from checks of the new archives.
+separately from checks of the new archives. This development checkout adds
+`require_score()`, `score_or_nan` and `profile` to the details result. On 0.9.5
+and 0.9.6, check `details.has_active_reference` before using `details.clipped`.
 
 > [!WARNING]
 > **torch2fmodel 0.9.5 removed the reference-first PCM functions and McGill
@@ -74,7 +76,8 @@ can change in any release.
 
 > [!CAUTION]
 > **We [check coverage before averaging](#check-coverage-before-averaging).**
-> Zero active frames give 100. Even an active reference left 31,744 prediction
+> Use `details.require_score()` to catch empty comparisons. The historical
+> output for zero frames is 100. Even an active reference left 31,744 prediction
 > samples unexamined in one example. We check that energy separately.
 > **Training remains experimental.** Clipping gives zero gradient outside
 > the score range. Even inside it, a [quiet prediction gave zero gradient](https://github.com/turian/torch2fmodel/issues/309)
@@ -246,10 +249,17 @@ switches profiles. We compare two mono pairs at 48 kHz.
 >>> target = torch.stack([wave, torch.zeros_like(wave)])
 >>> details, coverage = twof.two_f_model_details(
 ...     reference=target, degraded=preds, fs=48_000, return_coverage=True)
->>> details.clipped.tolist()
-[100.0, 100.0]
+>>> details.profile
+'mcgill_v1r0_audiolabs2020'
 >>> details.active_frames.tolist()
 [46, 0]
+>>> details.score_or_nan.tolist()
+[100.0, nan]
+>>> details.clipped.tolist()  # Historical output for replication
+[100.0, 100.0]
+>>> match = twof.two_f_model_details(reference=wave, degraded=wave)
+>>> match.require_score().item()
+100.0
 >>> mean = details.clipped.mean() if details.has_active_reference.all() else None
 >>> print(mean)
 None
@@ -262,8 +272,9 @@ None
 ```
 
 The first pair matches. In the second, the prediction adds a 1 kHz square
-wave to silence. Both score 100, but the second score used no frames.
-We withhold the all-pairs mean. If the study concerns additions during
+wave to silence. The historical output is 100 in both cases. Only the
+first comparison retained any frames. We withhold the all-pairs mean.
+If the study concerns additions during
 silence, we keep every pair and report the aligned mean squared difference
 at the original gain. It measures physical change. An output peak describes
 only the level of the prediction. A score of 100 cannot
@@ -343,6 +354,14 @@ disabled boundary rejection for dialogue remixing on silent targets, and
 permits excluding inactive reference frames. torch2fmodel retains McGill’s
 active `DataBounds=1` profile for reference parity.
 
+With this revision, we use `details.require_score()` for a single score or
+`details.require_score().mean()` for an all-pairs mean. Both raise
+`ValueError` if any example retained zero frames. Checking that condition
+synchronizes a CUDA result. For a batch with missing measurements,
+`details.score_or_nan` keeps the shape, device and every covered score.
+An ordinary mean propagates the missing value. Using `nanmean` would
+silently restrict the study to covered pairs.
+
 Call `twof.two_f_model_details(reference=target, degraded=preds, fs=48_000)` to
 inspect `details.active_frames` (retained McGill frame count per example) and
 `details.has_active_reference` (`active_frames > 0`) alongside canonical
@@ -382,7 +401,7 @@ inside (0), exactly 100 (1) and above 100 (2). We leave these observations
 detached from the score gradient.
 
 Runnable recipes using the unified API:
-- [`examples/evaluate.py`](examples/evaluate.py) reports scores and coverage from one details call. We check the optional metric separately on eligible pairs.
+- [`examples/evaluate.py`](examples/evaluate.py) reports scores and coverage from one details call. It checks the optional metric separately on eligible pairs.
 - [`examples/train.py`](examples/train.py): experimental waveform optimization through `two_f_model_details(...).raw`.
 - [`examples/distributed_eval.py`](examples/distributed_eval.py): multi-rank `TwoFModel` evaluation with uneven shards and coverage filtering.
 - [`examples/score_batch.py`](examples/score_batch.py): 44.1 → 48 kHz resampling and coverage reporting across six edge cases (2/6 eligible, then 0/4 eligible with no mean).

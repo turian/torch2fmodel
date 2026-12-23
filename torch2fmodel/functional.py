@@ -31,6 +31,33 @@ class TwoFModelDetails(NamedTuple):
     active_frames: torch.Tensor
     has_active_reference: torch.Tensor
 
+    @property
+    def profile(self) -> str:
+        """Identify the historical frame rule and score calibration."""
+        return "mcgill_v1r0_audiolabs2020"
+
+    @property
+    def score_or_nan(self) -> torch.Tensor:
+        """Keep each clipped score with retained frames. Mark zero-frame rows NaN.
+
+        The validity mask is ``has_active_reference``. Nonempty coverage can
+        still exclude part of a clip. Use ``clipped`` for historical replication.
+        """
+        return self.clipped.masked_fill(~self.has_active_reference, float("nan"))
+
+    def require_score(self) -> torch.Tensor:
+        """Return clipped scores only if every example retained at least one frame.
+
+        Raise ValueError for any missing measurement, including a single
+        unsupported clip. Checking the mask synchronizes a CUDA result.
+        """
+        if not self.has_active_reference.all():
+            raise ValueError(
+                "No retained reference frames for at least one example. "
+                "Inspect score_or_nan and has_active_reference before aggregating."
+            )
+        return self.clipped
+
 
 class _AnalysisCoverage(NamedTuple):
     """Per-example observations of the historical score's effective input."""
@@ -209,6 +236,10 @@ def two_f_model_details(
     ``active_frames`` is ``0`` and ``has_active_reference`` is ``False`` while
     ``raw`` and ``clipped`` (``100.0``) retain exact canonical
     ``mcgill_v1r0_audiolabs2020`` parity.
+
+    Use ``details.require_score()`` to reject a score without retained frames,
+    or ``details.score_or_nan`` to preserve the batch with missing values.
+    The latter keeps scores of 100 wherever frames contributed.
 
     Set ``return_coverage=True`` for ``(details, coverage)``. The report gives
     modulation-eligible and detected frame counts, the last zero-based
