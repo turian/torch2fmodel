@@ -32,6 +32,7 @@ experimental even for active references and unclipped scores.
 | How we separate the publications from historical code | [Publication reading](../research/publications-only/spec.md) and [structured challenges](../research/next-port-and-fuzzing.md) |
 | What a theorem says about executable code | [Rust and Lean](../formal-methods-trials.md) and [independent statement checks](../research/publications-round-trip/README.md) |
 | Whether the score predicts perceived quality | [Listening evidence by task](../research/listening-evidence.md) |
+| Why the gradient cannot tune a sine tone | [Clean-tone gradient study](../experiments/clean-tones/README.md) |
 | Where batching helps in development tests | [Performance and gradient measurements](performance.md) |
 
 ## Choosing a development check

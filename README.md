@@ -634,12 +634,20 @@ repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
 10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
 vibrato tones, after random noise smaller than one 16-bit step. Broadband
-noise did not. We do not know the cause for those tones. Avoid relying on
+noise did not. [Sign flips in two absolute values](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones)
+explain the smallest changes and part of the larger ones. Avoid relying on
 individual gradient samples for such signals. For exact repeats, we
 [kept PyTorch's gradient](https://github.com/turian/torch2fmodel/issues/335).
 One alternative took about 2.5 times as long in our instrumented run and still
 jumped. Ignoring near-ties smooths this example, but we have not tested how
 that affects training.
+
+**The gradient does not know pitch.** For 1,000 random pairs of sine tones, it
+pointed toward the target pitch in 50%, the same as guessing. Many audio
+distances share this weakness
+([Turian and Henry, 2020](https://arxiv.org/abs/2012.04572)). Pair 2f with a
+loss that handles pitch. [Our tests](experiments/clean-tones/README.md) also
+cover level and Zimtohrli.
 
 > [!WARNING]
 > **A correct local derivative does not make a useful optimization direction.

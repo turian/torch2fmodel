@@ -65,7 +65,7 @@ lock: check-uv
 help: clean-tones-help
 .PHONY: clean-tones-help
 clean-tones-help:
-	@echo "make clean-tones reruns the clean-tone gradient study on a warm Python devbox, in about half an hour."
+	@echo "make clean-tones reruns the clean-tone gradient study on a warm Python devbox, in about 20 minutes."
 
 clean-tones:
 	@uv sync --locked --no-dev --no-install-project
