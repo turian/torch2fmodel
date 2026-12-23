@@ -233,7 +233,7 @@ Scoring requires no model download, MATLAB or Octave.
 > the [0.9.4 → 0.9.5 migration guide](COMPATIBILITY.md#migrate-from-094-to-095)
 > and the versioning policy that takes effect with 1.0.0.
 
-**We [check coverage before averaging](#check-coverage-before-averaging).** All package
+**We [check coverage before averaging](#check-coverage-before-averaging).** All top-level
 scorers use the historical `mcgill_v1r0_audiolabs2020` rule. The reference
 selects the boundaries. Neither `reference=` nor `return_coverage=True`
 switches profiles. We compare two mono pairs at 48 kHz.
@@ -273,7 +273,7 @@ establish waveform equality or inaudibility, even when frames contributed.
 boundary detection for a different 2f variant. We [compare the schedules](https://github.com/turian/verify2fmodel/pull/413)
 separately. We use one rule across a dataset. Switching only on empty
 rows would miss additions outside the boundaries of active references.
-In this development checkout we can
+The experimental module can
 [compare both schedules](#experimental-full-clip-comparison) without writing a
 private activity detector.
 
@@ -409,8 +409,9 @@ offset or throughout a silent reference, we can evaluate every item using
 `full_clip_details`. To audit the difference we can instead call
 `compare_profiles`. It runs both schedules and keeps each result separate.
 These evaluation-only calls in `torch2fmodel.experimental` are outside
-the stable API. We use a build of this checkout, not the published 0.9.5
-wheel. With the same inputs as the opening example we get
+the stable API. Published releases through 0.9.6 do not include
+this module, so we use a build of this checkout. With the same inputs as the
+opening example we get
 
 ```pycon
 >>> from torch2fmodel.experimental import compare_profiles, full_clip_details

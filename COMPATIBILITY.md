@@ -102,6 +102,9 @@ internal implementation modules maintained for internal tests and
 outside the public API, so any release can change or reorganize them,
 including a minor or patch release in `1.x`.
 
+`torch2fmodel.experimental` is meant for direct use, but it is also outside the
+stable API. Any release can change or remove it.
+
 ## Semantic Versioning (`1.x`): API + reference-tolerance SemVer
 
 This policy takes effect with `1.0.0`. Releases before `1.0.0`, including
