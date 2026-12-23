@@ -64,11 +64,8 @@ lock: check-uv
 .PHONY: clean-tones
 clean-tones:
 	@uv sync --locked --no-dev --no-install-project
-	@cd experiments/clean-tones && pids=; \
-	for args in "signs.py 440" "signs.py 751" "signs.py 997" "signs.py 1000" \
-	    "pitch.py 0 220 330" "pitch.py 0 440 660" \
-	    "pitch.py 0 1000 1500" "pitch.py 0 2200 3000" \
-	    "pitch.py 1.3 220 330" "pitch.py 1.3 440 660" \
-	    "pitch.py 1.3 1000 1500" "pitch.py 1.3 2200 3000"; do \
-	    PYTHONPATH=../.. ../../.venv/bin/python -W ignore $$args & pids="$$pids $$!"; done; \
+	@uv pip install --no-config --python .venv --no-deps --only-binary :all: --require-hashes -r experiments/clean-tones/requirements.txt
+	@cd experiments/clean-tones && export PYTHONPATH=../..; pids=; \
+	for args in "signs.py 440 751" "signs.py 997 1000" $(foreach k,0 1 2 3 4 5 6 7,"orientation.py $(k) 8"); do \
+	    ../../.venv/bin/python -W ignore $$args & pids="$$pids $$!"; done; \
 	status=0; for pid in $$pids; do wait $$pid || status=1; done; exit $$status

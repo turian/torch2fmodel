@@ -65,3 +65,13 @@ for f in map(float, sys.argv[1:]):
                 other = gradient(preds + h * noise, target, setting)
                 cosines.append((base @ other / (base.norm() * other.norm())).item())
             print(f"signs | {f:g} Hz | held {setting} | floor {floor:g} | noise {h:.0e} |", " ".join(f"{c:.2f}" for c in cosines), flush=True)
+    # The direction is lost at 1e-5. Do slopes along the tone survive?
+    floor, mode = 0, "neither"
+    angle = 2 * math.pi * f * t
+    directions = {"gain": preds, "phase": 0.15 * torch.cos(angle), "pitch per cent": 0.15 * torch.cos(angle) * angle * math.log(2) / 1200}
+    for seed in (None, 0, 1, 2):
+        noise = 0 if seed is None else 1e-5 * torch.randn(SAMPLES, generator=torch.Generator().manual_seed(seed), dtype=torch.float64)
+        calls.clear()
+        x = (preds + noise).requires_grad_()
+        g = torch.autograd.grad(twof.two_f_model_details(reference=target, degraded=x).raw, x)[0]
+        print(f"slopes | {f:g} Hz | seed {seed} |", " ".join(f"{k} {(g @ v).item():.4g}" for k, v in directions.items()), flush=True)
