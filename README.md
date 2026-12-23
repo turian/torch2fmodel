@@ -616,12 +616,25 @@ build at the exact `0` and `100` endpoints. For unclipped local gradients, use
 `two_f_model_details(reference=target, degraded=preds).raw`. We have not
 validated these derivatives as a perceptual training objective.
 
-**A quiet estimate can also have zero gradient without clipping.** In a
-[0.9.1 CPU probe](https://github.com/turian/torch2fmodel/issues/309), we
-scaled an active reference by a gain of 2⁻⁴⁰. The estimate scored 8.970288285,
-the same as silence. Every prediction gradient entry was zero. At gain 2⁻¹⁶
-we saw 26,940 nonzero entries. These two observations give no general
-threshold for training.
+**An extremely quiet estimate can also have zero gradient without clipping.**
+There the score itself is flat, so autograd is right. We scaled four active
+references of 26,941 samples in steps of 12 or 24 dB. At or below -204 dBFS
+peak, three of them scored exactly the same as silence. The fourth, a
+tone, was flat at -229 dBFS. By -168 dBFS all four had nonzero gradients at
+nearly every sample, and at that level the gradient along gain matched a
+centered difference. One 16-bit step is about -90 dBFS, so nonzero 16-bit audio is far
+above the flat region. Above it the slope can still be tiny. It can also
+favor silence, as it did for the tone and the quietest reference. [We
+measured these cases](https://github.com/turian/torch2fmodel/issues/309) on the 0.9.6 CPU
+wheel. They are examples and set no general threshold.
+
+**The gradient can jump when an estimate repeats exactly every 1,024 samples.**
+The score compares each frame with the previous one through an absolute value.
+An exact repeat sits on its kink. For a 750 Hz tone, moving the estimate by a
+relative 10⁻¹² left a gradient cosine of 0.11, while the slope along gain
+agreed. We [tested another convention](https://github.com/turian/torch2fmodel/issues/335).
+It took about 2.5 times as long in our instrumented run and still jumped,
+so we keep PyTorch's gradient. Avoid relying on individual samples of the gradient for such signals.
 
 > [!WARNING]
 > **A correct local derivative does not make a useful optimization direction.

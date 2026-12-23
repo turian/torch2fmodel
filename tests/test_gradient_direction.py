@@ -356,6 +356,27 @@ class HopPeriodic(unittest.TestCase):
         self.assertGreater(_cosine(here, nearby), 0.99)
 
 
+class QuietPredictions(unittest.TestCase):
+    """https://github.com/turian/torch2fmodel/issues/309"""
+
+    def test_zero_gradient_means_a_flat_score(self):
+        target = (_noise(16384, 11) * 32768).round() / 32768
+        silence = _score(torch.zeros_like(target), target)
+        self.assertTrue(0 < silence < 100)  # Clipping plays no part here.
+        flat, _, grad = _gain_slope(target * 2.0**-40, target)
+        self.assertEqual(flat, silence)
+        self.assertEqual(int((grad != 0).sum()), 0)
+
+        # The same input responds once it is louder, and autograd agrees with it.
+        preds = target * 2.0**-18
+        score, slope, grad = _gain_slope(preds, target)
+        self.assertNotEqual(score, silence)
+        h = 2.0**-6
+        measured = (_score(preds * (1 + h), target) - _score(preds * (1 - h), target)) / (2 * h)
+        self.assertGreater(abs(measured), 1e-8)
+        self.assertAlmostEqual(slope / measured, 1, delta=1e-2)
+
+
 class ChannelTies(unittest.TestCase):
     def test_duplicated_stereo_splits_the_mono_gradient(self):
         target = _noise(8192, 0)
