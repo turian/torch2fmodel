@@ -58,19 +58,20 @@ def run(shard, shards):
     distances = ((two_f, 48000, torch.float64), (two_f_pass_through, 48000, torch.float64), (zimtohrli, 16384, torch.float32))
     draws = torch.rand(TRIALS, 6, generator=torch.Generator().manual_seed(SEED), dtype=torch.float64)
     low, high = math.log2(30), math.log2(4000)
-    right, ties = Counter(), Counter()
+    right, ties, close = Counter(), Counter(), Counter()
     for row in draws[shard::shards].tolist():
         o0, o1 = (low + (high - low) * v for v in row[:2])
         l0, l1 = (-25 * v for v in row[2:4])
         p0, p1 = (2 * math.pi * v for v in row[4:])
         up, louder = math.copysign(1, o1 - o0), math.copysign(1, l1 - l0)
+        trial = Counter()
         for distance, samples, dtype in distances:
             def make(o, level, phase):
                 return sine(o, level + OFFSET, phase, RATE, samples, dtype)
 
             def count(key, near, value):
                 for name, far in value.items():
-                    right[f"{name}|{key}"] += bool(near[name] < far)
+                    trial[f"{name}|{key}"] += bool(near[name] < far)
                     ties[f"{name}|{key}"] += bool(near[name] == far)
 
             target = make(o0, l0, p0)
@@ -80,7 +81,7 @@ def run(shard, shards):
                 for name, value in near.items():
                     slopes = torch.autograd.grad(value, (octave, level), retain_graph=True)
                     for key, slope, sign in zip(keys, slopes, (up, louder), strict=False):
-                        right[f"{name}|{key}"] += bool(slope * sign > 0)
+                        trial[f"{name}|{key}"] += bool(slope * sign > 0)
                         ties[f"{name}|{key}"] += bool(slope == 0)
                 if distance is two_f_pass_through:
                     continue
@@ -89,23 +90,29 @@ def run(shard, shards):
                         count(f"{keys[0]}{step}", near, distance(make(o1 + up * step / 1200, start, p1), target))
                     for step in (2, 10) if "level" in keys else ():
                         count(f"level{step}", near, distance(make(o1, l1 + step * louder, p1), target))
-    print("orientation", json.dumps({"trials": len(draws[shard::shards]), "right": right, "ties": ties}), flush=True)
+        right.update(trial)
+        if abs(o1 - o0) <= 1:
+            close.update(trial, pairs=1)
+    print("orientation", json.dumps({"trials": len(draws[shard::shards]), "right": right, "ties": ties, "close": close}), flush=True)
 
 
 def total(path):
-    trials, right, ties = 0, Counter(), Counter()
+    trials, right, ties, close = 0, Counter(), Counter(), Counter()
     for line in open(path):
         if "orientation {" in line:
             part = json.loads(line[line.index("{"):])
             trials += part["trials"]
             right.update(part["right"])
             ties.update(part["ties"])
+            close.update(part["close"])
     assert trials == TRIALS, trials
-    print("| Distance |", " | ".join(CONDITIONS), "|")
-    print("| --- |", " | ".join("---:" for _ in CONDITIONS), "|")
-    for name in dict.fromkeys(key.split("|")[0] for key in right):
-        values = [right.get(f"{name}|{c}", None) for c in CONDITIONS]
-        print(f"| {name} |", " | ".join("" if v is None else f"{v / trials:.3f}" for v in values), "|")
+    for title, count, counts in (("All pairs", trials, right), ("Pairs within an octave", close.pop("pairs"), close)):
+        print(f"{title}: {count}")
+        print("| Distance |", " | ".join(CONDITIONS), "|")
+        print("| --- |", " | ".join("---:" for _ in CONDITIONS), "|")
+        for name in dict.fromkeys(key.split("|")[0] for key in right):
+            values = [counts[f"{name}|{c}"] / count if f"{name}|{c}" in right else None for c in CONDITIONS]
+            print(f"| {name} |", " | ".join("" if v is None else f"{v:.3f}" for v in values), "|")
     print("Ties:", {key: value for key, value in ties.items() if value})
 
 
