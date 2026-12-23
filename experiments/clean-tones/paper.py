@@ -1,7 +1,8 @@
 """Rerun the pitch and level test of Turian and Henry (2020) with the settings of its original code.
 
 The first variant uses those settings. Each other variant changes one of them.
-Run one shard with `paper.py SHARD SHARDS`. Combine saved output with `paper.py total FILE`.
+Run one shard with `paper.py SHARD SHARDS`. Combine saved output with `paper.py total FILE`,
+which fails if the original settings miss a published accuracy by more than TOLERANCE.
 """
 import json
 import math
@@ -36,12 +37,17 @@ def total(path):
             right.update(part["right"])
     assert trials == TRIALS, trials
     print(f"Largest gap expected from sampling alone: {TOLERANCE:.3f}")
+    missed = []
     for distance, published in PUBLISHED.items():
         print(f"{distance + ', published':46s}", " ".join(f"{v:.3f}" for v in published))
         for variant in VARIANTS:
             got = [right[f"{distance}|{variant}|{key}"] / trials for key in KEYS]
             gap = max(abs(a - b) for a, b in zip(got, published, strict=True))
             print(f"{distance + ', ' + variant:46s}", " ".join(f"{v:.3f}" for v in got), f"gap {gap:.3f}")
+            if variant == "original settings" and gap > TOLERANCE:
+                missed.append(distance)
+    if missed:
+        sys.exit(f"The original settings do not reproduce: {', '.join(missed)}")
 
 
 def draw(pitch_step, level_step):

@@ -28,15 +28,18 @@ Guessing gives 0.50. With 1,000 trials the 95% interval is at most ±0.031.
 ## Does our version of the test reproduce the paper?
 
 Yes, for the spectrogram and multi-scale spectrogram (MSS), with the settings of
-its original code. The code squares the spectrograms, uses 2.5-second clips
-without padding or window scaling, computes in 32 bits, and draws new random
-phases for each distance. The paper does not state these choices. The code also
-computes levels as 20 log₁₀ of the amplitude, not the 25 log₁₀ printed in
-equation 4. We wrote our own test from these settings.
+its original code. We wrote our own test from those settings.
+
+- **Two differ from the paper.** The code squares the spectrograms, where the
+  paper describes magnitudes (section 4.1 and Table 2). It computes levels as 20
+  log₁₀ of the amplitude, where equation 4 prints 25.
+- **The paper does not state the others.** The code uses 2.5-second clips without
+  padding or window scaling, computes in 32 bits, and draws new random phases for
+  each of the two comparisons in a trial.
 
 Before running it, we required all 12 accuracies to lie within 0.044 of the
-published ones, the 95% limit for the difference between two runs of 1,000
-trials. The largest gap was 0.041. The other rows each change the settings named.
+published ones, the worst-case 95% limit for the difference between two runs of
+1,000 trials. The largest gap was 0.041. The other rows each change the settings named.
 
 | Distance | Pitch, gradient | 30 cents | 600 cents | Level, gradient | 2 dB | 10 dB |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -56,8 +59,8 @@ trials. The largest gap was 0.041. The other rows each change the settings named
 - **Edge handling alone can hide a pitch gradient.** `torch.stft` mirrors the
   clip at its ends by default (`center=True`). That lowered the MSS gradient
   from 0.780 to 0.539.
-- **Squaring matters for MSS.** Plain magnitudes lowered its pitch gradient to
-  0.575.
+- **Squaring matters for MSS.** With the magnitudes the paper describes, its pitch
+  gradient fell to 0.575, so that definition does not reproduce the published row.
 
 One-second clips changed no accuracy by more than 0.036.
 
@@ -155,7 +158,8 @@ search space is "apparently bumpy at very fine resolutions".
 - For 2f and Zimtohrli, we lower levels by 10 dB so that the largest step does
   not clip. The original code instead redraws such trials.
 - The 2f and Zimtohrli tests do not use the original code's settings. They keep
-  the printed level formula and reuse the same phases for both distances. The 2f
+  the printed level formula, run at 48 kHz and reuse the same phases within a
+  trial. They are separate code, so the match above does not check them. The 2f
   test runs in 64 bits, so we have not measured whether 32-bit rounding hides its
   pitch information too.
 - We measured CPU only, and sign flips at four frequencies.
