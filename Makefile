@@ -63,10 +63,10 @@ lock: check-uv
 
 .PHONY: clean-tones
 clean-tones:
-	@uv sync --locked --no-dev
+	@uv sync --locked --no-dev --no-install-project
 	@cd experiments/clean-tones && pids=; \
 	for args in "signs.py 440 751" "signs.py 997 1000" \
 	    "pitch.py 0 220 330 440 660" "pitch.py 0 1000 1500 2200 3000" \
 	    "pitch.py 1.3 220 330 440 660" "pitch.py 1.3 1000 1500 2200 3000"; do \
-	    ../../.venv/bin/python -W ignore $$args & pids="$$pids $$!"; done; \
+	    PYTHONPATH=../.. ../../.venv/bin/python -W ignore $$args & pids="$$pids $$!"; done; \
 	status=0; for pid in $$pids; do wait $$pid || status=1; done; exit $$status
