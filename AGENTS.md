@@ -19,6 +19,11 @@
   Keep independent expectations, tolerances, mutations and verdicts in the verifier.
 - **DO: Treat torchzimtohrli and torch2fmodel as sibling repositories with shared tooling.** File each issue about shared tooling (CI, packaging, release, dependencies, security or test harnesses) in both repositories, linked to each other, and port the fix to both. Keep an issue about one model alone, such as its scorer, numerics, proofs, model-specific checks or publication, in that model's repository.
 - **DO: Match release versions within each pair.** Use the same release version for the PyTorch package and its companion verifier.
+- **DO: Name the standard that makes a public feature correct, and ship the feature only when it meets that standard.**
+  - **Scores** follow a pinned reference implementation, or a published definition with reference outputs we can check. Our own reading of a paper, even with passing tests, is research and stays out of the package, including under `experimental`.
+  - **Gradients** follow mathematics. The default gradient is the derivative of the score we ship, checked against finite differences where the score is differentiable. It needs no reference implementation. A gradient altered to help training is a surrogate: name it as one, keep it off by default and show evidence on real audio.
+  - When the reference has a blind spot, report it plainly instead of inventing a replacement score.
+  - Treat merging into the package as a decision to release.
 - **DO: Write our repository and package names in lowercase, even at the start of a sentence.** Preserve the exact case of code identifiers, file paths and environment variables.
 - **DO: Write Markdown in the scientific “we”.** Organize each document around the question, findings, evidence and limitations so it reads coherently from start to finish. Explain consequential disagreements through their technical tradeoffs. Keep reviewer names, deliberations and chronological work logs out of the narrative.
 - **DO: Start with the decision.** Which product requirement or formal-methods learning goal does this serve? What would change if it failed? Choose the simplest sufficient check and a stopping point. Budget the two goals independently.
