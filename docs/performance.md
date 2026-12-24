@@ -75,7 +75,8 @@ tensors, is about:
 | Score and `backward()` | 27 + 24.4 × channel-seconds | −9% to +11% | −7% to +12% |
 
 A positive error means that the call used more than the rule predicts. Allow
-30% extra for scoring and 15% for gradients.
+30% extra for scoring and 15% for gradients. For gradients on clips shorter than
+1.5 seconds, also add 5 MiB per channel in the batch (clips × channels).
 
 | Batch, 8 threads | Channel-seconds | Score | Score and `backward()` |
 | --- | ---: | ---: | ---: |
@@ -96,6 +97,8 @@ A positive error means that the call used more than the rule predicts. Allow
   exact mean.
 - Shorten clips only as a last resort. The model carries state across frames and
   averages over each clip, so separate crops score differently from one clip.
+- Checkpointing the metric alone does not lower its own `backward()` peak, because
+  `backward()` recomputes and holds the full graph.
 - Leave `chunk_frames` at 16 for gradients. On eight 10-second stereo clips,
   values of 4, 16 and 64 took 4.2, 3.6 and 3.8 GiB with `backward()`, and 198,
   244 and 562 MiB for scoring.
@@ -107,7 +110,7 @@ noise that stays active to the end. A clip whose reference falls silent early
 leaves the calculation at the next chunk and costs less. We fitted 1 to 16
 channels of 2 to 30 seconds at 1, 4 and 8 threads, then checked other shapes,
 up to 1,200 channel-seconds for scoring and 500 with gradients. Repeats of the
-same case differed by up to 4%. The `backward()` figures include the input's
+same case differed by up to 6%. The `backward()` figures include the input's
 gradient. Larger batches, other allocators and CUDA are `UNMEASURED`. An [A100 run](https://github.com/turian/torch2fmodel/issues/347#issuecomment-7787011392)
 of a much older version (`2dc7b1b`) allocated about 34 MiB per channel-second
 with gradients, which does not describe the current code.

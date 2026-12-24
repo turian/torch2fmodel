@@ -614,7 +614,9 @@ about:
 | Score, no gradient | 20 + 6.5 × channels in the batch + 1.15 × channel-seconds | 40 MiB | 244 MiB |
 | Score and gradient | 27 + 24.4 × channel-seconds | 273 MiB | 3.6 GiB |
 
-Allow 30% extra for scoring and 15% for gradients. If a batch does not fit,
+Allow 30% extra for scoring and 15% for gradients. For gradients on clips
+shorter than 1.5 seconds, also add 5 MiB per channel in the batch (clips ×
+channels). If a batch does not fit,
 score inside `torch.no_grad()` when you need no gradient, or split the clips
 over several calls and accumulate their gradients. Splitting clips between
 calls does not change their scores, but cutting a clip shorter does. Lowering
