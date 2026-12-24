@@ -123,3 +123,11 @@ precision-search:
 	$$run clips.py $(CLIP_SECONDS) $(SEED) || status=1; \
 	PREC=4000 $$run stages.py $(STAGE_SECONDS) $(SEED) || status=1; \
 	$(if $(REPLAY),$$run explain.py $(REPLAY) || status=1;) exit $$status
+
+# Score generated WAV pairs for verify2fmodel's mcgill_live check. LIVE_INPUTS holds its `generate` output.
+.PHONY: observe-live
+observe-live:
+	@test "$$(uname -s)" = "Linux" && test -n "$(LIVE_INPUTS)" || { echo "BLOCKED make observe-live LIVE_INPUTS=DIR runs on a Linux devbox or CI worker" >&2; exit 2; }
+	test -n "$${UV_PYTHON:-}" || uv python install
+	uv sync --locked
+	OMP_NUM_THREADS="$(OMP_NUM_THREADS)" MKL_NUM_THREADS="$(MKL_NUM_THREADS)" uv run --locked --offline --no-sync python experiments/live-compare/observe.py "$(LIVE_INPUTS)"
