@@ -1,7 +1,7 @@
 """Stateful 2f quality metric built on TorchMetrics."""
 
 from collections.abc import Callable, KeysView, Mapping
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, nullcontext
 import copy
 from functools import wraps
 import math
@@ -10,6 +10,8 @@ from typing import Any
 import torch
 from torch import Tensor
 import torch.distributed as dist
+from torch.utils import checkpoint as torch_checkpoint
+from torch.utils._python_dispatch import _get_current_dispatch_mode_stack
 
 try:
     from torchmetrics import Metric
@@ -35,6 +37,22 @@ from .reducers import (
     _outside_func_transforms,
 )
 from .score import _compiler_disable
+
+
+def _outside_selective_checkpoint() -> AbstractContextManager[Any]:
+    """Hide operations from selective activation checkpointing, when it is active.
+
+    It hands saved results to operations by their order, so work that differs between
+    the forward pass and its recomputation must stay out of its sight. We leave every
+    other dispatch mode alone: export needs its own to run its fake tensors.
+    """
+    checkpoint_modes = (
+        torch_checkpoint._CachingTorchDispatchMode,
+        torch_checkpoint._CachedTorchDispatchMode,
+    )
+    if any(isinstance(mode, checkpoint_modes) for mode in _get_current_dispatch_mode_stack()):
+        return _outside_dispatch_modes()
+    return nullcontext()
 
 
 def _isolated(method: Callable) -> Callable:
@@ -244,7 +262,7 @@ def _run_wrapped_compute(
 ) -> Tensor:
     # A cached value makes a recomputation skip these operations. The totals carry no
     # derivative outside forward(), so selective checkpointing need not see them.
-    modes = nullcontext() if metric._inside_forward else _outside_dispatch_modes()
+    modes = nullcontext() if metric._inside_forward else _outside_selective_checkpoint()
     with _cuda_device_guard(metric.sum_score.device), modes:
         # After a manual sync() the totals are global. The cached local mean must not
         # answer for them, and the global mean must not be cached for the local totals.
@@ -292,7 +310,7 @@ def _run_wrapped_update(
     # A recomputation skips a direct update, and selective checkpointing hands saved
     # results to operations by their order. It must not see this call in either pass.
     # Inside forward() the update carries the derivative and runs in both passes.
-    modes = nullcontext() if metric._inside_forward else _outside_dispatch_modes()
+    modes = nullcontext() if metric._inside_forward else _outside_selective_checkpoint()
     with _cuda_device_guard(metric.sum_score.device), modes, metric._restore_on_error():
         counted(*args, **kwargs)
 
@@ -426,11 +444,11 @@ class TwoFModel(Metric):
     def _copy_state_dict(self) -> dict[str, Any]:
         # A snapshot must hold the current totals. Selective checkpointing would
         # otherwise answer a recomputation's clone with the forward pass's copy.
-        with _outside_dispatch_modes(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
             return super()._copy_state_dict()
 
     def _detach_state(self) -> None:
-        with _outside_dispatch_modes(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
             primal_sum = torch.autograd.forward_ad.unpack_dual(self.sum_score).primal
             self.sum_score = primal_sum.detach().clone()
             self.total = self.total.detach().clone()
@@ -480,7 +498,7 @@ class TwoFModel(Metric):
                 self._recomputing_forward = prev_recomputing
             if not recomputing:
                 # Skipped on recomputation, so selective checkpointing must not see it.
-                with _outside_dispatch_modes():
+                with _outside_selective_checkpoint():
                     # Detach the cached batch output and persistent state so dropping the
                     # returned tensor frees its backward graph, deepcopy/clone succeed, and
                     # forward-mode AD tangents never leak into sum_score or _forward_cache.
@@ -806,7 +824,7 @@ class TwoFModel(Metric):
             raise TypeError(
                 f"Expected incoming 'total' state to be a torch.Tensor, got {type(inc_total).__name__}"
             )
-        with _outside_dispatch_modes():
+        with _outside_selective_checkpoint():
             _check_state_addition(
                 self.sum_score,
                 self.total,
@@ -869,7 +887,7 @@ class TwoFModel(Metric):
             count = scores.numel()
             # The totals differ between a forward pass and its recomputation, so we
             # keep their checks out of sight of selective checkpointing.
-            with _outside_dispatch_modes():
+            with _outside_selective_checkpoint():
                 _check_state_addition(
                     self.sum_score,
                     self.total,

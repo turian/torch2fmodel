@@ -615,6 +615,23 @@ class MetricCheckpointRecomputation(unittest.TestCase):
                 self.assertEqual(
                     [name for name in plain if not torch.equal(plain[name], got[name])], [])
 
+    def test_draft_export_of_an_update_still_returns(self):
+        # Leaving every dispatch mode, not only selective checkpointing, broke this.
+        preds, target = self._pairs()
+
+        class Update(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.metric = twof.TwoFModel()
+
+            def forward(self, x):
+                self.metric.update(x, target)
+                return x * 2
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            torch.export.draft_export(Update(), (preds,))
+
     def test_checkpoint_merge_state_after_backward(self):
         preds, target = self._pairs()
         ref_a = twof.TwoFModel()
