@@ -32,6 +32,12 @@ checks the observations against its own expectations.
   `ADBB`), chunk-boundary replays, and seeded batched/channel VJPs, emitting
   raw binary64 values, bit patterns, SHA-256 input digests, and discrete
   branch fingerprints and margins without verdicts.
+- `batched_derivatives.py` differentiates the raw score and both features twice
+  on verifier-supplied PCM, with the first or the second backward batched. It
+  also emits ordinary slopes at nearby points, so the verifier can form finite
+  differences.
+- `nested_forward_mode.py` emits the Hessian of the weighted mean behind
+  `AvgModDiff1B` in all four orders of forward and reverse mode.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,

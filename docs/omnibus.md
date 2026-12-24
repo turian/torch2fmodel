@@ -3,16 +3,13 @@
 We score an estimate against an aligned 48 kHz reference with the
 [installed PyTorch scorer](../README.md#install). This guide maps each question
 about that score to the document that answers it. The latest
-[published 0.9.5 files](https://pypi.org/project/torch2fmodel/0.9.5/#files)
-have a [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.5)
-and a [0.9.5 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5).
+[published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files)
+have a [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.6)
+and a [0.9.6 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
+They keep the public scoring API of 0.9.5.
 The [versioned qualification matrix](verification.md#release-qualification-matrix)
-lists receipts and verifier revisions.
-
-We are [preparing 0.9.6](https://github.com/turian/torch2fmodel/issues/526)
-and [its matching verifier](https://github.com/turian/verify2fmodel/issues/410)
-with the same public scoring API as 0.9.5. Each release needs its own
-[archive checks](release.md#review-the-next-pair-before-freezing-the-archives).
+lists receipts and verifier revisions for earlier releases. Each release needs
+its own [archive checks](release.md#review-the-next-pair-before-freezing-the-archives).
 
 We propose to keep the [public scoring API](../README.md#what-we-plan-to-keep-stable-in-1x)
 in 1.x. We [migrate PCM callers](../COMPATIBILITY.md#migrate-from-094-to-095)
@@ -23,7 +20,7 @@ experimental even for active references and unclipped scores.
 | To understand | Read |
 | --- | --- |
 | Inputs, units and the reported score | [Quickstart](../README.md) and [WAV example](../examples/score_wav.py) |
-| When a score of 100 is uninformative | [Coverage before averaging](../README.md#check-coverage-before-averaging) |
+| When a score of 100 is uninformative | [Coverage before averaging](../README.md#check-coverage-before-averaging) and [blind spots, including errors above 18 kHz](../README.md#psychoacoustic-blind-spots-and-cross-corpus-summary) |
 | CUDA verification, `TwoFModel` GPU audit, and CPU/CUDA limits | [CUDA audit](cuda.md) and [versioned qualification matrix](verification.md#release-qualification-matrix) |
 | Which claims have evidence | [Verification methods and limits](verification.md) and [stage evidence](stages.md) |
 | How we qualify a version and verify the PyPI install | [Release runbook](release.md) |
@@ -77,7 +74,10 @@ Use `make lock` to resolve with uv 0.13.10. We pin the installer in CI and
 check its version before running the maintenance commands. Dependabot uses
 its own uv to propose changes. A direct `uv lock` skips the Makefile version
 check. We check the resulting lock with the pinned installer in CI.
-We use `uv_build` 0.13.10 to build the package in CI and on GPU workers.
+We use `uv_build` 0.13.13 to build the package in CI and on GPU workers.
+The release build checks the backend against the SHA-256 hashes in
+[build-constraints.txt](../.github/build-constraints.txt). Update that file and the GPU
+launchers with the pin in `pyproject.toml`, or `make check-deps` fails.
 
 We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.

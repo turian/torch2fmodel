@@ -1,8 +1,8 @@
 """Characterize errors that the scorer cannot see: out-of-band tones, polarity and hop phase.
 
-These pin values measured on torch2fmodel and not replayed on McGill for the
-historical model, which analyzes 109 bands from 80 Hz to 18 kHz on a
-1,024-sample hop. They make no claim about audibility or intended quality
+These pin values measured on torch2fmodel for the historical model. McGill gives
+the same scores on PCM16 copies (experiments/blind-spots). The model analyzes
+109 bands from 80 Hz to 18 kHz on a 1,024-sample hop. These make no claim about audibility or intended quality
 behavior; see https://github.com/turian/torch2fmodel/issues/325.
 """
 import math
