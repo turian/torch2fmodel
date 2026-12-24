@@ -38,6 +38,8 @@ checks the observations against its own expectations.
   differences.
 - `nested_forward_mode.py` emits the Hessian of the weighted mean behind
   `AvgModDiff1B` in all four orders of forward and reverse mode.
+- `huge_modulation.py` emits the raw score and its derivatives by a huge
+  `AvgModDiff1B`.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
