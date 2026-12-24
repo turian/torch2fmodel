@@ -32,12 +32,15 @@ def _cuda_device_guard(device: torch.device):
     return nullcontext()
 
 
-# PyTorch's private functorch module. We look its helpers up once, here, so that ordinary
-# scoring still runs if a release drops one of them or the whole module.
-_functorch = getattr(torch._C, "_functorch", None)
-
-# is_grads_batched=True and vectorize=True run PyTorch's legacy vmap.
-_is_legacy_batched = getattr(_functorch, "is_legacy_batchedtensor", lambda _: False)
+# is_grads_batched=True and vectorize=True run PyTorch's legacy vmap. Without this helper,
+# batched second derivatives would be silently wrong, so we refuse to import.
+try:
+    _is_legacy_batched = torch._C._functorch.is_legacy_batchedtensor
+except AttributeError as error:
+    raise ImportError(
+        "torch2fmodel needs torch._C._functorch.is_legacy_batchedtensor for correct batched second "
+        f"derivatives, and PyTorch {torch.__version__} does not have it; use another PyTorch version"
+    ) from error
 
 
 def _legacy_level(x: torch.Tensor) -> int:
@@ -102,11 +105,12 @@ def _check_supported_device(device: torch.device, *, cpu_only: bool = False) -> 
         )
 
 
-# Without these, our vmap refusal can be lost. PyTorch then refuses instead, at the first
+# If a release drops one of these private helpers, ordinary scoring still runs.
+# Without them, our vmap refusal can be lost. PyTorch then refuses instead, at the first
 # check that depends on the mapped samples. A call without such a check returns its answer.
-_wrapped_by_functorch = getattr(_functorch, "is_functorch_wrapped_tensor", lambda _: False)
-_is_batched = getattr(_functorch, "is_batchedtensor", lambda _: False)
-_get_unwrapped = getattr(_functorch, "get_unwrapped", lambda _: None)
+_wrapped_by_functorch = getattr(torch._C._functorch, "is_functorch_wrapped_tensor", lambda _: False)
+_is_batched = getattr(torch._C._functorch, "is_batchedtensor", lambda _: False)
+_get_unwrapped = getattr(torch._C._functorch, "get_unwrapped", lambda _: None)
 
 
 def _is_functorch_wrapped(value: Any) -> bool:

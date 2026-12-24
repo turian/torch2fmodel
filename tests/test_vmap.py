@@ -99,24 +99,22 @@ class VmapRefusal(unittest.TestCase):
                             run(call)
 
     def test_scoring_and_refusal_survive_missing_private_torch_functions(self):
-        for missing in (*((name,) for name in HELPERS), HELPERS, None):
+        for missing in (*((name,) for name in HELPERS), HELPERS):
             with self.subTest(missing=missing):
                 # A fresh process, because the package looks these up when it is imported.
                 script = (
                     f"import sys, torch\nsys.path[:0] = {[str(Path(__file__).parent), *sys.path]!r}\n"
-                    "private = torch._C._functorch\n"
-                    f"owner, names = (private, {missing!r}) if {missing!r} else (torch._C, ['_functorch'])\n"
-                    "removed = {name: getattr(owner, name) for name in names}\n"
-                    "for name in names: delattr(owner, name)\n"
-                    "import test_vmap\ntest_vmap._check_without(owner, removed)\n"
+                    f"removed = {{name: getattr(torch._C._functorch, name) for name in {missing!r}}}\n"
+                    "for name in removed: delattr(torch._C._functorch, name)\n"
+                    "import test_vmap\ntest_vmap._check_without(removed)\n"
                 )
                 run = subprocess.run([sys.executable, "-I", "-c", script], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertIn("checked", run.stdout)
 
 
-def _check_without(owner, removed):
-    """Score, differentiate and map every entry point after an import without these attributes."""
+def _check_without(removed):
+    """Score, differentiate and map every entry point after an import without these helpers."""
     case = unittest.TestCase()
     cases = list(_cases())
     want, slopes = [], []
@@ -128,17 +126,8 @@ def _check_without(owner, removed):
             slopes[-1], = torch.autograd.grad(call(reference, x)[0].sum(), x)
             assert slopes[-1].isfinite().all(), name
             assert "silent" in name or slopes[-1].any(), name
-    assert not any(hasattr(owner, name) for name in removed)
-
-    def restore():
-        # PyTorch's own transforms use these. The package keeps what it found at import.
-        for name, value in removed.items():
-            setattr(owner, name, value)
-
-    whole = "_functorch" in removed
-    if whole:
-        restore()
-    expected = PYTORCH if whole or set(removed) == set(HELPERS) else f"{PACKAGE}|{PYTORCH}"
+    assert not any(hasattr(torch._C._functorch, name) for name in removed)
+    expected = PYTORCH if set(removed) == set(HELPERS) else f"{PACKAGE}|{PYTORCH}"
     refusals = 0
     for (name, call, reference, degraded), answer in zip(cases, want, strict=True):
         if degraded.is_floating_point():
@@ -156,7 +145,9 @@ def _check_without(owner, removed):
                 for g, w in zip(got, answer, strict=True):
                     assert torch.equal(g, w.expand_as(g)), (name, mapping)
                 print("answered", name, mapping)
-    restore()
+    # PyTorch's own transforms use these. The package keeps what it found at import.
+    for name, value in removed.items():
+        setattr(torch._C._functorch, name, value)
     for (name, call, reference, degraded), slope in zip(cases, slopes, strict=True):
         if slope is not None:
             got = torch.func.grad(lambda y: call(reference, y)[0].sum())(degraded)
