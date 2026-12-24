@@ -164,9 +164,7 @@ def sweep(reference, test, active, baseline, ad):
 
 
 def cross_chunk(reference, test):
-    # CUDA advances a whole tile per call. With chunk_frames=1 a tile is one frame.
-    stage = "_advance_stream" if test.is_cuda else "_temporal_spread"
-    original = getattr(batch, stage)
+    original = batch._temporal_spread
     expected = 46338071.166
     rows = []
     if 1 not in mcgill_read_plan(reference[0].cpu()).retained:
@@ -176,20 +174,19 @@ def cross_chunk(reference, test):
         calls = 0
         later = []
 
-        def observe(es, prev, *rest):
+        def observe(es, prev, retention):
             nonlocal calls
             if not torch.is_grad_enabled():
-                return original(es, prev, *rest)
+                return original(es, prev, retention)
             if calls == 1 and mode == "detached":
                 prev = prev.detach()
-            out = original(es, prev, *rest)
+            out = original(es, prev, retention)
             if calls == 1:
-                pattern = out[0][:, 0] if test.is_cuda else out.pattern
-                later.append(pattern[0, 0, 63] if pattern.ndim == 3 else pattern[1, 0, 0, 63])
+                later.append(out.pattern[0, 0, 63] if out.pattern.ndim == 3 else out.pattern[1, 0, 0, 63])
             calls += 1
             return out
 
-        with patch.object(batch, stage, observe):
+        with patch.object(batch, "_temporal_spread", observe):
             score = batch.score_batch(reference, leaf, chunk_frames=1)
         band, = later
         grad, = torch.autograd.grad(band, leaf)
