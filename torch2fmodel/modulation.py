@@ -101,11 +101,18 @@ def _safe_pow03_d2_term(
     return torch.where(positive & ((a != 0) | (b != 0)), term + 0.0, 0.0)
 
 
+def _with_graph(es: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+    """Return out = es^0.3 unchanged, but differentiable by es when a further derivative may follow."""
+    if not torch.is_grad_enabled() and torch.autograd.forward_ad.unpack_dual(es).tangent is None:
+        return out
+    fresh = _apply(_SafePow03, es)
+    return out + (fresh - fresh.detach())
+
+
 class _SafePow03Backward(torch.autograd.Function):
     """Differentiable first derivative of _SafePow03: scale * (0.3 * es^(-0.7)) on es > 0.
 
-    Supports derivatives up to second order of _SafePow03 (out is detached,
-    so third-order and higher derivatives are incomplete).
+    We pass out detached and return no gradient for it. Each rule below reattaches it to es.
     """
 
     @staticmethod
@@ -137,6 +144,7 @@ class _SafePow03Backward(torch.autograd.Function):
     def jvp(ctx, dscale, des, dout):
         scale, es, out = ctx.saved_for_forward
         with _cuda_device_guard(es.device):
+            out = _with_graph(es, out)
             positive = es > 0
             safe_es = torch.where(positive, es, 1.0)
             tangent = None
@@ -151,6 +159,7 @@ class _SafePow03Backward(torch.autograd.Function):
     def backward(ctx, grad_out: torch.Tensor):
         scale, es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
+            out = _with_graph(es, out)
             positive = es > 0
             safe_es = torch.where(positive, es, 1.0)
             grad_scale = (

@@ -1,11 +1,11 @@
 """Critical-band processing for the 48 kHz McGill Basic FFT ear model."""
-from contextlib import nullcontext
 from functools import lru_cache
 from typing import NamedTuple
 
 import torch
 from torch.nn.functional import pad
 
+from ._tables import _building_table
 from ._basic_bands import BANDS_HZ
 from .reducers import _CudaTableCache, _normalize_device
 
@@ -193,8 +193,7 @@ class _SpreadLowerConstants(NamedTuple):
 
 @lru_cache(maxsize=4)
 def _spread_lower_cpu(n: int) -> _SpreadLowerConstants:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+    with _building_table():
         bands = torch.arange(n, dtype=torch.int64, device="cpu")
         distance = bands.unsqueeze(0) - bands.unsqueeze(1)
         lower = 10 ** (-2.7 / 4)
@@ -223,8 +222,7 @@ def _spread_lower(n: int, device) -> _SpreadLowerConstants:
 
 @lru_cache(maxsize=1)
 def _basic_upper_base_cpu() -> torch.Tensor:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+    with _building_table():
         center = torch.tensor(BANDS_HZ, dtype=torch.float64, device="cpu")[:, 1]
         return 10 ** ((-2.4 - 23 / center) / 4)
 
@@ -350,8 +348,7 @@ class _ExcitationConstants(NamedTuple):
 
 @lru_cache(maxsize=1)
 def _excitation_constants_cpu() -> _ExcitationConstants:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+    with _building_table():
         hz = torch.arange(1025, dtype=torch.float64, device="cpu") * (48000 / 2048)
         khz = hz / 1000
         gain_db = -2.184 * khz.pow(-0.8) + 6.5 * torch.exp(-0.6 * (khz - 3.3).square()) - 0.001 * khz.pow(3.6)

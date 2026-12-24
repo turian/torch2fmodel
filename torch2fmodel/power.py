@@ -1,10 +1,10 @@
 """McGill Basic calibrated spectral power at 48 kHz."""
-from contextlib import nullcontext
 from functools import lru_cache
 import math
 
 import torch
 
+from ._tables import _building_table
 from .reducers import _CudaTableCache, _normalize_device
 
 
@@ -43,8 +43,7 @@ def mcgill_frame_power(frame: torch.Tensor) -> torch.Tensor:
 
 @lru_cache(maxsize=1)
 def _calibrated_window_cpu() -> torch.Tensor:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+    with _building_table():
         return torch.hann_window(2048, periodic=False, dtype=torch.float64, device="cpu") * _calibration_gain()
 
 
