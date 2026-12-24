@@ -530,7 +530,9 @@ python examples/score_wav.py reference.wav estimate.wav
 ```
 
 The [script](examples/score_wav.py) reports the number of retained frames,
-the raw score and the clipped score. It warns when no frames remain.
+the raw score and the clipped score. It warns when no frames remain. It accepts
+plain and `WAVE_FORMAT_EXTENSIBLE` headers, and rejects malformed files and
+other sample formats.
 
 ## Inspect features, raw scores, and coverage
 
