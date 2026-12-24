@@ -340,8 +340,15 @@ SERVED_POLL_DELAYS = (5, 5, 5, 5, 10, 10, 10, 15, 15, 15, 15, 15, 15, 15, 15, 15
 
 def fetch_served(version, hashes, destination):
     # Allow the immutable release list to propagate past Fastly's negative-cache 404 TTL.
+    # Retry server errors and timeouts too, and report the last one if they outlast the window.
     for attempt in range(len(SERVED_POLL_DELAYS) + 1):
-        files = pypi_files(version) or []
+        try:
+            files = pypi_files(version) or []
+        except OSError as error:
+            if isinstance(error, HTTPError) and error.code < 500 or attempt == len(SERVED_POLL_DELAYS):
+                raise
+            print("Retrying after a PyPI error:", error, flush=True)
+            files = []
         print("Visible PyPI files:", [e["filename"] for e in files], flush=True)
         if len(files) >= len(hashes) or attempt == len(SERVED_POLL_DELAYS):
             break

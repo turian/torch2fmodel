@@ -729,12 +729,29 @@ class Handoff(unittest.TestCase):
         self.assertEqual(polled.call_count, len(SERVED_POLL_DELAYS) + 1)
         self.assertEqual([call.args[0] for call in sleeper.call_args_list], list(SERVED_POLL_DELAYS))
 
-        # Non-404 HTTP errors propagate immediately without retrying.
+        # Temporary server errors and timeouts are retried until the files appear.
         server_error = self.enterContext(HTTPError("", 503, "Unavailable", {}, None))
+        with patch("publish_candidate.pypi_files", side_effect=[server_error, TimeoutError(), entries]), \
+             patch("publish_candidate.urlopen", side_effect=open_served), \
+             patch("publish_candidate.time.sleep") as sleeper, \
+             redirect_stdout(StringIO()):
+            fetch_served(self.version, self.hashes, self.tmp / "served-recovered")
+        self.assertEqual([call.args[0] for call in sleeper.call_args_list], list(SERVED_POLL_DELAYS[:2]))
+
+        # An outage that outlasts the window fails with the server's error.
         with patch("publish_candidate.pypi_files", side_effect=server_error), \
-             patch("publish_candidate.time.sleep") as sleeper:
+             patch("publish_candidate.time.sleep") as sleeper, \
+             redirect_stdout(StringIO()):
             with self.assertRaises(HTTPError):
                 fetch_served(self.version, self.hashes, self.tmp / "served-503")
+        self.assertEqual([call.args[0] for call in sleeper.call_args_list], list(SERVED_POLL_DELAYS))
+
+        # Any other HTTP error propagates at once.
+        forbidden = self.enterContext(HTTPError("", 403, "Forbidden", {}, None))
+        with patch("publish_candidate.pypi_files", side_effect=forbidden), \
+             patch("publish_candidate.time.sleep") as sleeper:
+            with self.assertRaises(HTTPError):
+                fetch_served(self.version, self.hashes, self.tmp / "served-403")
         sleeper.assert_not_called()
 
 
