@@ -398,6 +398,28 @@ for name, transform, zero in (
 ):
     torch._dynamo.reset()
     check(f"{name} with arithmetic after the score", compiled(transform(more))(preds), transform(more)(preds), zero)
+
+# After such a call, a newly compiled jacrev of the score alone can return zeros too.
+torch._dynamo.reset()
+compiled(torch.func.jacrev(more))(preds)
+alone = torch.func.jacrev(score)
+check("jacrev of the score alone after damage", compiled(alone)(preds), alone(preds), zero=affected)
+
+# The damage reaches any other compiled jacrev, also one compiled earlier and new ones on another
+# input shape. torch._dynamo.reset() clears it, until the next compiled jacrev over our score.
+longer = (torch.cat([preds, preds[:1024]]), torch.cat([target, target[:1024]]))
+seven = torch.linspace(0.5, 1.5, 7)
+for stage in ("in a fresh compiler", "after torch._dynamo.reset()"):
+    torch._dynamo.reset()
+    square = torch.func.jacrev(lambda a: a**2)
+    early = compiled(square)
+    check(f"{stage}: jacrev compiled before our score", early(preds), square(preds), zero=False)
+    for x, y in ((preds, target), longer):
+        eager = torch.func.jacrev(lambda a: twof.two_f_model(a, y))
+        check(f"{stage}: jacrev of the score on {x.numel()} samples", compiled(eager)(x), eager(x), zero=False)
+    check(f"{stage}: the same earlier jacrev", early(preds), square(preds), zero=affected)
+    new = torch.func.jacrev(lambda a: a**2)
+    check(f"{stage}: a new jacrev on 7 samples", compiled(new)(seven), new(seven), zero=affected)
 """
 
 

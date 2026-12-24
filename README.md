@@ -800,21 +800,23 @@ that call uncompiled, or take the gradient of a scalar loss with
 `torch.func.grad`.
 
 - With more arithmetic after the score, as in
-  `torch.compile(torch.func.jacrev(lambda a: 100 - score(a)))`, the result is
-  all zeros, with no error.
-- With the score alone, or a model followed by the score, the result is right, also
-  when we call the same compiled function again.
-- After any compiled `jacrev` that reaches our score, including a right one,
-  `jacrev` functions compiled later in the same process can return zeros for
-  inputs of the same shape, even for `x ** 2`. `torch._dynamo.reset()` restored
-  them.
+  `torch.compile(torch.func.jacrev(lambda a: 100 - score(a)))`, the
+  result can be all zeros, with no error.
+- With the score alone, or a model followed by the score, the result is right,
+  also when we call the same compiled function again, as long as no earlier call
+  has done the damage below.
+- After any compiled `jacrev` that reaches our score, including a right one, any
+  other compiled `jacrev` in the process can return zeros, at any input shape
+  and even if it was compiled earlier and was right. This includes `jacrev` of
+  the score alone. `torch._dynamo.reset()` restores them until the next such
+  call.
 
 The fault is in PyTorch, where a graph break inside such a call can trigger it
 without our package. We raise no error. While our score runs, we cannot see
 whether arithmetic follows it, so an error would also stop calls that return
 the right result, and it would not protect later calls. We measured on CPU with
-`backend="aot_eager"`: 2.8.0 to 2.11.0 showed the limit and 2.12.0 and 2.13.0
-did not. We did not measure CUDA.
+`backend="aot_eager"`: 2.8.0 to 2.11.0 showed the limit and 2.12.0, 2.13.0
+and 2.14.1 did not. We did not measure CUDA.
 
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
