@@ -82,7 +82,7 @@ can change in any release.
 > output for zero frames is 100. Even an active reference left 31,744 prediction
 > samples unexamined in one example. We check that energy separately.
 > **Errors above 18 kHz or near DC can also score 100,** even when they are
-> louder than the reference. We [measured this blind spot](#psychoacoustic-blind-spots-and-cross-corpus-summary).
+> more powerful than the reference. We [measured this blind spot](#psychoacoustic-blind-spots-and-cross-corpus-summary).
 > **Training remains experimental.** Clipping gives zero gradient outside
 > the score range. Even inside it, a [quiet prediction gave zero gradient](https://github.com/turian/torch2fmodel/issues/309)
 > and [a local step could move away from the reference](https://github.com/turian/torch2fmodel/issues/333).
@@ -825,12 +825,13 @@ explains where they come from. It does not make them acceptable.
   [`tests/test_band_limits.py`](tests/test_band_limits.py) checks 20 kHz,
   23.5 kHz and a faded offset of 0.1 in Linux CI. The original McGill program
   has the same blind spot: on [identical PCM16 copies of these inputs](experiments/blind-spots/README.md)
-  its raw scores matched ours within 3 × 10⁻¹⁴. Other references and levels
+  the largest raw-score difference was 2.84 × 10⁻¹⁴. Other references and levels
   can move the edges, and we make no claim about audibility.
 - **Small errors can also cost far more than their level suggests.** We searched
   for a perturbation between 100 Hz and 17 kHz, 45 dB below a 0.68-second
   reference. It lowered McGill's raw score, and ours, from 118.5 for identical
-  audio to 60.6. Random noise of equal power gave 117.0. This is
+  audio to 60.6. Random noise of equal power gave 117.0. On a one-second
+  clip the same search gave 67.0. This is
   [one synthetic reference](experiments/blind-spots/README.md) and a search
   aimed at our scorer, not a typical error.
 - **Silent-reference ceiling (`100.0`).** `silent_ref (0, x)` scores `100.0000`
