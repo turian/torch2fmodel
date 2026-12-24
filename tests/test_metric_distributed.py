@@ -861,15 +861,20 @@ def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gl
         assert local_only.compute() is cached_local
 
         # A cached local mean must not answer for the synced totals, or the reverse.
-        # TorchMetrics unsyncs by itself when this compute() returns.
+        # Repeated calls keep the global mean until the caller unsyncs.
         manual = twof.TwoFModel(channel_dim=-2, sync_on_compute=False).to(device)
         manual.update(p2[rank + 1:rank + 2], t2[rank + 1:rank + 2])
         assert abs(expected_1.item() - s2[rank + 1].item()) > 0.01
         for _ in range(2):
             torch.testing.assert_close(manual.compute(), s2[rank + 1], rtol=0, atol=1e-12)
             manual.sync()
-            torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
+            for _ in range(2):
+                torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
+            manual.unsync()
             assert manual.total.item() == 1
+            with manual.sync_context():
+                for _ in range(2):
+                    torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
 
         _check_uneven_gradient(rank, p2, t2)
         _check_rank_overflow(rank, device)
@@ -981,6 +986,26 @@ class DistributedTwoFModel(unittest.TestCase):
             metric.unsync()
             metric.update(preds, target)
             self.assertEqual((metric.total.item(), metric.update_count), (2 * count, updates + 1))
+
+    def test_compute_leaves_a_manual_sync_in_place(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for cached in (False, True):
+            metric = twof.TwoFModel(sync_on_compute=False)
+            metric.update(preds, target)
+            count = metric.total.item()
+            if cached:
+                metric.compute()
+            metric.sync(dist_sync_fn=lambda value, group=None: [value, value], distributed_available=lambda: True)
+            with self.assertRaises(TypeError):
+                metric.compute("unexpected")  # A failure must not end the sync either.
+            for _ in range(2):
+                metric.compute()
+                self.assertEqual(metric.total.item(), 2 * count)
+            with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                metric.update(preds, target)
+            metric.unsync()
+            self.assertEqual(metric.total.item(), count)
+            self.assertTrue(metric._should_unsync)
 
     def test_interrupted_reset_keeps_the_sum_and_count_together(self):
         class _Interrupting(torch.Tensor):
