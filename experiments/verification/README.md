@@ -54,6 +54,10 @@ checks the observations against its own expectations.
 - `metric_dist_sync.py` starts two `gloo` ranks and reports what `forward()` and
   `compute()` return under `dist_sync_on_step=True` after one rank rejects a
   batch and carries on, beside each pair's own score.
+- `waveform_invariants.py` scores verifier-supplied PCM16 waveforms through the
+  scalar, batch and `TwoFModel` calls and reports the planned bounds, the retained
+  frames, both features and both scores as binary64 bit patterns, or the raised
+  `ValueError`.
 - `exact_models.py` runs metric totals, the weighted mean and its first derivatives by
   weight, the score formula, retained frames and bin weights on small inputs. The
   verifier evaluates its Lean definitions on the same inputs.

@@ -944,6 +944,95 @@ def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gl
         dist.destroy_process_group()
 
 
+def _run_dist_out_of_step_worker(rank: int, store_path: str) -> None:
+    torch.set_num_threads(1)
+    (preds, target), _ = _joint_stereo_batches()
+    preds, target = preds[:1], target[:1]
+    bad = preds.clone()
+    bad[..., 0] = float("nan")
+
+    def make(**kwargs):
+        return twof.TwoFModel(channel_dim=-2, dist_sync_on_step=True, **kwargs)
+
+    def assert_refused(metric, call):
+        total, calls = metric.total.item(), metric.update_count
+        with unittest.TestCase().assertRaisesRegex(RuntimeError, "out of step"):
+            call()
+        assert (metric.total.item(), metric.update_count, metric._is_synced) == (total, calls, False)
+
+    # A call before the process group exists is not one that the ranks must share.
+    early = make()
+    if rank == 0:
+        early(preds, target)
+
+    dist.init_process_group(
+        backend="gloo",
+        init_method=f"file://{store_path}",
+        rank=rank,
+        world_size=2,
+        timeout=datetime.timedelta(seconds=30),
+    )
+    try:
+        # Matching calls, with reset() between, raise nothing.
+        for matching in (early, make()):
+            matching(preds, target)
+            matching.compute()
+            matching.reset()
+            matching(preds, target)
+            matching.compute()
+
+        # forward() rejects a batch on rank 1 alone: both ranks raise at the next step.
+        rejected = make()
+        rejected(preds, target)
+        if rank == 1:
+            with unittest.TestCase().assertRaisesRegex(ValueError, "finite"):
+                rejected(bad, target)
+        assert_refused(rejected, lambda: rejected(preds, target))
+        # The counts can agree again, but the refusal stays on both ranks.
+        assert_refused(rejected, (lambda: rejected(preds, target)) if rank == 0 else rejected.compute)
+
+        # The rejected batch is the last one: rank 1 goes straight to compute() while
+        # rank 0 is still in forward(), so the counts alone agree.
+        last = make()
+        last(preds, target)
+        if rank == 1:
+            with unittest.TestCase().assertRaisesRegex(ValueError, "finite"):
+                last(bad, target)
+        assert_refused(last, (lambda: last(preds, target)) if rank == 0 else last.compute)
+
+        # A refusal that only one rank holds reaches the others.
+        one_sided = make()
+        one_sided._out_of_step = rank == 1
+        assert_refused(one_sided, one_sided.compute)
+
+        # Calls made while the metric reports no process group are not counted.
+        enabled = [False]
+        quiet = make(distributed_available_fn=lambda: enabled[0])
+        if rank == 0:
+            quiet(preds, target)
+        enabled[0] = True
+        quiet(preds, target)
+
+        # Known miss: rank 1 skips a batch without calling forward(), so one step
+        # pairs wrongly before the counts differ.
+        skipped = make()
+        skipped(preds, target)
+        skipped(preds, target)
+        assert_refused(skipped, (lambda: skipped(preds, target)) if rank == 0 else skipped.compute)
+
+        # Without step synchronization a rank may skip a batch.
+        default = twof.TwoFModel(channel_dim=-2)
+        if rank == 1:
+            with unittest.TestCase().assertRaisesRegex(ValueError, "finite"):
+                default(bad, target)
+        default(preds, target)
+        default.compute()
+        assert default.total.item() == 1
+        dist.barrier()
+    finally:
+        dist.destroy_process_group()
+
+
 @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class DistributedTwoFModel(unittest.TestCase):
     def _run_two_rank_subprocess(self, worker_flag: str, *, timeout: int) -> None:
@@ -1027,6 +1116,13 @@ class DistributedTwoFModel(unittest.TestCase):
     )
     def test_two_rank_nccl_uneven_updates_after_compute_without_reset(self):
         self._run_two_rank_subprocess("--dist-uneven-cache-nccl-worker", timeout=45)
+
+    @unittest.skipUnless(
+        dist.is_available() and dist.is_gloo_available() and sys.platform != "win32",
+        "POSIX torch.distributed with the gloo backend is unavailable",
+    )
+    def test_two_rank_gloo_refuses_forward_calls_out_of_step(self):
+        self._run_two_rank_subprocess("--dist-out-of-step-worker", timeout=60)
 
     def test_update_while_synced_raises_instead_of_losing_the_batch(self):
         (preds, target), _ = _joint_stereo_batches()
@@ -1673,5 +1769,7 @@ if __name__ == "__main__":
         _run_dist_uneven_cache_worker(int(sys.argv[2]), sys.argv[3], backend="gloo")
     elif len(sys.argv) == 4 and sys.argv[1] == "--dist-uneven-cache-nccl-worker":
         _run_dist_uneven_cache_worker(int(sys.argv[2]), sys.argv[3], backend="nccl")
+    elif len(sys.argv) == 4 and sys.argv[1] == "--dist-out-of-step-worker":
+        _run_dist_out_of_step_worker(int(sys.argv[2]), sys.argv[3])
     else:
         unittest.main()

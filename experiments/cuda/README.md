@@ -3,7 +3,10 @@
 We use the wheel produced by the release build, the SHA-256 recorded by that build and
 the full commit containing the verification harnesses. The launcher stages these inputs
 locally by default. Use a revision including the [five-case batch challenge](https://github.com/turian/torch2fmodel/pull/228).
-The mounted archive contains the harnesses and frozen observations.
+The mounted archive contains the harnesses and frozen observations. Staging rejects a wheel
+whose bytes differ from the recorded digest, and a qualification revision whose frozen
+challenge cannot run on CUDA. The [build job](../../.github/workflows/waveform-score.yml)
+rehearses both rejections on CPU with its freshly built wheel.
 The scorer is installed offline from the supplied wheel into an empty directory. The
 worker fetches the published AudioLabs corpus and checks it against pinned hashes.
 
