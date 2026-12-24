@@ -4,6 +4,7 @@ from functools import lru_cache
 from typing import NamedTuple
 
 import torch
+from torch.autograd import forward_ad
 from torch.nn.functional import pad
 
 from ._basic_bands import BANDS_HZ
@@ -262,6 +263,50 @@ def _basic_upper_base(device) -> torch.Tensor:
     return _basic_upper_base_cpu().to(device=target)
 
 
+def _ascending_sum(x: torch.Tensor, dim: int) -> torch.Tensor:
+    # One unused trailing slot keeps each row apart in memory, as in a cumsum
+    # view. A contiguous result would move elements between pow's SIMD and
+    # scalar tail kernels and change score bits.
+    return pad(x.cumsum(dim).select(dim, -1), (0, 1))[..., :-1]
+
+
+class _OrderedSum(torch.autograd.Function):
+    """``x.cumsum(dim).select(dim, -1)`` in its own storage, with a sum's backward.
+
+    The forward and tangent keep the ascending summation order. The native
+    cumsum view keeps every partial sum alive for later ops that save it, and
+    its backward runs a second cumsum over a mostly zero tensor. The adjoint of
+    a sum is just its cotangent repeated along dim.
+    """
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(x: torch.Tensor, dim: int) -> torch.Tensor:
+        return _ascending_sum(x, dim)
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        x, dim = inputs
+        ctx.shape, ctx.dim = x.shape, dim
+
+    @staticmethod
+    def jvp(ctx, dx, _):
+        # As in reducers, keep the tangents of an enclosing forward-mode transform.
+        with forward_ad._set_fwd_grad_enabled(True):
+            return _ascending_sum(dx, ctx.dim)
+
+    @staticmethod
+    def backward(ctx, grad_out):
+        grad = grad_out.unsqueeze(ctx.dim)
+        if not torch.is_grad_enabled():
+            return grad.expand(ctx.shape), None
+        # Higher derivatives need cumsum's own backward, so that they too add
+        # in ascending order. A broadcast would differentiate into a plain sum.
+        full = pad(grad, (0, 0) * (-ctx.dim - 1) + (ctx.shape[ctx.dim] - 1, 0))
+        return full.flip(ctx.dim).cumsum(ctx.dim).flip(ctx.dim), None
+
+
 def _spread(pitch, center, *, _upper_base=None):
     # Each matrix entry transfers a source band's power to a target band.
     # The target index is the last dimension, the source index the penultimate.
@@ -293,7 +338,7 @@ def _spread(pitch, center, *, _upper_base=None):
                            _cpu_row_pow(upper, tables.pos_distance, unsqueeze_last=True),
                            lower_transfer)
     # Sum source bands in ascending order so reduction does not vary with batch shape.
-    spread = _cpu_pow(normalized.unsqueeze(-1) * transfer, 0.4).cumsum(dim=-2)[..., -1, :]
+    spread = _OrderedSum.apply(_cpu_pow(normalized.unsqueeze(-1) * transfer, 0.4), -2)
     return _cpu_pow(spread, 1 / 0.4)
 
 
@@ -332,7 +377,7 @@ def _apply_grouping(weighted, indices, weights):
         return weighted.new_full((*weighted.shape[:-1], weights.size(0)), 1e-12)
     gathered = weighted.gather(-1, indices.reshape(-1).expand(*weighted.shape[:-1], -1))
     terms = gathered.unflatten(-1, weights.shape) * weights
-    return terms.cumsum(dim=-1)[..., -1].clamp_min(1e-12)
+    return _OrderedSum.apply(terms, -1).clamp_min(1e-12)
 
 
 def _internal_noise(center):
