@@ -28,8 +28,8 @@ The command fails if:
 - a planted mistake passes, or ends as explained;
 - a state walk mismatches;
 - a raw score differs by more than 1e-8, or a derivative is nonfinite;
-- the batch and scalar first derivatives differ by more than 1e-8, unless one of
-  the rules below explains it;
+- the batch and scalar first derivatives differ by more than 1e-8 of scale, defined
+  below, unless one of the rules below explains it;
 - a clip difference stays unexplained; or
 - a stage differs in the physical input range.
 
@@ -52,6 +52,21 @@ seeds run, so compare results by seed.
 - `state.py` saves, loads, merges, resets, casts and rejects metric state, and
   compares the totals with exact fractions.
 - `controls.py` plants mistakes that the clip comparison must catch.
+
+## How we measure a derivative error
+
+We compare derivatives along one direction. Each is a sum over all samples of
+gradient times direction. We divide an error by its **scale**, the sum of the
+absolute values of those terms, or by the exact derivative if that is larger. The
+second derivative uses its own terms in the same way. All derivative errors here
+are relative to scale unless we say otherwise, including the 1e-8 limit for first
+derivatives and the 1e-6 limit for second ones.
+
+**An error that is small against scale can be large against the derivative
+itself.** Positive and negative terms often cancel, so the derivative can be
+near zero, hundreds of times smaller than its scale. Rounding at a kink changes some of the
+terms. When the rest nearly cancel, that change can exceed the whole derivative or
+reverse its sign.
 
 ## When does rounding explain a difference?
 
@@ -118,13 +133,17 @@ The final run covered 11 families of synthetic clips. In 737 of 1,454, the clip
 shared a batch with a neighbour scaled by 1e-6.
 
 - **Score:** the raw score was within 2e-12 on every clip.
-- **Derivatives:** the median relative difference was 4e-17 for the first and
+- **Derivatives:** the median difference was 4e-17 of scale for the first and
   2e-16 for the second.
-- **Largest first-derivative difference: 5.3%,** on a clip with a digital-silence
-  gap (seed 200243).
-- **Largest second-derivative difference: 29%,** on a nearly equal clip in the
-  earlier run (seed 50816). Identical-channel clips aside, both are rounding at a
-  kink.
+- **Largest first-derivative difference: 5.3% of scale,** on a clip with a
+  digital-silence gap (seed 200243). It is also 5.3% of the derivative itself.
+- **Largest second-derivative difference: 29% of scale,** on a nearly equal clip in
+  the earlier run (seed 50816). It is 223% of the second derivative itself, which
+  has the wrong sign. Identical-channel clips aside, both are rounding at a kink.
+- **Against the derivative itself, errors are larger.** Of the 82 clips flagged
+  below, 14 have a first derivative off by more than 5.3% of its own value. Two are
+  off by more than 100%, both with the wrong sign: seed 50816 by 223% and seed 50739
+  by 157%. We did not record this ratio for unflagged clips.
 - **No second-derivative check on 139 clips.** Their slopes differ on the two
   sides, so we checked only that the first derivative lies between them.
 
@@ -137,7 +156,7 @@ shared a batch with a neighbour scaled by 1e-6.
 | Raw score below 0, from 0 to 100, above 100 | 141, 743, 570 |
 
 We flagged clips whose first derivative differed by more than 1e-8, or second by
-more than 1e-6. We then replayed all 82 under the rules above:
+more than 1e-6, both relative to scale. We then replayed all 82 under the rules above:
 
 | Cause | Final run | Earlier run |
 | --- | ---: | ---: |
@@ -166,16 +185,25 @@ The first is seed 200419. Seed 50006 is another.
   gradient at the tie is split between them. The scalar scorer rounds one to ten
   values per clip up to 4e-15 apart, and gives that gradient to one channel. We
   measured this with a one-off script on ten of these clips.
-- **Size.** The derivatives differ by at most 2.1e-5 of their scale (seed 201411),
-  and by at most 3.1e-6 on the others. Both lie between the exact slopes, so each
-  is a valid choice at the tie.
+- **Size.** The batch and scalar derivatives differ by at most 2.1e-5 of scale (seed
+  201411), and by at most 3.1e-6 on the others. Relative to the derivative itself,
+  the largest difference is 0.17%, on the same clip. Both derivatives lie between the
+  exact slopes, so each is a valid choice at the tie.
 - We do not count this as a defect.
 
 **Rounding can also separate the two scorers on one channel.** Seed 201516 is a
-mono, nearly equal clip whose batch and scalar derivatives differ by 1.7e-4 of
-scale. Each is about 0.5% from the exact one. Of the clip's comparisons, 616 went
-the other way in the batch scorer and 609 in the scalar scorer. With the exact
-choices, both scorers match the exact derivative within 2e-16.
+mono, nearly equal clip. The scorers return -0.00422 (batch) and -0.00411 (scalar),
+and the exact derivative is -0.00123, so both are more than three times too large.
+
+| Seed 201516, first derivative | Relative to scale | Relative to the derivative itself |
+| --- | ---: | ---: |
+| Batch against exact | 0.49% | 242% |
+| Scalar against exact | 0.48% | 234% |
+| Batch against scalar | 1.7e-4 | 2.5% |
+
+Of the clip's comparisons, 616 went the other way in the batch scorer and 609 in
+the scalar scorer. With the exact choices, both scorers match the exact derivative
+within 2e-17 of scale, or 1e-14 of the derivative itself.
 
 **The search passes on PyTorch 2.14.1 too.** PyTorch 2.14.0 changed the derivative of
 `clamp` and `clamp_min` exactly at a bound, from 1 to 0. Our first
