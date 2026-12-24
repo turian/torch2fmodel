@@ -123,3 +123,8 @@ precision-search:
 	$$run clips.py $(CLIP_SECONDS) $(SEED) || status=1; \
 	PREC=4000 $$run stages.py $(STAGE_SECONDS) $(SEED) || status=1; \
 	$(if $(REPLAY),$$run explain.py $(REPLAY) || status=1;) exit $$status
+
+.PHONY: sustained-references
+sustained-references:
+	uv sync --locked
+	uv run --locked --offline --no-sync python experiments/batch/sustained_references.py
