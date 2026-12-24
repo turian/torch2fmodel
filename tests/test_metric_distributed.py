@@ -1,4 +1,5 @@
 """TorchMetrics integration, mixed-precision casts, reset/rounding fixtures and 2-rank DDP checks."""
+import contextlib
 import copy
 import datetime
 import gc
@@ -765,6 +766,56 @@ def _check_uneven_gradient(rank, preds, target):
     torch.testing.assert_close(metric.compute(), scores.detach().mean(), rtol=1e-6, atol=1e-7)
 
 
+def _check_training_paths(rank, preds, target):
+    """Accumulation, a rank without clips and join() keep the single-process gradient."""
+    device = preds.device
+    shard = range(0, 1) if rank == 0 else range(1, 3)
+
+    def wrapped():
+        return torch.nn.parallel.DistributedDataParallel(
+            _Gain(device), device_ids=[rank] if device.type == "cuda" else None
+        )
+
+    def total(model, clips):
+        return two_f_model(model(preds[clips]), target[clips], channel_dim=-2).sum()
+
+    def direct(*weights):
+        model = _Gain(device)
+        scores = two_f_model(model(preds), target, channel_dim=-2)
+        (scores * scores.new_tensor(weights)).sum().backward()
+        assert model.gain.grad.abs() > 1e-7
+        return model.gain.grad
+
+    def check(model, *weights):
+        torch.testing.assert_close(model.module.gain.grad, direct(*weights), rtol=1e-4, atol=1e-7)
+
+    third = (1 / 3, 1 / 3, 1 / 3)
+    model = wrapped()
+    for i in shard:  # DDP averages over two ranks, hence the factor 2.
+        with contextlib.nullcontext() if i == shard[-1] else model.no_sync():
+            (total(model, slice(i, i + 1)) * 2 / 3).backward()
+    check(model, *third)
+
+    model = wrapped()
+    (total(model, slice(0, 3)) * 2 / 3 if rank else model(preds[:0]).sum()).backward()
+    check(model, *third)
+
+    model = wrapped()
+    with model.join():  # Rank 1 takes its second step alone, and DDP still divides by two.
+        for i in shard:
+            model.zero_grad()
+            total(model, slice(i, i + 1)).backward()
+            check(model, *((0, 0, 0.5) if i == 2 else (0.5, 0.5, 0)))
+
+    # A step-synchronized mean carries only this rank's share of the gradient, and DDP then averages.
+    # Multiplying by the world size restores the full-batch gradient.
+    for own, weights in ((slice(shard[0], shard[-1] + 1), third), (slice(rank, rank + 1), (0.5, 0.5, 0))):
+        model = wrapped()
+        metric = twof.TwoFModel(channel_dim=-2, dist_sync_on_step=True).to(device)
+        (metric(model(preds[own]), target[own]) * dist.get_world_size()).backward()
+        check(model, *weights)
+
+
 def _check_rank_overflow(rank, device):
     limit = torch.iinfo(torch.int64).max
     metric = twof.TwoFModel().to(device)
@@ -877,7 +928,15 @@ def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gl
                 for _ in range(2):
                     torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
 
+        # Step synchronization returns the global batch mean on both ranks.
+        stepped = twof.TwoFModel(channel_dim=-2, dist_sync_on_step=True).to(device)
+        own = slice(0, 1) if rank == 0 else slice(1, 3)
+        assert abs(s2[own].mean().item() - s2.mean().item()) > 0.5
+        torch.testing.assert_close(stepped(p2[own], t2[own]), s2.mean(), rtol=0, atol=1e-12)
+        torch.testing.assert_close(stepped.compute(), s2.mean(), rtol=0, atol=1e-12)
+
         _check_uneven_gradient(rank, p2, t2)
+        _check_training_paths(rank, p2, t2)
         _check_rank_overflow(rank, device)
 
         dist.barrier()
