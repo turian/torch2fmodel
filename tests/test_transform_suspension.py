@@ -63,6 +63,20 @@ for name, table in TABLES.items():
         cache.cache_clear()
     attempt(name + " under grad:", lambda: torch.func.grad(lambda x: (table(), x.sum())[1])(degraded))
     attempt(name + " after:", lambda: read(table))
+for cache in CACHES:
+    cache.cache_clear()
+torch.func.grad(lambda x: (excitation._excitation_constants("cpu"), power._calibrated_window("cpu"), x.sum())[2])(degraded)
+def probe(label, run):
+    try:
+        print(label, run(), file=sys.stderr)
+    except Exception as error:
+        print(label, type(error).__name__, str(error).splitlines()[0], file=sys.stderr)
+probe("later plain score:", lambda: score(degraded).item())
+probe("later gradient norm:", lambda: torch.func.grad(score)(degraded).norm().item())
+for cache in CACHES:
+    cache.cache_clear()
+probe("clean plain score:", lambda: score(degraded).item())
+probe("clean gradient norm:", lambda: torch.func.grad(score)(degraded).norm().item())
 attempt("metric:", lambda: torch.func.grad(build)(degraded))
 for cache in CACHES:
     cache.cache_clear()
