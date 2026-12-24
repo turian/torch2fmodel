@@ -30,10 +30,12 @@ Grouped band power is max(sum, 10⁻¹²), which has a kink where the sum equals
 | Weighted band sum | Band power | Derivative with respect to the bin's power |
 | --- | --- | --- |
 | Below the floor | 10⁻¹² | 0 |
-| Equal to the floor | 10⁻¹² | the bin's ear gain |
+| Equal to the floor | 10⁻¹² | the bin's ear gain on PyTorch 2.8 to 2.13, 0 on 2.14 to 2.16 |
 | Above the floor | the sum | the bin's ear gain |
 
-Differences taken on one side recover 0 and the ear gain. At equality autograd selects the right-hand derivative, which is PyTorch's convention for `clamp_min`. A centered difference across the kink gives half the ear gain and matches neither side, so it cannot serve as an oracle there. The test also shows that a floor written with `torch.maximum`, which halves the derivative at the tie, is rejected.
+Differences taken on one side recover 0 and the ear gain. At equality, autograd follows PyTorch's rule for `clamp_min`, which changed in 2.14.0. PyTorch 2.8 to 2.13 give the right-hand derivative, and 2.14.0 to 2.16.0 give the left-hand one. Both are valid at the kink, so the test accepts either and nothing else. A centered difference across the kink gives half the ear gain and matches neither side, so it cannot serve as an oracle there. The test also shows that a floor written with `torch.maximum`, which halves the derivative at the tie, is rejected.
+
+We measured this on CPU with ten releases, from 2.8.0 to 2.16.0. The tie needs a band sum of exactly 10⁻¹². Digital silence gives a sum of 0, which is below the floor, so its derivative is 0 on every version.
 
 ## How the check runs
 

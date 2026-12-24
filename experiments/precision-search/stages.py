@@ -319,7 +319,10 @@ def scoring(rng, R, wide):
         R.cmp("score.clip", s.clipped.item(), q(clip), M(200), 4 * EPS, info)
         gx, gy = grads(s.clipped.sum(), (x, y))
         raw = s.raw.item()
-        live = 0 <= raw <= 100
+        # Exactly at 0 or 100, PyTorch gives the whole slope through 2.13 and none from 2.14. Either is valid.
+        edge = raw in (0, 100)
+        R.n["reach score exactly at an edge"] += edge
+        live = 0 <= raw <= 100 and not (edge and gy.item() == 0)
         D = 1 + (A * F(m) - B) ** 2
         u = 2 * A * (A * F(m) - B)
         dx = -CC * u / D**2 if live else F(0)
