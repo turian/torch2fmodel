@@ -33,11 +33,21 @@ BOUNDARY = {
 }
 
 
+def pinned_cpu():
+    cpus = os.sched_getaffinity(0)
+    if len(cpus) != 1:
+        raise ValueError(f"Pin the process to one logical CPU, for example with taskset -c 2, not {len(cpus)}")
+    cpu, = cpus
+    return cpu
+
+
 def allocation(path, cpu, model):
     if path is None:
         return None
     content = path.read_bytes()
     record = json.loads(content)
+    if not isinstance(record, dict):
+        raise ValueError(f"Expected the allocation record to be a JSON object, not {type(record).__name__}")
     identifier = record.get("allocation_id")
     if (record.get("tenancy") != "single-tenant-physical"
             or not isinstance(identifier, str) or not identifier.strip()
@@ -127,7 +137,7 @@ def run(args, root):
     if ("site-packages" not in Path(torch2fmodel.__file__).resolve().parts
             or timing.wheel_digest(args.wheel) != WHEEL or torch.__version__ != "2.13.0+cpu"):
         raise ValueError("Expected installed 0.9.1 wheel sources and Torch 2.13.0+cpu")
-    cpu, = os.sched_getaffinity(0)
+    cpu = pinned_cpu()
     model = timing.cpu_model()
     evidence = allocation(args.allocation, cpu, model)
     torch.set_num_threads(1)

@@ -48,6 +48,14 @@ class Controls(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "No timings in CI"):
                 cpu.allocation(path, 1, "chip")
 
+    def test_reject_an_unpinned_process(self):
+        for cpus in (set(), {0, 1}):
+            with patch.object(os, "sched_getaffinity", return_value=cpus), \
+                    self.assertRaisesRegex(ValueError, "Pin the process to one logical CPU"):
+                cpu.pinned_cpu()
+        with patch.object(os, "sched_getaffinity", return_value={3}):
+            self.assertEqual(cpu.pinned_cpu(), 3)
+
     def test_wrong_missing_and_unstable(self):
         lane = [("identity", None, None)]
         bits = cpu.check("torch2fmodel", lane, [100.0])
