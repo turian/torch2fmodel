@@ -7,7 +7,7 @@ from torch.nn.functional import pad
 
 from ._tables import _building_table
 from ._basic_bands import BANDS_HZ
-from .reducers import _CudaTableCache, _normalize_device
+from .reducers import _CudaTableCache, _is_functorch_wrapped, _normalize_device
 
 
 class Excitation(NamedTuple):
@@ -52,6 +52,20 @@ def _aligned_parallel_rows(rows: int, row_size: int, threads: int) -> int:
         if w == threads or padded_rows * row_size <= w * _ATEN_GRAIN_SIZE:
             return padded_rows
     raise AssertionError(f"Unreachable: rows={rows}, row_size={row_size}, threads={threads}")
+
+
+def _aligned_band_groups(rows: int, bands: int, row_size: int, threads: int) -> list[int] | None:
+    """Split bands into at most four groups that each need no padding rows, or return None."""
+    groups: list[int] = []
+    while bands and len(groups) < 4:
+        for size in range(bands, 0, -1):
+            if _aligned_parallel_rows(rows * size, row_size, threads) == rows * size:
+                break
+        else:
+            return None
+        groups.append(size)
+        bands -= size
+    return None if bands else groups
 
 
 def _split_noncontig_pow(base, exponent) -> torch.Tensor:
@@ -177,6 +191,13 @@ def _cpu_row_pow(base: torch.Tensor, exponent: torch.Tensor, *, unsqueeze_last: 
     padded_rows = _aligned_parallel_rows(rows, row_size, threads)
     if padded_rows == rows:
         return (base.unsqueeze(-1) if unsqueeze_last else base).pow(exponent)
+    # Padding needs up to three rows per thread, and autograd keeps them for every
+    # chunk. On small tiles, raise groups of source bands separately instead.
+    if unsqueeze_last:
+        groups = _aligned_band_groups(rows, base.size(-1), exponent.size(-1), threads)
+        if groups:
+            return torch.cat([b.unsqueeze(-1).pow(e) for b, e in
+                              zip(base.split(groups, -1), exponent.split(groups), strict=True)], dim=-2)
     padded = pad(base.reshape(rows, base.size(-1)), (0, 0, 0, padded_rows - rows), value=1.0)
     out = (padded.unsqueeze(-1) if unsqueeze_last else padded).pow(exponent)[:rows]
     out_shape = (*base.shape, exponent.size(-1)) if unsqueeze_last else base.shape
@@ -249,7 +270,7 @@ def _spread(pitch, center, *, _upper_base=None):
             center.device.type == "cuda"
             and not center.requires_grad
             and torch.autograd.forward_ad.unpack_dual(center).tangent is None
-            and not torch._C._functorch.is_functorch_wrapped_tensor(center)
+            and not _is_functorch_wrapped(center)
         ):
             if center is _excitation_constants(center.device).center:
                 _upper_base = _basic_upper_base(center.device)

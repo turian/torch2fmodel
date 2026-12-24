@@ -34,8 +34,15 @@ def _cuda_device_guard(device: torch.device):
     return nullcontext()
 
 
-# is_grads_batched=True and vectorize=True run PyTorch's legacy vmap.
-_is_legacy_batched = getattr(torch._C._functorch, "is_legacy_batchedtensor", lambda _: False)
+# is_grads_batched=True and vectorize=True run PyTorch's legacy vmap. Without this helper,
+# batched second derivatives would be silently wrong, so we refuse to import.
+try:
+    _is_legacy_batched = torch._C._functorch.is_legacy_batchedtensor
+except AttributeError as error:
+    raise ImportError(
+        "torch2fmodel needs torch._C._functorch.is_legacy_batchedtensor for correct batched second "
+        f"derivatives, and PyTorch {torch.__version__} does not have it; use another PyTorch version"
+    ) from error
 
 
 def _legacy_level(x: torch.Tensor) -> int:
@@ -98,6 +105,31 @@ def _check_supported_device(device: torch.device, *, cpu_only: bool = False) -> 
             f"torch2fmodel requires float64 on CPU or CUDA (got unsupported device {device!s}); "
             "move inputs to CPU with .cpu() before scoring"
         )
+
+
+# If a release drops one of these private helpers, ordinary scoring still runs.
+# Without them, our vmap refusal can be lost. PyTorch then refuses instead, at the first
+# check that depends on the mapped samples. A call without such a check returns its answer.
+_wrapped_by_functorch = getattr(torch._C._functorch, "is_functorch_wrapped_tensor", lambda _: False)
+_is_batched = getattr(torch._C._functorch, "is_batchedtensor", lambda _: False)
+_get_unwrapped = getattr(torch._C._functorch, "get_unwrapped", lambda _: None)
+
+
+def _is_functorch_wrapped(value: Any) -> bool:
+    return isinstance(value, torch.Tensor) and _wrapped_by_functorch(value)
+
+
+def _reject_vmap(*values: Any) -> None:
+    """Refuse waveforms mapped by torch.func.vmap, including under other transforms."""
+    for value in values:
+        while _is_functorch_wrapped(value):
+            if _is_batched(value):
+                raise RuntimeError(
+                    "torch2fmodel does not support torch.func.vmap because scoring uses "
+                    "data-dependent frame selection and detection thresholds; pass batched "
+                    "waveforms directly to two_f_model or two_f_model_details instead"
+                )
+            value = _get_unwrapped(value)
 
 
 class _CudaCacheInfo(NamedTuple):

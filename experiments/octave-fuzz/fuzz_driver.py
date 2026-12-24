@@ -856,19 +856,20 @@ def evaluate_both_engines(
     test_t = torch.from_numpy(test_i16)
     with torch.inference_mode():
         s_feat = waveform_features(ref_t, test_t)
-        s_score = waveform_score(ref_t, test_t)
         b_feat = features_batch(ref_t[None], test_t[None])
-        b_score = score_batch(ref_t[None], test_t[None])
+        # The public scores raise on nonfinite features. Report those cases as divergences.
+        s_score = b_score = None
+        if all(torch.isfinite(value).all() for value in (*s_feat, *b_feat)):
+            s_score = waveform_score(ref_t, test_t)
+            b_score = score_batch(ref_t[None], test_t[None])
 
     s_mod = s_feat.avg_mod_diff_1b.item()
     s_adb = s_feat.adb_b.item()
-    s_raw = s_score.raw.item()
-    s_clip = s_score.clipped.item()
+    s_raw, s_clip = (math.nan, math.nan) if s_score is None else (x.item() for x in s_score)
 
     b_mod = b_feat.avg_mod_diff_1b[0].item()
     b_adb = b_feat.adb_b[0].item()
-    b_raw = b_score.raw[0].item()
-    b_clip = b_score.clipped[0].item()
+    b_raw, b_clip = (math.nan, math.nan) if b_score is None else (x[0].item() for x in b_score)
 
     adb_diff = abs(s_adb - mcgill.adb)
     mod_diff = abs(s_mod - mcgill.avg_mod_diff_1b)
@@ -903,6 +904,7 @@ def evaluate_both_engines(
         "scalar_vs_batch_diff": sb_diff,
         "mcgill_adb": mcgill.adb,
         "mcgill_mod": mcgill.avg_mod_diff_1b,
+        "mcgill_raw": mcgill.raw_score,
         "mcgill_adb_hex": mcgill.adb_hex,
         "mcgill_mod_hex": mcgill.mod_hex,
         "torch_adb": s_adb,
@@ -1235,6 +1237,7 @@ def run_hypothesis_bug_hunt(
     num_examples: int = 200,
     seed: int = 20260417,
     shrink: bool = True,
+    profile: str = "broad",
 ) -> dict:
     if num_examples < 1:
         raise ValueError(f"num_examples must be >= 1, got {num_examples}")
@@ -1281,8 +1284,20 @@ def run_hypothesis_bug_hunt(
         "shift": st.sampled_from([1, 3, 16, 64]),
         "crush_shift": st.sampled_from([2, 6, 10]),
     })
+    if profile == "active":
+        # Hypothesis draws constants from every imported local module, so importing
+        # this at the top would change the inputs of the fixed broad sweep.
+        from active_cases import SPEC as ACTIVE_SPEC, branches, materialize
+        spec_strategy = st.fixed_dictionaries({key: st.sampled_from(values) for key, values in ACTIVE_SPEC.items()})
+    elif profile != "broad":
+        raise ValueError(f"Unknown hunt profile: {profile}")
 
     examples_run = 0
+    active_both_count = 0
+    distinct_pairs: set[tuple[str, str]] = set()
+    inputs_digest = hashlib.sha256()
+    branch_counts: dict[str, int] = {}
+    worst: dict[str, dict] = {}
     bit_exact_count = 0
     active_mod_count = 0
     active_adb_count = 0
@@ -1312,16 +1327,23 @@ def run_hypothesis_bug_hunt(
     @given(spec=spec_strategy)
     def run_one(spec):
         nonlocal examples_run, bit_exact_count, active_mod_count, active_adb_count, post_warmup_count
-        nonlocal max_adb, max_mod, max_raw, max_clip, max_sb
+        nonlocal max_adb, max_mod, max_raw, max_clip, max_sb, active_both_count
         examples_run += 1
         family_counts[spec["family"]] = family_counts.get(spec["family"], 0) + 1
         distortion_counts[spec["distortion"]] = distortion_counts.get(spec["distortion"], 0) + 1
-        if spec["length"] >= 25600:
+        inputs_digest.update(json.dumps(spec, sort_keys=True).encode())
+        if profile == "active":
+            ref, test = materialize(spec, synthesize_signal, apply_distortion)
+        else:
+            ref = synthesize_signal(spec)
+            test = apply_distortion(ref, spec)
+        if ref.shape[1] >= 25600:
             post_warmup_count += 1
-
-        ref = synthesize_signal(spec)
-        test = apply_distortion(ref, spec)
+        distinct_pairs.add((pcm_sha256(ref), pcm_sha256(test)))
         res = evaluate_both_engines(worker, tmp_dir, ref, test, "hunt")
+        for feature in ("adb", "mod"):
+            if res[f"{feature}_diff"] > worst.get(feature, {"diff": 0.0})["diff"]:
+                worst[feature] = {"diff": res[f"{feature}_diff"], "spec": spec}
         max_adb = max(max_adb, res["adb_diff"])
         max_mod = max(max_mod, res["mod_diff"])
         max_raw = max(max_raw, res["raw_diff"])
@@ -1333,6 +1355,7 @@ def run_hypothesis_bug_hunt(
             active_mod_count += 1
         if res["mcgill_adb"] != 0.0:
             active_adb_count += 1
+            active_both_count += res["mcgill_mod"] != 0.0
         if not res["within_budget"]:
             witness = {
                 "example_index": examples_run,
@@ -1348,6 +1371,9 @@ def run_hypothesis_bug_hunt(
                 f"adb_diff={res['adb_diff']}, mod_diff={res['mod_diff']}, spec={spec}",
                 witness=witness,
             )
+        if profile == "active":
+            for name in branches(ref, test, spec, res["mcgill_adb"], res["mcgill_raw"]):
+                branch_counts[name] = branch_counts.get(name, 0) + 1
 
     caught_failure, completed = _execute_hunt_runner(
         run_one,
@@ -1361,12 +1387,18 @@ def run_hypothesis_bug_hunt(
         "requested_examples": num_examples,
         "executed_examples": examples_run,
         "completed": completed,
+        "profile": profile,
         "seed": seed,
+        "distinct_pairs": len(distinct_pairs),
+        "inputs_sha256": inputs_digest.hexdigest(),
         "wall_seconds": round(wall, 3),
         "bit_exact": bit_exact_count,
         "post_warmup_examples": post_warmup_count,
         "active_adb_examples": active_adb_count,
         "active_mod_examples": active_mod_count,
+        "active_both_examples": active_both_count,
+        "branch_counts": branch_counts,
+        "worst": worst,
         "family_counts": family_counts,
         "distortion_counts": distortion_counts,
         "max_adb_diff": max_adb,
@@ -1379,6 +1411,15 @@ def run_hypothesis_bug_hunt(
         "caught_failure": caught_failure,
         "divergences": divergences,
     }
+
+
+def finite_json(value):
+    """Spell nonfinite floats as strings so a divergence that contains one is still reported."""
+    if isinstance(value, Mapping):
+        return {key: finite_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [finite_json(item) for item in value]
+    return str(value) if isinstance(value, float) and not math.isfinite(value) else value
 
 
 def compute_exit_code(report: Mapping[str, object]) -> int:
@@ -1412,6 +1453,9 @@ def compute_exit_code(report: Mapping[str, object]) -> int:
         if not hunt.get("completed", False):
             return 1
         if int(hunt.get("executed_examples", 0)) < int(hunt.get("requested_examples", 1)):
+            return 1
+        # An active sweep that mostly misses either feature has not tested what it claims.
+        if hunt.get("profile") == "active" and 2 * hunt.get("active_both_examples", 0) < hunt["executed_examples"]:
             return 1
 
     planted_controls = report.get("planted_controls")
@@ -1453,6 +1497,8 @@ def parse_args(argv=None):
                         default="all")
     parser.add_argument("--examples", type=int, default=200, help="Hypothesis example count for bug-hunt")
     parser.add_argument("--seed", type=int, default=20260417, help="Hypothesis seed for bug-hunt")
+    parser.add_argument("--profile", choices=("broad", "active"), default="broad",
+                        help="active aims at the modulation average and boundary branches")
     parser.add_argument("--no-shrink", action="store_true", help="Disable Hypothesis shrinking during bug-hunt")
     parser.add_argument("--output-json", type=Path, default=None, help="Optional path to write full JSON report")
     return parser.parse_args(argv)
@@ -1515,7 +1561,8 @@ def main(argv=None) -> int:
                     )
                     print(f"STAGE hunt: running {args.examples}-example Hypothesis differential sweep...", flush=True)
                     report["hunt"] = run_hypothesis_bug_hunt(
-                        worker, tmp_dir, num_examples=args.examples, seed=args.seed, shrink=not args.no_shrink
+                        worker, tmp_dir, num_examples=args.examples, seed=args.seed, shrink=not args.no_shrink,
+                        profile=args.profile,
                     )
                     print(
                         "STAGE_DONE hunt",
@@ -1528,7 +1575,7 @@ def main(argv=None) -> int:
                     )
 
     report["total_wall_seconds"] = round(time.perf_counter() - t_total, 3)
-    serialized = json.dumps(report, indent=2, allow_nan=False)
+    serialized = json.dumps(finite_json(report), indent=2, allow_nan=False)
     if args.output_json is not None:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(serialized + "\n", encoding="utf-8")

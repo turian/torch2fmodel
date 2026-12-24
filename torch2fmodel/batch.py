@@ -19,6 +19,7 @@ from .reducers import (
     _check_supported_device,
     _cuda_device_guard,
     _normalize_device,
+    _reject_vmap,
 )
 from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import _basic_retention, _temporal_spread, mcgill_retention
@@ -60,6 +61,7 @@ def _check_chunk_frames(chunk_frames) -> None:
 
 def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, straight_through=False):
     _check_sample_rate(sample_rate)
+    _reject_vmap(reference, test)
     if not isinstance(reference, torch.Tensor) or reference.layout != torch.strided or reference.is_nested:
         raise TypeError("Batch reference requires dense decoded int16 PCM")
     if not isinstance(test, torch.Tensor) or test.layout != torch.strided or test.is_nested:

@@ -1,7 +1,10 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
 import importlib.util
 import inspect
+import os
+import platform
 import re
+import shutil
 import unittest
 from unittest.mock import patch
 import warnings
@@ -437,6 +440,13 @@ class MetricCheckpointRecomputation(unittest.TestCase):
                 self.assertTrue(torch.equal(synced.sum_score, synced_ref.sum_score))
                 self.assertTrue(torch.equal(y_s.grad, y_sref.grad))
 
+    # On x86-64 Linux, debug=True records C++ frames and Torch runs addr2line to name them.
+    # GitHub's runners have it, so there a missing program is a failure and not a skip.
+    @unittest.skipIf(
+        platform.system() == "Linux" and platform.machine() == "x86_64"
+        and shutil.which("addr2line") is None and "GITHUB_ACTIONS" not in os.environ,
+        "checkpoint debug=True needs addr2line from binutils to symbolize tracebacks (issue 392)",
+    )
     def test_checkpoint_nonreentrant_debug_mode_matches_saved_tensors(self):
         # Verify use_reentrant=False with debug=True (saved-tensor parity check)
         # for both default forward and dist_sync_on_step=True.

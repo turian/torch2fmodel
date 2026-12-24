@@ -53,6 +53,14 @@ MODAL_PROFILE=turian /opt/homebrew/Cellar/modal/1.7.0/libexec/bin/python \
   --scorer-commit HEAD --mode all --examples 200 --seed 20260417 --run
 ```
 
+## Active sweep
+
+`--profile active` replaces the 200-example sweep's inputs with those in [`active_cases.py`](active_cases.py). In the broad sweep about one case in ten reaches the modulation average, which starts at frame 24. The active sweep places the reference around start, stop and warmup boundaries, delays the second channel, adds five-sample bursts that sum to 200 or 201, and uses quiet, clipped and nearly one-decibel changes. The run fails if fewer than half of its cases have nonzero values for both features. Its report counts distinct pairs, each unusual branch reached, and the generated input with the largest difference for each feature.
+
+[The weekly workflow](../../.github/workflows/weekly.yml) runs 200 broad cases at seed `20260417`, then 100 broad and 120 active cases at a seed taken from the run ID. It pins a hash of the fixed sweep's generated inputs. Hypothesis draws constants from imported local modules and the harness source, so an unrelated edit can change those inputs. After an intended change, or a new Hypothesis version, we update the hash. We compare it after all three sweeps, so a stale hash fails the job but keeps the fresh results.
+
+A failed sweep names one of these causes, with the commit and arguments that replay it: a divergence from McGill, low coverage, a timeout, a setup failure, an Octave worker crash, a failed control, or a scorer or driver error. The last one covers any other error outside the control stages, including a nonfinite score in the subnormal probe. A scorer that raises during a control stage appears as a failed control.
+
 ## Limitations
 
 - Differential agreement on 200 generated waveforms and 32 edge cases does not establish exhaustive equivalence over all possible PCM16 waveforms, nor does it establish claims about listener preferences or training utility.
