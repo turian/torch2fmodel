@@ -188,4 +188,14 @@ jobs:
           assert torchmetrics.__version__ == '1.7.0', torchmetrics.__version__
           print('metrics floor verified:', platform.python_version(), torch.__version__, torchmetrics.__version__)
           "
-          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+          # The two halves of the suite run side by side, each on one thread.
+          # The patterns are complements, so every test_*.py file is in exactly one half.
+          log="$RUNNER_TEMP/suite-a-to-i.log"
+          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p 'test_[a-i]*.py' -v \
+            > "$log" 2>&1 &
+          alongside=$!
+          status=0
+          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p 'test_[!a-i]*.py' -v || status=$?
+          wait "$alongside" || status=$?
+          cat "$log"
+          exit "$status"
