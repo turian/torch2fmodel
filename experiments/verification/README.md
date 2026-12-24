@@ -36,6 +36,8 @@ checks the observations against its own expectations.
   on verifier-supplied PCM, with the first or the second backward batched. It
   also emits ordinary slopes at nearby points, so the verifier can form finite
   differences.
+- `nested_forward_mode.py` emits the Hessian of the weighted mean behind
+  `AvgModDiff1B` in all four orders of forward and reverse mode.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
