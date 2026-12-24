@@ -583,7 +583,17 @@ class _WeightedChannelMeanTangent(torch.autograd.Function):
     representable. Forward mode still differentiates those operations: it passes dtangent on.
     """
 
-    generate_vmap_rule = True
+    @staticmethod
+    @staticmethod
+    def vmap(info, in_dims, *inputs):
+        def _align(t, d):
+            if t is None:
+                return None
+            aligned = t.unsqueeze(0) if d is None else t.movedim(d, 0)
+            return aligned.expand(info.batch_size, *aligned.shape[1:])
+
+        # The generated rule cannot map an outer tangent over an unmapped inner one.
+        return _WeightedChannelMeanTangent.apply(*map(_align, inputs, in_dims)), 0
 
     @staticmethod
     def forward(tangent, dx, dw, x, w, shift_w):
