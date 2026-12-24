@@ -31,6 +31,8 @@ jobs:
         uses: turian/verify2fmodel@fa10cd74436b361daef9d100a83e40ad3b33539b
       - name: Check frame comparison and reject disabled verification assertions
         run: python3 experiments/first-slice/test_replay_integrity.py -v
+      - name: Check runner, concurrency and FFTW rules in every workflow
+        run: make check-workflows
       - &install-torch
         uses: ./.github/actions/locked-python
       - name: Check the software citation and update policy
