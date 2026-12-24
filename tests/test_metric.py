@@ -1,6 +1,7 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
 import copy
 import importlib.util
+from functools import partial
 import inspect
 import os
 import pickle
@@ -12,6 +13,8 @@ from unittest.mock import patch
 import warnings
 
 import torch
+from torch.utils.checkpoint import (CheckpointPolicy, checkpoint,
+                                    create_selective_checkpoint_contexts)
 import torch2fmodel as twof
 from torch2fmodel.batch import score_batch
 from torch2fmodel.functional import two_f_model
@@ -550,6 +553,49 @@ class MetricCheckpointRecomputation(unittest.TestCase):
             self.assertEqual(metric.update_count, 1)
             self.assertTrue(torch.equal(metric.sum_score, ref_metric.sum_score))
             self.assertTrue(torch.equal(y.grad, y_ref.grad))
+
+    def test_selective_checkpoint_around_the_metric_keeps_the_gradient(self):
+        # Selective checkpointing hands saved results to operations by their order. A
+        # recomputation that runs fewer operations than the forward pass gives the
+        # later ones another operation's result, and the gradient changes silently.
+        preds, target = self._pairs()
+
+        def policy(context, op, *args, **kwargs):
+            return CheckpointPolicy.MUST_SAVE
+
+        def later(x):
+            y = x * x
+            y = (y.clone() * x + x).detach() * x + y
+            count = (x.double().sum() + 1).item()
+            return (y / (x.abs().sum() + 1)).sum() + count * x.square().mean()
+
+        def update(metric, x):
+            metric.update(x, target)
+            return later(x)
+
+        def forward(metric, x):
+            return metric(x, target) * later(x)
+
+        def compute(metric, x):
+            return metric.compute().to(x.dtype) * later(x)
+
+        for region in (update, forward, compute):
+            with self.subTest(region=region.__name__):
+                results = []
+                for checkpointed in (False, True):
+                    metric = twof.TwoFModel()
+                    metric.update(preds[:1], target[:1])
+                    x = preds.clone().requires_grad_()
+                    if checkpointed:
+                        out = checkpoint(
+                            lambda a: region(metric, a), x, use_reentrant=False,
+                            context_fn=partial(create_selective_checkpoint_contexts, policy))
+                    else:
+                        out = region(metric, x)
+                    out.backward()
+                    results.append((out.detach(), x.grad, metric.sum_score, metric.total))
+                for plain, got in zip(*results):
+                    self.assertTrue(torch.equal(plain, got), (plain, got))
 
     def test_checkpoint_merge_state_after_backward(self):
         preds, target = self._pairs()

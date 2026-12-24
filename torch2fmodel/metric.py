@@ -4,6 +4,7 @@ from collections.abc import Callable, KeysView, Mapping
 import copy
 from functools import wraps
 import math
+from contextlib import nullcontext
 from typing import Any
 
 import torch
@@ -31,6 +32,7 @@ from .reducers import (
     _exit_inference,
     _is_functorch_wrapped,
     _outside_func_transforms,
+    _outside_dispatch_modes,
 )
 from .score import _compiler_disable
 
@@ -240,7 +242,10 @@ class _RestoreOnError:
 def _run_wrapped_compute(
     metric: "TwoFModel", synced: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Tensor:
-    with _cuda_device_guard(metric.sum_score.device):
+    # A cached value makes a recomputation skip these operations. The totals carry no
+    # derivative outside forward(), so selective checkpointing need not see them.
+    modes = nullcontext() if metric._inside_forward else _outside_dispatch_modes()
+    with _cuda_device_guard(metric.sum_score.device), modes:
         # After a manual sync() the totals are global. The cached local mean must not
         # answer for them, and the global mean must not be cached for the local totals.
         manual_sync = metric._is_synced
@@ -281,10 +286,14 @@ def _refuse_while_synced(metric: "TwoFModel", call: str) -> None:
 def _run_wrapped_update(
     metric: "TwoFModel", counted: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> None:
-    if not metric._enable_grad and _in_autograd_backward():
-        return
+    # A checkpoint recomputes the region during backward. We run the same operations
+    # as in the forward pass, then roll the totals back. Selective checkpointing hands
+    # saved results to operations by their order, so a skipped update would hand ours
+    # to the caller's later operations and change the gradient without an error.
+    recomputing = not metric._enable_grad and _in_autograd_backward()
     _refuse_while_synced(metric, "update")
-    with _cuda_device_guard(metric.sum_score.device), metric._restore_on_error():
+    guard = _RestoreOnError(metric, always_restore=True) if recomputing else metric._restore_on_error()
+    with _cuda_device_guard(metric.sum_score.device), guard:
         counted(*args, **kwargs)
 
 
@@ -419,7 +428,7 @@ class TwoFModel(Metric):
             return super()._copy_state_dict()
 
     def _detach_state(self) -> None:
-        with _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        with _outside_dispatch_modes(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
             primal_sum = torch.autograd.forward_ad.unpack_dual(self.sum_score).primal
             self.sum_score = primal_sum.detach().clone()
             self.total = self.total.detach().clone()
@@ -468,12 +477,14 @@ class TwoFModel(Metric):
                 self._inside_forward = False
                 self._recomputing_forward = prev_recomputing
             if not recomputing:
-                # Detach the cached batch output and persistent state so dropping the
-                # returned tensor frees its backward graph, deepcopy/clone succeed, and
-                # forward-mode AD tangents never leak into sum_score or _forward_cache.
-                if isinstance(self._forward_cache, Tensor):
-                    self._forward_cache = self._forward_cache.detach()
-                self._detach_state()
+                # Skipped on recomputation, so selective checkpointing must not see it.
+                with _outside_dispatch_modes():
+                    # Detach the cached batch output and persistent state so dropping the
+                    # returned tensor frees its backward graph, deepcopy/clone succeed, and
+                    # forward-mode AD tangents never leak into sum_score or _forward_cache.
+                    if isinstance(self._forward_cache, Tensor):
+                        self._forward_cache = self._forward_cache.detach()
+                    self._detach_state()
             return value
 
     @_isolated
@@ -793,14 +804,15 @@ class TwoFModel(Metric):
             raise TypeError(
                 f"Expected incoming 'total' state to be a torch.Tensor, got {type(inc_total).__name__}"
             )
-        _check_state_addition(
-            self.sum_score,
-            self.total,
-            inc_sum,
-            inc_total,
-            operation="state reduction",
-        )
-        super()._reduce_states(incoming_state)
+        with _outside_dispatch_modes():
+            _check_state_addition(
+                self.sum_score,
+                self.total,
+                inc_sum,
+                inc_total,
+                operation="state reduction",
+            )
+            super()._reduce_states(incoming_state)
 
     @_isolated
     def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
@@ -853,13 +865,17 @@ class TwoFModel(Metric):
             )
             batch_sum = scores.sum(dtype=self.sum_score.dtype)
             count = scores.numel()
-            _check_state_addition(
-                self.sum_score,
-                self.total,
-                batch_sum,
-                count,
-                operation="update",
-            )
+            # The totals differ between a forward pass and its recomputation, so we
+            # keep their checks out of sight of selective checkpointing.
+            if self._enable_grad or not _in_autograd_backward():
+                with _outside_dispatch_modes():
+                    _check_state_addition(
+                        self.sum_score,
+                        self.total,
+                        batch_sum,
+                        count,
+                        operation="update",
+                    )
             if self._enable_grad:
                 # Forward call: preserve reverse/forward AD for batch compute() only.
                 new_sum = (self.sum_score + batch_sum).to(self.sum_score)
