@@ -861,6 +861,22 @@ def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gl
         assert local_only._computed is cached_local
         assert local_only.compute() is cached_local
 
+        # A cached local mean must not answer for the synced totals, or the reverse.
+        # Repeated calls keep the global mean until the caller unsyncs.
+        manual = twof.TwoFModel(channel_dim=-2, sync_on_compute=False).to(device)
+        manual.update(p2[rank + 1:rank + 2], t2[rank + 1:rank + 2])
+        assert abs(expected_1.item() - s2[rank + 1].item()) > 0.01
+        for _ in range(2):
+            torch.testing.assert_close(manual.compute(), s2[rank + 1], rtol=0, atol=1e-12)
+            manual.sync()
+            for _ in range(2):
+                torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
+            manual.unsync()
+            assert manual.total.item() == 1
+            with manual.sync_context():
+                for _ in range(2):
+                    torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
+
         _check_uneven_gradient(rank, p2, t2)
         _check_rank_overflow(rank, device)
 
@@ -952,6 +968,106 @@ class DistributedTwoFModel(unittest.TestCase):
     )
     def test_two_rank_nccl_uneven_updates_after_compute_without_reset(self):
         self._run_two_rank_subprocess("--dist-uneven-cache-nccl-worker", timeout=45)
+
+    def test_update_while_synced_raises_instead_of_losing_the_batch(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for on_step in (False, True):
+            metric = twof.TwoFModel(
+                dist_sync_on_step=on_step,
+                distributed_available_fn=lambda: True,
+                dist_sync_fn=lambda value, group=None: [value, value],
+            )
+            metric(preds, target)  # Forward updates internally and must still work.
+            count, updates = metric.total.item(), metric.update_count
+            metric.sync(dist_sync_fn=metric.dist_sync_fn)
+            for call in (metric.update, metric):
+                with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                    call(preds, target)
+            other = twof.TwoFModel()
+            other.persistent(True)
+            other.update(preds, target)
+            # merge_state() already refuses dist_sync_on_step.
+            for call in (metric.load_state_dict,) if on_step else (metric.load_state_dict, metric.merge_state):
+                with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                    call(other.state_dict())
+            self.assertEqual((metric.total.item(), metric.update_count), (2 * count, updates))
+            metric.unsync()
+            metric.update(preds, target)
+            self.assertEqual((metric.total.item(), metric.update_count), (2 * count, updates + 1))
+
+    def test_compute_leaves_a_manual_sync_in_place(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for cached in (False, True):
+            metric = twof.TwoFModel(sync_on_compute=False)
+            metric.update(preds, target)
+            count = metric.total.item()
+            if cached:
+                metric.compute()
+            metric.sync(dist_sync_fn=lambda value, group=None: [value, value], distributed_available=lambda: True)
+            with self.assertRaises(TypeError):
+                metric.compute("unexpected")  # A failure must not end the sync either.
+            for _ in range(2):
+                metric.compute()
+                self.assertEqual(metric.total.item(), 2 * count)
+            with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                metric.update(preds, target)
+            metric.unsync()
+            self.assertEqual(metric.total.item(), count)
+            self.assertTrue(metric._should_unsync)
+
+    def test_each_setting_separates_metrics_with_equal_totals(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for setting in ({"chunk_frames": 8}, {"sync_on_compute": False}, {"dist_sync_on_step": True}):
+            with self.subTest(**setting):
+                collection = torchmetrics.MetricCollection(
+                    {"plain": twof.TwoFModel(), "other": twof.TwoFModel(**setting)}
+                )
+                collection.update(preds, target)
+                self.assertEqual(len(collection.compute_groups), 2)
+
+    def test_metrics_pickled_by_old_releases_stay_apart(self):
+        (preds, target), _ = _joint_stereo_batches()
+        old = {"mono": twof.TwoFModel(), "stereo": twof.TwoFModel(channel_dim=-2)}
+        for metric in old.values():
+            metric._defaults = dict(metric._defaults)  # Releases through 0.9.4 pickled this.
+        collection = pickle.loads(pickle.dumps(torchmetrics.MetricCollection(old)))
+        collection.update(preds[:, :1], target[:, :1])
+        self.assertEqual(len(collection.compute_groups), 2)
+
+    def test_interrupted_unsync_can_be_repeated(self):
+        class _Interrupting(dict):
+            def items(self):
+                yield next(iter(super().items()))
+                raise KeyboardInterrupt
+
+        (preds, target), _ = _joint_stereo_batches()
+        metric = twof.TwoFModel(sync_on_compute=False)
+        metric.update(preds, target)
+        local, count = metric.sum_score.item(), metric.total.item()
+        metric.sync(dist_sync_fn=lambda value, group=None: [value, value], distributed_available=lambda: True)
+        metric._cache = _Interrupting(metric._cache)
+        with self.assertRaises(KeyboardInterrupt):
+            metric.unsync()
+        self.assertEqual((metric.sum_score.item(), metric.total.item()), (2 * local, 2 * count))
+        metric._cache = dict(dict.items(metric._cache))
+        metric.unsync()
+        self.assertEqual((metric.sum_score.item(), metric.total.item()), (local, count))
+
+    def test_interrupted_reset_keeps_the_sum_and_count_together(self):
+        class _Interrupting(torch.Tensor):
+            def detach(self):
+                raise KeyboardInterrupt
+
+        (preds, target), _ = _joint_stereo_batches()
+        metric = twof.TwoFModel()
+        metric.update(preds, target)
+        expected = metric.compute().item()
+        # TorchMetrics clears sum_score, then asks for the default count.
+        metric._defaults["total"] = torch.tensor(0).as_subclass(_Interrupting)
+        with self.assertRaises(KeyboardInterrupt):
+            metric.reset()
+        metric.update(preds, target)
+        self.assertAlmostEqual(metric.compute().item(), expected, delta=1e-12)
 
     def test_rank_total_can_overflow_to_a_positive_number(self):
         limit = torch.iinfo(torch.int64).max
