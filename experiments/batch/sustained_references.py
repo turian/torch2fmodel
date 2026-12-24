@@ -1,7 +1,8 @@
 """Does the scalar CPU gradient that we compare CUDA with depend on the CPU's instructions?
 
 We compute the sustained clip's scalar raw-score gradient in one process per
-ATEN_CPU_CAPABILITY value and compare every pair, then compare each with an
+ATEN_CPU_CAPABILITY value (PyTorch's own kernels) and per MKL_CBWR value (MKL,
+which serves the FFT and chooses its instructions separately), and compare every pair, then compare each with an
 ordinary batch call on --device. One-sided slopes show whether the score has one
 derivative where two gradients differ most.
 """
@@ -24,7 +25,8 @@ from torch2fmodel import batch, waveform
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from verify import mixed_fixture  # noqa: E402
 
-CAPABILITIES = "default", "avx2", "avx512"
+SETTINGS = (*(("ATEN_CPU_CAPABILITY", x) for x in ("default", "avx2", "avx512")),
+            *(("MKL_CBWR", x) for x in ("COMPATIBLE", "AVX2", "AVX512")))
 STEPS = 1., 1e-1, 1e-2, 1e-3
 
 
@@ -101,13 +103,14 @@ def main(argv=None):
 
     gradients = {}
     with tempfile.TemporaryDirectory() as directory:
-        for requested in CAPABILITIES:
-            out = Path(directory) / requested
+        for variable, requested in SETTINGS:
+            out = Path(directory) / f"{variable}-{requested}"
             package = Path(torch2fmodel.__file__).resolve().parents[1]
             subprocess.run([sys.executable, str(Path(__file__).resolve()), "--scalar-out", str(out)], check=True,
-                           env={**os.environ, "ATEN_CPU_CAPABILITY": requested, "PYTHONPATH": str(package)})
+                           env={**os.environ, variable: requested, "PYTHONPATH": str(package)})
             used, raw, gradient = torch.load(out, weights_only=True)
-            gradients[f"scalar {used}"] = raw, gradient
+            # ATEN can silently ignore an unsupported request, so we record the kernels it used.
+            gradients[f"scalar {variable}={requested} (ATEN used {used})"] = raw, gradient
     gradients[f"batch {args.device}"] = batch_gradient(args.device)
     cpu = next((line.split(":", 1)[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines()
                 if line.startswith("model name")), platform.processor())
