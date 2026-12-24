@@ -38,6 +38,9 @@ checks the observations against its own expectations.
   differences.
 - `nested_forward_mode.py` emits the Hessian of the weighted mean behind
   `AvgModDiff1B` in all four orders of forward and reverse mode.
+- `pooled_detection.py` emits the Hessians of the pooled detection probability,
+  through `pool_detection` and `mcgill_detection`, in all four orders, with two
+  bands detected with probability exactly 1.
 - `metric_subclass_transforms.py` merges a `TwoFModel` subclass with its own
   state, and runs metric methods, checkpoint loads and a manual sync inside `torch.func.grad` and `jvp`, then copies
   and pickles the metric.
