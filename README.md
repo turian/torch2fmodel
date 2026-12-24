@@ -817,7 +817,7 @@ need. We measured on CPU.
   - Excitations that differ by hundreds of orders of magnitude, where an
     intermediate factor can overflow or underflow.
   - A compiled `torch.func` transform, which uses PyTorch's own rules and
-    keeps the old failures below about `1e-154`.
+    may keep the old failures below about `1e-154`. We did not measure it.
 - **Checkpointing.** A vectorized Hessian of the score through a checkpoint
   has raised PyTorch's `vmap: We do not yet support calling random operations
   inside of vmap`. It is an error, not a wrong value. We could not reproduce it
