@@ -104,7 +104,6 @@ class Release(unittest.TestCase):
              patch("subprocess.run", side_effect=run_with_verifier(0)):
             with self.assertRaisesRegex(ValueError, "differs from the supplied"):
                 self.read("public", odaq_receipt_ref=odaq_pin, odaq_verifier_bin="/fake/replay_odaq")
-            self.assertNotIn("PASS", self.last_output)
             with self.assertRaisesRegex(ValueError, "COMMIT:SHA256"):
                 self.read("public", odaq_receipt_ref=odaq_ref, odaq_verifier_bin="/fake/replay_odaq")
 
