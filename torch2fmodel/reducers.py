@@ -149,8 +149,11 @@ def _outside_func_transforms() -> AbstractContextManager[Any]:
         return nullcontext()
     try:
         from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack
-    except ImportError:
-        return nullcontext()
+    except ImportError as error:
+        raise RuntimeError(
+            f"torch2fmodel cannot suspend torch.func transforms with PyTorch {torch.__version__}; "
+            "run this call outside torch.func transforms, and create and synchronize TwoFModel metrics there"
+        ) from error
     return temporarily_clear_interpreter_stack()
 
 
