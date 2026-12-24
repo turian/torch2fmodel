@@ -35,7 +35,8 @@ experimental even for active references and unclipped scores.
 ## Choosing a development check
 
 On CI or a warm devbox, `make test` runs the [first-slice Torch smoke test](../experiments/first-slice/run.py)
-and reducer replay. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
+and reducer replay. On a Linux devbox, `make box-test` runs every checkout
+test in the locked environment. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
 exercise installed imports, examples and API tests outside the checkout.
 The [reference CPU job](verification.md#test-an-installed-wheel) also checks
 all 182 SASSEC pairs. With `make verify` we use `bakery ci-wait` to read
@@ -86,6 +87,8 @@ We use `uv_build` 0.13.13 to build the package in CI and on GPU workers.
 The release build checks the backend against the SHA-256 hashes in
 [build-constraints.txt](../.github/build-constraints.txt). Update that file and the GPU
 launchers with the pin in `pyproject.toml`, or `make check-deps` fails.
+The `build` dependency group repeats the pin so that `uv.lock` records the backend's
+hashes. A devbox requires them when `uv sync` builds our package.
 
 We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.

@@ -419,8 +419,12 @@ metrics = [
 ]
 
 [package.dev-dependencies]
+build = [
+    { name = "uv-build" },
+]
 dev = [
     { name = "packaging" },
+    { name = "uv-build" },
 ]
 reducers = [
     { name = "llvmlite", marker = "python_full_version == '3.12.*' and sys_platform == 'linux'" },
@@ -440,7 +444,11 @@ requires-dist = [
 provides-extras = ["metrics"]
 
 [package.metadata.requires-dev]
-dev = [{ name = "packaging", specifier = "==26.4" }]
+build = [{ name = "uv-build", specifier = "==0.13.13" }]
+dev = [
+    { name = "packaging", specifier = "==26.4" },
+    { name = "uv-build", specifier = "==0.13.13" },
+]
 reducers = [
     { name = "llvmlite", marker = "python_full_version == '3.12.*' and sys_platform == 'linux'", specifier = "==0.44.0" },
     { name = "numba", marker = "python_full_version == '3.12.*' and sys_platform == 'linux'", specifier = "==0.61.2" },
@@ -474,4 +482,15 @@ source = { registry = "https://pypi.org/simple" }
 sdist = { url = "https://files.pythonhosted.org/packages/f6/cc/6253133b5bb138fc3306cebfbda2c520f545d36b5be2c7255cc528bb45d6/typing_extensions-4.16.0.tar.gz", hash = "sha256:dc983d19a509c94dba722ee6abd33940f7c05a89e243c47e907eb4db6f1a43e5", size = 113555, upload-time = "2026-07-02T08:40:05.92Z" }
 wheels = [
     { url = "https://files.pythonhosted.org/packages/49/d3/b8441a820a491ddfc024b0b0cf0393375b75ea13866d9c66727e54c2fc80/typing_extensions-4.16.0-py3-none-any.whl", hash = "sha256:481caa481374e813c1b176ada14e97f1f67a4539ce9cfeb3f350d78d6370c2e8", size = 45571, upload-time = "2026-07-02T08:40:04.659Z" },
+]
+
+[[package]]
+name = "uv-build"
+version = "0.13.13"
+source = { registry = "https://pypi.org/simple" }
+sdist = { url = "https://files.pythonhosted.org/packages/a9/63/3e75d1a9bfa9c72d8c06c21fa9f983905eb0dd6d96a669db6f0b30e4227e/uv_build-0.13.13.tar.gz", hash = "sha256:4336d47a34f6162f907af241091bbb3b38db7d612436b861de5c931ad9727838", size = 481939, upload-time = "2026-12-04T15:13:30.252Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/28/06/549f763f279f4e5b5b6e1d72e81e44f5467da21ecd7bda4c1ca2861a6312/uv_build-0.13.13-py3-none-macosx_11_0_arm64.whl", hash = "sha256:55c2a7d9e305f071463b74540f9699d25151ea8d70f3ce8f3d2c5e2ea8148c3d", size = 1122581, upload-time = "2026-12-04T15:13:12.468Z" },
+    { url = "https://files.pythonhosted.org/packages/30/93/5ce9a14ceadae18fb3da14bf85819ad3020e75dfe3ecc1ff4752a163190f/uv_build-0.13.13-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl", hash = "sha256:215416892214be38dc1f12ccf9165b6fa76fe4b986111a5793c62cfca2a2594f", size = 1348498, upload-time = "2026-12-04T15:13:19.091Z" },
+    { url = "https://files.pythonhosted.org/packages/a5/2f/17ed0112b0ae2688dbc2c6f61cab61187521f72875b44e95d6a9afa34a07/uv_build-0.13.13-py3-none-musllinux_1_1_x86_64.whl", hash = "sha256:581e4078e236f8df9c4c66b91305b4386502f47325d2ff4a0559d1d94dde3df2", size = 1426483, upload-time = "2026-12-04T15:13:25.821Z" },
 ]

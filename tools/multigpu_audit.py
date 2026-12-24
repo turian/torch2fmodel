@@ -1008,9 +1008,13 @@ def _retarget_devices(value: Any, device: Any) -> Any:
     )
 
 
+_MEMORY_FORMAT = "memory_format:torch."
+
+
 def _replay_entries(aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]]) -> list[dict[str, Any]]:
     """List every call to replay: the recorded ones, then autograd's in-place writes."""
     import torch
+    from torch.utils._pytree import tree_map
 
     entries = [
         {"op": sig[0], "args": args, "kwargs": kwargs}
@@ -1025,24 +1029,43 @@ def _replay_entries(aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]]) -
     if torch.cuda.is_available():
         addends = [t.cuda() for t in addends]
     entries.append({"op": "aten.add_.Tensor", "args": tuple(addends), "kwargs": {}})
-    return entries
+
+    # torch.save of a memory format raised on the CUDA image (PyTorch 2.14.1+cu130), so name each one.
+    def name(x: Any) -> Any:
+        if isinstance(x, torch.memory_format):
+            return _MEMORY_FORMAT + str(x).removeprefix("torch.")
+        return x
+
+    return tree_map(name, entries)
+
+
+_MEMORY_FORMAT = "memory_format:torch."
+
+
+def _restore_storage(storage: Any, location: str, device: Any) -> Any:
+    """Move a saved CUDA storage to ``device``; ``Storage.cuda`` takes only its index."""
+    return storage.cuda(device.index) if location.startswith("cuda") else storage
 
 
 def _load_entries(path: Path, device: Any) -> list[dict[str, Any]]:
     """Load recorded operands, moving CUDA storages to ``device`` with their layouts."""
     import torch
+    from torch.utils._pytree import tree_map
+
+    def named(x: Any) -> Any:
+        if isinstance(x, str) and x.startswith(_MEMORY_FORMAT):
+            return getattr(torch, x.removeprefix(_MEMORY_FORMAT))
+        return x
 
     device = torch.device(device)
     entries = torch.load(
         path,
-        map_location=lambda storage, location: (
-            storage.cuda(device) if location.startswith("cuda") else storage
-        ),
+        map_location=lambda storage, location: _restore_storage(storage, location, device),
         weights_only=False,  # written by our own census subprocess
     )
     for entry in entries:
-        entry["args"] = _retarget_devices(entry["args"], device)
-        entry["kwargs"] = _retarget_devices(entry["kwargs"], device)
+        entry["args"] = tree_map(named, _retarget_devices(entry["args"], device))
+        entry["kwargs"] = tree_map(named, _retarget_devices(entry["kwargs"], device))
     return entries
 
 
@@ -1408,6 +1431,9 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
                 last_try = int(line.split()[1])
             elif line.startswith("REPLAY_ROW "):
                 got_rows.append(json.loads(line.removeprefix("REPLAY_ROW ")))
+        if bp.returncode != 0 and last_try < 0:
+            # No call started, so no op is to blame; skipping one per process would take hours.
+            raise RuntimeError(f"P0.2 replay died before its first call (rc={bp.returncode}):\n{bp.stderr[-2000:]}")
         replay_results.extend(got_rows)
         if len(got_rows) == len(non_ldexp_ops) - offset and bp.returncode == 0:
             break
@@ -2890,7 +2916,7 @@ def _stage_repo(repo_root: Path, archive: Path, revision: str) -> tuple[str, boo
         raise ValueError(f"Expected a full Git commit SHA, got {commit!r}")
     dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
     git("archive", "--format=tar.gz", "-o", str(archive), commit, "--",
-        "torch2fmodel", "tests", "tools", "scripts", "pyproject.toml", "PACKAGE.md",
+        "torch2fmodel", "tests", "tools", "scripts", "examples", "pyproject.toml", "PACKAGE.md",
         "LICENSE", "THIRD_PARTY_NOTICES.md", "uv.lock", ".python-version")
     return commit, dirty
 
