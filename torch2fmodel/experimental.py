@@ -24,9 +24,9 @@ def two_f_model_details_straight_through(
     derivative. Here the difference passes through as if it were not truncated.
     The result is the derivative of the score with every truncation error held
     fixed, for first and second derivatives. It is **not** the derivative of the
-    score, so finite differences disagree with it. The released functions do not
-    change. Samples above 32767/32768 get zero gradient from both. The experiment
-    below ran before that rule and gave them the slope at 32767/32768, so its
+    score, so finite differences disagree with it. The other scoring functions
+    still return the derivative of the score. Samples above 32767/32768 get zero
+    gradient from both kinds of function. The experiment below ran before that rule and gave them the slope at 32767/32768, so its
     gradient differs from this one wherever the input has such samples.
     Differentiate ``raw``, because ``clipped`` is flat
     outside ``[0, 100]``. Where a band differs by less than 1 dB, the truncated

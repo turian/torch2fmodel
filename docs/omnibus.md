@@ -35,7 +35,8 @@ experimental even for active references and unclipped scores.
 ## Choosing a development check
 
 On CI or a warm devbox, `make test` runs the [first-slice Torch smoke test](../experiments/first-slice/run.py)
-and reducer replay. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
+and reducer replay. On a Linux devbox, `make box-test` runs every checkout
+test in the locked environment. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
 exercise installed imports, examples and API tests outside the checkout.
 The [reference CPU job](verification.md#test-an-installed-wheel) also checks
 all 182 SASSEC pairs. With `make verify` we use `bakery ci-wait` to read
@@ -60,11 +61,13 @@ The bot's delay excludes security proposals. Our [uv cutoff](../pyproject.toml)
 also covers transitive packages and **does apply to security fixes**. A recent
 fix may need a manual PR before the bot can resolve it.
 
-We keep Torch out of `constraint-dependencies`, because an exact pin there makes
-every Torch proposal fail without opening a PR. `uv.lock` holds the tested
-versions, and `uv lock` keeps them until someone asks for an upgrade. The bot
-moves only the lock. Our tests name the versions they expect, so its PR fails
-until we review the new release and update them.
+We keep Torch and torchmetrics out of `constraint-dependencies`, because an
+exact pin there stops the resolver from taking any other version of that
+package. `uv.lock` holds the tested versions, and `uv lock` keeps them until
+someone asks for an upgrade. The bot moves only the lock. Our tests name the
+Torch versions they expect, so a Torch PR fails until we review the new release
+and update them. CI and the GPU launchers install torchmetrics 1.9.0 by name,
+so we update those names when we accept a new torchmetrics.
 
 For an urgent fix we record the advisory, exact package and version, reason and
 expiry in the PR. In `[tool.uv]` we constrain that package to the reviewed
@@ -84,6 +87,8 @@ We use `uv_build` 0.13.13 to build the package in CI and on GPU workers.
 The release build checks the backend against the SHA-256 hashes in
 [build-constraints.txt](../.github/build-constraints.txt). Update that file and the GPU
 launchers with the pin in `pyproject.toml`, or `make check-deps` fails.
+The `build` dependency group repeats the pin so that `uv.lock` records the backend's
+hashes. A devbox requires them when `uv sync` builds our package.
 
 We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.

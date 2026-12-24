@@ -839,10 +839,9 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        gg_x, gg_w, grad_out, x, w, shift_w, need_g, need_x, need_w = inputs
+        gg_x, gg_w, grad_out, x, w, shift_w, *_ = inputs
         ctx.has_gg_x = gg_x is not None
         ctx.has_gg_w = gg_w is not None
-        ctx.needs = need_g, need_x, need_w
         ctx.save_for_backward(grad_out, x, w, shift_w, gg_x, gg_w)
 
     @staticmethod
