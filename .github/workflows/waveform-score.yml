@@ -22,6 +22,7 @@ on:
   pull_request:
     paths: &inputs
       - '.github/workflows/waveform-score.yml'
+      - '.github/build-constraints.txt'
       - '.github/actions/locked-python/**'
       - '.github/actions/observer-control/**'
       - 'scripts/ci_pair.sh'
@@ -84,6 +85,8 @@ jobs:
       - uses: ./.github/actions/locked-python
         with:
           group: dev
+          # uv does not recheck a backend unpacked in a restored cache.
+          cache: "false"
       - name: Build the sdist and its wheel once and check both payloads
         id: check
         env:
@@ -91,8 +94,10 @@ jobs:
         run: |
           set -o pipefail
           uv lock --check
-          uv build --no-sources --no-create-gitignore --sdist --out-dir dist
-          uv build --no-sources --no-create-gitignore --wheel --out-dir dist dist/*.tar.gz
+          uv build --build-constraints .github/build-constraints.txt --require-hashes \
+            --no-sources --no-create-gitignore --sdist --out-dir dist
+          uv build --build-constraints .github/build-constraints.txt --require-hashes \
+            --no-sources --no-create-gitignore --wheel --out-dir dist dist/*.tar.gz
           python -I scripts/check_dist.py --mode "$MODE" > "$RUNNER_TEMP/checksums.sha256"
           echo "$MODE distribution build at $(git rev-parse HEAD)" >> "$GITHUB_STEP_SUMMARY"
           stat --printf='    %n %s bytes\n' dist/*.tar.gz dist/*.whl >> "$GITHUB_STEP_SUMMARY"
