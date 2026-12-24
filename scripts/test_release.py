@@ -2,12 +2,16 @@
 import contextlib
 import io
 import json
+import os
+from pathlib import Path
+import re
 import subprocess
+import tempfile
 import unittest
 from unittest.mock import patch
 
 import release
-from publish_candidate import PROJECT, digest
+from publish_candidate import PROJECT, ROOT, digest
 import test_publish_candidate
 
 
@@ -44,7 +48,7 @@ class Release(unittest.TestCase):
                 self.read("public")
             # Private mode must reject an off-GitHub ODAQ receipt ref.
             with self.assertRaisesRegex(ValueError, "only valid for public mode"):
-                self.read("private", odaq_receipt_ref="7" * 40)
+                self.read("private", odaq_receipt_ref=f"{'7' * 40}:{'8' * 64}")
 
         # Public bundle with hosted ODAQ job succeeding passes.
         self.data.manifest["mode"] = "public"
@@ -63,6 +67,7 @@ class Release(unittest.TestCase):
             f"results/{PROJECT}/{self.data.version}/odaq.json": receipt_bytes,
             f"results/{PROJECT}/{self.data.version}/odaq.sha256": receipt_sha,
         }
+        odaq_pin = f"{odaq_ref}:{digest(receipt_bytes)}"
         def run_with_verifier(returncode, stderr=""):
             def dispatch(cmd, *, stdout=None, check=False, capture_output=False, text=False, env=None):
                 if stdout is not None:
@@ -76,7 +81,7 @@ class Release(unittest.TestCase):
              patch("publish_candidate.fetch_verifier_file", side_effect=lambda ref, path: receipt_files[path]), \
              patch("subprocess.run", side_effect=run_with_verifier(0)):
             self.assertEqual(
-                self.read("public", odaq_receipt_ref=odaq_ref, odaq_verifier_bin="/fake/replay_odaq"),
+                self.read("public", odaq_receipt_ref=odaq_pin, odaq_verifier_bin="/fake/replay_odaq"),
                 0,
             )
             summary_line = [line for line in self.last_output.splitlines() if line.startswith("{")][-1]
@@ -90,7 +95,21 @@ class Release(unittest.TestCase):
              patch("publish_candidate.fetch_verifier_file", side_effect=lambda ref, path: receipt_files[path]), \
              patch("subprocess.run", side_effect=run_with_verifier(1, "receipt verdict")), \
              self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):
-            self.read("public", odaq_receipt_ref=odaq_ref, odaq_verifier_bin="/fake/replay_odaq")
+            self.read("public", odaq_receipt_ref=odaq_pin, odaq_verifier_bin="/fake/replay_odaq")
+
+        # A hand-edited record with a matching sidecar passes the reader but not the supplied digest.
+        edited = json.loads(receipt_bytes)
+        edited["timings_s"]["total_s"] += 1.0
+        edited_bytes, edited_sha = test_publish_candidate.canonical_receipt_pair(edited)
+        receipt_files = dict(zip(receipt_files, (edited_bytes, edited_sha)))
+        with patch.object(self.data, "jobs", [*self.data.jobs, skipped_odaq]), \
+             patch("publish_candidate.require_on_verifier_main"), \
+             patch("publish_candidate.fetch_verifier_file", side_effect=lambda ref, path: receipt_files[path]), \
+             patch("subprocess.run", side_effect=run_with_verifier(0)):
+            with self.assertRaisesRegex(ValueError, "differs from the supplied"):
+                self.read("public", odaq_receipt_ref=odaq_pin, odaq_verifier_bin="/fake/replay_odaq")
+            with self.assertRaisesRegex(ValueError, "COMMIT:SHA256"):
+                self.read("public", odaq_receipt_ref=odaq_ref, odaq_verifier_bin="/fake/replay_odaq")
 
     def test_acquire_then_require_odaq(self):
         self.data.manifest["mode"] = "public"
@@ -130,6 +149,38 @@ class Release(unittest.TestCase):
                      self.assertRaises(ValueError):
                     self.read("public", acquire_only=True)
 
+    def test_reader_only_reads(self):
+        self.data.qualify()
+        bundle = (self.data.tmp / "bundle.zip").read_bytes()
+        self.artifact["digest"] = "sha256:" + digest(bundle)
+        run = "repos/turian/torch2fmodel/actions/runs/12"
+        responses = {run: self.data.qual_run,
+                     f"{run}/attempts/1/jobs?per_page=100": dict(total_count=len(self.data.jobs), jobs=self.data.jobs),
+                     f"{run}/artifacts?per_page=100": self.inventory,
+                     "repos/turian/torch2fmodel/actions/artifacts/13": self.artifact}
+        commands = []
+
+        def check_output(cmd, **kwargs):
+            commands.append(cmd)
+            if cmd[0] == "git":
+                return f'[project]\nversion = "{self.data.version}"\n'.encode()
+            return json.dumps(responses[cmd[2]]).encode()
+
+        def download(cmd, *, stdout, check):
+            commands.append(cmd)
+            stdout.write(bundle)
+
+        with patch("subprocess.check_output", side_effect=check_output), \
+             patch("subprocess.run", side_effect=download), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(release.inspect_run(self.data.sha, 12, "private"), 0)
+        self.assertEqual(len(commands), 6)
+        for command in commands:
+            # A bare endpoint is a GET. A dispatch needs a method, a field or another subcommand.
+            if command[0] == "gh":
+                self.assertEqual((command[:2], len(command)), (["gh", "api"], 3), command)
+            else:
+                self.assertEqual(command[:2], ["git", "show"])
+
     def test_block_incomplete(self):
         self.inventory["total_count"] = 2
         self.assertEqual(self.read(), 2)
@@ -141,6 +192,54 @@ class Release(unittest.TestCase):
         for key, value in (("head_sha", "a" * 40), ("head_branch", "test")):
             with patch.dict(self.data.qual_run, {key: value}), self.assertRaisesRegex(ValueError, "main"):
                 self.read()
+
+
+def runbook_block(marker):
+    """Return the one shell block in the release runbook that contains marker."""
+    text = (ROOT / "docs/release.md").read_text()
+    block, = [b for b in re.findall(r"^```sh\n(.*?)^```$", text, re.M | re.S) if marker in b]
+    return block
+
+
+class Runbook(unittest.TestCase):
+    def run_block(self, marker, gh_output, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            (Path(tmp) / "output").write_text(gh_output)
+            gh = Path(tmp) / "gh"
+            gh.write_text(f'#!/bin/sh\ncat "{tmp}/output"\n')
+            gh.chmod(0o755)
+            return subprocess.run(["bash", "-c", "set -euo pipefail\n" + runbook_block(marker)], capture_output=True,
+                                  text=True, env=dict(PATH=f"{tmp}:{os.environ['PATH']}", repo="r", commit="c", **env))
+
+    def test_lost_run_id_is_recovered_only_when_unambiguous(self):
+        row = dict(databaseId=5, headBranch="main")
+        other = dict(databaseId=6, headBranch="topic")
+        for rows, found in (([row], True), ([row, other], True), ([], False), ([other], False),
+                            ([row, dict(row, databaseId=7)], False)):
+            with self.subTest(rows=rows):
+                result = self.run_block("gh run list -R", json.dumps(rows), workflow="publish.yml",
+                                        window="a..b", ref="main")
+                self.assertEqual(result.returncode == 0, found, result.stderr)
+                if found:
+                    self.assertEqual(json.loads(result.stdout), row)
+
+    def test_runbook_dispatch_inputs_are_declared(self):
+        text = (ROOT / "docs/release.md").read_text().replace("\\\n", " ")
+        dispatches = re.findall(r"^gh workflow run (\S+\.yml) (.*)$", text, re.M)
+        self.assertEqual([name for name, _ in dispatches], ["release-qualification.yml", "publish.yml"])
+        for workflow, arguments in dispatches:
+            source = (ROOT / ".github/workflows" / workflow).read_text()
+            names = " ".join(re.findall(r"-f (\w+)=", arguments))
+            for inputs, declared in ((names, True), (names + " absent", False), ("options", False)):
+                with self.subTest(workflow=workflow, inputs=inputs):
+                    result = self.run_block('gh workflow view "${workflow', source, workflow=workflow, inputs=inputs)
+                    self.assertEqual(result.returncode == 0, declared, result.stderr)
+
+    def test_publisher_ci_runs_for_what_its_controls_read(self):
+        paths = (ROOT / ".github/workflows/publish.yml").read_text().partition("workflow_dispatch:")[0]
+        for path in ("uv.lock", "docs/release.md", "scripts/check_dist.py", "scripts/check_installed.py",
+                     ".github/actions/locked-python/**"):
+            self.assertIn(f"- '{path}'", paths)
 
 
 if __name__ == "__main__":

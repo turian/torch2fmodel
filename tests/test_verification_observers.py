@@ -7,6 +7,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import torch.distributed as dist
+
 
 ROOT = Path(__file__).resolve().parents[1]
 OBSERVERS_DIR = ROOT / "experiments" / "verification"
@@ -116,6 +118,19 @@ class VerificationObserversContractTest(unittest.TestCase):
         self.assertIsNone(mod.observe_case(dict(case, check_hessian=False))["hessian"])
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_missing_rows_observer(self):
+        mod = _load_observer("missing_rows")
+        tone = [(index * 2741) % 4001 - 2000 for index in range(8192)]
+        observed = mod.observe_recipe(json.dumps({
+            "schema": "missing-rows-recipe-v1",
+            "reference": [tone, [0] * 8192],
+            "degraded": [tone[::-1], tone[::-1]],
+            "direction": [tone, tone],
+        }).encode("utf-8"))
+        self.assertEqual(observed["nan_scores"], [False, True])
+        self.assertEqual(observed["active_frames"][1], 0)
+        self.assertEqual(len(observed["read_missing"]), 2)
+
     def test_metric_sync_reset_observer(self):
         mod = _load_observer("metric_sync_reset")
         observed = mod.observe({
@@ -142,6 +157,38 @@ class VerificationObserversContractTest(unittest.TestCase):
                 for name in ("update", "merge_state", "load_state_dict")
             },
         })
+
+    @unittest.skipUnless(
+        HAS_TORCHMETRICS and dist.is_available() and dist.is_gloo_available() and sys.platform != "win32",
+        "requires torch2fmodel[metrics] and POSIX gloo",
+    )
+    def test_metric_dist_sync_observer(self):
+        mod = _load_observer("metric_dist_sync")
+        observed = mod.observe(json.dumps({
+            "schema": "metric-dist-sync-recipe-v1",
+            "samples": 24000,
+            "levels": [[0.002, 0.02], [0.08, 0.3]],
+        }).encode())
+        scores = observed["scores"]
+        means = [(scores[0][k] + scores[1][k]) / 2 for k in range(2)] + [sum(map(sum, scores)) / 4]
+        # The verifier needs these three to differ to see which batches a mean pairs.
+        self.assertGreater(min(abs(a - b) for a, b in zip(means, means[1:] + means[:1])), 1e-3)
+        for rank, seen in enumerate(observed["ranks"]):
+            self.assertEqual(seen["rejected"], "ValueError" if rank else None)
+            for outcome in seen["matched"]:
+                self.assertAlmostEqual(outcome["value"], means[0], delta=1e-9)
+
+    @unittest.skipIf(sys.version_info >= (3, 14), "torch.jit.trace is not supported on Python 3.14+")
+    def test_traced_scoring_observer_json_contract(self):
+        mod = _load_observer("traced_scoring")
+        recipe = {"schema": "traced-scoring-recipe-v1", "samples": 5120, "reference_seed": 4, "noise_seed": 5,
+                  "active": {"all": [0, 5120], "none": [0, 0]}, "examples": ["none"]}
+        obs = json.loads(json.dumps(mod.observe_recipe(json.dumps(recipe).encode()), allow_nan=False))
+        self.assertEqual(obs["schema"], "traced-scoring-observation-v1")
+        self.assertEqual(list(obs["results"]), list(mod.ENTRIES))
+        for result in obs["results"].values():
+            self.assertEqual(list(result["eager"]), ["all", "none"])
+            self.assertIn("does not support torch.jit.trace", result["traced"]["none"]["error"])
 
     def test_nested_forward_mode_observer_json_contract(self):
         mod = _load_observer("nested_forward_mode")

@@ -37,6 +37,9 @@ checks the observations against its own expectations.
   also emits ordinary slopes at nearby points, so the verifier can form finite
   differences. It differentiates once more after a batched forward-mode
   Jacobian.
+- `missing_rows.py` differentiates `score_or_nan` on a verifier-supplied batch
+  with one covered row and one silent reference, and counts the NaN and zero
+  samples of each row's gradient.
 - `nested_forward_mode.py` emits the Hessian of the weighted mean behind
   `AvgModDiff1B` in all four orders of forward and reverse mode.
 - `pooled_detection.py` emits the Hessians of the pooled detection probability,
@@ -54,12 +57,26 @@ checks the observations against its own expectations.
   what `update()`, `merge_state()` and `load_state_dict()` do while synced. It
   also interrupts calls inside `torch.inference_mode()` and reports the modes
   that the thread is left in.
+- `metric_dist_sync.py` starts two `gloo` ranks and reports what `forward()` and
+  `compute()` return under `dist_sync_on_step=True` after one rank rejects a
+  batch and carries on, beside each pair's own score.
+- `compiled_jacobian.py` compiles `torch.func.jacrev` of a function of the score,
+  and of `a**2` before and after it, to show PyTorch's silently zero Jacobians.
+- `waveform_invariants.py` scores verifier-supplied PCM16 waveforms through the
+  scalar, batch and `TwoFModel` calls and reports the planned bounds, the retained
+  frames, both features and both scores as binary64 bit patterns, or the raised
+  `ValueError`.
 - `exact_models.py` runs metric totals, the weighted mean and its first derivatives by
   weight, the score formula, retained frames and bin weights on small inputs. The
   verifier evaluates its Lean definitions on the same inputs.
+- `traced_scoring.py` traces the scorer with `torch.jit.trace` on one input and
+  emits the scores of the trace and of eager calls on others, or the refusal.
 - `later_derivatives.py` emits second and third derivatives of the score, the
   weighted mean and the detection step, the results of a first scoring call inside
   `torch.func.hessian`, and gradients at full-scale samples.
+- `draft_export_first.py` runs `torch.export.draft_export` as the first scoring
+  call of its process, then reports the next eager score and a real total that
+  took it in place.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,

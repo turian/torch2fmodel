@@ -25,6 +25,11 @@ on:
 permissions:
   contents: read
 
+# A new push to a pull request cancels the older run. Every other event runs in full.
+concurrency:
+  group: band-edge-impact-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
+
 jobs:
   sensitivity:
     runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
