@@ -26,6 +26,7 @@ from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
 from .reducers import (
     _autocast_disabled,
+    _cannot_suspend_transforms,
     _check_supported_device,
     _cuda_device_guard,
     _exit_inference,
@@ -344,6 +345,11 @@ class TwoFModel(Metric):
         chunk_frames: int = 16,
         **kwargs: Any,
     ) -> None:
+        if _cannot_suspend_transforms():
+            raise RuntimeError(
+                f"torch2fmodel cannot suspend torch.func transforms with PyTorch {torch.__version__}; "
+                "create TwoFModel metrics outside torch.func transforms"
+            )
         super().__init__(**kwargs)
         _check_fs(fs)
         if channel_dim is not None and (type(channel_dim) is not int or channel_dim == -1):

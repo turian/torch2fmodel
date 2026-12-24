@@ -6,7 +6,7 @@ from typing import NamedTuple
 import torch
 
 from ._basic_bands import BANDS_HZ
-from .reducers import _building_table, _exit_inference, _CudaTableCache, _cuda_device_guard, _is_functorch_wrapped, _normalize_device
+from .reducers import _building_table, _exit_inference, _CudaTableCache, _cuda_device_guard, _is_functorch_wrapped, _normalize_device, _uncached_under_transforms
 
 
 class TemporalSpread(NamedTuple):
@@ -24,6 +24,7 @@ def _mcgill_retention_eval(center_hz: torch.Tensor, tau_100: float) -> torch.Ten
     return retention
 
 
+@_uncached_under_transforms
 @lru_cache(maxsize=8)
 def _basic_retention_cpu(tau_100: float) -> torch.Tensor:
     with _exit_inference(), _building_table():

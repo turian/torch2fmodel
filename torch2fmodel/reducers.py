@@ -1,6 +1,6 @@
 """McGill Basic temporal reductions on ordered, retained frame precursors."""
 from contextlib import AbstractContextManager, contextmanager, nullcontext
-from functools import partial
+from functools import partial, wraps
 import math
 import threading
 from typing import Any, NamedTuple
@@ -149,12 +149,33 @@ def _outside_func_transforms() -> AbstractContextManager[Any]:
         return nullcontext()
     try:
         from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack
-    except ImportError as error:
-        raise RuntimeError(
-            f"torch2fmodel cannot suspend torch.func transforms with PyTorch {torch.__version__}; "
-            "run this call outside torch.func transforms, and create and synchronize TwoFModel metrics there"
-        ) from error
+    except ImportError:
+        return nullcontext()
     return temporarily_clear_interpreter_stack()
+
+
+def _cannot_suspend_transforms() -> bool:
+    """Return True inside a ``torch.func`` transform that this PyTorch cannot suspend."""
+    peek = getattr(torch._C._functorch, "peek_interpreter_stack", None)
+    if peek is None or peek() is None:
+        return False
+    try:
+        from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack  # noqa: F401
+    except ImportError:
+        return True
+    return False
+
+
+def _uncached_under_transforms(cached):
+    """Rebuild, without caching, a table that would hold a transform's wrappers."""
+    build = cached.__wrapped__
+
+    @wraps(build)
+    def table(*args: Any) -> Any:
+        return build(*args) if _cannot_suspend_transforms() else cached(*args)
+
+    table.cache_info, table.cache_clear = cached.cache_info, cached.cache_clear
+    return table
 
 
 def _outside_dispatch_modes() -> AbstractContextManager[Any]:
@@ -239,6 +260,8 @@ class _CudaTableCache:
                 self._hits += 1
                 return val
         cpu_args = args[:-1]
+        if _cannot_suspend_transforms():
+            return _to_device_tree(self._cpu_fn(*cpu_args), device)
         with _exit_inference(), _building_table(), torch.cuda.device(device):
             cpu_val = self._cpu_fn(*cpu_args)
             with self._lock:
