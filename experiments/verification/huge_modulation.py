@@ -14,7 +14,8 @@ from torch2fmodel.score import score_from_features
 
 
 def _encode(x):
-    return {"value": x, "bits": struct.pack(">d", x).hex(), "kind": "finite"}
+    kind = "finite" if x - x == 0 else "nan" if x != x else "+inf" if x > 0 else "-inf"
+    return {"value": x if kind == "finite" else None, "bits": struct.pack(">d", x).hex(), "kind": kind}
 
 
 def observe_recipe(raw_recipe):
