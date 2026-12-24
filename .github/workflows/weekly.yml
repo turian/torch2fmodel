@@ -22,7 +22,7 @@ env:
 jobs:
   discovery:
     runs-on: ubuntu-24.04
-    timeout-minutes: 35
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -48,17 +48,10 @@ jobs:
             python -I experiments/weekly/numerics.py
       - name: Compare fixed and fresh signals with McGill in GNU Octave
         if: ${{ !cancelled() && steps.wheel.outcome == 'success' }}
-        timeout-minutes: 25
+        timeout-minutes: 35
         run: |
           sudo apt-get -qq update
           sudo apt-get -qy install --no-install-recommends octave ffmpeg
           octave --version
-          for seed in 20260417 "$GITHUB_RUN_ID"; do
-            mode=hunt
-            if [[ "$seed" == 20260417 ]]; then mode=all; fi
-            uv run --locked --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
-              python -I experiments/octave-fuzz/fuzz_driver.py --mode "$mode" --seed "$seed" --examples 200 \
-              --scorer-commit "$GITHUB_SHA" --output-json "$RUNNER_TEMP/result.json" > "$RUNNER_TEMP/discovery.log" 2>&1
-            jq -e '.hunt | select(.executed_examples == 200 and (.divergences | length) == 0) |
-              {executed_examples, post_warmup_examples, active_adb_examples, active_mod_examples}' "$RUNNER_TEMP/result.json"
-          done
+          uv run --locked --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
+            python -I experiments/weekly/reference.py

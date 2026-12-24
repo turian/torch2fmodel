@@ -53,6 +53,17 @@ MODAL_PROFILE=turian /opt/homebrew/Cellar/modal/1.7.0/libexec/bin/python \
   --scorer-commit HEAD --mode all --examples 200 --seed 20260417 --run
 ```
 
+### Replaying a weekly failure
+
+[`experiments/weekly/reference.py`](../weekly/reference.py) runs all stages every week with seed `20260417`, then the bug-hunt with the public workflow run ID as its seed. A failed run prints one line. `FAIL numerical difference` (exit 1) means the engines disagreed. `NOT MEASURED` (exit 2) names a setup failure, timeout, worker crash, or failed control or incomplete coverage.
+
+The job log leaves out the failing signal. To replay it, we check out the failed commit on a Linux worker with GNU Octave `8.4.0` and FFmpeg, install the wheel as the workflow does, and pass the run ID. The driver's log and any report stay in the chosen directory:
+
+```sh
+uv run --locked --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
+  python -I experiments/weekly/reference.py replay private-replay RUN_ID
+```
+
 ## Limitations
 
 - Differential agreement on 200 generated waveforms and 32 edge cases does not establish exhaustive equivalence over all possible PCM16 waveforms, nor does it establish claims about listener preferences or training utility.
