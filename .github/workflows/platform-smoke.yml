@@ -188,14 +188,15 @@ jobs:
           assert torchmetrics.__version__ == '1.7.0', torchmetrics.__version__
           print('metrics floor verified:', platform.python_version(), torch.__version__, torchmetrics.__version__)
           "
-          # The two halves of the suite run side by side, each on one thread.
-          # The patterns are complements, so every test_*.py file is in exactly one half.
-          log="$RUNNER_TEMP/suite-a-to-i.log"
-          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p 'test_[a-i]*.py' -v \
-            > "$log" 2>&1 &
-          alongside=$!
-          status=0
-          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p 'test_[!a-i]*.py' -v || status=$?
-          wait "$alongside" || status=$?
-          cat "$log"
-          exit "$status"
+          # test_compat_safety and test_metric_distributed start two Gloo ranks, so the
+          # c* and m* files run first with nothing beside them. The other files then run
+          # as two halves side by side. The four patterns cover each test_*.py file once.
+          suite() {
+            "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "$1" -v
+          }
+          suite 'test_c*.py'
+          suite 'test_m*.py'
+          first_half() { suite 'test_[abd-k]*.py'; }
+          second_half() { suite 'test_[!a-km]*.py'; }
+          source "$GITHUB_WORKSPACE/scripts/ci_pair.sh"
+          run_ci_pair first_half second_half
