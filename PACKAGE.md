@@ -7,7 +7,8 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
-**This revision adds coverage checks to the details result.** We continue to pass
+**This version adds `require_score()`, `score_or_nan` and `profile` to the
+details result.** Releases through 0.9.6 lack them. We continue to pass
 the estimate first to `two_f_model(preds, target)` and `TwoFModel`. We use
 keyword arguments for `two_f_model_details(reference=target, degraded=preds)`.
 
@@ -176,6 +177,16 @@ inside a checkpointed region, so keep `merge_state`, `reset` and
 `load_state_dict` outside it. Saved-tensor reads outside backward are not
 caught.
 
+**Errors above 18 kHz or near DC can score 100.** The model analyzes 109 bands
+from 80 Hz to 18 kHz. In one test, tones at 18.5 kHz and above scored 100 while
+carrying 1.1 dB more power than the whole reference. The same tone at 4 kHz
+scored 32.91. A constant offset of 0.3, faded in and out, also scored 100. The
+score cannot report hiss above about 18.5 kHz or guide a model to remove it, so
+check those regions separately. We measured [one mono reference](https://github.com/turian/torch2fmodel/issues/325)
+on macOS arm64, and Linux x86-64 gave the same scores to two decimals, both on
+CPU with PyTorch 2.13.0.
+We have not replayed these cases on McGill, and we make no claim about audibility.
+
 **Stereo and mono polarity blind spot.** PEAQ Basic compares per-channel
 magnitude spectra independently, so the scorer cannot detect polarity
 inversion. Mono `(-x, x)` and single-channel stereo polarity reversal
@@ -238,14 +249,14 @@ fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).
 Scoring needs no model download, MATLAB or Octave.
 
-We track [0.9.6 qualification](https://github.com/turian/torch2fmodel/issues/526)
-separately. The [0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
-covers only the [published 0.9.5 files](https://pypi.org/project/torch2fmodel/0.9.5/#files).
-On Linux with Python 3.12.12, Torch 2.13.0+cpu and one thread, the maximum
-score difference from McGill was 2.14 × 10⁻¹⁴ points across 182 SASSEC pairs
-and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
+The [0.9.6 report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
+covers only the [published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files).
+On CPU, the score differed from McGill by less than 2.85 × 10⁻¹⁴ points across
+182 SASSEC pairs and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
 85, band 101 in three frozen cases. Sustained gradients exceeded tolerance
-at 41,954–46,720 of 131,072 samples. The table covers earlier releases.
+at 41,954–46,720 of 131,072 samples. The
+[0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+is separate, and the table covers earlier releases.
 
 | Check | `0.9.4` | `0.9.3` | `0.9.2` | `0.9.1` | `0.9.0` |
 | --- | --- | --- | --- | --- | --- |
