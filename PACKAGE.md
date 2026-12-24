@@ -253,9 +253,9 @@ In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support
-`torch.func.vmap`. These functions, `score`, `score_batch`, `features` and
-`features_batch` reject `vmap` inputs with a `RuntimeError`. For per-example
-gradients, differentiate `.sum()` on a batched call. The stateful `TwoFModel` module is not a `torch.func` transform target.
+`torch.func.vmap`, and both functions reject `vmap` inputs with a
+`RuntimeError`. For per-example gradients, differentiate `.sum()` on a batched
+call. The stateful `TwoFModel` module is not a `torch.func` transform target.
 Use `two_f_model` or `two_f_model_details` instead.
 
 ## What we checked

@@ -32,8 +32,12 @@ def _cuda_device_guard(device: torch.device):
     return nullcontext()
 
 
+# PyTorch's private functorch module. We look its helpers up once, here, so that ordinary
+# scoring still runs if a release drops one of them or the whole module.
+_functorch = getattr(torch._C, "_functorch", None)
+
 # is_grads_batched=True and vectorize=True run PyTorch's legacy vmap.
-_is_legacy_batched = getattr(torch._C._functorch, "is_legacy_batchedtensor", lambda _: False)
+_is_legacy_batched = getattr(_functorch, "is_legacy_batchedtensor", lambda _: False)
 
 
 def _legacy_level(x: torch.Tensor) -> int:
@@ -98,11 +102,11 @@ def _check_supported_device(device: torch.device, *, cpu_only: bool = False) -> 
         )
 
 
-# Private PyTorch helpers. If a release drops one, ordinary scoring must still run.
-# The data-dependent checks in scoring then make PyTorch itself refuse vmap.
-_wrapped_by_functorch = getattr(torch._C._functorch, "is_functorch_wrapped_tensor", lambda _: False)
-_is_batched = getattr(torch._C._functorch, "is_batchedtensor", lambda _: False)
-_get_unwrapped = getattr(torch._C._functorch, "get_unwrapped", lambda _: None)
+# Without these, our vmap refusal can be lost. PyTorch then refuses instead, at the first
+# check that depends on the mapped samples. A call without such a check returns its answer.
+_wrapped_by_functorch = getattr(_functorch, "is_functorch_wrapped_tensor", lambda _: False)
+_is_batched = getattr(_functorch, "is_batchedtensor", lambda _: False)
+_get_unwrapped = getattr(_functorch, "get_unwrapped", lambda _: None)
 
 
 def _is_functorch_wrapped(value: Any) -> bool:
