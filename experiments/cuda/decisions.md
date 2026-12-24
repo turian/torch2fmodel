@@ -117,7 +117,7 @@ cannot establish a training effect or uniquely select a derivative.
 
 The [0.9.6 record](https://github.com/turian/verify2fmodel/blob/v0.9.6/results/torch2fmodel/0.9.6/cuda.json)
 fails the same way on all eight GPUs. **The tolerance is not merely too tight.** The
-largest error is more than half the largest scalar gradient, and at that sample
+largest error is 46% to 59% of the largest scalar gradient, and at that sample
 the two gradients point in opposite directions. Neither is zero there. The record does
 not count exact zeros elsewhere.
 
@@ -146,9 +146,7 @@ failures. We keep the `FAIL` and the tolerance.
 **What this means for users:** where an estimate nearly equals its reference, or
 repeats from frame to frame, do not rely on individual gradient samples on any device.
 We have not run this comparison on a GPU since 0.9.6, or repeated the sign
-replacement above on that wheel. A related signal, which repeats every hop, still
-differed on a T4 at 18,247 of 98,304 samples with
-[a later development version](https://github.com/turian/torch2fmodel/commit/1fe53a14e04835ba45b3d10b383b2ff60a33f5c4).
+replacement above on that wheel.
 
 ## Replay
 
