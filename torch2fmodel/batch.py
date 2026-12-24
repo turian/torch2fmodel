@@ -126,6 +126,10 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, st
         tst_filtered = tst_f64.new_zeros((len(active), channels, 109))
         tst_state = ModulationState(tst_filtered, tst_filtered, tst_filtered)
 
+        # Split once. Slicing each tile separately would make backward() build a
+        # gradient of the whole signal for every tile, which is quadratic in duration.
+        tst_tiles = tst_windows.split(min(chunk_frames, stop), dim=1)
+
         local = list(range(len(active)))
         local_index = None
         modulation, weights, probability, steps = [], [], [], []
@@ -149,7 +153,7 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, st
                 if local_index is not None:
                     ref_samples = ref_samples.index_select(0, local_index)
                 ref_es = _excitation(_frame_power(ref_samples, window), constants).unsmeared
-            tst_samples = tst_windows[:, start:end]
+            tst_samples = tst_tiles[start // chunk_frames]
             if local_index is not None:
                 tst_samples = tst_samples.index_select(0, local_index)
             tst_es = _excitation(_frame_power(tst_samples, window), constants).unsmeared
