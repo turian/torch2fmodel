@@ -11,6 +11,7 @@ SCRIPT = """
 import torch
 from torch._functorch import pyfunctorch
 import torch2fmodel
+from torch2fmodel import batch, excitation, power, temporal
 from torch2fmodel.metric import TwoFModel
 
 del pyfunctorch.temporarily_clear_interpreter_stack
@@ -37,10 +38,29 @@ def same_gradient():
     actual = torch.func.grad(score)(degraded)
     assert expected.any() and torch.allclose(actual, expected), "wrong gradient"
 
-attempt("cold tables:", lambda: torch.func.grad(score)(degraded))
+TABLES = {
+    "excitation": lambda: excitation._excitation_constants("cpu"),
+    "spread": lambda: excitation._spread_lower(109, "cpu"),
+    "upper": lambda: excitation._basic_upper_base("cpu"),
+    "window": lambda: power._calibrated_window("cpu"),
+    "retention": lambda: temporal._basic_retention(0.03, "cpu"),
+    "noise": lambda: batch._noise_weight("cpu"),
+}
+
+def read(table):
+    value = table()
+    for tensor in value if isinstance(value, tuple) else (value,):
+        tensor.numpy()
+
+for name, table in TABLES.items():
+    attempt(name + " under grad:", lambda: torch.func.grad(lambda x: (table(), x.sum())[1])(degraded))
+    attempt(name + " after:", lambda: read(table))
 attempt("metric:", lambda: torch.func.grad(build)(degraded))
-attempt("plain:", lambda: score(degraded))
-attempt("warm tables:", same_gradient)
+for table in (excitation._excitation_constants_cpu, excitation._spread_lower_cpu, excitation._basic_upper_base_cpu,
+              power._calibrated_window_cpu, temporal._basic_retention_cpu, batch._noise_weight_cpu):
+    table.cache_clear()
+attempt("cold score:", same_gradient)
+attempt("warm score:", same_gradient)
 """
 
 
@@ -50,6 +70,10 @@ class TransformSuspension(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stderr)
         lines = run.stdout.splitlines()
         print(run.stdout, file=sys.stderr)
-        for line, label in zip(lines, ("cold tables:", "metric:")):
-            self.assertRegex(line, f"^{label} RuntimeError .*outside torch.func transforms")
-        self.assertEqual(lines[2:], ["plain: ok", "warm tables: ok"])
+        tables = ("excitation", "spread", "upper", "window", "retention", "noise")
+        for name, refused, after in zip(tables, lines[0:12:2], lines[1:12:2]):
+            self.assertRegex(refused, f"^{name} under grad: RuntimeError .*outside torch.func transforms")
+            self.assertEqual(after, f"{name} after: ok")
+        self.assertRegex(lines[12], "^metric: RuntimeError .*outside torch.func transforms")
+        # Scoring builds its tables where PyTorch has already set the transform aside.
+        self.assertEqual(lines[13:], ["cold score: ok", "warm score: ok"])
