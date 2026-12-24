@@ -5,9 +5,8 @@ from typing import NamedTuple
 
 import torch
 
-from ._tables import _building_table
 from ._basic_bands import BANDS_HZ
-from .reducers import _CudaTableCache, _cuda_device_guard, _is_functorch_wrapped, _normalize_device
+from .reducers import _building_table, _CudaTableCache, _cuda_device_guard, _is_functorch_wrapped, _normalize_device
 
 
 class TemporalSpread(NamedTuple):

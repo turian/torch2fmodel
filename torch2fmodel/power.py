@@ -4,8 +4,7 @@ import math
 
 import torch
 
-from ._tables import _building_table
-from .reducers import _CudaTableCache, _normalize_device
+from .reducers import _building_table, _CudaTableCache, _normalize_device
 
 
 def _calibration_gain() -> float:

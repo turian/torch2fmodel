@@ -5,7 +5,6 @@ from typing import NamedTuple
 import torch
 from torch.nn.functional import pad
 
-from ._tables import _building_table
 from .detection import _detection
 from .excitation import _excitation, _excitation_constants
 from .modulation import ModulationState, _modulation_detached as _modulation
@@ -16,6 +15,7 @@ from .reducers import (
     _CudaTableCache,
     _SafeLog10Mean,
     _WeightedChannelMean,
+    _building_table,
     _check_supported_device,
     _cuda_device_guard,
     _normalize_device,

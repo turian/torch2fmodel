@@ -1,13 +1,11 @@
 """McGill Basic temporal reductions on ordered, retained frame precursors."""
-from contextlib import nullcontext
+from contextlib import contextmanager, nullcontext
 import math
 import threading
 from typing import Any, NamedTuple
 
 import torch
 from torch.autograd import forward_ad
-
-from ._tables import _building_table
 
 
 MODULATION_DELAY_FRAMES = 24  # ceil(0.5 seconds × 48000 Hz / 1024 samples)
@@ -130,6 +128,25 @@ def _reject_vmap(*values: Any) -> None:
                     "waveforms directly to two_f_model or two_f_model_details instead"
                 )
             value = _get_unwrapped(value)
+
+
+try:
+    from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack as _leave_transforms
+except ImportError:  # Private. Without it only a first call inside a nested transform misbehaves.
+    _leave_transforms = nullcontext
+
+
+@contextmanager
+def _building_table():
+    """Leave inference mode, autograd, CPU autocast and torch.func transforms.
+
+    A tensor made inside a transform belongs to it. If we cached one, every later
+    transform in the process would fail with an internal PyTorch error.
+    """
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with _leave_transforms(), exit_inference, torch.no_grad():
+        with torch.amp.autocast(device_type="cpu", enabled=False):
+            yield
 
 
 class _CudaCacheInfo(NamedTuple):
@@ -333,6 +350,12 @@ def _anchor_active_ref(x: torch.Tensor, w: torch.Tensor) -> tuple[torch.Tensor, 
     return pos, x_ref
 
 
+def _keep_unweighted(r_u: torch.Tensor, er: torch.Tensor, r: torch.Tensor, pos: torch.Tensor) -> torch.Tensor:
+    """Put back entries of r with zero weight. They add nothing to a weighted sum, except its derivative by w."""
+    rest = _scale_pow2(r, -er)
+    return torch.where(pos | ~torch.isfinite(rest), r_u, rest)
+
+
 def _weighted_mean_shifted(
     x: torch.Tensor,
     w: torch.Tensor,
@@ -350,6 +373,7 @@ def _weighted_mean_shifted(
     r = x - x_ref
     r_active = torch.where(pos, r, 0.0)
     r_u, er = _row_normalize_pow2(r_active)
+    r_u = _keep_unweighted(r_u, er, r, pos)
     mean_r_u = (r_u * w_s).cumsum(-1)[..., -1:] / w_total_s
     mean_r = _scale_pow2(mean_r_u, er)
     return x_ref, r, mean_r
@@ -443,6 +467,7 @@ def _project_x_tangent(
     r = x - x_ref
     r_active = torch.where(pos, r, 0.0)
     r_u, er = _row_normalize_pow2(r_active)
+    r_u = _keep_unweighted(r_u, er, r, pos)
     sum_wr_u = (r_u * w_s_u).cumsum(-1)[..., -1:]
     er_el = _frexp_exp(r)
     r_el_u = _scale_pow2(r, -er_el)

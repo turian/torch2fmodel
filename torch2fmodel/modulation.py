@@ -102,10 +102,12 @@ def _safe_pow03_d2_term(
     d1_u = _scale_pow2(d1, -ed1)
     es_u = _scale_pow2(safe_es, -ees)
     mantissa = (-0.7) * (a_u * b_u) * (d1_u / es_u)
-    term = _scale_pow2_safe(mantissa, ea + eb + ed1 - ees)
+    exponent = ea + eb + ed1 - ees
+    term = _scale_pow2_safe(mantissa, exponent)
     # Normalize -0.0 from zero a or b to +0.0 while preserving signed inf and nan,
-    # and short-circuit when both factors are zero so functional.hvp avoids (+inf)*0=NaN.
-    return torch.where(positive & ((a != 0) | (b != 0)), term + 0.0, 0.0)
+    # and short-circuit when both factors are zero and the scale would overflow, so that
+    # functional.hvp avoids (+inf)*0=NaN. Otherwise a zero product keeps its derivatives.
+    return torch.where(positive & ((a != 0) | (b != 0) | (exponent < 1000)), term + 0.0, 0.0)
 
 
 def _with_graph(es: torch.Tensor, out: torch.Tensor) -> torch.Tensor:

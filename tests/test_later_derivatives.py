@@ -98,6 +98,28 @@ class LaterDerivatives(unittest.TestCase):
                         reference=reference, degraded=degraded + torch.einsum("i,ibct->bct", p, directions),
                         channel_dim=1), output).sum(), third=third)
 
+    def test_zero_factors_keep_their_derivatives(self):
+        # A zero weight, and a loss at its exact minimum. The plain formulas are the reference.
+        jacrev, jacfwd, hvp = torch.func.jacrev, torch.func.jacfwd, torch.autograd.functional.hvp
+        x = _noise((1, 4), 1).abs() + 0.3
+        w = torch.tensor([[0.7, 0.0, 1.2, 0.4]], dtype=torch.float64)
+
+        def by_both(mean, a, b, c):
+            return a(b(c(lambda t: mean(t[:1], t[1:]).square().sum())))(torch.cat((x, w)))
+
+        for order in ((jacrev, jacrev, jacrev), (jacfwd, jacfwd, jacrev), (jacfwd, jacfwd, jacfwd)):
+            with self.subTest(order=[f.__name__ for f in order]):
+                got = by_both(_WeightedChannelMean.apply, *order)
+                want = by_both(lambda x, w: (x * w).sum(-1) / w.sum(-1), jacrev, jacrev, jacrev)
+                torch.testing.assert_close(got, want, rtol=1e-10, atol=1e-10)
+
+        def through_hvp(power):
+            p = x[0].clone().requires_grad_()
+            product = hvp(lambda p: (power(p) - x[0] ** 0.3).square().sum(), p, torch.ones_like(p), create_graph=True)[1]
+            return torch.autograd.grad(product.sum(), p)[0]
+
+        torch.testing.assert_close(through_hvp(_SafePow03.apply), through_hvp(lambda p: p**0.3), rtol=1e-10, atol=1e-10)
+
     def test_vmap_of_a_weight_and_reverse_over_forward(self):
         x, w = _noise((2, 6), 1).abs() + 0.3, _noise((2, 6), 2).abs() + 0.3
         x[1] = x[0].flip(0)
