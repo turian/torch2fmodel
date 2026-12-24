@@ -15,13 +15,13 @@ permissions:
   contents: read
 
 concurrency:
-  group: first-slice-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: first-slice-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   torch:
     name: PyTorch feature scores and gradients
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,9 +59,13 @@ jobs:
       - name: Replay calibration, gradients, FFT and archived features
         run: make test
 
+      # A short subset keeps the devbox target working. The wheel workflow runs the whole suite.
+      - name: Run the devbox test target on the public API tests
+        run: make box-test UNITTEST_ARGS="-v -p test_api.py"
+
   mcgill:
     name: Original McGill stereo and frame witnesses
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -71,6 +75,7 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -qy install --no-install-recommends octave
+          octave-cli --quiet --no-gui --norc --eval "printf('FFTW threads %d, planner %s\n', fftw('threads'), fftw('planner'))"
           mkdir -p "$RUNNER_TEMP/inputs/extras"
           curl --fail --location --silent --show-error --retry 2 -o "$RUNNER_TEMP/inputs/extras/mcgill.tar.gz" \
             https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz

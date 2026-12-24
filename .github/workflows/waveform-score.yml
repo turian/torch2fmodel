@@ -70,8 +70,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: waveform-score-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: waveform-score-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -270,6 +270,7 @@ jobs:
       - name: Check frame schedules, waveform contracts, both gradient paths, six traces and all 182 pairs
         if: matrix.python == '3.12.12'
         working-directory: ${{ runner.temp }}
+        shell: bash
         env:
           PYTHONPATH: ${{ github.workspace }}/experiments/first-slice
           DEVBOX_DATA_DIR: ${{ runner.temp }}
@@ -291,6 +292,7 @@ jobs:
           python "$root/batch/probe_gradients.py" --device cpu | tee "$results/gradients.log"
           source "$GITHUB_WORKSPACE/scripts/ci_pair.sh"
           # Each census uses one Torch thread and reads the same immutable corpus.
+          # scripts/test_ci_pair.sh checks the pair helper. The McGill trace workflow runs it.
           batch() {
             python "$root/batch/verify.py" --device cpu --corpus-dir "$RUNNER_TEMP" | tee "$results/batch.log"
           }

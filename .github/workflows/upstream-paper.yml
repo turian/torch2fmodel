@@ -33,7 +33,7 @@ concurrency:
 
 jobs:
   compare:
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: ${{ inputs.wheel_probes && 35 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -46,6 +46,7 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -qy install --no-install-recommends octave
+          octave-cli --quiet --no-gui --norc --eval "printf('FFTW threads %d, planner %s\n', fftw('threads'), fftw('planner'))"
           python -m pip install --only-binary=:all: --require-hashes -r experiments/six-pairs/requirements.lock
           bash .github/stage-rust.sh
       - name: Stage pinned upstream sources

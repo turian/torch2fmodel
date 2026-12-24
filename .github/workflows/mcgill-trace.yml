@@ -52,6 +52,7 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -qy install --no-install-recommends octave
+          octave-cli --quiet --no-gui --norc --eval "printf('FFTW threads %d, planner %s\n', fftw('threads'), fftw('planner'))"
           octave --version
           mkdir -p "$DEVBOX_DATA_DIR/extras"
           curl --fail --silent --show-error --location --retry 2 -o "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" \
