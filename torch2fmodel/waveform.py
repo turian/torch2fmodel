@@ -9,7 +9,7 @@ from .excitation import _internal_noise, mcgill_excitation
 from .modulation import ModulationState, _modulation_detached, mcgill_modulation
 from .power import mcgill_frame_power
 from .read_plan import McGillReadPlan, mcgill_read_plan
-from .reducers import _check_supported_device, adb_b, avg_mod_diff_1b
+from .reducers import _check_supported_device, _reject_vmap, adb_b, avg_mod_diff_1b
 from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import mcgill_retention, temporal_spread
 
@@ -28,6 +28,7 @@ class _Precursors(NamedTuple):
 
 
 def _precursors(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000) -> _Precursors:
+    _reject_vmap(reference, test)
     plan = mcgill_read_plan(reference, sample_rate=sample_rate)
     if not isinstance(test, torch.Tensor) or test.layout != torch.strided or test.is_nested:
         raise TypeError("Expected dense test samples as int16 or float64 PCM-count amplitudes")

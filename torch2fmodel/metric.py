@@ -25,7 +25,7 @@ except ModuleNotFoundError as exc:
 
 from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
-from .reducers import _autocast_disabled, _check_supported_device, _cuda_device_guard
+from .reducers import _autocast_disabled, _check_supported_device, _cuda_device_guard, _is_functorch_wrapped
 from .score import _compiler_disable
 
 
@@ -49,13 +49,6 @@ def _in_autograd_backward() -> bool:
     recomputation that this check does not catch.
     """
     return torch._C._current_graph_task_id() != -1
-
-
-def _is_functorch_wrapped(value: Any) -> bool:
-    if not isinstance(value, Tensor):
-        return False
-    check = getattr(torch._C._functorch, "is_functorch_wrapped_tensor", None)
-    return bool(check(value)) if check is not None else False
 
 
 _INTEGER_STATE_DTYPES = (

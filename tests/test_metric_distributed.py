@@ -10,6 +10,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from unittest.mock import patch
 import warnings
@@ -1186,6 +1187,53 @@ def _trace_points(invoke, metric) -> list[tuple[str, str, int, str]]:
     return points
 
 
+def _interrupt_stops(points) -> list[int]:
+    """Every event in metric.py and grad_mode.py, every 10th elsewhere, and the last three."""
+    return [
+        index
+        for index, (filename, _, _, _) in enumerate(points, 1)
+        if filename in ("metric.py", "grad_mode.py") or index % 10 == 0 or index > len(points) - 3
+    ]
+
+
+def _interrupt_raises(invoke, metric, stop: int) -> bool:
+    """Raise KeyboardInterrupt at one trace event and report whether the caller sees it."""
+    seen = 0
+
+    def interrupt(frame, event, arg):
+        nonlocal seen
+        if event in ("call", "line", "return"):
+            seen += 1
+            if seen == stop:
+                sys.settrace(None)
+                raise KeyboardInterrupt
+        return interrupt
+
+    sys.settrace(interrupt)
+    try:
+        invoke(metric)
+    except KeyboardInterrupt:
+        return True
+    finally:
+        sys.settrace(None)
+    return False
+
+
+def _losing_late_interrupts(call):
+    """Swallow an interrupt that arrives as call returns, after its work is done."""
+    def losing(self, *args, **kwargs):
+        count = self.update_count
+        try:
+            return call(self, *args, **kwargs)
+        except KeyboardInterrupt as error:
+            # Python versions differ on whether a frame interrupted as it returns is listed.
+            names = [name for _, _, name, _ in traceback.extract_tb(error.__traceback__)]
+            if self.update_count > count and len([n for n in names if n != "interrupt"]) <= 2:
+                return None
+            raise
+    return losing
+
+
 @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class ForwardAdAndInterruptHardening(unittest.TestCase):
     def _assert_snapshot_unchanged(self, metric, before: tuple) -> None:
@@ -1374,39 +1422,18 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                             torch.set_grad_enabled(grad_enabled)
                             invoke(make_metric())
                             points = _trace_points(invoke, make_metric())
-                            selected = [
-                                index
-                                for index, (filename, _, _, _) in enumerate(points, 1)
-                                if filename in ("metric.py", "grad_mode.py") or index % 10 == 0
-                            ]
+                            selected = _interrupt_stops(points)
                             self.assertTrue(selected)
                             for stop in selected:
                                 torch.set_grad_enabled(grad_enabled)
                                 metric = make_metric()
                                 before = _metric_snapshot(metric)
-                                seen = 0
-
-                                def interrupt(frame, event, arg, stop=stop):
-                                    nonlocal seen
-                                    if event in ("call", "line", "return"):
-                                        seen += 1
-                                        if seen == stop:
-                                            sys.settrace(None)
-                                            raise KeyboardInterrupt
-                                    return interrupt
-
-                                sys.settrace(interrupt)
-                                raised = False
-                                try:
-                                    invoke(metric)
-                                except KeyboardInterrupt:
-                                    raised = True
-                                finally:
-                                    sys.settrace(None)
-                                    # Interrupts injected inside torch.amp.autocast.__enter__ can
-                                    # leave PyTorch's thread-local autocast nesting counter elevated.
-                                    if points[stop - 1][0] == "autocast_mode.py":
-                                        _restore_autocast()
+                                raised = _interrupt_raises(invoke, metric, stop)
+                                # An interrupt while entering or leaving torch.amp.autocast, in
+                                # metric.py or in PyTorch, can leave its thread-local nesting
+                                # counter elevated. Later calls would then make fewer events
+                                # and could end before their last stop.
+                                _restore_autocast()
                                 self.assertTrue(
                                     raised,
                                     f"{mode}@{stop} ({points[stop - 1]}) swallowed KeyboardInterrupt",
@@ -1468,24 +1495,7 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                                 metric = _NoGradRestoreMetric()
                                 metric.update(preds, target)
                                 metric.compute()
-                                seen = 0
-
-                                def interrupt(frame, event, arg, stop=stop):
-                                    nonlocal seen
-                                    if event in ("call", "line", "return"):
-                                        seen += 1
-                                        if seen == stop:
-                                            sys.settrace(None)
-                                            raise KeyboardInterrupt
-                                    return interrupt
-
-                                sys.settrace(interrupt)
-                                try:
-                                    invoke(metric)
-                                except KeyboardInterrupt:
-                                    pass
-                                finally:
-                                    sys.settrace(None)
+                                _interrupt_raises(invoke, metric, stop)
                                 if not torch.is_grad_enabled():
                                     flipped += 1
                             self.assertGreater(flipped, 0, f"Control did not observe grad flip in {mode}")
@@ -1493,6 +1503,35 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                 sys.settrace(None)
                 torch.set_grad_enabled(saved_grad)
                 _restore_autocast()
+
+    def test_interrupt_sweep_notices_an_interrupt_lost_at_the_very_end(self):
+        # Negative control for the sweep above, whatever the number of events.
+        class LosesForward(twof.TwoFModel):
+            __call__ = _losing_late_interrupts(twof.TwoFModel.__call__)
+
+        class LosesUpdate(twof.TwoFModel):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                update = self.update
+                self.update = _losing_late_interrupts(lambda _, *args: update(*args)).__get__(self)
+
+        preds, target = torch.tensor([0.2, -0.3]), torch.tensor([0.0, 0.1])
+        sync = {"dist_sync_on_step": True, "distributed_available_fn": lambda: True,
+                "dist_sync_fn": lambda value, group=None: [value]}
+        with patch.object(metric_module, "two_f_model", _fast_stub_score):
+            for mode, broken, kwargs, invoke in (
+                ("forward", LosesForward, {}, lambda m: m(preds, target)),
+                ("forward_sync", LosesForward, sync, lambda m: m(preds, target)),
+                ("update", LosesUpdate, {}, lambda m: m.update(preds, target)),
+            ):
+                for cls in (broken, twof.TwoFModel):
+                    with self.subTest(mode=mode, cls=cls.__name__):
+                        invoke(cls(**kwargs))
+                        points = _trace_points(invoke, cls(**kwargs))
+                        late = [stop for stop in _interrupt_stops(points) if stop > len(points) - 3]
+                        self.assertEqual(len(late), 3)
+                        raised = [_interrupt_raises(invoke, cls(**kwargs), stop) for stop in late]
+                        self.assertEqual(all(raised), cls is not broken, raised)
 
     def test_generator_exit_and_abandoned_restore_context(self):
         preds = torch.tensor([0.2, -0.3])
