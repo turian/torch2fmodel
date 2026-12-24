@@ -259,7 +259,7 @@ class VerificationObserversContractTest(unittest.TestCase):
         self.assertIsNone(ok_case["merge_state"]["error"])
 
         self.assertIsNotNone(bad_case["load_error"])
-        self.assertEqual(bad_case["load_error"]["type"], "ValueError")
+        self.assertEqual(bad_case["load_error"]["type"], "RuntimeError")
         self.assertEqual(bad_case["post_load"]["sum_score"]["value"], 100.0)
         self.assertEqual(bad_case["post_load"]["total"], 1)
 

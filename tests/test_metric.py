@@ -941,7 +941,7 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
                     metric.merge_state({"sum_score": state["sum_score"].double(), "total": state["total"]})
             self.assertEqual((metric.sum_score.item(), metric.total.item()), (0.0, 0))
         # A narrow saved dtype rounds 100 * total: float16 stores 65500 as 65504.
-        for dtype, total in ((torch.float16, 655), (torch.bfloat16, 3), (torch.float32, 3)):
+        for dtype, total in ((torch.float16, 655), (torch.bfloat16, 11), (torch.float32, 3)):
             with self.subTest(rounded=dtype):
                 saved = torch.tensor(100.0 * total, dtype=dtype)
                 metric.load_state_dict({"sum_score": saved, "total": torch.tensor(total)})

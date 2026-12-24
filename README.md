@@ -522,7 +522,7 @@ of 32 bits or fewer to `float64` and `int64`. We copy them to the metric's
 device, or with `assign=True` keep the checkpoint's, where both must agree. We
 reject other types, a nonfinite or negative value, a nonzero sum over no
 examples and a sum above 100 per example. Clipped scores cannot reach such a sum.
-We allow 0.4% above it, the most that rounding to `bfloat16` can add. A rejected
+We allow 0.4% above it, the most that one save rounded to `bfloat16` can add. A rejected
 checkpoint raises `RuntimeError` through PyTorch's own error list and leaves the
 metric's totals unchanged. When the metric sits inside a larger module, the
 other modules still load, as with any PyTorch load error.
