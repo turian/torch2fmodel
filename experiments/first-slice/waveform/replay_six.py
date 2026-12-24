@@ -188,7 +188,7 @@ def synthetic(record):
 
 
 def check_compatibility(record):
-    """Exercise the installed scorer and a difference hidden by three-place rounding."""
+    """Exercise the installed scorer, a shifted expectation and a scorer fault hidden by rounding."""
     actual = synthetic(record)
     expected = record["historical"]["raw"]
     changed = expected + 1e-5
@@ -200,7 +200,21 @@ def check_compatibility(record):
         print(f"Rejected same-rounding control: {exc}")
     else:
         raise ValueError("Missed a raw score change of 1e-5")
-    check_scalar(actual, expected, 4e-8, "Restored synthetic raw score")
+
+    calibrate = waveform.score_from_features
+
+    def faulty(*features):
+        score = calibrate(*features)
+        return score._replace(raw=score.raw + 1e-5)
+
+    try:
+        with patch.object(waveform, "score_from_features", faulty):
+            synthetic(record)
+    except ValueError as exc:
+        print(f"Rejected scorer fault: {exc}")
+    else:
+        raise ValueError("Missed a scorer fault of 1e-5")
+    check_scalar(synthetic(record), expected, 4e-8, "Restored synthetic raw score")
 
 
 def main():
