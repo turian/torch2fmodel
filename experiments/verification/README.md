@@ -10,6 +10,14 @@ checks the observations against its own expectations.
   channel, and reports the installed module, read plan, features and score.
 - `observe_gate.py` reads five-sample windows or portable calibration and
   boundary recipes. It records the wheel and input hashes.
+- `observe_gpu_sweep.py` runs on one CUDA device. It reads verifier-supplied
+  float32 triples of one-second signals (reference, degraded and gradient
+  direction) and reports the installed wheel's scores, features and
+  directional slope on the CPU and on the device, one case at a time and as a
+  reversed batch. It also records the device identity, peak allocation and
+  whether `libnvrtc` was mapped. The verifier's
+  [GPU sweep reader](https://github.com/turian/verify2fmodel/blob/main/docs/gpu-sweep.md)
+  pins this file's revision and digest.
 - `observe_window.py` reads one JSON object per line with mono PCM16 integer
   arrays `reference` and `test`. We record actual reads, pre-window samples,
   FFT inputs and the features and scores from the same CPU waveform call.
