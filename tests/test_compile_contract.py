@@ -523,19 +523,26 @@ class Score(torch.nn.Module):
 assert twof.two_f_model_details(reference=reference, degraded=degraded).adb_b > 0
 exported = torch.export.draft_export(Score(), (degraded,)).module()
 
-def backward(fn):
-    preds = degraded.clone().requires_grad_()
+def backward(fn, x):
+    preds = x.clone().requires_grad_()
     return torch.autograd.grad(fn(preds), preds)[0]
 
-def forward(fn):
-    return jvp(fn, (degraded,), (direction,))[1]
+def forward(fn, x):
+    return jvp(fn, (x,), (direction,))[1]
 
-assert same_bits(exported(degraded), Score()(degraded))
-for derivative in (backward, lambda fn: grad(fn)(degraded), forward):
-    want, got = derivative(Score()), derivative(exported)
-    # A captured graph differentiates the forward operations, so only rounding may differ.
-    assert want.any() and (got - want).norm() <= 1e-10 * want.norm(), (
-        (got - want).norm() / want.norm(), got.norm() / want.norm())
+def second(fn, x):
+    preds = x.clone().requires_grad_()
+    gradient, = torch.autograd.grad(fn(preds), preds, create_graph=True)
+    return torch.autograd.grad((gradient * direction).sum(), preds)[0]
+
+# The second point is not the example the program was exported with.
+for x in (degraded, 0.9 * degraded):
+    assert same_bits(exported(x), Score()(x))
+    for derivative in (backward, lambda fn, x: grad(fn)(x), forward, second):
+        want, got = derivative(Score(), x), derivative(exported, x)
+        # A captured graph differentiates the forward operations, so only rounding may differ.
+        assert want.any() and (got - want).norm() <= 1e-10 * want.norm(), (
+            (got - want).norm() / want.norm(), got.norm() / want.norm())
 """
 
 
