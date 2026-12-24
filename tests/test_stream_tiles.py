@@ -1,0 +1,86 @@
+"""Compare the CUDA tile recurrence with the per-frame stages that CPU scoring runs.
+
+_advance_stream uses the same operations on both devices, so this also runs on CPU.
+"""
+import unittest
+
+import torch
+
+from torch2fmodel import batch
+from torch2fmodel.modulation import ModulationState
+from torch2fmodel.temporal import _basic_retention, _temporal_spread
+
+DEVICES = ["cpu"] + (["cuda"] if torch.cuda.is_available() else [])
+FRAMES = 33
+
+
+def _excitation(device):
+    g = torch.Generator().manual_seed(5)
+    es = torch.rand((2, FRAMES, 2, 109), dtype=torch.float64, generator=g).pow(8) * 1e6
+    es[0, 5:9] = 0  # Silence between sounds leaves only the carried state.
+    es[1, 20] = es[1, 19]  # An unchanged frame puts the difference at its kink.
+    return es.to(device)
+
+
+def _by_frame(ref_es, tst_es, temporal, modulation, noise):
+    zero = ref_es.new_zeros(ref_es[:, 0].shape)
+    filtered = [zero, zero]
+    states = [ModulationState(zero, zero, zero)] * 2
+    rows = []
+    for ref, tst in zip(ref_es.unbind(1), tst_es.unbind(1), strict=True):
+        spread = [_temporal_spread(es, f, temporal) for es, f in zip((ref, tst), filtered, strict=True)]
+        filtered = [s.filtered for s in spread]
+        value, weight, ref_pattern, tst_pattern, *states = batch._modulation(ref, tst, *states, modulation, noise)
+        rows.append((spread[0].pattern, spread[1].pattern, ref_pattern, tst_pattern, states[0].average))
+    return [torch.stack(column, 1) for column in zip(*rows, strict=True)]
+
+
+def _by_tile(ref_es, tst_es, temporal, modulation, size, *, carry=1):
+    columns = []
+    for es in (ref_es, tst_es):
+        zero = es.new_zeros(es[:, 0].shape)
+        filtered, state, rows = zero, ModulationState(zero, zero, zero), []
+        for tile in es.split(size, 1):
+            pattern, change, average, filtered, state = batch._advance_stream(
+                tile, carry * filtered, state, temporal, modulation)
+            rows.append((pattern, change, average))
+        columns.append([torch.cat(column, 1) for column in zip(*rows, strict=True)])
+    (rp, rc, ra), (tp, tc, _) = columns
+    return [rp, tp, rc, tc, ra]
+
+
+class StreamTileTests(unittest.TestCase):
+    def test_tiles_match_the_per_frame_stages(self):
+        for device in DEVICES:
+            temporal, modulation = _basic_retention(0.030, device), _basic_retention(0.050, device)
+            self.assertTrue(bool((temporal > 0).all() and (modulation > 0).all()))
+            noise = batch._noise_weight(device)
+            ref_es = _excitation(device)
+            source = ref_es.flip(-1) * 0.5
+            seeds = [torch.rand(ref_es.shape, dtype=torch.float64, generator=torch.Generator().manual_seed(i)).to(device)
+                     for i in range(2)]
+
+            def gradient(rows, x):
+                return torch.autograd.grad((rows[1] * seeds[0]).sum() + (rows[3] * seeds[1]).sum(), x)[0]
+
+            x = source.clone().requires_grad_()
+            expected = _by_frame(ref_es, x, temporal, modulation, noise)
+            wanted = gradient(expected, x)
+            for size in (1, 2, 16, 17, 32, FRAMES):
+                with self.subTest(device=device, size=size):
+                    y = source.clone().requires_grad_()
+                    actual = _by_tile(ref_es, y, temporal, modulation, size)
+                    # CPU pow can differ in the last bit between layouts, so CPU
+                    # scoring keeps the per-frame stages and gets a rounding bound here.
+                    if device == "cuda":
+                        self.assertTrue(all(torch.equal(a, e) for a, e in zip(actual, expected, strict=True)))
+                    for a, e in zip(actual, expected, strict=True):
+                        torch.testing.assert_close(a, e, rtol=1e-13, atol=0)
+                    torch.testing.assert_close(gradient(actual, y), wanted, rtol=1e-12, atol=1e-12)
+            # Dropping the state carried between tiles must be noticed.
+            broken = _by_tile(ref_es, source, temporal, modulation, 16, carry=0)
+            self.assertFalse(torch.allclose(broken[1], expected[1], rtol=1e-6, atol=0))
+
+
+if __name__ == "__main__":
+    unittest.main()
