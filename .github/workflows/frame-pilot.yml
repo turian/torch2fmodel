@@ -54,6 +54,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/locked-python
+      - name: Check that the trigger paths still cover the pilot inputs
+        run: /usr/bin/python3 -B experiments/mcgill-reference/test_triggers.py -v
       - name: Install Octave
         run: |
           sudo apt-get -qq update

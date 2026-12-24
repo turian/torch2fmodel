@@ -9,7 +9,7 @@ TRACE, WHEEL, PILOT = "mcgill-trace", "waveform-score", "frame-pilot"
 # Directories that the experiment scripts put on sys.path.
 IMPORT_DIRS = tuple(ROOT / "experiments" / name for name in
                     ("six-pairs", "first-slice/mcgill", "upstream-paper", "frozen-challenge", "batch",
-                     "first-slice/waveform"))
+                     "first-slice/waveform", "first-slice/temporal"))
 
 
 def workflow(name):
@@ -110,7 +110,10 @@ class TriggerPaths(unittest.TestCase):
         self.assertIn("uses: ./.github/actions/observer-control", workflow(WHEEL))
         for job in (TRACE, WHEEL):
             self.assertIn(f"uses: ./.github/workflows/{job}.yml", workflow("release-qualification"))
-        for path in imported(*(f"experiments/{script}" for script in replays)):
+        paths = imported(*(f"experiments/{script}" for script in replays))
+        # replay_six.py reaches this through a sys.path entry; an unresolved name is skipped.
+        self.assertIn("experiments/first-slice/temporal/fixture.py", paths)
+        for path in paths:
             self.check(WHEEL, path, True)
 
     def test_frame_pilot_inputs(self):
