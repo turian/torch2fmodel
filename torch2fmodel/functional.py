@@ -7,7 +7,7 @@ import torch
 
 from .batch import _BatchPrecursors, _check_chunk_frames, _score_details_batch, score_batch
 from .read_plan import _check_sample_rate
-from .reducers import _check_supported_device, _cuda_device_guard
+from .reducers import _check_supported_device, _cuda_device_guard, _reject_vmap
 from .score import _compiler_disable
 
 
@@ -114,6 +114,7 @@ def _prepare_normalized(
 ) -> tuple[torch.Tensor, torch.Tensor, tuple[int, ...], torch.device]:
     _check_fs(fs)
     _check_chunk_frames(chunk_frames)
+    _reject_vmap(preds, target)
     for name, value in ((preds_name, preds), (target_name, target)):
         if (not isinstance(value, torch.Tensor) or value.layout != torch.strided or value.is_nested
                 or value.dtype not in (torch.float32, torch.float64)):
@@ -124,16 +125,6 @@ def _prepare_normalized(
     _check_supported_device(target.device)
     if preds.device != target.device:
         raise ValueError("Both inputs must share a CPU or CUDA device")
-    for tensor in (preds, target):
-        current = tensor
-        while torch._C._functorch.is_functorch_wrapped_tensor(current):
-            if torch._C._functorch.is_batchedtensor(current):
-                raise RuntimeError(
-                    "torch2fmodel does not support torch.func.vmap because scoring uses "
-                    "data-dependent frame selection and detection thresholds; pass batched "
-                    "waveforms directly to two_f_model or two_f_model_details instead"
-                )
-            current = torch._C._functorch.get_unwrapped(current)
     if channel_dim is None:
         preds, target = preds.unsqueeze(-2), target.unsqueeze(-2)
     else:
