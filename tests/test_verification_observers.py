@@ -158,6 +158,18 @@ class VerificationObserversContractTest(unittest.TestCase):
             for outcome in seen["matched"]:
                 self.assertAlmostEqual(outcome["value"], means[0], delta=1e-9)
 
+    @unittest.skipIf(sys.version_info >= (3, 14), "torch.jit.trace is not supported on Python 3.14+")
+    def test_traced_scoring_observer_json_contract(self):
+        mod = _load_observer("traced_scoring")
+        recipe = {"schema": "traced-scoring-recipe-v1", "samples": 5120, "reference_seed": 4, "noise_seed": 5,
+                  "active": {"all": [0, 5120], "none": [0, 0]}, "examples": ["none"]}
+        obs = json.loads(json.dumps(mod.observe_recipe(json.dumps(recipe).encode()), allow_nan=False))
+        self.assertEqual(obs["schema"], "traced-scoring-observation-v1")
+        self.assertEqual(list(obs["results"]), list(mod.ENTRIES))
+        for result in obs["results"].values():
+            self.assertEqual(list(result["eager"]), ["all", "none"])
+            self.assertIn("does not support torch.jit.trace", result["traced"]["none"]["error"])
+
     def test_nested_forward_mode_observer_json_contract(self):
         mod = _load_observer("nested_forward_mode")
         recipe = {"schema": "nested-forward-recipe-v1", "modulation": [1, 3], "weights": [0, 1], "warmup_frames": 24}

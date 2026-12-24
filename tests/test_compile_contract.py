@@ -7,6 +7,7 @@ from pathlib import Path
 import subprocess
 import sys
 import unittest
+import warnings
 
 import torch
 
@@ -458,6 +459,28 @@ for stage, point in ((lambda s: adb_b(probability, s), steps),
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
         _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
+
+    @unittest.skipIf(sys.version_info >= (3, 14), "torch.jit.trace is not supported on Python 3.14+")
+    def test_jit_trace_is_refused(self):
+        # A trace records the example's frame selection as constants. Traced on
+        # silence, the scorer gave 100 for every later input.
+        import torch2fmodel as twof
+        from torch2fmodel import experimental
+
+        silent = torch.zeros(5120)
+        entries = {
+            "two_f_model": twof.two_f_model,
+            "two_f_model_details": lambda p, t: twof.two_f_model_details(reference=t, degraded=p).clipped,
+            "straight_through": lambda p, t: experimental.two_f_model_details_straight_through(
+                reference=t, degraded=p).clipped,
+        }
+        if _HAS_TORCHMETRICS:
+            entries["TwoFModel"] = twof.TwoFModel()
+        for name, fn in entries.items():
+            with self.subTest(name), warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                with self.assertRaisesRegex(RuntimeError, "does not support torch.jit.trace"):
+                    torch.jit.trace(fn, (silent, silent), check_trace=False)
 
     @unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on Python 3.15+")
     def test_compiled_jacobian_limit_is_as_documented(self):
