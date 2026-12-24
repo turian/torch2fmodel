@@ -7,7 +7,7 @@ from torch.nn.functional import pad
 
 from .detection import _detection
 from .excitation import _excitation, _excitation_constants
-from .modulation import ModulationState, _modulation_detached as _modulation
+from .modulation import ModulationState, _SafePow03, _modulation_detached as _modulation
 from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
 from .reducers import (
@@ -57,6 +57,46 @@ class _BatchPrecursors(NamedTuple):
 def _check_chunk_frames(chunk_frames) -> None:
     if type(chunk_frames) is not int or chunk_frames < 1:
         raise ValueError("chunk_frames must be a positive integer")
+
+
+_FRAME_STAGES = _temporal_spread, _modulation
+
+
+def _advance_stream(es, filtered, state, temporal_retention, modulation_retention):
+    """Advance one stream over [clip, frame, channel, band] excitation on CUDA.
+
+    Each frame of _temporal_spread and _modulation_stream launches about twenty
+    small kernels. Only three recurrences need the previous frame's result, so
+    we step those together and evaluate the other elementwise work once per
+    tile. Every element goes through the same operations in the same order.
+    """
+    update = 1 - modulation_retention
+    compressed = _SafePow03.apply(es)
+    previous = torch.cat((state.compressed[:, None], compressed[:, :-1]), dim=1)
+    difference = (compressed - previous).abs()
+    inputs = torch.stack(((1.0 - temporal_retention) * es, (update * (48000 / 1024)) * difference,
+                          update * compressed), dim=2)
+    retention = torch.stack((temporal_retention, modulation_retention, modulation_retention))[:, None]
+    carry = torch.stack((filtered, state.change, state.average), dim=1)
+    carries = []
+    for step in inputs.unbind(1):
+        carry = retention * carry + step
+        carries.append(carry)
+    spread, change, average = torch.stack(carries, dim=1).unbind(2)
+    # Basic retention is positive in every band, so _temporal_spread takes its maximum.
+    pattern = torch.maximum(spread, es)
+    return (pattern, change / (1 + average / 0.3), average, spread[:, -1],
+            ModulationState(compressed[:, -1], change[:, -1], average[:, -1]))
+
+
+def _sum_bands(values):
+    """Sum the bands of [clip, frame, channel, band] values into [clip, channel, frame].
+
+    One cumsum per frame keeps the shape that _modulation uses. A single cumsum
+    over the tile gave stereo CUDA scores that differed in their last bits.
+    """
+    frames = values.transpose(0, 1).contiguous().unbind(0)
+    return torch.stack([frame.cumsum(-1)[..., -1] for frame in frames], -1)
 
 
 def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, straight_through=False):
@@ -158,24 +198,35 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, st
             if local_index is not None:
                 tst_samples = tst_samples.index_select(0, local_index)
             tst_es = _excitation(_frame_power(tst_samples, window), constants).unsmeared
-            ref_patterns, tst_patterns, chunk_mod, chunk_weight = [], [], [], []
-            for ref_instant, tst_instant in zip(ref_es.unbind(1), tst_es.unbind(1), strict=True):
+            # Tools replace these stages to observe or alter each frame, so then call them per frame.
+            if device.type == "cuda" and (_temporal_spread, _modulation) == _FRAME_STAGES:
                 with torch.no_grad():
-                    ref_temporal = _temporal_spread(ref_instant, ref_filtered, temporal_retention)
-                    ref_filtered = ref_temporal.filtered
-                    ref_patterns.append(ref_temporal.pattern)
-                tst_temporal = _temporal_spread(tst_instant, tst_filtered, temporal_retention)
-                tst_filtered = tst_temporal.filtered
-                tst_patterns.append(tst_temporal.pattern)
-                mod_val, wt_val, _, _, ref_state, tst_state = _modulation(
-                    ref_instant, tst_instant, ref_state, tst_state, modulation_retention, noise_weight,
-                )
-                chunk_mod.append(mod_val)
-                chunk_weight.append(wt_val)
-            patterns = torch.stack(ref_patterns, dim=1), torch.stack(tst_patterns, dim=1)
+                    ref_pattern, ref_change, average, ref_filtered, ref_state = _advance_stream(
+                        ref_es, ref_filtered, ref_state, temporal_retention, modulation_retention)
+                    weight_tile = _sum_bands(average / (average + noise_weight))
+                tst_pattern, tst_change, _, tst_filtered, tst_state = _advance_stream(
+                    tst_es, tst_filtered, tst_state, temporal_retention, modulation_retention)
+                patterns = ref_pattern, tst_pattern
+                mod_tile = (100 / 109) * _sum_bands((tst_change - ref_change).abs() / (1 + ref_change))
+            else:
+                ref_patterns, tst_patterns, chunk_mod, chunk_weight = [], [], [], []
+                for ref_instant, tst_instant in zip(ref_es.unbind(1), tst_es.unbind(1), strict=True):
+                    with torch.no_grad():
+                        ref_temporal = _temporal_spread(ref_instant, ref_filtered, temporal_retention)
+                        ref_filtered = ref_temporal.filtered
+                        ref_patterns.append(ref_temporal.pattern)
+                    tst_temporal = _temporal_spread(tst_instant, tst_filtered, temporal_retention)
+                    tst_filtered = tst_temporal.filtered
+                    tst_patterns.append(tst_temporal.pattern)
+                    mod_val, wt_val, _, _, ref_state, tst_state = _modulation(
+                        ref_instant, tst_instant, ref_state, tst_state, modulation_retention, noise_weight,
+                    )
+                    chunk_mod.append(mod_val)
+                    chunk_weight.append(wt_val)
+                patterns = torch.stack(ref_patterns, dim=1), torch.stack(tst_patterns, dim=1)
+                mod_tile = torch.stack(chunk_mod, -1)
+                weight_tile = torch.stack(chunk_weight, -1)
             det = _detection(*patterns, straight_through=True) if straight_through else _detection(*patterns)
-            mod_tile = torch.stack(chunk_mod, -1)
-            weight_tile = torch.stack(chunk_weight, -1)
             pc_tile, qc_tile = det.pc, det.qc
             if not full:
                 width = end - start

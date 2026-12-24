@@ -21,7 +21,7 @@ At this clip and chunk size, batching increased A100 throughput 7.6×, from 23.3
 > B200, measured on A100 40 GB above) accelerate batched scoring. Inference and
 > consumer GPUs have much lower theoretical FP64:FP32 throughput (1:32 on T4,
 > 1:64 on L4, L40S and consumer RTX 30xx/40xx/50xx GPUs). On the `MEASURED`
-> NVIDIA L4 (`1:64` FP64) below, unbatched `B = 1` (`17.0x–17.6x` RTF) trails
+> NVIDIA L4 (`1:64` FP64) below, unbatched `B = 1` in `0.9.3` (`17.0x–17.6x` RTF) trailed
 > `8`-thread CPU (`22.8x–23.9x` RTF), although this gap does not isolate FP64
 > throttling. Large batches (`B = 64 × 10 s`) reach `656.5x` RTF. T4, L40S and
 > consumer RTX throughput remain `UNMEASURED`.
@@ -43,6 +43,20 @@ Each cell reports measured wall-clock latency, real-time factor
 | torch2fmodel CPU (`1` thread) | `77.3 ms` (`13.0x`) | `353.9 ms` (`14.1x`) | `733.0 ms` (`13.6x`) | — | — | — | — | — |
 | McGill `PQevalAudio-v1r0` Octave (`1` thread) | `7,982 ms` (`0.13x`) | `40,934 ms` (`0.12x`) | `80,695 ms` (`0.12x`) | — | — | — | — | — |
 | Forward+backward (torch2fmodel L4 CUDA) | — | `631.2 ms` (`7.92x`, `120.6 MiB`) | — | **`633.8 ms` (`63.1x`, `979.1 MiB`)** | — | — | — | — |
+
+The table above describes 0.9.3, which launched every frame's state updates
+separately on CUDA. We now step them together. On the same GPU type and
+PyTorch version we timed main at `99f041f` before and after this change, with
+seven calls per cell. **MEASURED**, median ms (range):
+
+| Mono clips | Score, before | Score, after | Forward+backward, before | Forward+backward, after |
+| --- | ---: | ---: | ---: | ---: |
+| `B=1, 1 s` | 62.2 (61.9–63.2) | 20.6 (20.5–20.9) | 135 (134–137) | 43.2 (42.3–44.6) |
+| `B=1, 5 s` | 315 (306–316) | 86.6 (86.5–107.4) | 685 (668–720) | 181 (179–188) |
+| `B=8, 5 s` | 298 (297–306) | 81.4 (81.0–82.2) | 654 (651–670) | 181 (176–187) |
+| `B=32, 5 s` | 314 (313–315) | 232 (232–233) | 688 (675–723) | 428 (426–430) |
+| `B=64, 1 s` | 112 (112–112) | 107 (107–108) | 211 (210–212) | 188 (187–189) |
+| `B=64, 5 s` | 492 (491–492) | 466 (465–469) | — | — |
 
 A separate, shorter autograd cell matches torchzimtohrli's maximum
 differentiable window (`B = 1`, `16,384` samples = `0.341 s`). The paired report
