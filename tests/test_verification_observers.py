@@ -115,6 +115,23 @@ class VerificationObserversContractTest(unittest.TestCase):
         self.assertEqual([len(row) for row in obs["hessian"]], [4] * 4)
         self.assertIsNone(mod.observe_case(dict(case, check_hessian=False))["hessian"])
 
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_metric_sync_reset_observer(self):
+        mod = _load_observer("metric_sync_reset")
+        observed = mod.observe({
+            "schema": "metric-sync-reset-recipe-v1",
+            "local": {"sum": 20.0, "total": 2},
+            "other": {"sum": 70.0, "total": 1},
+            "samples": 4800,
+        })
+        self.assertEqual(observed, {
+            "automatic": [30.0, 30.0],
+            "local_first": {"local": 10.0, "synced": 30.0},
+            "synced_first": {"synced": 30.0, "local": 10.0},
+            "interrupted_reset": {"interrupted": True, "sum": 20.0, "total": 2},
+            "update_while_synced": {"error": "TorchMetricsUserError", "sum": 20.0, "total": 2},
+        })
+
     def test_nested_forward_mode_observer_json_contract(self):
         mod = _load_observer("nested_forward_mode")
         recipe = {"schema": "nested-forward-recipe-v1", "modulation": [1, 3], "weights": [0, 1], "warmup_frames": 24}
