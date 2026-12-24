@@ -51,6 +51,9 @@ checks the observations against its own expectations.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.
+- `metric_dist_sync.py` starts two `gloo` ranks and reports what `forward()` and
+  `compute()` return under `dist_sync_on_step=True` after one rank rejects a
+  batch and carries on, beside each pair's own score.
 - `exact_models.py` runs metric totals, the weighted mean and its first derivatives by
   weight, the score formula, retained frames and bin weights on small inputs. The
   verifier evaluates its Lean definitions on the same inputs.
