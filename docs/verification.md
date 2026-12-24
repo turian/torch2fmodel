@@ -261,7 +261,8 @@ identities must clip to exactly 100.
 
 We follow the [release runbook](release.md). The [qualification workflow](../.github/workflows/release-qualification.yml)
 checks the installed wheel, fresh McGill traces, 14 reference schedules and
-the independent replay for one candidate. The [metadata check](../scripts/check_dist.py)
+the independent replay for one candidate. It also installs that wheel on the
+minimum Python and Torch, macOS arm64, Windows x86-64 and Linux arm64. The [metadata check](../scripts/check_dist.py)
 requires the selected mode to match the checkout.
 
 - **Private rehearsal** — A branch run requires `Private :: Do Not Upload`.
