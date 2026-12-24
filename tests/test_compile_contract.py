@@ -456,9 +456,81 @@ for stage, point in ((lambda s: adb_b(probability, s), steps),
 """
 
 
+_DRAFT_EXPORT_FIRST_SCRIPT = r"""
+import torch
+import torch2fmodel as twof
+from torch2fmodel import batch, excitation, power, temporal
+
+generator = torch.Generator().manual_seed(0)
+reference = (torch.rand(8192, generator=generator) - 0.5) * 0.5
+degraded = reference + (torch.rand(8192, generator=generator) - 0.5) * 0.4
+
+class Score(torch.nn.Module):
+    def forward(self, preds, target):
+        return twof.two_f_model(preds, target)
+
+tables = (power._calibrated_window_cpu, excitation._excitation_constants_cpu,
+          excitation._spread_lower_cpu, excitation._basic_upper_base_cpu,
+          temporal._basic_retention_cpu, batch._noise_weight_cpu)
+assert not any(table.cache_info().currsize for table in tables)
+torch.export.draft_export(Score(), (degraded, reference))
+# The export must have filled every table, or the checks below prove nothing.
+assert all(table.cache_info().currsize for table in tables), [t.cache_info() for t in tables]
+
+score = twof.two_f_model(degraded, reference)
+assert type(score) is torch.Tensor, type(score)
+# A leftover fake score leaves a real total at zero without raising.
+total = torch.zeros((), dtype=torch.float64)
+total += score
+assert same_bits(total, score), (total, score)
+
+for table in tables:
+    table.cache_clear()
+assert same_bits(score, twof.two_f_model(degraded, reference))
+"""
+
+
+_CHECKPOINT_FIRST_SCRIPT = r"""
+from functools import partial
+import torch
+from torch.utils.checkpoint import CheckpointPolicy, checkpoint, create_selective_checkpoint_contexts
+import torch2fmodel as twof
+
+generator = torch.Generator().manual_seed(0)
+reference = (torch.rand(8192, generator=generator) - 0.5) * 0.5
+degraded = reference + (torch.rand(8192, generator=generator) - 0.5) * 0.4
+saved = []
+
+def policy(context, op, *args, **kwargs):
+    if str(op) != "aten.pow.Tensor_Tensor":
+        return CheckpointPolicy.PREFER_RECOMPUTE
+    saved.append(op)
+    return CheckpointPolicy.MUST_SAVE
+
+def gradient():
+    preds = degraded.clone().requires_grad_()
+    checkpoint(twof.two_f_model, preds, reference, use_reentrant=False,
+               context_fn=partial(create_selective_checkpoint_contexts, policy)).backward()
+    return preds.grad
+
+# The first call builds the constant tables. A table missing from the recomputation
+# hands a saved result to the wrong operation, and the gradient is silently zero.
+cold = gradient()
+warm = gradient()
+assert saved
+assert warm.any() and same_bits(cold, warm), (cold.abs().sum(), warm.abs().sum())
+"""
+
+
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
         _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
+
+    def test_draft_export_before_first_score_leaves_real_tables(self):
+        _run_compile_subprocess(_DRAFT_EXPORT_FIRST_SCRIPT)
+
+    def test_selective_checkpoint_around_the_first_score_keeps_the_gradient(self):
+        _run_compile_subprocess(_CHECKPOINT_FIRST_SCRIPT)
 
     @unittest.skipIf(sys.version_info >= (3, 14), "torch.jit.trace is not supported on Python 3.14+")
     def test_jit_trace_is_refused(self):

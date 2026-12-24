@@ -7,6 +7,7 @@ from typing import Any, NamedTuple
 
 import torch
 from torch.autograd import forward_ad
+from torch.utils._python_dispatch import _disable_current_modes, _len_torch_dispatch_stack
 
 
 MODULATION_DELAY_FRAMES = 24  # ceil(0.5 seconds × 48000 Hz / 1024 samples)
@@ -151,6 +152,17 @@ def _outside_func_transforms() -> AbstractContextManager[Any]:
     return temporarily_clear_interpreter_stack()
 
 
+def _outside_dispatch_modes() -> AbstractContextManager[Any]:
+    """Suspend active dispatch modes while we make tensors that outlive them.
+
+    ``torch.export.draft_export`` scores under a fake-tensor mode. A table built there is
+    fake, so later scores that reuse it are fake too.
+    """
+    if not (_len_torch_dispatch_stack() or torch._ops._len_torch_dispatch_stack_pre_dispatch()):
+        return nullcontext()
+    return _disable_current_modes()
+
+
 # Leaves inference mode for the duration of a ``with`` block. This is the C++ guard,
 # built by a C callable so no Python frame ever holds it: releasing it restores the
 # caller's modes, and an interrupt releases it as it unwinds. An interrupt inside a
@@ -163,13 +175,13 @@ _exit_inference = partial(torch._C._InferenceMode, False)
 
 @contextmanager
 def _building_table():
-    """Leave torch.func transforms and CPU autocast.
+    """Leave dispatch modes, torch.func transforms and CPU autocast.
 
     Callers enter ``_exit_inference()`` first, in their own ``with`` statement: an
     interrupted generator stays suspended in the traceback and would keep a guard
     entered here alive.
     """
-    with _outside_func_transforms():
+    with _outside_dispatch_modes(), _outside_func_transforms():
         with torch.amp.autocast(device_type="cpu", enabled=False):
             yield
 
