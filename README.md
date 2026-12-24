@@ -802,6 +802,17 @@ compiled function, because PyTorch does not support them there. With
 function's outputs, so call `.clone()` on any output you keep for a later step.
 Importing torch2fmodel does not load the compiler.
 
+**Before PyTorch 2.12, a compiled Jacobian can be silently zero.** This affects a
+compiled function that is, or that calls, `torch.func.jacrev` or `torch.func.vjp`
+over our score with more arithmetic after it, such as
+`torch.compile(torch.func.jacrev(lambda a: 100 - score(a)))`. PyTorch 2.8.0 and
+2.11.0 returned zeros with no error; 2.12.0 returned the eager result. The fault
+is in PyTorch, where any graph break inside such a call can trigger it, and we
+cannot detect it from our code. Use PyTorch 2.12 or later, or leave that call
+uncompiled. A process that has hit the fault can also return zeros from later,
+unrelated compiled `jacrev` calls; `torch._dynamo.reset()` restored them in our
+runs.
+
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
 

@@ -422,6 +422,34 @@ assert any(name.endswith(":backward") for name in compiled), "the count misses a
 """
 
 
+# The score sits inside further arithmetic. Before PyTorch 2.12 these returned zero, see the README.
+_COMPILED_JACOBIAN_SCRIPT = r"""
+import torch
+import torch2fmodel as twof
+
+idx = torch.arange(5120, dtype=torch.float32)
+target = ((idx // 24) % 2 * 2 - 1) * 0.25
+preds = (target * 0.8 + 0.02 * torch.sin(idx * 0.07)).clamp(-0.9, 0.9)
+
+def loss(x):
+    return 3 - twof.two_f_model(x, target) * 2 + x.square().mean()
+
+def vjp(x):
+    value, pull = torch.func.vjp(loss, x)
+    return pull(torch.ones_like(value))[0]
+
+jacrev = torch.func.jacrev(loss)
+
+def inside(x):
+    return jacrev(x) + 0
+
+for name, fn in [("jacrev", jacrev), ("vjp", vjp), ("jacrev inside a compiled function", inside)]:
+    want = fn(preds)
+    got = torch.compile(fn, backend="aot_eager")(preds)
+    assert want.any() and same_bits(want, got), f"compiled {name} differs from eager: max {got.abs().max()}"
+"""
+
+
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
         _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
@@ -492,6 +520,17 @@ class TestCompileContract(unittest.TestCase):
     )
     def test_compiled_step_and_scorer_leave_our_code_eager(self):
         _run_compile_subprocess(_COMPILED_STEP_SCRIPT, "aot_eager")
+
+    @unittest.skipIf(
+        sys.version_info >= (3, 15),
+        "torch.compile is not supported on Python 3.15+",
+    )
+    @unittest.skipIf(
+        torch.torch_version.TorchVersion(torch.__version__) < "2.12",
+        "PyTorch before 2.12 returns a zero compiled Jacobian, see the README",
+    )
+    def test_compiled_jacobian_matches_eager(self):
+        _run_compile_subprocess(_COMPILED_JACOBIAN_SCRIPT)
 
     @unittest.skipIf(
         sys.version_info >= (3, 15),
