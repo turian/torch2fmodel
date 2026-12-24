@@ -430,11 +430,22 @@ _COMPILED_STAGE_TRANSFORMS_SCRIPT = r"""
 import torch
 from torch.func import grad, jacfwd, jvp
 from torch2fmodel.modulation import mcgill_modulation
-from torch2fmodel.reducers import _SafeLog10Mean, adb_b
+from torch2fmodel.reducers import adb_b
 
 # Control: the compiled transform does lose the derivative of a Function that it traces.
+class Frozen(torch.autograd.Function):
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(x):
+        return x.detach().log10()
+
+    @staticmethod
+    def jvp(ctx, dx):
+        return dx
+
 def push(x):
-    return jvp(lambda x: _SafeLog10Mean.apply(x, x.detach()), (x,), (torch.ones_like(x),))[1]
+    return jvp(Frozen.apply, (x,), (torch.ones_like(x),))[1]
 
 x = torch.tensor([2.0], dtype=torch.float64)
 assert push(x).item() != 0
@@ -519,7 +530,8 @@ assert same_bits(exported(degraded), Score()(degraded))
 for derivative in (backward, lambda fn: grad(fn)(degraded), forward):
     want, got = derivative(Score()), derivative(exported)
     # A captured graph differentiates the forward operations, so only rounding may differ.
-    assert want.any() and (got - want).norm() <= 1e-10 * want.norm(), ((got - want).norm() / want.norm())
+    assert want.any() and (got - want).norm() <= 1e-10 * want.norm(), (
+        (got - want).norm() / want.norm(), got.norm() / want.norm())
 """
 
 
