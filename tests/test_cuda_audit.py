@@ -10,6 +10,9 @@ import io
 from pathlib import Path
 import sys
 import unittest
+from unittest import mock
+import urllib.error
+import urllib.request
 
 import torch
 
@@ -182,6 +185,30 @@ class CudaAuditNegativeControlsTests(unittest.TestCase):
                     with self.assertRaises(SystemExit) as cm:
                         self.mod.main(argv)
                 self.assertNotEqual(cm.exception.code, 0)
+
+
+class CudaAuditSpendGuardTests(unittest.TestCase):
+    """The launcher refuses unbounded spend and unpublished commits."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_cuda_audit()
+
+    def test_cli_rejects_other_gpus_and_long_timeouts(self):
+        for argv in (["--gpu", "H100"], ["--timeout", "601"], ["--timeout", "0"]):
+            with self.subTest(argv=argv), mock.patch.object(self.mod, "stage", side_effect=AssertionError):
+                with contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit) as cm:
+                    self.mod.main(argv)
+                self.assertEqual(cm.exception.code, 2)
+
+    def test_unpublished_commit_stops_before_staging_or_allocating(self):
+        missing = urllib.error.HTTPError("url", 404, "Not Found", None, None)
+        with mock.patch.object(urllib.request, "urlopen", side_effect=missing), \
+                mock.patch.object(self.mod, "_full_commit", return_value="0" * 40), \
+                mock.patch.object(self.mod, "stage", side_effect=AssertionError), \
+                mock.patch.object(self.mod, "modal_run", side_effect=AssertionError):
+            with self.assertRaisesRegex(SystemExit, "not downloadable from public GitHub"):
+                self.mod.main(["--run"])
 
 
 if __name__ == "__main__":

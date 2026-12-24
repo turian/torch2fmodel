@@ -41,6 +41,8 @@ checks the observations against its own expectations.
 - `pooled_detection.py` emits the Hessians of the pooled detection probability,
   through `pool_detection` and `mcgill_detection`, in all four orders, with two
   bands detected with probability exactly 1.
+- `huge_modulation.py` emits the raw score and its derivatives by a huge
+  `AvgModDiff1B`.
 - `metric_subclass_transforms.py` merges a `TwoFModel` subclass with its own
   state, and runs metric methods, checkpoint loads and a manual sync inside `torch.func.grad` and `jvp`, then copies
   and pickles the metric.

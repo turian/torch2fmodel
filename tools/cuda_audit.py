@@ -38,6 +38,7 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import urllib.request
 import time
 import unittest
 from pathlib import Path
@@ -382,6 +383,21 @@ def _assert_sweep_coverage_complete(
             f"min_core_batches={MIN_CORE_COVERAGE_BATCHES}): missing={missing}"
         )
     return _summarize_coverage_for_json(tracker)
+
+
+# Spend bounds for one Modal allocation.
+GPUS = ("L4",)
+MAX_TIMEOUT = 600
+SOURCE = "https://codeload.github.com/turian/torch2fmodel/tar.gz/"
+
+
+def require_public_commit(commit: str) -> None:
+    """Stop unless anyone can download the commit from GitHub."""
+    try:
+        with urllib.request.urlopen(urllib.request.Request(SOURCE + commit, method="HEAD"), timeout=30):
+            pass
+    except OSError as error:
+        raise SystemExit(f"{commit} is not downloadable from public GitHub ({error}); push it first")
 
 
 def _full_commit(revision: str) -> str:
@@ -1076,8 +1092,8 @@ def _worker_run(args: argparse.Namespace) -> int:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--commit", default="HEAD", help="Git revision to stage for Modal host mode")
-    parser.add_argument("--gpu", default="L4", help="Modal GPU SKU (default: L4)")
-    parser.add_argument("--timeout", type=int, default=600, help="Modal sandbox timeout in seconds")
+    parser.add_argument("--gpu", choices=GPUS, default="L4", help="Modal GPU SKU (default: L4)")
+    parser.add_argument("--timeout", type=int, default=600, help=f"Modal sandbox timeout in seconds, at most {MAX_TIMEOUT}")
     parser.add_argument("--batches", type=int, default=200, help="Number of heterogeneous CUDA batches")
     parser.add_argument("--run", action="store_true", help="Allocate a metered Modal GPU sandbox")
     parser.add_argument("--worker", action="store_true", help="Execute directly inside a CUDA environment")
@@ -1090,6 +1106,9 @@ def main(argv: list[str] | None = None) -> int:
     if args.initcheck_workload:
         return _run_initcheck_workload_child()
 
+    if not 0 < args.timeout <= MAX_TIMEOUT:
+        parser.error(f"--timeout must be between 1 and {MAX_TIMEOUT} seconds")
+
     try:
         _validate_batches_arg(args.batches)
         _assert_sweep_coverage_complete(_planned_sweep_coverage(args.batches), args.batches)
@@ -1100,6 +1119,8 @@ def main(argv: list[str] | None = None) -> int:
         return _worker_run(args)
 
     args.commit = _full_commit(args.commit)
+    if args.run:
+        require_public_commit(args.commit)
     with tempfile.TemporaryDirectory() as tmp:
         archive = stage(args.commit, Path(tmp))
         plan = {

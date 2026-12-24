@@ -1,6 +1,7 @@
 """Short CPU probes for the normalized waveform scorer."""
 import math
 import unittest
+from fractions import Fraction
 from unittest.mock import patch
 
 import torch
@@ -108,3 +109,25 @@ class NumericalEdges(unittest.TestCase):
         self.assertNotAlmostEqual(detached, slope, delta=tolerance)
         self.assertAlmostEqual(backward, slope, delta=tolerance)
         print("quiet scores, active backward, centered difference", scores.tolist(), backward, slope)
+
+    def test_huge_modulation_derivatives(self):
+        # https://github.com/turian/torch2fmodel/issues/334
+        # Beyond 2**64 the term equals 56.1345 / x**2 far below float64 rounding,
+        # where x = -0.0282 * m - 0.8628. Its derivatives in m follow exactly.
+        def expected(m, order):
+            a, k = Fraction(-0.0282), Fraction(56.1345)
+            x = a * Fraction(m) - Fraction(0.8628)
+            return float(k * (-2 * a / x**3 if order == 1 else 6 * a * a / x**4))
+
+        def term(m):
+            return score_mod.score_from_features(m, torch.zeros_like(m)).raw
+
+        values = [1e22, -1e40, 1e60, 1e77, 1e80, 1e100, -1e100, 1e105]
+        m = torch.tensor(values, dtype=torch.float64, requires_grad=True)
+        first, = torch.autograd.grad(term(m).sum(), m, create_graph=True)
+        second, = torch.autograd.grad(first.sum(), m)
+        _, forward = torch.func.jvp(term, (m.detach(),), (torch.ones_like(m),))
+        for got, order in ((first, 1), (forward, 1), (second, 2)):
+            want = m.new_tensor([expected(v, order) for v in values])
+            # Subnormal results keep only a few digits.
+            torch.testing.assert_close(got.detach(), want, rtol=1e-12, atol=1e-322)
