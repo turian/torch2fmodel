@@ -1,7 +1,6 @@
 """Stateful 2f quality metric built on TorchMetrics."""
 
 from collections.abc import Callable, KeysView, Mapping
-from contextlib import AbstractContextManager, nullcontext
 import copy
 from functools import wraps
 import math
@@ -29,15 +28,11 @@ from .reducers import (
     _autocast_disabled,
     _check_supported_device,
     _cuda_device_guard,
+    _exit_inference,
     _is_functorch_wrapped,
     _outside_func_transforms,
 )
 from .score import _compiler_disable
-
-
-def _exit_inference() -> AbstractContextManager[None]:
-    """Leave inference mode only when active so non-inference calls avoid the C++ guard."""
-    return torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
 
 
 def _isolated(method: Callable) -> Callable:
@@ -836,10 +831,6 @@ class TwoFModel(Metric):
             else:
                 # Strip reverse/forward AD and inference mode from persistent state.
                 # Compute both replacements before changing either running total.
-                # Enter inference_mode(False) only when inference mode is active:
-                # inside TorchMetrics' set_grad_enabled(False) wrapper, an orphaned
-                # _InferenceMode guard's destructor would otherwise restore grad=False
-                # after _RestoreOnError restores the caller's grad=True.
                 with _exit_inference():
                     primal_batch = torch.autograd.forward_ad.unpack_dual(batch_sum).primal.detach()
                     new_sum = (self.sum_score.detach() + primal_batch).to(self.sum_score).clone()

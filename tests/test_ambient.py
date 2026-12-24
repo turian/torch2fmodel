@@ -1,13 +1,17 @@
 """Ambient process state: settings that must not change a score, and state a call must not change."""
+import gc
+import itertools
 import math
 import subprocess
 import sys
 import unittest
 import warnings
+from contextlib import nullcontext
 
 import torch
 
 import torch2fmodel as twof
+from torch2fmodel.power import _calibrated_window_cpu
 
 # The fixture is source so that a fresh interpreter can rebuild the same inputs.
 FIXTURE = """
@@ -133,6 +137,53 @@ class AmbientState(unittest.TestCase):
         after = snapshot()
         self.assertTrue(torch.equal(after[0], self.saved[0]))
         self.assertEqual(after[1:], self.saved[1:])
+
+    def test_interrupted_table_build_leaves_modes_with_the_callers_block(self):
+        # A guard that the traceback keeps alive would switch the thread back into
+        # other modes when it is released after the caller's block.
+        # https://github.com/turian/torchzimtohrli/issues/257
+        def run(stop):
+            seen = 0
+
+            def trace(frame, event, arg):
+                nonlocal seen
+                if event in ("call", "line", "return"):
+                    seen += 1
+                    if seen == stop:
+                        sys.settrace(None)
+                        raise KeyboardInterrupt
+                return trace
+
+            sys.settrace(trace)
+            try:
+                _calibrated_window_cpu.__wrapped__()  # Builds the table on every call.
+            except KeyboardInterrupt as error:
+                return seen, error
+            finally:
+                sys.settrace(None)
+            return seen, None
+
+        def modes():
+            return torch.is_inference_mode_enabled(), torch.is_grad_enabled()
+
+        for context in (nullcontext, torch.no_grad, torch.inference_mode):
+            run(0)  # Warm up one-time imports and caches.
+            # One-time work can change the event count, so stop when a run ends first.
+            for stop in itertools.count(1):
+                with context():
+                    entry = modes()
+                    seen, kept = run(stop)
+                    inside = modes()
+                if seen < stop:
+                    break
+                with self.subTest(context=context.__name__, stop=stop):
+                    self.assertIsNotNone(kept)
+                    self.assertEqual(inside, entry)
+                    self.assertEqual(modes(), (False, True))
+                    kept = None
+                    gc.collect()
+                    self.assertEqual(modes(), (False, True))
+            self.assertGreater(stop, 50)  # The sweep reached inside the table build.
 
     def test_fresh_interpreter_import_and_single_threads(self):
         # Inter-op thread count (which can only be set before parallel work) and process-state isolation at import.
