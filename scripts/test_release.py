@@ -64,7 +64,7 @@ class Release(unittest.TestCase):
             f"results/{PROJECT}/{self.data.version}/odaq.sha256": receipt_sha,
         }
         def run_with_verifier(returncode, stderr=""):
-            def dispatch(cmd, *, stdout=None, check=False, capture_output=False, text=False):
+            def dispatch(cmd, *, stdout=None, check=False, capture_output=False, text=False, env=None):
                 if stdout is not None:
                     stdout.write(public_bundle)
                     return subprocess.CompletedProcess(cmd, 0)
@@ -72,6 +72,7 @@ class Release(unittest.TestCase):
             return dispatch
 
         with patch.object(self.data, "jobs", [*self.data.jobs, skipped_odaq]), \
+             patch("publish_candidate.require_on_verifier_main"), \
              patch("publish_candidate.fetch_verifier_file", side_effect=lambda ref, path: receipt_files[path]), \
              patch("subprocess.run", side_effect=run_with_verifier(0)):
             self.assertEqual(
@@ -85,6 +86,7 @@ class Release(unittest.TestCase):
 
         # Failing pinned verifier rejects the off-GitHub receipt in release.py too.
         with patch.object(self.data, "jobs", [*self.data.jobs, skipped_odaq]), \
+             patch("publish_candidate.require_on_verifier_main"), \
              patch("publish_candidate.fetch_verifier_file", side_effect=lambda ref, path: receipt_files[path]), \
              patch("subprocess.run", side_effect=run_with_verifier(1, "receipt verdict")), \
              self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):

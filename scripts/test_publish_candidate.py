@@ -1,4 +1,5 @@
 """Positive and negative handoff controls, without any upload credentials."""
+import base64
 from contextlib import redirect_stdout
 from io import BytesIO, StringIO
 import json
@@ -37,6 +38,20 @@ def canonical_receipt_pair(receipt):
     data = (json.dumps(receipt, sort_keys=True, separators=(",", ":"), ensure_ascii=True) + "\n").encode("ascii")
     sidecar = f"{digest(data)}  odaq.json\n".encode("ascii")
     return data, sidecar
+
+
+def verifier_repo(files, status="behind"):
+    """Stand in for `gh api` on a verifier commit that exists, whether or not main contains it."""
+    def gh(cmd):
+        if cmd[:2] != ["gh", "api"]:
+            raise AssertionError(f"Unexpected command: {cmd}")
+        endpoint = cmd[2].removeprefix("repos/turian/verify2fmodel/")
+        if endpoint.startswith("compare/heads/main..."):
+            return json.dumps({"status": status}).encode()
+        path = endpoint.removeprefix("contents/").partition("?ref=")[0]
+        return json.dumps(dict(type="file", encoding="base64",
+                               content=base64.b64encode(files[path]).decode())).encode()
+    return gh
 
 
 def ok_subprocess_run(*args, **kwargs):
@@ -416,12 +431,53 @@ class Handoff(unittest.TestCase):
             check(fresh_bytes, fresh_sha)
 
         # Missing file on verify2fmodel raises ValueError cleanly.
-        with patch("publish_candidate.subprocess.check_output",
+        with patch("publish_candidate.require_on_verifier_main"), \
+             patch("publish_candidate.subprocess.check_output",
                    side_effect=subprocess.CalledProcessError(1, ["gh", "api"])), \
              self.assertRaisesRegex(ValueError, "Missing turian/verify2fmodel file"):
             verify_off_github_odaq("9" * 40, version=self.version, source_sha=self.sha,
                                    wheel_sha256=wheel_hash, sdist_sha256=sdist_hash,
                                    mode="public", verifier_cmd=["fake-replay-odaq"])
+
+    def test_receipt_commit_must_be_on_verifier_main(self):
+        receipt, sidecar = canonical_receipt_pair(self.make_odaq_receipt())
+        base = f"results/{PROJECT}/{self.version}"
+        files = {f"{base}/odaq.json": receipt, f"{base}/odaq.sha256": sidecar}
+
+        def verify(ref="9" * 40):
+            return verify_off_github_odaq(ref, version=self.version, source_sha=self.sha,
+                                          wheel_sha256=self.hashes[self.names[1]],
+                                          sdist_sha256=self.hashes[self.names[0]],
+                                          mode="public", verifier_cmd=["fake-replay-odaq"])
+
+        # The same valid receipt is served for every status, so only the branch check can reject it.
+        with patch("publish_candidate.subprocess.run", side_effect=ok_subprocess_run) as run:
+            for status in ("behind", "identical"):
+                with self.subTest(status=status), \
+                     patch("publish_candidate.subprocess.check_output", side_effect=verifier_repo(files, status)):
+                    self.assertEqual(verify()[0], digest(receipt))
+            run.reset_mock()
+            for status in ("ahead", "diverged", None):
+                with self.subTest(status=status), \
+                     patch("publish_candidate.subprocess.check_output", side_effect=verifier_repo(files, status)), \
+                     self.assertRaisesRegex(ValueError, "is not on main"):
+                    verify()
+            with patch("publish_candidate.subprocess.check_output",
+                       side_effect=subprocess.CalledProcessError(1, ["gh", "api"])), \
+                 self.assertRaisesRegex(ValueError, "Could not compare"):
+                verify()
+            with self.assertRaisesRegex(ValueError, "40-character"):
+                verify("main")
+            run.assert_not_called()
+
+    def test_verifier_process_gets_only_path(self):
+        # Run a real child process: it fails if it can see anything beyond PATH.
+        script = self.tmp / "verifier.py"
+        script.write_text("import os, sys\n"
+                          "extra = set(os.environ) - {'PATH', 'LC_CTYPE', '__CF_USER_TEXT_ENCODING'}\n"
+                          "sys.exit(f'extra environment: {sorted(extra)}' if extra or 'PATH' not in os.environ else 0)\n")
+        with patch.dict(os.environ, {"GH_TOKEN": "placeholder", "UNRELATED": "1"}):
+            publish_candidate.run_odaq_verifier(b"{}", b"", [sys.executable, "-I", str(script)])
 
     def test_real_pinned_odaq_verifier_binary(self):
         verifier_bin = os.getenv("ODAQ_VERIFIER_BIN")
@@ -565,8 +621,8 @@ class Handoff(unittest.TestCase):
             f"results/{PROJECT}/{self.version}/odaq.json": receipt_bytes,
             f"results/{PROJECT}/{self.version}/odaq.sha256": receipt_sha,
         }
-        self.enterContext(patch("publish_candidate.fetch_verifier_file",
-                                side_effect=lambda ref, path: receipt_files[path]))
+        commands.CalledProcessError = subprocess.CalledProcessError
+        commands.check_output.side_effect = verifier_repo(receipt_files)
 
         for fixture, change, reason in (
             (os.environ, {"GITHUB_REF": "refs/heads/main"}, "exact release tag"),
@@ -604,7 +660,7 @@ class Handoff(unittest.TestCase):
              self.assertRaisesRegex(ValueError, "ODAQ original-driver comparison"):
             publish_candidate.main()
 
-        def run(cmd, *, check=False, stdout=None, capture_output=False, text=False):
+        def run(cmd, *, check=False, stdout=None, capture_output=False, text=False, env=None):
             if stdout is not None:
                 self.download(cmd, stdout=stdout, check=check)
             elif cmd[0] == "/fake/replay_odaq":

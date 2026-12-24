@@ -53,6 +53,19 @@ def parse_release_version(version):
     return tuple(int(part) for part in version.split("."))
 
 
+def require_on_verifier_main(ref):
+    """Accept only a commit already merged into the verifier's main branch."""
+    require(re.fullmatch("[0-9a-f]{40}", ref), "Expected a 40-character verify2fmodel commit SHA")
+    try:
+        raw = subprocess.check_output(["gh", "api", f"repos/{VERIFIER_REPO}/compare/heads/main...{ref}"])
+    except subprocess.CalledProcessError as error:
+        raise ValueError(f"Could not compare {VERIFIER_REPO} commit {ref} with main") from error
+    # GitHub reports a commit contained in main as "behind", or "identical" at its tip.
+    status = json.loads(raw).get("status")
+    require(status in ("behind", "identical"),
+            f"{VERIFIER_REPO} commit {ref} is not on main (compare status {status!r})")
+
+
 def fetch_verifier_file(ref, rel_path):
     require(re.fullmatch("[0-9a-f]{40}", ref), "Expected a 40-character verify2fmodel commit SHA")
     try:
@@ -90,7 +103,8 @@ def run_odaq_verifier(receipt_bytes, sha256_bytes, verifier_cmd):
         receipt_path.write_bytes(receipt_bytes)
         sha256_path.write_bytes(sha256_bytes)
         cmd = [*verifier_cmd, "--verify-receipt", str(receipt_path), "--receipt-sha256", str(sha256_path)]
-        result = subprocess.run(cmd, capture_output=True, text=True)
+        # The offline receipt check reads only its two files, so pass nothing beyond PATH.
+        result = subprocess.run(cmd, capture_output=True, text=True, env={"PATH": os.environ.get("PATH", os.defpath)})
         detail = (result.stderr or result.stdout or "").strip()
         require(result.returncode == 0,
                 f"Pinned replay_odaq --verify-receipt failed (exit {result.returncode}): {detail}")
@@ -185,6 +199,7 @@ def verify_off_github_odaq(odaq_receipt_ref, *, version, source_sha, wheel_sha25
                            verifier_cmd, prior_fresh_version=""):
     require(mode == "public", "Off-GitHub ODAQ receipt is only valid for public mode")
     parse_release_version(version)
+    require_on_verifier_main(odaq_receipt_ref)
     base = f"results/{PROJECT}/{version}"
     receipt_bytes = fetch_verifier_file(odaq_receipt_ref, f"{base}/odaq.json")
     sha256_bytes = fetch_verifier_file(odaq_receipt_ref, f"{base}/odaq.sha256")
