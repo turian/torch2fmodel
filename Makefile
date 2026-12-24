@@ -66,7 +66,7 @@ update-citation:
 	@uv run --no-build --script scripts/citation.py --write
 
 check-deps:
-	@PYTHONDONTWRITEBYTECODE=1 uv run --no-build --script scripts/test_dependency_refs.py
+	@PYTHONDONTWRITEBYTECODE=1 uv run --no-project --no-build python -B scripts/test_dependency_refs.py
 	@uv run --no-build --script scripts/dependencies.py
 
 audit:
