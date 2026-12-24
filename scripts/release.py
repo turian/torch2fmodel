@@ -19,6 +19,7 @@ from publish_candidate import (
     check_candidate,
     check_run,
     filenames,
+    parse_odaq_pins,
     require,
     unpack,
     verify_off_github_odaq,
@@ -36,7 +37,8 @@ def inspect_run(sha, run_id, mode, *, acquire_only=False, odaq_receipt_ref="", p
         require(bool(odaq_receipt_ref), "prior-fresh-odaq-version requires odaq-receipt-ref")
     if odaq_receipt_ref:
         require(mode == "public", "odaq-receipt-ref is only valid for public mode")
-        require(re.fullmatch("[0-9a-f]{40}", odaq_receipt_ref), "Expected a 40-character verify2fmodel commit SHA")
+        odaq_receipt_ref, odaq_sha256, prior_fresh_odaq_version, prior_sha256 = parse_odaq_pins(
+            odaq_receipt_ref, prior_fresh_odaq_version)
     endpoint = f"actions/runs/{run_id}"
     run = api(endpoint)
     require(run["head_sha"] == sha and run["path"] == WORKFLOW and run["head_branch"] == "main"
@@ -100,7 +102,9 @@ def inspect_run(sha, run_id, mode, *, acquire_only=False, odaq_receipt_ref="", p
             sdist_sha256=hashes[source],
             mode=mode,
             verifier_cmd=[verifier_bin],
+            expected_sha256=odaq_sha256,
             prior_fresh_version=prior_fresh_odaq_version,
+            prior_fresh_sha256=prior_sha256,
         )
         summary["odaq_receipt_ref"] = odaq_receipt_ref
         summary["odaq_receipt_sha256"] = odaq_digest
@@ -119,9 +123,11 @@ if __name__ == "__main__":
     parser.add_argument("--acquire-only", action="store_true",
                         help="read the public candidate for off-GitHub ODAQ replay without qualifying promotion")
     parser.add_argument("--odaq-receipt-ref", default="",
-                        help="40-character turian/verify2fmodel commit with off-GitHub schema-2 odaq.json and odaq.sha256")
+                        help="COMMIT:SHA256: turian/verify2fmodel commit with off-GitHub schema-2 odaq.json and odaq.sha256, "
+                             "and the SHA-256 of odaq.json saved from the devbox run")
     parser.add_argument("--prior-fresh-odaq-version", default="",
-                        help="earlier X.Y.Z version in turian/verify2fmodel whose fresh ODAQ receipt shares answers_sha256")
+                        help="VERSION:SHA256: earlier release whose fresh ODAQ receipt shares answers_sha256, "
+                             "and the SHA-256 recorded for it then")
     parser.add_argument("--odaq-verifier-bin", default="",
                         help="path to pinned verify2fmodel replay_odaq binary (defaults to ODAQ_VERIFIER_BIN)")
     args = parser.parse_args()
