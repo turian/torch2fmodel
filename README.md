@@ -329,14 +329,15 @@ this check has three scope limits.
 
 We multiply both signals by 32,768 in float64, round the target to
 nearest-even PCM16 and cap both signals at 32,767 counts. Predictions keep
-fractional counts and local gradients through the selected branches. On
-`(32767/32768, 1]`, the forward map `min(32768 * x, 32767)` is constant, so its
-actual local inward derivative at `x = 1.0` and its interior derivative on
-`(32767/32768, 1)` are `0`. We clamp forward values to 32,767 counts and pass a
-straight-through surrogate with the `32767/32768` boundary slope (`32,768`
-counts per unit input).
+fractional counts and local gradients through the selected branches. The score
+is flat for a prediction sample in `(32767/32768, 1]`, so that sample receives
+zero gradient. If your optimizer projects onto the valid range, use
+`preds.clamp_(-1, 32767 / 32768)`. The scores are identical to those from
+`clamp_(-1, 1)`, and samples at that upper bound keep their inward gradient.
+Releases 0.9.2 through 0.9.6 passed an inward gradient here. If you project to
+1 and optimize 2f alone, samples that reach 1 stay there.
 [`tests/test_gradient_direction.py`](tests/test_gradient_direction.py) checks
-that slope against local finite differences.
+both against finite differences.
 
 Spectral power is calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale
 sine level
@@ -665,8 +666,10 @@ even at -72 dBFS.
 **The batch and single-clip gradients can differ.** With identical stereo
 channels, the maximum over channels has a kink, and both gradients are valid
 there. The derivative along one direction differed by at most 0.2% in our clips.
-Rounding also separates the two scorers on some mono clips, by 2.5% on
-[one nearly equal clip](experiments/precision-search/README.md) (seed 201516).
+Rounding also separates the two scorers on one mono clip, by 2.5%
+([seed 201516](experiments/precision-search/README.md), nearly equal to its
+reference). Both derivatives there are more than three times too large, because
+the exact value is close to zero.
 
 **The gradient can change direction after a tiny step on clean tones.**
 One cause is an estimate that repeats every 1,024 samples.
@@ -723,8 +726,8 @@ cover level and Zimtohrli.
 **We offer that substitute as an explicit option.**
 [`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
 returns the same scores as `two_f_model_details` with a surrogate gradient that
-passes through the truncation. It is not the derivative of the score, and the
-default gradient does not change. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+passes through the truncation. It is not the derivative of the score. Calling it
+does not affect the gradient of the other functions. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
 in excerpts of 15 held-out ODAQ originals, with ODAQ damage (coding artifacts and dialogue
 separation) and three synthetic kinds:
 
@@ -738,6 +741,8 @@ separation) and three synthetic kinds:
 - Averaged over all damage, it did not improve on a plain multi-resolution STFT
   loss, alone or combined with it. We would start with that loss.
 - In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
+- The experiment gave samples above 32767/32768 an inward gradient. The option
+  now gives them zero, and we have not repeated the experiment.
 
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not

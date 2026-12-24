@@ -314,15 +314,15 @@ class CudaStress(unittest.TestCase):
             if name == "random":
                 with self.subTest(name):
                     self.assertEqual(int(miss.sum()), 0)
-        # #336: normalized +1 clamps forward to 32767 counts while passing the gradient at 32767/32768.
+        # Normalized +1 scores as 32767/32768 but sits on a plateau, so only the latter has a gradient.
         ep_preds, ep_target = (x.to(DEVICE) for x in self.families["endpoints"])
         at_one_scores, at_one_grad = scores_and_gradient(ep_preds, ep_target)
         at_cap_preds = ep_preds.clone()
         at_cap_preds[0, 0, 4000] = 32767 / 32768
         at_cap_scores, at_cap_grad = scores_and_gradient(at_cap_preds, ep_target)
         self.assertTrue(bitwise(at_one_scores, at_cap_scores))
-        self.assertNotEqual(at_one_grad[0, 0, 4000].item(), 0.0)
-        self.assertEqual(at_one_grad[0, 0, 4000].item(), at_cap_grad[0, 0, 4000].item())
+        self.assertEqual(at_one_grad[0, 0, 4000].item(), 0.0)
+        self.assertNotEqual(at_cap_grad[0, 0, 4000].item(), 0.0)
         self.assertNotEqual(at_one_grad[0, 0, 4100].item(), 0.0)
 
     def test_gradcheck_stages(self):
