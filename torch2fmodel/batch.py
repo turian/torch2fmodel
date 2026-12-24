@@ -60,6 +60,9 @@ def _check_chunk_frames(chunk_frames) -> None:
         raise ValueError("chunk_frames must be a positive integer")
 
 
+_FRAME_STAGES = _temporal_spread, _modulation
+
+
 def _advance_stream(es, filtered, state, temporal_retention, modulation_retention):
     """Advance one stream over [clip, frame, channel, band] excitation on CUDA.
 
@@ -192,7 +195,8 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, st
             if local_index is not None:
                 tst_samples = tst_samples.index_select(0, local_index)
             tst_es = _excitation(_frame_power(tst_samples, window), constants).unsmeared
-            if device.type == "cuda":
+            # Tools replace these stages to observe or alter each frame, so then call them per frame.
+            if device.type == "cuda" and (_temporal_spread, _modulation) == _FRAME_STAGES:
                 with torch.no_grad():
                     ref_pattern, ref_change, average, ref_filtered, ref_state = _advance_stream(
                         ref_es, ref_filtered, ref_state, temporal_retention, modulation_retention)

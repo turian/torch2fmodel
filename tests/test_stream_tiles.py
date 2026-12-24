@@ -3,9 +3,11 @@
 _advance_stream uses the same operations on both devices, so this also runs on CPU.
 """
 import unittest
+from unittest.mock import patch
 
 import torch
 
+import torch2fmodel as twof
 from torch2fmodel import batch
 from torch2fmodel.modulation import ModulationState
 from torch2fmodel.temporal import _basic_retention, _temporal_spread
@@ -85,6 +87,47 @@ class StreamTileTests(unittest.TestCase):
             # Dropping the state carried between tiles must be noticed.
             broken = _by_tile(ref_es, source, temporal, modulation, 16, carry=0)
             self.assertFalse(torch.allclose(broken[1], expected[1], rtol=1e-6, atol=0))
+
+    def test_replacing_a_stage_routes_every_frame_through_it(self):
+        g = torch.Generator().manual_seed(11)
+        samples = 1024 * 20 + 2048
+        reference = torch.rand((2, 2, samples), generator=g) - 0.5
+        degraded = 0.7 * reference + 0.1 * (torch.rand(reference.shape, generator=g) - 0.5)
+
+        def score(device):
+            x = degraded.to(device).requires_grad_()
+            details = twof.two_f_model_details(reference=reference.to(device), degraded=x, channel_dim=-2)
+            return details, torch.autograd.grad(details.raw.sum(), x)[0]
+
+        # _temporal_spread runs once per stream and frame, _modulation once per frame.
+        for device in DEVICES:
+            expected, wanted = score(device)
+            for name, streams in (("_temporal_spread", 2), ("_modulation", 1)):
+                original, calls = getattr(batch, name), []
+
+                def observed(*args):
+                    calls.append(None)
+                    return original(*args)
+
+                def detached(*args):
+                    return original(*(a.detach() if isinstance(a, torch.Tensor) else a for a in args))
+
+                with self.subTest(device=device, stage=name):
+                    with patch.object(batch, "_advance_stream", side_effect=AssertionError("tile path")), \
+                            patch.object(batch, name, observed):
+                        actual, gradient = score(device)
+                    self.assertEqual(len(calls), streams * expected.active_frames.max().item())
+                    self.assertTrue(torch.equal(actual.raw, expected.raw))
+                    self.assertTrue(torch.equal(actual.avg_mod_diff_1b, expected.avg_mod_diff_1b))
+                    self.assertTrue(torch.equal(actual.adb_b, expected.adb_b))
+                    torch.testing.assert_close(gradient, wanted, rtol=1e-6, atol=1e-10)
+                    # A fault planted through the stage must still reach the gradient.
+                    with patch.object(batch, name, detached):
+                        self.assertGreater((score(device)[1] - wanted).abs().max().item(), 1e-6)
+            # Restored stages use the tiles again, on CUDA only.
+            with patch.object(batch, "_advance_stream", wraps=batch._advance_stream) as tiles:
+                score(device)
+            self.assertEqual(tiles.called, device == "cuda")
 
 
 if __name__ == "__main__":
