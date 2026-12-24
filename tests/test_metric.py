@@ -919,7 +919,7 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
         for label, exc_type, bad_state in bad_cases:
             for assign in (False, True):
                 with self.subTest(case=label, assign=assign):
-                    with self.assertRaises(exc_type):
+                    with self.assertRaisesRegex(RuntimeError, exc_type.__name__):
                         metric.load_state_dict(bad_state, assign=assign)
                     self.assertEqual(metric.sum_score.dtype, torch.float64)
                     self.assertEqual(metric.total.dtype, torch.int64)
@@ -930,7 +930,7 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
     def test_saved_state_above_100_per_example_is_rejected(self):
         # Clipped scores never exceed 100, so no sequence of updates reaches these sums.
         metric = twof.TwoFModel()
-        for dtype, value, total in ((torch.float64, 200.000001, 2), (torch.float32, 201.0, 2),
+        for dtype, value, total in ((torch.float64, 200.8, 2), (torch.float32, 201.0, 2),
                                     (torch.float64, 1.0e308, 1)):
             state = {"sum_score": torch.tensor(value, dtype=dtype), "total": torch.tensor(total)}
             with self.subTest(call="load", value=value):
@@ -946,6 +946,12 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
                 saved = torch.tensor(100.0 * total, dtype=dtype)
                 metric.load_state_dict({"sum_score": saved, "total": torch.tensor(total)})
                 self.assertEqual((metric.sum_score.item(), metric.total.item()), (saved.item(), total))
+                # The promoted totals must also survive a float64 save and a merge.
+                metric.persistent(True)
+                metric.load_state_dict(metric.state_dict())
+                other = twof.TwoFModel()
+                other.merge_state(metric)
+                self.assertEqual(other.total.item(), total)
 
     def test_rejected_saved_state_is_reported_like_pytorch_load_errors(self):
         parent = torch.nn.ModuleDict({"metric": twof.TwoFModel(), "linear": torch.nn.Linear(1, 1)})
@@ -1054,7 +1060,7 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
             for strict in (False, True):
                 for assign in (False, True):
                     with self.subTest(partial=tuple(partial), strict=strict, assign=assign):
-                        with self.assertRaises(ValueError):
+                        with self.assertRaisesRegex(RuntimeError, "ValueError: Cannot load partial"):
                             metric.load_state_dict(partial, strict=strict, assign=assign)
                         self.assertTrue(torch.equal(metric.sum_score, before_sum))
                         self.assertTrue(torch.equal(metric.total, before_total))
@@ -1062,7 +1068,7 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
 
         # Nested partial strict=False load under a parent module is also rejected atomically.
         parent = torch.nn.ModuleDict({"metric": metric})
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(RuntimeError, "ValueError: Cannot load partial"):
             parent.load_state_dict(
                 {"metric.sum_score": torch.tensor(50.0, dtype=torch.float32)}, strict=False
             )
@@ -1451,57 +1457,60 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
         self.assertEqual(m_self.sum_score.item(), float(1 << 62))
         self.assertIs(m_self._computed, self_cached)
 
-        # 4. float64 sum_score overflow is rejected atomically in merge_state, update, and forward.
-        m_f64 = twof.TwoFModel()
-        m_f64.persistent(True)
-        m_f64.load_state_dict({
-            "sum_score": torch.tensor(1e308, dtype=torch.float64),
-            "total": torch.tensor(1, dtype=torch.int64),
-        })
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", UserWarning)
-            f64_cached = m_f64.compute()
-        with self.assertRaises(OverflowError):
-            m_f64.merge_state(m_f64)
-        self.assertEqual(m_f64.sum_score.item(), 1e308)
-        self.assertEqual(m_f64.total.item(), 1)
-        self.assertIs(m_f64._computed, f64_cached)
-
-        with patch.object(
-            metric_module,
-            "two_f_model",
-            lambda *_args, **_kwargs: torch.tensor([1e308], dtype=torch.float64),
-        ):
+        # The per-example bound keeps checkpoints and merges far from float64 overflow.
+        # We lift it to keep testing the overflow guard behind it.
+        with patch.object(metric_module, "_MAX_SUM_PER_EXAMPLE", float("inf")):
+            # 4. float64 sum_score overflow is rejected atomically in merge_state, update, and forward.
+            m_f64 = twof.TwoFModel()
+            m_f64.persistent(True)
+            m_f64.load_state_dict({
+                "sum_score": torch.tensor(1e308, dtype=torch.float64),
+                "total": torch.tensor(1, dtype=torch.int64),
+            })
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", UserWarning)
+                f64_cached = m_f64.compute()
             with self.assertRaises(OverflowError):
-                m_f64.update(silent, silent)
+                m_f64.merge_state(m_f64)
             self.assertEqual(m_f64.sum_score.item(), 1e308)
             self.assertEqual(m_f64.total.item(), 1)
-            self.assertEqual(m_f64.update_count, 0)
             self.assertIs(m_f64._computed, f64_cached)
 
-            with self.assertRaises(OverflowError):
-                m_f64(silent, silent)
-            self.assertEqual(m_f64.sum_score.item(), 1e308)
-            self.assertEqual(m_f64.total.item(), 1)
-            self.assertEqual(m_f64.update_count, 0)
-            self.assertIs(m_f64._computed, f64_cached)
+            with patch.object(
+                metric_module,
+                "two_f_model",
+                lambda *_args, **_kwargs: torch.tensor([1e308], dtype=torch.float64),
+            ):
+                with self.assertRaises(OverflowError):
+                    m_f64.update(silent, silent)
+                self.assertEqual(m_f64.sum_score.item(), 1e308)
+                self.assertEqual(m_f64.total.item(), 1)
+                self.assertEqual(m_f64.update_count, 0)
+                self.assertIs(m_f64._computed, f64_cached)
 
-        # 5. Remove only the addition guard, leaving real scoring and state reduction in place.
-        class Unchecked(twof.TwoFModel):
-            @patch.object(metric_module, "_check_state_addition", lambda *args, **kwargs: None)
-            def update(self, preds, target):
-                super().update(preds, target)
+                with self.assertRaises(OverflowError):
+                    m_f64(silent, silent)
+                self.assertEqual(m_f64.sum_score.item(), 1e308)
+                self.assertEqual(m_f64.total.item(), 1)
+                self.assertEqual(m_f64.update_count, 0)
+                self.assertIs(m_f64._computed, f64_cached)
 
-            @patch.object(metric_module, "_check_state_addition", lambda *args, **kwargs: None)
-            def _reduce_states(self, incoming_state):
-                super()._reduce_states(incoming_state)
+            # 5. Remove only the addition guard, leaving real scoring and state reduction in place.
+            class Unchecked(twof.TwoFModel):
+                @patch.object(metric_module, "_check_state_addition", lambda *args, **kwargs: None)
+                def update(self, preds, target):
+                    super().update(preds, target)
 
-        unchecked = Unchecked()
-        unchecked.total.fill_(int64_max)
-        unchecked.update(silent, silent)
-        self.assertEqual(unchecked.total.item(), -(1 << 63))
-        unchecked.total.fill_(int64_max)
-        unchecked.sum_score.fill_(1e308)
-        unchecked.merge_state(unchecked)
-        self.assertEqual(unchecked.total.item(), -2)
-        self.assertEqual(unchecked.sum_score.item(), float("inf"))
+                @patch.object(metric_module, "_check_state_addition", lambda *args, **kwargs: None)
+                def _reduce_states(self, incoming_state):
+                    super()._reduce_states(incoming_state)
+
+            unchecked = Unchecked()
+            unchecked.total.fill_(int64_max)
+            unchecked.update(silent, silent)
+            self.assertEqual(unchecked.total.item(), -(1 << 63))
+            unchecked.total.fill_(int64_max)
+            unchecked.sum_score.fill_(1e308)
+            unchecked.merge_state(unchecked)
+            self.assertEqual(unchecked.total.item(), -2)
+            self.assertEqual(unchecked.sum_score.item(), float("inf"))

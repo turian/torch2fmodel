@@ -824,10 +824,12 @@ def _check_rank_overflow(rank, device):
         (1, 1e308, "sum_score"),
     ):
         metric.reset()
-        metric.merge_state({
-            "total": torch.tensor(count, dtype=torch.int64),
-            "sum_score": torch.tensor(value, dtype=torch.float64),
-        })
+        # The per-example bound rejects this merge. Lift it to reach the sync overflow guard.
+        with patch("torch2fmodel.metric._MAX_SUM_PER_EXAMPLE", float("inf")):
+            metric.merge_state({
+                "total": torch.tensor(count, dtype=torch.int64),
+                "sum_score": torch.tensor(value, dtype=torch.float64),
+            })
         for action in (metric.sync, metric.compute):
             with unittest.TestCase().assertRaisesRegex(OverflowError, field):
                 action()

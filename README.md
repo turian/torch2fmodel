@@ -503,8 +503,8 @@ batch.
 
 We also support explicit `metric.sync()` / `metric.unsync()` and
 `metric.merge_state(...)`. `merge_state()` enforces the same scalar,
-finiteness, non-negativity, zero-count and checked-overflow state contract as
-`load_state_dict()`. It copies incoming canonical `float64`/`int64` scalar
+finiteness, non-negativity, zero-count, 100-per-example and checked-overflow
+state contract as `load_state_dict()`. It copies incoming canonical `float64`/`int64` scalar
 totals onto the receiving metric's device without mutating the source, for
 example to aggregate GPU worker metrics onto a CPU receiver. It refuses
 dataless `meta` cross-device merges with `RuntimeError`. Before mutating state,
@@ -514,6 +514,18 @@ dataless `meta` cross-device merges with `RuntimeError`. Before mutating state,
 prior totals and cached results unchanged. If the cross-rank count or sum
 overflows, `sync()` and synchronized `compute()` raise `OverflowError` and
 restore the local state.
+
+Loading saved state replaces the running totals and drops the cached mean. The
+checkpoint must hold both `sum_score` and `total`, or neither, as scalar dense
+tensors. We promote a `float16`, `bfloat16` or `float32` sum and an integer count
+of 32 bits or fewer to `float64` and `int64`. We copy them to the metric's
+device, or with `assign=True` keep the checkpoint's, where both must agree. We
+reject other types, a nonfinite or negative value, a nonzero sum over no
+examples and a sum above 100 per example. Clipped scores cannot reach such a sum.
+We allow 0.4% above it, the most that rounding to `bfloat16` can add. A rejected
+checkpoint raises `RuntimeError` through PyTorch's own error list and leaves the
+metric's totals unchanged. When the metric sits inside a larger module, the
+other modules still load, as with any PyTorch load error.
 
 While a metric is synced, `update()`, `forward()`, `merge_state()` and
 `load_state_dict()` raise an error, because `unsync()` restores the earlier

@@ -84,8 +84,8 @@ class W:
             s.sum, s.n = r64(F(s.sum) + F(q)), s.n + k
         elif op in ("merge_dict", "merge_metric"):
             o = TwoFModel()
-            a = g.uniform(0, 1e3)
             k = g.randint(1, 50)
+            a = g.uniform(0, 100 * k)
             d = dict(sum_score=torch.tensor(a, dtype=torch.float64), total=torch.tensor(k))
             if op == "merge_metric":
                 o.load_state_dict(d)
@@ -198,12 +198,10 @@ class W:
             a.load_state_dict(dict(sum_score=torch.tensor(1.0, dtype=torch.float64), total=torch.tensor(lim)))
             if s.n:
                 expect(m.merge_state, a)
-            a.load_state_dict(dict(sum_score=torch.tensor(1.79e308, dtype=torch.float64), total=torch.tensor(1)))
-            if s.sum > 1e306:
-                expect(m.merge_state, a)
+            expect(a.load_state_dict, dict(sum_score=torch.tensor(1.79e308, dtype=torch.float64), total=torch.tensor(1)))
         elif op == "big" and g.random() < 0.2:
-            a = g.choice((1e308, 2.0**60, 5e-324, 1e-300))
             k = g.choice((2**53 + 1, 2**62 + 1, 1))
+            a = g.choice((100.0 * k, 5e-324, 1e-300))
             m.load_state_dict(dict(sum_score=torch.tensor(a, dtype=torch.float64), total=torch.tensor(k)))
             s.sum, s.n = a, k
         elif op == "compute_modes":
