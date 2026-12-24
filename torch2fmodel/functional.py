@@ -32,6 +32,7 @@ class _NanRows(torch.autograd.Function):
         ctx.save_for_forward(*inputs)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad):
         _, missing = ctx.saved_tensors
         marked = torch.where(grad != 0, float("nan"), 0.0).to(grad)
@@ -66,6 +67,7 @@ class _MissingRows(torch.autograd.Function):
         ctx.save_for_forward(*inputs[1:])
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad):
         lanes, missing = ctx.saved_tensors
         factor = torch.where(missing & grad.isnan(), float("nan"), 0.0).to(lanes)
