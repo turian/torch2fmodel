@@ -44,7 +44,7 @@ class Release(unittest.TestCase):
                 self.read("public")
             # Private mode must reject an off-GitHub ODAQ receipt ref.
             with self.assertRaisesRegex(ValueError, "only valid for public mode"):
-                self.read("private", odaq_receipt_ref="7" * 40)
+                self.read("private", odaq_receipt_ref=f"{'7' * 40}:{'8' * 64}")
 
         # Public bundle with hosted ODAQ job succeeding passes.
         self.data.manifest["mode"] = "public"
@@ -63,6 +63,7 @@ class Release(unittest.TestCase):
             f"results/{PROJECT}/{self.data.version}/odaq.json": receipt_bytes,
             f"results/{PROJECT}/{self.data.version}/odaq.sha256": receipt_sha,
         }
+        odaq_pin = f"{odaq_ref}:{digest(receipt_bytes)}"
         def run_with_verifier(returncode, stderr=""):
             def dispatch(cmd, *, stdout=None, check=False, capture_output=False, text=False, env=None):
                 if stdout is not None:
@@ -76,7 +77,7 @@ class Release(unittest.TestCase):
              patch("publish_candidate.fetch_verifier_file", side_effect=lambda ref, path: receipt_files[path]), \
              patch("subprocess.run", side_effect=run_with_verifier(0)):
             self.assertEqual(
-                self.read("public", odaq_receipt_ref=odaq_ref, odaq_verifier_bin="/fake/replay_odaq"),
+                self.read("public", odaq_receipt_ref=odaq_pin, odaq_verifier_bin="/fake/replay_odaq"),
                 0,
             )
             summary_line = [line for line in self.last_output.splitlines() if line.startswith("{")][-1]
@@ -90,7 +91,22 @@ class Release(unittest.TestCase):
              patch("publish_candidate.fetch_verifier_file", side_effect=lambda ref, path: receipt_files[path]), \
              patch("subprocess.run", side_effect=run_with_verifier(1, "receipt verdict")), \
              self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):
-            self.read("public", odaq_receipt_ref=odaq_ref, odaq_verifier_bin="/fake/replay_odaq")
+            self.read("public", odaq_receipt_ref=odaq_pin, odaq_verifier_bin="/fake/replay_odaq")
+
+        # A hand-edited record with a matching sidecar passes the reader but not the supplied digest.
+        edited = json.loads(receipt_bytes)
+        edited["timings_s"]["total_s"] += 1.0
+        edited_bytes, edited_sha = test_publish_candidate.canonical_receipt_pair(edited)
+        receipt_files = dict(zip(receipt_files, (edited_bytes, edited_sha)))
+        with patch.object(self.data, "jobs", [*self.data.jobs, skipped_odaq]), \
+             patch("publish_candidate.require_on_verifier_main"), \
+             patch("publish_candidate.fetch_verifier_file", side_effect=lambda ref, path: receipt_files[path]), \
+             patch("subprocess.run", side_effect=run_with_verifier(0)):
+            with self.assertRaisesRegex(ValueError, "differs from the supplied"):
+                self.read("public", odaq_receipt_ref=odaq_pin, odaq_verifier_bin="/fake/replay_odaq")
+            self.assertNotIn("PASS", self.last_output)
+            with self.assertRaisesRegex(ValueError, "COMMIT:SHA256"):
+                self.read("public", odaq_receipt_ref=odaq_ref, odaq_verifier_bin="/fake/replay_odaq")
 
     def test_acquire_then_require_odaq(self):
         self.data.manifest["mode"] = "public"
