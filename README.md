@@ -334,6 +334,8 @@ is flat for a prediction sample in `(32767/32768, 1]`, so that sample receives
 zero gradient. If your optimizer projects onto the valid range, use
 `preds.clamp_(-1, 32767 / 32768)`. The scores are identical to those from
 `clamp_(-1, 1)`, and samples at that upper bound keep their inward gradient.
+Releases 0.9.2 through 0.9.6 passed an inward gradient here. If you project to
+1 and optimize 2f alone, samples that reach 1 stay there.
 [`tests/test_gradient_direction.py`](tests/test_gradient_direction.py) checks
 both against finite differences.
 
@@ -724,8 +726,8 @@ cover level and Zimtohrli.
 **We offer that substitute as an explicit option.**
 [`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
 returns the same scores as `two_f_model_details` with a surrogate gradient that
-passes through the truncation. It is not the derivative of the score, and the
-default gradient does not change. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+passes through the truncation. It is not the derivative of the score. Calling it
+does not affect the gradient of the other functions. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
 in excerpts of 15 held-out ODAQ originals, with ODAQ damage (coding artifacts and dialogue
 separation) and three synthetic kinds:
 
@@ -739,6 +741,8 @@ separation) and three synthetic kinds:
 - Averaged over all damage, it did not improve on a plain multi-resolution STFT
   loss, alone or combined with it. We would start with that loss.
 - In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
+- The experiment gave samples above 32767/32768 an inward gradient. The option
+  now gives them zero, and we have not repeated the experiment.
 
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not

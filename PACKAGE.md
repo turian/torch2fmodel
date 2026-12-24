@@ -110,6 +110,8 @@ The score is flat for a prediction sample in `(32767/32768, 1]`, so that sample
 receives zero gradient. If your optimizer projects onto the valid range, use
 `preds.clamp_(-1, 32767 / 32768)`. The scores are identical to those from
 `clamp_(-1, 1)`, and samples at that upper bound keep their inward gradient.
+Releases 0.9.2 through 0.9.6 passed an inward gradient here. If you project to
+1 and optimize 2f alone, samples that reach 1 stay there.
 Spectral power uses a hardcoded
 **`L_p = 92 dB SPL`** full-scale sine calibration
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
@@ -261,6 +263,8 @@ Larger steps may explain some or all of it, because we tuned the two gradients
 separately and they chose 3e-4, the largest rate we tried, and 1e-4. Overall the
 option did not improve on a plain multi-resolution STFT loss, alone or combined.
 In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
+The experiment gave samples above 32767/32768 an inward gradient. The option now
+gives them zero, and we have not repeated the experiment.
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support

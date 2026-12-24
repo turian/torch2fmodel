@@ -182,7 +182,9 @@ def two_f_model(
     score is flat for a prediction sample in ``(32767/32768, 1]``, so that
     sample receives zero gradient. If your optimizer projects onto the valid
     range, project onto ``[-1, 32767/32768]``: the scores are identical and
-    samples at that upper bound keep their inward gradient.
+    samples at that upper bound keep their inward gradient. Releases 0.9.2
+    through 0.9.6 passed an inward gradient here. If you project to 1 and
+    optimize 2f alone, samples that reach 1 stay there.
     We support ``torch.func.grad``, ``vjp``, ``jacrev``, and ``hessian``, and
     reject ``torch.func.vmap``; pass batched waveforms directly to
     ``two_f_model`` or ``two_f_model_details`` instead. Under

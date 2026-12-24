@@ -220,6 +220,25 @@ class DeadZones(unittest.TestCase):
                 self.assertEqual(second[1, 4000].item(), 0)
                 self.assertTrue(torch.equal(second[1, others], cap_second[1, others]))
 
+        # The same rule holds for other dtypes and layouts.
+        for name, shape, dtype, channel_dim in (("float32", (8192,), torch.float32, None),
+                                                ("stereo", (2, 8192), torch.float64, 0),
+                                                ("batch", (2, 8192), torch.float64, None)):
+            with self.subTest(name):
+                reference = _noise(shape, 1).to(dtype)
+                at_cap = reference.clone()
+                at_cap[..., 4000:4010] = cap
+                full_scale = at_cap.clone()
+                full_scale[..., 4000:4010] = 1
+                grads = []
+                for preds in (at_cap, full_scale):
+                    x = preds.requires_grad_()
+                    grads.append(torch.autograd.grad(twof.two_f_model(x, reference, channel_dim=channel_dim).sum(), x)[0])
+                top = full_scale > cap
+                self.assertTrue((grads[0][top] != 0).all())
+                self.assertEqual(grads[1][top].count_nonzero().item(), 0)
+                self.assertTrue(torch.equal(grads[1][~top], grads[0][~top]))
+
 
 def _tie_aware_modulation(ref_es, test_es, ref_state, test_state, retention, noise_weight):
     # Variant of modulation._modulation_detached whose test-stream envelope abs
