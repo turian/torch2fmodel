@@ -480,6 +480,49 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         self.assertEqual(key(grid, 0, 3, op=select), key(grid, 0, 5, op=select))
         self.assertNotEqual(key(grid, 0, 3, op=select), key(grid, 1, 3, op=select))
 
+    def test_saved_calls_name_memory_formats_and_restore_them(self):
+        kwargs = {"memory_format": torch.contiguous_format}
+        entries = [{"op": "aten.clone.default", "args": (torch.ones(2), torch.preserve_format), "kwargs": kwargs}]
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "ops.pt"
+            self.mod._save_entries(entries, path)
+            (raw,) = torch.load(path, weights_only=False)
+            (entry,) = self.mod._load_entries(path, "cpu")
+        # PyTorch 2.14.1 cannot pickle a memory format, so none may reach the file.
+        self.assertIsInstance(raw["args"][1], str)
+        self.assertIsInstance(raw["kwargs"]["memory_format"], str)
+        self.assertIs(entry["args"][1], torch.preserve_format)
+        self.assertIs(entry["kwargs"]["memory_format"], torch.contiguous_format)
+
+    def test_saved_cuda_storage_moves_by_device_index(self):
+        seen = []
+        storage = SimpleNamespace(cuda=seen.append)
+        self.mod._restore_storage(storage, "cuda:0", torch.device("cuda:1"))
+        self.assertEqual([(type(i), i) for i in seen], [(int, 1)])
+        self.assertIs(self.mod._restore_storage(storage, "cpu", torch.device("cpu")), storage)
+
+    def test_replay_that_dies_before_its_first_call_stops_the_cell(self):
+        replays = []
+
+        def fake_run(command, **_):
+            cell = command[command.index("_cell") + 1]
+            out, code = "", 0
+            if cell == "P0.2_census":
+                Path(command[-1]).write_text(json.dumps({"replay_ops": ["aten.add.Tensor"] * 3}))
+            elif cell.startswith("P0.2_ctrl_"):
+                out = "CTRL_RESULT " + json.dumps({"caught": True, "passed": True})
+            else:
+                replays.append(cell)
+                code = 1
+            return subprocess.CompletedProcess(command, code, out, "TypeError: load failed")
+
+        original = self.mod.subprocess
+        self.mod.subprocess = SimpleNamespace(run=fake_run)
+        self.addCleanup(setattr, self.mod, "subprocess", original)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(RuntimeError, "before its first call"):
+            self.mod.run_p0_2_orchestrated(Path(tmp))
+        self.assertEqual(replays, ["P0.2_replay_batch"])
+
     def test_saved_operands_keep_values_layout_and_shared_storage(self):
         base = torch.arange(32, dtype=torch.int64)
         view = base[3:19].reshape(4, 4).t()
