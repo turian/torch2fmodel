@@ -1,9 +1,14 @@
 """Second derivatives through a batched first backward (legacy vmap)."""
+import os
+from pathlib import Path
+import subprocess
+import sys
 import unittest
 
 import torch
 
 from torch2fmodel import two_f_model_details
+from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.modulation import _SafePow03
 from torch2fmodel.reducers import _SafeLog10Mean, _WeightedChannelMean
 
@@ -47,10 +52,37 @@ class BatchedSecondDerivative(unittest.TestCase):
         reference = (0.1 * _noise((2, 1, 40 * 1024), 4)).clamp(-1, 1)
         degraded = (0.6 * reference + 0.01 * _noise(reference.shape, 5)).clamp(-1, 1)
 
-        def raw(x):
-            return two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw
+        for scorer in (two_f_model_details, two_f_model_details_straight_through):
+            def raw(x):
+                return scorer(reference=reference, degraded=x, channel_dim=1).raw
 
-        self.check(raw, (degraded,), _noise((3, 2), 6))
+            with self.subTest(scorer=scorer.__name__):
+                self.check(raw, (degraded,), _noise((3, 2), 6))
+
+    def test_scoring_and_first_derivatives_do_not_need_the_private_torch_function(self):
+        # Without it the package must still import and score, and only the second derivative is lost.
+        script = """
+import torch
+vars(torch._C._functorch).pop("is_legacy_batchedtensor", None)
+from torch2fmodel import two_f_model_details
+import test_batched_second_derivative as t
+reference = (0.1 * t._noise((2, 1, 40 * 1024), 4)).clamp(-1, 1)
+x = (0.6 * reference).requires_grad_()
+out = two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw
+gradient, = torch.autograd.grad(out.sum(), x, retain_graph=True)
+batched, = torch.autograd.grad(out, x, torch.eye(2, dtype=torch.float64), is_grads_batched=True)
+assert gradient.any() and gradient.isfinite().all()
+torch.testing.assert_close(batched.sum(0), gradient)
+try:
+    t.BatchedSecondDerivative().test_score()
+except AssertionError:
+    pass
+else:
+    raise SystemExit("PyTorch no longer needs our workaround: remove it and this test")
+"""
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(Path(__file__).parent), *filter(None, sys.path)]))
+        run = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
+        self.assertEqual(run.returncode, 0, run.stderr)
 
 
 if __name__ == "__main__":

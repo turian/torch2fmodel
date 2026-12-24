@@ -32,6 +32,9 @@ checks the observations against its own expectations.
   `ADBB`), chunk-boundary replays, and seeded batched/channel VJPs, emitting
   raw binary64 values, bit patterns, SHA-256 input digests, and discrete
   branch fingerprints and margins without verdicts.
+- `batched_derivatives.py` differentiates `.raw` twice on verifier-supplied PCM,
+  with the first backward batched and unbatched. It also emits ordinary slopes
+  at nearby points, so the verifier can form finite differences.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
