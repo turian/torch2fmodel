@@ -281,6 +281,13 @@ class ThreadDeterminism(unittest.TestCase):
                     w = min(threads, (padded_rows * row_size + grain - 1) // grain)
                     self.assertGreaterEqual(padded_rows, rows)
                     self.assertEqual(padded_rows % w, 0)
+            for rows in range(3, 257):
+                groups = excitation._aligned_band_groups(rows, 109, 109, threads)
+                if groups:
+                    self.assertEqual(sum(groups), 109)
+                    for size in groups:
+                        w = min(threads, (rows * size * 109 + grain - 1) // grain)
+                        self.assertEqual(rows * size % w, 0)
 
     def test_negative_control_catches_thread_dependent_backward_drift(self):
         """Architecture-independent control: a 1-ULP backward-only shift at 8 threads must fail."""
