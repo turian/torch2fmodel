@@ -110,6 +110,15 @@ def stream_error(x, stop):
     return {k: torch.stack(v, 1) for k, v in out.items()}
 
 
+def dot_error(samples):
+    """Bound the error of a computed grad . v, relative to the sum of its absolute terms.
+
+    Each of the n products rounds once and passes through at most n - 1 additions. Two more
+    roundings cover the exact slope. Errors in the gradient itself get no allowance.
+    """
+    return (samples + 2) * U
+
+
 def limits(ref, test, stop):
     """Return the largest wrongly ordered gap for each comparison, as [channel, frame, band]."""
     test_off, ref_off = stream_error(test, stop), stream_error(ref.double(), stop)

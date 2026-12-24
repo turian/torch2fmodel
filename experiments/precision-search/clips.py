@@ -84,7 +84,8 @@ def load(seed):
     noise = torch.randn(t.shape, generator=g, dtype=torch.float64)
     kind = rng.choice(("randn", "grad", "local", "self"))
     start = rng.randint(0, 20) * 1024 if kind == "local" else 0
-    same = t.shape[0] == 2 and torch.equal(t[0], t[1]) and torch.equal(ref[0], ref[1])
+    # Compare bits, because torch.equal treats 0 and -0 as equal.
+    same = t.shape[0] == 2 and torch.equal(*t.view(torch.int64)) and torch.equal(*ref)
     return Clip(
         seed=seed, fam=fam, ref=ref, t=t, pair=pair, chunk=chunk, noise=noise, kind=kind, start=start, same=same
     )
@@ -193,13 +194,11 @@ def wrong(r):
         return "nonfinite derivative"
     if not (within(r["eval"], VALUE) and within(r["evals"], VALUE)):
         return "wrong score"
-    if not within(r["split"], FIRST):
-        return "batch and scalar derivatives differ"
     return None
 
 
 def agrees(r):
-    return within(r["e1"], FIRST) and within(r["e1s"], FIRST) and within(r["e2"], SECOND)
+    return within(r["split"], FIRST) and within(r["e1"], FIRST) and within(r["e1s"], FIRST) and within(r["e2"], SECOND)
 
 
 def run(seed, symmetric=False, bump=0.0):
@@ -304,5 +303,6 @@ if __name__ == "__main__":
 
     with mp.Pool(n) as pool:
         unexplained = explain.report(pool.map(explain.explain, flagged, chunksize=1))
+    print("CLIPS with identical channels", sum(r["same_channels"] for r in ok), "of", len(ok))
     print("RESULT errors", errors, "wrong", bad, "unexplained", unexplained)
     sys.exit(bool(errors or bad or unexplained or not ok))

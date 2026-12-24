@@ -18,7 +18,23 @@ from torch2fmodel.modulation import ModulationState, _SafePow03
 
 FAITHFUL = 1e-12  # The replay repeats the package's operations, so only accumulated rounding may differ.
 APART = 4 * 2.0**-52  # Two directions, each a gradient divided by its maximum, may differ by a few units.
+TIE = "batch-scalar channel tie"
 KINDS = ("change", "pattern", "carry")
+
+
+def channel_tie(r):
+    """Accept different batch and scalar derivatives only at the tie between identical channels."""
+    differ = "batch and scalar derivatives differ, "
+    if not r["same_channels"]:
+        return "unexplained", differ + "without identical channels"
+    if not (r["kink"] and within(r["e1"], r["allowance"]) and within(r["e1s"], r["allowance"])):
+        return "unexplained", differ + "and one is outside the exact slopes"
+    if not within(r["symmetric"]["split"], FIRST):
+        return "unexplained", differ + "even in a shared direction"
+    # In the shared direction, rounding may still explain a difference from the exact derivatives.
+    if r["shared_cause"] not in ("agrees", "rounding at a kink"):
+        return "unexplained", differ + "and the shared direction is unexplained"
+    return TIE, ""
 
 
 def verdict(r):
@@ -27,6 +43,8 @@ def verdict(r):
         return "unexplained", wrong(r)
     if agrees(r):
         return "agrees", ""
+    if not within(r["split"], FIRST):
+        return channel_tie(r)
     if not (within(r["replay_first"], FAITHFUL) and within(r["replay_second"], FAITHFUL)):
         return "unexplained", "the replay with Torch's own choices does not return the package's derivatives"
     tie = r["symmetric"]
@@ -118,8 +136,11 @@ def replay(c, v, stop, exact=None, limit=None):
 
 
 def explain(seed):
-    c = clips.load(seed)
-    b = clips.batch_side(c)
+    return diagnose(clips.load(seed))
+
+
+def diagnose(c, v=None):
+    b = clips.batch_side(c, v)
     s = clips.scalar_side(c, b.v)
     trace = []
     e = clips.exact_side(c, b.v, b.plan, trace=trace)
@@ -130,7 +151,9 @@ def explain(seed):
     forced, flips, notes, error = replay(c, b.v, stop, exact, rounding.limits(c.ref, c.t, stop))
     after = clips.compare(forced, s, e)
     r.update(
-        seed=seed,
+        seed=c.seed,
+        same_channels=c.same,
+        allowance=rounding.dot_error(c.t.numel()),
         fam=c.fam,
         replay_first=abs(own.first - b.first) / r["scale"],
         replay_second=abs(own.second - b.second) / (b.second_size or 1.0),
@@ -141,26 +164,28 @@ def explain(seed):
         after_first=after["e1"],
         after_second=after["e2"],
         symmetric=None,
+        shared_cause=None,
         apart=None,
     )
-    if c.same:
+    if c.same and v is None:
         v = b.v.clone()
         v[1] = v[0]
         r["apart"] = (b.v[0] - b.v[1]).abs().max().item()
-        r["symmetric"] = clips.compare(clips.batch_side(c, v), clips.scalar_side(c, v), clips.exact_side(c, v, b.plan))
+        shared = diagnose(c, v)
+        r["symmetric"], r["shared_cause"] = shared, shared["cause"]
     r["cause"], r["reason"] = verdict(r)
     return r
 
 
 def report(results):
     """Print each clip and return the seeds that stay unexplained."""
-    count = dict.fromkeys(("agrees", "rounding at a kink", "identical channels", "unexplained"), 0)
+    count = dict.fromkeys(("agrees", "rounding at a kink", "identical channels", TIE, "unexplained"), 0)
     show = lambda x: "none" if x is None else f"{x:.1e}"
     for r in results:
         count[r["cause"]] += 1
         print(
             f"CAUSE {r['seed']} {r['fam']} | {r['cause']} {r['reason']}"
-            f"| first {show(r['e1'])} scalar {show(r['e1s'])} second {show(r['e2'])}"
+            f"| batch-scalar {show(r['split'])} first {show(r['e1'])} scalar {show(r['e1s'])} second {show(r['e2'])}"
             f"| own choices {show(r['replay_first'])} {show(r['replay_second'])}"
             f"| exact choices {show(r['after_first'])} {show(r['after_second'])}"
             f"| flips {r['flips']} largest gap error {r['worst']:.2g} of limit",
@@ -178,7 +203,9 @@ def report(results):
 if __name__ == "__main__":
     import multiprocessing as mp
 
-    # A file with one seed per line, or comma-separated seeds.
-    seeds = open(sys.argv[1]).read().split() if sys.argv[1].endswith(".txt") else sys.argv[1].split(",")
+    # Comma-separated seeds, or .txt files with one seed per line.
+    seeds = []
+    for item in sys.argv[1].split(","):
+        seeds += open(item).read().split() if item.endswith(".txt") else [item]
     with mp.Pool() as pool:
         sys.exit(bool(report(pool.map(explain, map(int, seeds), chunksize=1))))

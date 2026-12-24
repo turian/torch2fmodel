@@ -11,8 +11,9 @@ from torch2fmodel import batch, excitation, reducers, waveform
 SEEDS = (1007, 1000)  # The first has no detected frames. The second has some.
 ROUNDED = 200243  # Its derivatives differ only because rounding flips comparisons.
 CHANNELS = 200131  # Its two channels are identical.
+TIED = 200419  # Its channels are identical too, and the batch and scalar scorers choose differently at the tie.
 power, spread, second = excitation._cpu_pow, batch._temporal_spread, reducers._scaled_log10_d2
-modulation = batch._modulation
+modulation, scalar = batch._modulation, clips.scalar_score
 
 
 class Slope(torch.autograd.Function):
@@ -25,6 +26,24 @@ class Slope(torch.autograd.Function):
     @staticmethod
     def backward(ctx, g):
         return 1.001 * g
+
+
+class Shift(torch.autograd.Function):
+    """Return the input, and move a multiple of the mean channel gradient from one channel to the other."""
+
+    @staticmethod
+    def forward(ctx, x, amount):
+        ctx.amount = amount
+        return x.clone()
+
+    @staticmethod
+    def backward(ctx, g):
+        move = ctx.amount * g.mean(0)
+        return torch.stack((g[0] + move, g[1] - move)), None
+
+
+def shifted(amount):
+    return [(clips, "scalar_score", lambda ref, x: scalar(ref, Shift.apply(x, amount)))]
 
 
 def modulation_wrong(*inputs):
@@ -86,7 +105,7 @@ ok &= not any(caught("restored"))
 # The replay may excuse rounding at a kink. It must not excuse a defect, on the same clip.
 rounded = explain.explain(ROUNDED)
 ok &= cause("rounding", rounded, "rounding at a kink")
-split, unfaithful = "batch and scalar", "does not return"
+split, unfaithful = "without identical channels", "does not return"
 for name, patches, reason in (
     ("modulation derivative scaled by 1.001 in both scorers", BOTH, unfaithful),
     ("modulation derivative scaled by 1.001 in the batch scorer", BATCH, split),
@@ -101,6 +120,20 @@ for name, change in (
 ):
     ok &= cause(name, rounded | change, "unexplained")
 
+# At the tie between identical channels, the two scorers may choose differently, but only between the exact slopes.
+ok &= cause("channel tie", explain.explain(TIED), explain.TIE)
+outside, inside = "outside the exact slopes", "even in a shared direction"
+for name, patches, reason in (
+    ("scalar gradient moved far between channels", shifted(8.0), outside),
+    ("modulation derivative scaled by 1.001 in the scalar scorer, inside the slopes", SCALAR, inside),
+):
+    ok &= cause(name, planted(patches, explain.explain, TIED), "unexplained", reason)
+# This is the known limit of the rule. A shift that stays inside and cancels in a shared direction is accepted.
+small = planted(shifted(1e-3), explain.explain, TIED)
+ok &= (
+    cause("LIMIT: scalar gradient moved slightly between channels", small, explain.TIE) and small["split"] > clips.FIRST
+)
+
 # With identical channels, a rounding-sized gap between their directions breaks the differenced second derivative.
 same = None
 for bump in (0.0, 2**-52):
@@ -108,7 +141,7 @@ for bump in (0.0, 2**-52):
     print(f"identical channels, directions {bump:.1e} apart | second {r['e2']:.1e}")
     ok &= r["same_channels"] and (r["e2"] > clips.SECOND) == bool(bump)
     if bump:
-        tie = r | dict(replay_first=0.0, replay_second=0.0, flips=0, apart=bump, symmetric=same)
+        tie = r | dict(replay_first=0.0, replay_second=0.0, flips=0, worst=0.0, apart=bump, symmetric=same)
         ok &= cause("identical channels", tie, "identical channels")
         ok &= cause("identical channels, wrong first derivative", tie | dict(e1=1e-3, e1s=1e-3), "unexplained")
         ok &= cause("identical channels, distant directions", tie | dict(apart=1e-9), "unexplained")
