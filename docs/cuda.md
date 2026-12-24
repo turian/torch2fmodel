@@ -85,6 +85,9 @@ image (`Python 3.12.3`, `PyTorch 2.14.1+cu130`, `CUDA 13.0`,
 MODAL_PROFILE=turian python tools/cuda_audit.py --commit HEAD --run
 ```
 
+With `--run` the commit must be public on GitHub. The launcher accepts only an
+L4 and a timeout of at most 600 seconds.
+
 Inside an existing CUDA environment, pass `--worker` to run the five sections
 directly without Modal.
 
