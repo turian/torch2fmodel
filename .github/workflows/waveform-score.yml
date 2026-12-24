@@ -85,6 +85,8 @@ jobs:
       - uses: ./.github/actions/locked-python
         with:
           group: dev
+          # uv does not recheck a backend unpacked in a restored cache.
+          cache: "false"
       - name: Build the sdist and its wheel once and check both payloads
         id: check
         env:

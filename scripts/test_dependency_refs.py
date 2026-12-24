@@ -46,6 +46,9 @@ class DependencyRefs(unittest.TestCase):
             (project, '"uv_build==0.13.13"', '"uv_build>=0.13.13"', "exact pinned package"),
             (project, '"uv_build==0.13.13"', '"uv_build==0.13.13", "uv-build==0.13.13"', "exactly one uv_build pin"),
             (project, "uv_build==0.13.13", "uv_build==0.13.12", constraints),
+            (project, 'build-backend = "uv_build"', 'build-backend = "uv_build"\nbackend-path = ["."]', "build-system"),
+            (project, 'requires = ["uv_build==0.13.13"]\n', "", "build-system"),
+            *((name, f'"{pin}",', f'# "{pin}",\n', f"in {name}") for name in (launcher, "tools/multigpu_audit.py")),
             (constraints, pin, "uv-build==0.13.12", "exactly one uv-build pin"),
             (constraints, pin, "uv-build>=0.13.13", "exact pinned package"),
             (constraints, pin, f"{pin} --hash=sha256:{'0' * 64}\n{pin}", "exactly one uv-build pin"),
@@ -56,7 +59,6 @@ class DependencyRefs(unittest.TestCase):
             (launcher, f'"{pin}"', f'"{pin}", "{pin}"', f"in {launcher}"),
             (release, "uv lock --check", "uv run --with uv_build==0.13.12 true", "Align uv-build"),
             (release, "uv lock --check", "uv run --with uv-build true", "exact pinned package"),
-            (release, " --require-hashes", "", "hash-checked build backend"),
         ]
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -73,6 +75,31 @@ class DependencyRefs(unittest.TestCase):
                         dependencies.check_build_backend(root, files)
                     (root / name).write_text(original)
             dependencies.check_build_backend(root, files)
+
+    def test_release_build_without_the_hash_check_fails(self):
+        def workflow(run, extra=None, **conditions):
+            jobs = {dependencies.RELEASE_JOB: {**conditions, "steps": [{"uses": "x"}, {"run": run}]}}
+            return {"jobs": jobs | (extra or {})}
+
+        sdist, wheel = dependencies.RELEASE_COMMANDS
+        good = f"uv lock --check  # comment\n{sdist}\n{wheel}\necho done"
+        options = f" --build-constraints {dependencies.BUILD_CONSTRAINTS} --require-hashes"
+        plain = good.replace(options, "")
+        dependencies.check_release_build(workflow(good))
+        dependencies.check_release_build(workflow(good.replace(" --no-sources", " \\\n  --no-sources")))
+        for case, bad in {
+            "options removed": workflow(plain),
+            "options in a comment": workflow(plain.replace("--out-dir dist", f"--out-dir dist  #{options}")),
+            "commands in a comment": workflow(f"# {sdist}\n# {wheel}\npython -m build"),
+            "another build with a global option": workflow(good + "\nuv --no-config build"),
+            "right commands only in an unused job": workflow(
+                "python -m build", {"unused": {"if": False, "steps": [{"run": good}]}}),
+            "skipped job": workflow(good, **{"if": False}),
+            "skipped step": {"jobs": {dependencies.RELEASE_JOB: {"steps": [{"if": False, "run": good}]}}},
+            "unhashed build in another job": workflow(good, {"other": {"steps": [{"run": plain}]}}),
+        }.items():
+            with self.subTest(case), self.assertRaisesRegex(SystemExit, "hash-checked"):
+                dependencies.check_release_build(bad)
 
     def test_untracked_install_requests_fail(self):
         header = '# /// script\n# dependencies = ["modal==1.7.0"]\n# ///\n'
