@@ -1,6 +1,8 @@
 """McGill Basic temporal reductions on ordered, retained frame precursors."""
 from contextlib import nullcontext
+from functools import wraps
 import math
+import sys
 import threading
 from typing import Any, NamedTuple
 
@@ -14,6 +16,49 @@ MODULATION_DELAY_FRAMES = 24  # ceil(0.5 seconds × 48000 Hz / 1024 samples)
 _LN10 = 2.3025850929940455
 _MIN_NORMAL = torch.finfo(torch.float64).tiny
 _SUBNORMAL_GUARD = _MIN_NORMAL * (2.0 ** 53)
+
+
+_COMPILE_DISABLE_REASON = (
+    "torch2fmodel executes eagerly to preserve its exact float64 reference profile "
+    "and data-dependent frame selection"
+)
+
+
+def _skip_code_recursively(code) -> None:
+    """Skip wrapper and callees in C++ eval_frame without importing torch._dynamo."""
+    dynamo_c = getattr(torch._C, "_dynamo", None)
+    eval_frame = getattr(dynamo_c, "eval_frame", None)
+    set_strategy = getattr(eval_frame, "set_code_exec_strategy", None)
+    strategy_cls = getattr(eval_frame, "_FrameExecStrategy", None)
+    action_cls = getattr(eval_frame, "_FrameAction", None)
+    if set_strategy is not None and strategy_cls is not None and action_cls is not None:
+        try:
+            set_strategy(code, strategy_cls(action_cls.SKIP, action_cls.SKIP))
+        except (AttributeError, TypeError):
+            pass
+
+
+def _compiler_disable(fn):
+    """Disable TorchDynamo lazily so importing torch2fmodel never imports torch._dynamo."""
+    disabled = None
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        nonlocal disabled
+        if sys.modules.get("torch._dynamo") is not None:
+            target = disabled
+            if target is None:
+                target = torch.compiler.disable(fn, reason=_COMPILE_DISABLE_REASON)
+                disabled = target
+            return target(*args, **kwargs)
+        return fn(*args, **kwargs)
+
+    _skip_code_recursively(wrapper.__code__)
+    # We leave out _torchdynamo_orig_callable. torch.compile(scorer) would follow it to fn and trace the scorer.
+    wrapper._torchdynamo_disable = True  # type: ignore[attr-defined]
+    wrapper._torchdynamo_disable_msg = _COMPILE_DISABLE_REASON  # type: ignore[attr-defined]
+    wrapper._torchdynamo_disable_recursive = True  # type: ignore[attr-defined]
+    return wrapper
 
 
 def _normalize_device(device) -> torch.device:
@@ -564,6 +609,7 @@ class _WeightedChannelMean(torch.autograd.Function):
             return torch.zeros_like(means) if tangent is None else tangent
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out: torch.Tensor):
         x, w, shift_w = ctx.saved_tensors
         need_x, need_w = ctx.needs_input_grad
@@ -767,6 +813,7 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
         return (dg, dx, dw), (0 if need_g else None, 0 if need_x else None, 0 if need_w else None)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, v_g: torch.Tensor | None, v_x: torch.Tensor | None, v_w: torch.Tensor | None):
         grad_out, x, w, shift_w = ctx.saved_tensors
         need_gg_x = ctx.has_gg_x and ctx.needs_input_grad[0]
@@ -849,6 +896,7 @@ class _WeightedChannelMeanBackward(torch.autograd.Function):
             )
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, gg_x: torch.Tensor | None, gg_w: torch.Tensor | None):
         grad_out, x, w, shift_w = ctx.saved_tensors
         need_g, need_x, need_w = ctx.needs_input_grad[:3]
@@ -969,6 +1017,7 @@ class _SafeLog10MeanVjp(torch.autograd.Function):
         return (dg, dt), (0 if need_g else None, 0 if need_t else None)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, v_g: torch.Tensor | None, v_t: torch.Tensor | None):
         grad_out, total = ctx.saved_tensors
         if not ctx.needs_input_grad[0]:
@@ -1028,6 +1077,7 @@ class _SafeLog10MeanBackward(torch.autograd.Function):
             return torch.zeros_like(total) if tangent is None else tangent
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, gg_t: torch.Tensor | None):
         grad_out, total = ctx.saved_tensors
         need_g, need_t = ctx.needs_input_grad
@@ -1062,6 +1112,7 @@ class _SafeLog10Mean(torch.autograd.Function):
             return _apply(_SafeLog10MeanBackward, dtotal, total)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out: torch.Tensor):
         (total,) = ctx.saved_tensors
         if not ctx.needs_input_grad[0]:

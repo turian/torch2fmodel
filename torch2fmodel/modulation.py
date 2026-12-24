@@ -5,7 +5,7 @@ import torch
 
 from ._basic_bands import BANDS_HZ
 from .excitation import _cpu_pow, _internal_noise
-from .reducers import _apply, _cuda_device_guard, _scale_pow2, _scale_pow2_safe
+from .reducers import _apply, _compiler_disable, _cuda_device_guard, _scale_pow2, _scale_pow2_safe
 from .temporal import mcgill_retention
 
 
@@ -148,6 +148,7 @@ class _SafePow03Backward(torch.autograd.Function):
             return torch.zeros_like(out) if tangent is None else tangent
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out: torch.Tensor):
         scale, es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
@@ -191,6 +192,7 @@ class _SafePow03(torch.autograd.Function):
             return _apply(_SafePow03Backward, des, es, out.detach())
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out: torch.Tensor):
         es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
