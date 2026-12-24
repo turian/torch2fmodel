@@ -7,6 +7,7 @@ on:
     paths:
       - .github/workflows/weekly.yml
       - experiments/weekly/**
+      - experiments/octave-fuzz/**
 
 permissions:
   contents: read
@@ -53,7 +54,8 @@ jobs:
           sudo apt-get -qq update
           sudo apt-get -qy install --no-install-recommends octave ffmpeg
           octave --version
-          result="$RUNNER_TEMP/result.json" log="$RUNNER_TEMP/discovery.log"
+          result="$RUNNER_TEMP/result.json" log="$RUNNER_TEMP/discovery.log" changed=
+          raised() { grep -Eq "^[ |+]*([A-Za-z_]+\.)*($1)\b" "$log"; }
           # The active profile aims at the modulation average and boundary branches the broad sweep rarely reaches.
           while read -r seed mode profile examples inputs; do
             rm -f "$result"
@@ -61,23 +63,34 @@ jobs:
             timeout 1080 uv run --locked --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
               python -I experiments/octave-fuzz/fuzz_driver.py --mode "$mode" --seed "$seed" --profile "$profile" --examples "$examples" \
               --scorer-commit "$GITHUB_SHA" --output-json "$result" < /dev/null > "$log" 2>&1 && code=0 || code=$?
-            reason=$(jq -r --argjson code "$code" --arg inputs "$inputs" '
+            reason=$(jq -r --argjson code "$code" '
               if ([.hunt, .adversarial | .divergences[]?] | length) > 0 then "divergence from McGill"
               elif .hunt.profile == "active" and 2 * .hunt.active_both_examples < .hunt.executed_examples then "low coverage of active features"
               elif $code != 0 then "failed control or incomplete run"
-              elif $inputs != "any" and .hunt.inputs_sha256 != $inputs then "changed inputs in the fixed sweep"
               else "none" end' "$result" 2>/dev/null) ||
-              if [[ "$code" == 124 ]] || grep -q WorkerTimeoutError "$log"; then reason="timeout"
-              elif ! grep -q "^STAGE " "$log" || grep -q "in parse_ready_line" "$log"; then reason="setup failure"
-              else reason="worker crash or driver error"; fi
+              # Without a report, we read the cause from the last stage and the error's name.
+              { stage=$(sed -n 's/^STAGE \([a-z-]*\):.*/\1/p' "$log" | tail -n 1)
+              if grep -Eq "^STAGE_DONE .*divergences=[1-9]" "$log" || raised DifferentialDivergenceError; then reason="divergence from McGill"
+              elif [[ "$code" == 124 ]] || raised WorkerTimeoutError; then reason="timeout"
+              elif [[ -z "$stage" ]] || grep -q "in parse_ready_line" "$log"; then reason="setup failure"
+              elif raised "WorkerError|ProtocolError|WorkerEvalError|StderrLimitError|BrokenPipeError"; then reason="Octave worker crash"
+              elif [[ "$stage" =~ ^(warnings|state-leakage|planted-controls)$ ]]; then reason="failed control"
+              else reason="scorer or driver error"; fi
+              reason+=" in stage ${stage:-startup}"; }
             if [[ "$reason" != none ]]; then
               echo "::error::$reason. Replay at $GITHUB_SHA with --mode $mode --seed $seed --profile $profile --examples $examples"
               exit 1
             fi
             jq '.hunt | {profile, seed, executed_examples, distinct_pairs, inputs_sha256, post_warmup_examples, active_adb_examples,
               active_mod_examples, active_both_examples, branch_counts, max_adb_diff, max_mod_diff, max_raw_diff, worst}' "$result"
+            if [[ "$inputs" != any && "$(jq -r .hunt.inputs_sha256 "$result")" != "$inputs" ]]; then changed=1; fi
           done <<EOF
           20260417 all broad 200 7aa1d497589a63262bcf24c2e078c2697990eaa905e49c1506a8cfa60704ec81
           $GITHUB_RUN_ID hunt broad 100 any
           $GITHUB_RUN_ID hunt active 120 any
           EOF
+          # We check this last, so that a stale hash does not cost us the fresh sweeps.
+          if [[ -n "$changed" ]]; then
+            echo "::error::changed inputs in the fixed sweep. The sweeps found no divergence. Update the pinned hash if the change is intended."
+            exit 1
+          fi
