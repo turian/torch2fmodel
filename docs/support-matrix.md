@@ -83,11 +83,10 @@ them on `main` or made them raise an error. No release has these changes yet.
   except that [samples above 32767/32768 get an inward gradient](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-passes-a-gradient-through-a-flat-score-at-full-scale)
   where the score is flat.
 
-## What remains for 1.0?
+## What must the next release repeat?
 
-We separate the [1.0 checks](https://github.com/turian/torch2fmodel/issues/514)
-from the [proposed expansion](https://github.com/turian/torch2fmodel/issues/397).
-No 1.0 archive exists, and no row above qualifies a new artifact.
+No row above qualifies a new archive. We track the wider GPU coverage
+[separately](https://github.com/turian/torch2fmodel/issues/397).
 
 1. **Before publication**, check the dependency limits in both archives.
    Check the installed API and examples and document the limits of training use.
@@ -96,7 +95,7 @@ No 1.0 archive exists, and no row above qualifies a new artifact.
    For each claimed GPU, record the actual model, memory, compute capability,
    driver and Torch build. Repeat the reference comparisons, changed-input
    controls and device isolation on the proposed wheel. Review each divergence
-   before freezing the supported numerical behavior.
+   before publication.
 2. **After separately approved publication**, download both files from PyPI,
    match the reviewed digests, install outside the checkout and repeat the
    dependency, module-origin and public example checks. Fresh PyPI GPU installs
