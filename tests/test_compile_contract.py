@@ -95,6 +95,7 @@ import sys
 import torch
 import torch2fmodel as twof
 from torch2fmodel import batch, score as score_mod, waveform
+from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.score import _COMPILE_DISABLE_REASON
 
 assert "torch._dynamo" not in sys.modules, "torch._dynamo loaded before torch.compile"
@@ -129,6 +130,9 @@ def run_two_f_model(x, r):
 def run_two_f_model_details(x, r):
     return twof.two_f_model_details(reference=r, degraded=outer_preprocess(x)).raw * 0.5 + 1.25
 
+def run_straight_through(x, r):
+    return two_f_model_details_straight_through(reference=r, degraded=outer_preprocess(x)).raw * 0.5 + 1.25
+
 def run_score_batch(x, r):
     est = (x * 0.5).clamp(-28000.0, 28000.0)
     return batch.score_batch(r, est).raw.sum() * 0.5 + 1.25
@@ -151,6 +155,7 @@ def run_features(x, r):
 for name, fn, x_base, r_base in [
     ("two_f_model", run_two_f_model, preds, target),
     ("two_f_model_details", run_two_f_model_details, preds, target),
+    ("straight_through", run_straight_through, preds, target),
     ("score_batch", run_score_batch, est_3d, ref_3d),
     ("features_batch", run_features_batch, est_3d, ref_3d),
     ("score", run_score, est_2d, ref_2d),
@@ -209,6 +214,7 @@ adb_f = torch.tensor([0.2, -0.3], dtype=torch.float64)
 for name, expected_fn, fn, a, b in [
     ("two_f_model", "two_f_model", lambda x, r: twof.two_f_model(outer_preprocess(x), r), preds, target),
     ("two_f_model_details", "two_f_model_details", lambda x, r: twof.two_f_model_details(reference=r, degraded=outer_preprocess(x)).clipped, preds, target),
+    ("straight_through", "two_f_model_details_straight_through", run_straight_through, preds, target),
     ("score_batch", "score_batch", lambda x, r: batch.score_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_3d, ref_3d),
     ("features_batch", "features_batch", lambda x, r: batch.features_batch(r, (x * 0.5).clamp(-28000.0, 28000.0)).adb_b, est_3d, ref_3d),
     ("score", "score", lambda x, r: waveform.score(r, (x * 0.5).clamp(-28000.0, 28000.0)).clipped, est_2d, ref_2d),
@@ -335,12 +341,13 @@ class TestCompileContract(unittest.TestCase):
 
     def test_public_entries_carry_compiler_disable_marker(self):
         import torch2fmodel as twof
-        from torch2fmodel import batch, score as score_mod, waveform
+        from torch2fmodel import batch, experimental, score as score_mod, waveform
         from torch2fmodel.score import _COMPILE_DISABLE_REASON
 
         entries = [
             twof.two_f_model,
             twof.two_f_model_details,
+            experimental.two_f_model_details_straight_through,
             batch.score_batch,
             batch.features_batch,
             waveform.score,

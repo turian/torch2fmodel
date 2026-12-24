@@ -215,7 +215,7 @@ plateau. For unclipped local gradients, use
 
 **A correct local derivative does not make a useful optimization direction.**
 Inside a `torch.trunc(signed_db)` cell
-([`detection.py:100-101`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/detection.py#L100-L101)),
+([`detection.py:100-104`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/detection.py#L100-L104)),
 `trunc_db` has zero local derivative, but the `sensitivity` denominator
 remains differentiable. Autograd can therefore point opposite to genuine
 perceptual improvement.
@@ -230,6 +230,18 @@ the reference. We intentionally preserve the true local derivatives of the
 historical formula and do not silently replace `torch.trunc` with a
 straight-through estimator. Pair `two_f_model_details(...).raw` with smooth
 complementary losses instead of optimizing torch2fmodel standalone.
+
+`torch2fmodel.experimental.two_f_model_details_straight_through` offers that
+estimator as an explicit option. It returns the same scores with a surrogate
+gradient, which is not the derivative of the score. No release through 0.9.6 has
+it. On 15 held-out ODAQ originals,
+[it raised waveform SNR by 0.40 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+(95% interval 0.20 to 0.57). That advantage showed only on synthetic damage. On
+ODAQ damage (coding artifacts and dialogue separation) it was inconclusive.
+Larger steps may explain some or all of it, because we tuned the two gradients
+separately and they chose 3e-4, the largest rate we tried, and 1e-4. Overall the
+option did not improve on a plain multi-resolution STFT loss, alone or combined.
+In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support

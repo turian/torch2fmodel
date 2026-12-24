@@ -150,8 +150,11 @@ search space is "apparently bumpy at very fine resolutions".
 
 ## Limits
 
-- We tested stationary sine tones only. Real recordings may behave differently.
-  We plan to test them [separately](https://github.com/turian/torchzimtohrli/issues/426).
+- We tested stationary sine tones only. We have since
+  [tested real recordings](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md).
+  There the gradients pointed back toward the right pitch 61% of the time for 2f
+  and 87% for Zimtohrli, where guessing gives 50%, but the two tests differ in
+  signal, range and tempo.
 - We ran no optimizer, so we have not measured any effect on training.
 - In the pitch and level tests, 2f clips last one second. Zimtohrli clips
   last about a third of a second, because its gradients stop at 16,384 samples.
