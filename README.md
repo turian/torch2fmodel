@@ -1054,8 +1054,9 @@ We use uv 0.13.10 and a checked-in lock for Linux x86-64 CPU and Apple
 Silicon. On CI or a warm devbox, use `uv sync --locked` and
 `uv run --locked python -m unittest discover -s tests -v` for the checkout
 tests. [Reproduce the reference environment](docs/verification.md#test-an-installed-wheel)
-to compare with the installed scorer. `make test` runs a first-slice smoke
-test. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
+to compare with the installed scorer. On a Linux devbox, `make box-test`
+installs the locked environment with the `metrics` extra and runs those checkout
+tests. `make test` runs a first-slice smoke test. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
 also exercise installed examples and the full SASSEC comparison.
 
 - [Independent Rust and Lean verification roadmap](https://github.com/turian/verify2fmodel/issues/1)

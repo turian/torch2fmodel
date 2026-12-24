@@ -403,6 +403,12 @@ def check_build_backend(root, files):
             f"Expected exactly one uv-build pin matching pyproject.toml in {BUILD_CONSTRAINTS}")
     require(rows[0][1:] and all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", item) for item in rows[0][1:]),
             f"Expected SHA-256 hashes in {BUILD_CONSTRAINTS}")
+    # A devbox requires hashes for build requirements, and `uv sync --locked` finds them only in uv.lock.
+    locked = [item for item in tomllib.loads((root / "uv.lock").read_text())["package"]
+              if (item["name"], item["version"]) == pin[1:]]
+    hashes = {wheel["hash"] for item in locked for wheel in item.get("wheels", [])}
+    require({item.removeprefix("--hash=") for item in rows[0][1:]} <= hashes,
+            f"Expected uv.lock to record the uv-build hashes in {BUILD_CONSTRAINTS}")
     for filename in files:
         if filename.startswith((".github/workflows/", ".github/actions/")):
             text = _COMMENT_RE.sub("", (root / filename).read_text())
