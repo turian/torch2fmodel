@@ -8,12 +8,13 @@ import importlib.util
 import inspect
 import math
 from io import StringIO
-import math
 from pathlib import Path
 import re
 import runpy
+import shlex
 import subprocess
 import sys
+import tempfile
 import tomllib
 import unittest
 from unittest.mock import patch
@@ -199,6 +200,55 @@ class PublicApiSnapshot(unittest.TestCase):
                     ("distributed_available", pos_or_kw, None),
                 ],
             )
+
+    def test_details_fields_and_helpers(self):
+        self.assertEqual(twof.TwoFModelDetails._fields, (
+            "raw", "clipped", "avg_mod_diff_1b", "adb_b", "active_frames",
+            "has_active_reference",
+        ))
+        self_param = [("self", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty)]
+        self.assertEqual(_sig_spec(twof.TwoFModelDetails.require_score), self_param)
+        for name in ("profile", "score_or_nan"):
+            self.assertIsInstance(getattr(twof.TwoFModelDetails, name), property)
+        for name in ("profile", "score_or_nan", "require_score()"):
+            self.assertIn(f"``{name}``", twof.TwoFModelDetails.__doc__)
+
+    def test_score_or_nan_gradient_matches_clipped(self):
+        t = torch.arange(48_000, dtype=torch.float32) / 48_000
+        tone = 0.25 * torch.sin(2 * torch.pi * 1000 * t)
+        noisy = tone + 0.05 * torch.sin(2 * torch.pi * 3100 * t)
+        reference = torch.stack([tone, torch.zeros_like(tone)])
+        degraded = torch.stack([noisy, noisy]).requires_grad_()
+        details = twof.two_f_model_details(reference=reference, degraded=degraded)
+        self.assertEqual(details.has_active_reference.tolist(), [True, False])
+        self.assertGreater(details.clipped[0].item(), 0.)
+        self.assertLess(details.clipped[0].item(), 100.)
+        expected, = torch.autograd.grad(details.clipped[0], degraded, retain_graph=True)
+        measured, = torch.autograd.grad(details.score_or_nan[0], degraded)
+        self.assertGreater(expected[0].abs().max().item(), 0.)
+        torch.testing.assert_close(measured, expected, rtol=0, atol=0)
+
+    def test_release_runbook_tag_keeps_hash_lines(self):
+        runbook = (REPO_ROOT / "docs" / "release.md").read_text(encoding="utf-8")
+        commands = [line for line in runbook.splitlines() if "git tag -a " in line and " -F " in line]
+        self.assertEqual(len(commands), 1)
+        argv = shlex.split(commands[0])
+        argv = argv[argv.index("git") + 1:]
+        message = "Release\n\n## Verification\n#529 stays open.\n"
+        with tempfile.TemporaryDirectory() as repo:
+            def git(*args):
+                return subprocess.run(
+                    ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.com",
+                     "-c", "tag.gpgSign=false", *args],
+                    check=True, capture_output=True, text=True).stdout
+
+            git("init", "-q")
+            git("-c", "commit.gpgSign=false", "commit", "-q", "--allow-empty", "-m", "c")
+            (Path(repo) / "message").write_text(message, encoding="utf-8")
+            values = {"$tag": "v0", "$commit": "HEAD", "$tag_message": "message"}
+            git(*(values.get(arg, arg) for arg in argv))
+            self.assertEqual(git("tag", "-l", "--format=%(contents)", "v0").rstrip("\n"),
+                             message.rstrip("\n"))
 
     def test_details_rejects_positional_arguments(self):
         x = torch.zeros(4096, dtype=torch.float32)
