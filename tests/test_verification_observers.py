@@ -7,6 +7,8 @@ import sys
 import unittest
 from unittest.mock import patch
 
+import torch.distributed as dist
+
 
 ROOT = Path(__file__).resolve().parents[1]
 OBSERVERS_DIR = ROOT / "experiments" / "verification"
@@ -135,6 +137,26 @@ class VerificationObserversContractTest(unittest.TestCase):
                 for name in ("update", "merge_state", "load_state_dict")
             },
         })
+
+    @unittest.skipUnless(
+        HAS_TORCHMETRICS and dist.is_available() and dist.is_gloo_available() and sys.platform != "win32",
+        "requires torch2fmodel[metrics] and POSIX gloo",
+    )
+    def test_metric_dist_sync_observer(self):
+        mod = _load_observer("metric_dist_sync")
+        observed = mod.observe(json.dumps({
+            "schema": "metric-dist-sync-recipe-v1",
+            "samples": 24000,
+            "levels": [[0.002, 0.02], [0.08, 0.3]],
+        }).encode())
+        scores = observed["scores"]
+        means = [(scores[0][k] + scores[1][k]) / 2 for k in range(2)] + [sum(map(sum, scores)) / 4]
+        # The verifier needs these three to differ to see which batches a mean pairs.
+        self.assertGreater(min(abs(a - b) for a, b in zip(means, means[1:] + means[:1])), 1e-3)
+        for rank, seen in enumerate(observed["ranks"]):
+            self.assertEqual(seen["rejected"], "ValueError" if rank else None)
+            for outcome in seen["matched"]:
+                self.assertAlmostEqual(outcome["value"], means[0], delta=1e-9)
 
     @unittest.skipIf(sys.version_info >= (3, 14), "torch.jit.trace is not supported on Python 3.14+")
     def test_traced_scoring_observer_json_contract(self):
