@@ -69,7 +69,7 @@ and nonfinite outputs stop the case. We record failures separately.
 | --- | --- |
 | torch2fmodel | One native `two_f_model` batch on normalized float32 tensors, including scaling, planning, chunk-16 scoring and conversion to a list |
 | PyEvalAudio and Seabass | One waveform call per pair, including defensive copies |
-| audioeval-rs | One request per pair to a persistent Cargo **dev** build, including pipe traffic and decoding |
+| audioeval-rs | One request per pair to a persistent Cargo release build, including pipe traffic and decoding |
 | McGill Basic v1r0 | **Cold only** per pair, including Octave startup, WAV reads, compatibility reducer replay and Python calibration |
 
 ## Before measuring
