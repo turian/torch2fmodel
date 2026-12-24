@@ -489,12 +489,47 @@ assert same_bits(score, twof.two_f_model(degraded, reference))
 """
 
 
+_CHECKPOINT_FIRST_SCRIPT = r"""
+from functools import partial
+import torch
+from torch.utils.checkpoint import CheckpointPolicy, checkpoint, create_selective_checkpoint_contexts
+import torch2fmodel as twof
+
+generator = torch.Generator().manual_seed(0)
+reference = (torch.rand(8192, generator=generator) - 0.5) * 0.5
+degraded = reference + (torch.rand(8192, generator=generator) - 0.5) * 0.4
+saved = []
+
+def policy(context, op, *args, **kwargs):
+    if str(op) != "aten.pow.Tensor_Tensor":
+        return CheckpointPolicy.PREFER_RECOMPUTE
+    saved.append(op)
+    return CheckpointPolicy.MUST_SAVE
+
+def gradient():
+    preds = degraded.clone().requires_grad_()
+    checkpoint(twof.two_f_model, preds, reference, use_reentrant=False,
+               context_fn=partial(create_selective_checkpoint_contexts, policy)).backward()
+    return preds.grad
+
+# The first call builds the constant tables. A table missing from the recomputation
+# hands a saved result to the wrong operation, and the gradient is silently zero.
+cold = gradient()
+warm = gradient()
+assert saved
+assert warm.any() and same_bits(cold, warm), (cold.abs().sum(), warm.abs().sum())
+"""
+
+
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
         _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
 
     def test_draft_export_before_first_score_leaves_real_tables(self):
         _run_compile_subprocess(_DRAFT_EXPORT_FIRST_SCRIPT)
+
+    def test_selective_checkpoint_around_the_first_score_keeps_the_gradient(self):
+        _run_compile_subprocess(_CHECKPOINT_FIRST_SCRIPT)
 
     @unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on Python 3.15+")
     def test_compiled_jacobian_limit_is_as_documented(self):
