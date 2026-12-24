@@ -233,11 +233,11 @@ complementary losses instead of optimizing torch2fmodel standalone.
 
 `torch2fmodel.experimental.two_f_model_details_straight_through` offers that
 estimator as an explicit option. It returns the same scores with a surrogate
-gradient, which is not the derivative of the score. On 17 held-out ODAQ excerpts,
+gradient, which is not the derivative of the score. On 15 held-out ODAQ originals,
 [it raised waveform SNR by 0.40 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
 (95% interval 0.20 to 0.57). That advantage showed only on synthetic damage. On
 ODAQ damage (coding artifacts and dialogue separation) it was inconclusive.
-Step size may explain some or all of it, because we tuned the two gradients
+Larger steps may explain some or all of it, because we tuned the two gradients
 separately and they chose 3e-4, the largest rate we tried, and 1e-4. Overall the
 option did not improve on a plain multi-resolution STFT loss, alone or combined.
 In 16% of runs the 2f score rose while SNR fell. We ran no listening test.

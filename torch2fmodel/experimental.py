@@ -29,15 +29,15 @@ def two_f_model_details_straight_through(
     outside ``[0, 100]``. Where a band differs by less than 1 dB, the truncated
     level is zero and nothing passes through.
 
-    **Evidence.** We ran Adam on 17 held-out ODAQ excerpts from 13 families, with
-    ODAQ damage (coding artifacts and dialogue separation) and three synthetic
-    kinds. Ranges are 95% intervals.
+    **Evidence.** We ran Adam on excerpts of 15 held-out ODAQ originals from 13
+    families, with ODAQ damage (coding artifacts and dialogue separation) and
+    three synthetic kinds. Ranges are 95% intervals.
 
     - It raised waveform SNR by 0.40 dB more than the released gradient (0.20 to
       0.57) and reduced band error by 1.03 dB more (0.88 to 1.21).
     - The SNR advantage showed only on synthetic damage. On ODAQ damage alone,
       the difference was inconclusive (-0.90 to 0.34 dB).
-    - Step size may explain some or all of the advantage. We tuned the two
+    - Larger steps may explain some or all of the advantage. We tuned the two
       gradients separately. This one chose 3e-4, the largest rate we tried, and
       the released one 1e-4.
     - Averaged over all damage, it did not improve on a plain multi-resolution

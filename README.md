@@ -689,14 +689,14 @@ cover level and Zimtohrli.
 returns the same scores as `two_f_model_details` with a surrogate gradient that
 passes through the truncation. It is not the derivative of the score, and the
 default gradient does not change. We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
-on 17 held-out ODAQ excerpts, with ODAQ damage (coding artifacts and dialogue
+in excerpts of 15 held-out ODAQ originals, with ODAQ damage (coding artifacts and dialogue
 separation) and three synthetic kinds:
 
 - It raised waveform SNR by 0.40 dB more than the released gradient (95%
   interval 0.20 to 0.57) and reduced band error by 1.03 dB more.
 - The SNR advantage showed only on synthetic damage. On ODAQ damage alone, the
   difference was inconclusive.
-- Step size may explain some or all of the advantage. We tuned the two gradients
+- Larger steps may explain some or all of the advantage. We tuned the two gradients
   separately. The surrogate chose 3e-4, the largest rate we tried, and the
   released gradient 1e-4.
 - Averaged over all damage, it did not improve on a plain multi-resolution STFT
