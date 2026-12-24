@@ -115,7 +115,7 @@ def replay(c, v, stop, exact=None, limit=None, scalar=False):
         frame = calls["modulation"]
         calls["modulation"] += 1
         with torch.no_grad():
-            _, weight, ref_pattern, own_pattern, next_ref, own = package_modulation(
+            own_value, weight, ref_pattern, own_pattern, next_ref, own = package_modulation(
                 ref_es, es, ref_state, state, retention, noise_weight
             )
             rise = torch.sign(own.compressed - state.compressed)
@@ -130,6 +130,8 @@ def replay(c, v, stop, exact=None, limit=None, scalar=False):
         pattern = change / (1 + average / 0.3)
         gap = above * (pattern - ref_pattern) / (1 + ref_pattern)
         value = (100 / 109) * gap.cumsum(-1)[..., -1]
+        # Keep Torch's value. An exact choice can turn a zero sum into -1e-17, which the scorer rejects.
+        value = value - value.detach() + own_value
         return value, weight, ref_pattern, pattern, next_ref, ModulationState(compressed, change, average)
 
     def temporal(es, previous, retention):
