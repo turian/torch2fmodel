@@ -57,7 +57,7 @@ MODAL_PROFILE=turian /opt/homebrew/Cellar/modal/1.7.0/libexec/bin/python \
 
 `--profile active` replaces the 200-example sweep's inputs with those in [`active_cases.py`](active_cases.py). In the broad sweep about one case in ten reaches the modulation average, which starts at frame 24. The active sweep places the reference around start, stop and warmup boundaries, delays the second channel, adds five-sample bursts that sum to 200 or 201, and uses quiet, clipped and nearly one-decibel changes. The run fails if fewer than half of its cases have nonzero values for both features. Its report counts distinct pairs, each unusual branch reached, and the generated input with the largest difference for each feature.
 
-[The weekly workflow](../../.github/workflows/weekly.yml) runs the broad sweep at seed `20260417` and the active sweep at a seed taken from the run ID.
+[The weekly workflow](../../.github/workflows/weekly.yml) runs 200 broad cases at seed `20260417`, then 100 broad and 120 active cases at a seed taken from the run ID. It pins a hash of the fixed sweep's generated inputs. Hypothesis draws constants from imported local modules and the harness source, so an unrelated edit can change those inputs. After an intended change, or a new Hypothesis version, we update the hash. A failure names its cause and the commit and arguments that replay it.
 
 ## Limitations
 

@@ -5,8 +5,6 @@ Here we place the active reference around the start, stop and warmup boundaries.
 """
 from __future__ import annotations
 
-import math
-
 SPEC = {
     "channels": [1, 2],
     # First reference sample: frame edges, the 2044-sample search hop, and past warmup.
@@ -87,6 +85,4 @@ def branches(reference, test, spec, adb, raw_score):
         "score clipped at 0": raw_score < 0,
         "score clipped at 100": raw_score > 100,
     }
-    if not math.isfinite(raw_score):
-        raise ValueError("Expected a finite reference score")
     return [name for name, present in found.items() if present]

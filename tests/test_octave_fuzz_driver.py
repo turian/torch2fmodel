@@ -8,7 +8,9 @@ Hypothesis.
 from __future__ import annotations
 
 import importlib.util
+import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -168,6 +170,17 @@ class FuzzDriverFailClosedTests(unittest.TestCase):
                 get_examples_run=lambda: 3,
                 divergences=[],
             )
+
+    def test_broad_sweep_does_not_import_the_active_cases(self):
+        # Hypothesis takes constants from imported local modules, so this import changes the fixed inputs.
+        code = f"import sys; sys.path.insert(0, {str(HARNESS)!r}); import fuzz_driver; print('active_cases' in sys.modules)"
+        result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+        self.assertEqual(result.stdout.strip(), "False")
+
+    def test_nonfinite_divergence_can_be_written_as_json(self):
+        report = {"hunt": {"divergences": [{"mcgill_mod": float("nan"), "diffs": (float("inf"), 1.0)}]}}
+        self.assertEqual(json.loads(json.dumps(fuzz_driver.finite_json(report), allow_nan=False)),
+                         {"hunt": {"divergences": [{"mcgill_mod": "nan", "diffs": ["inf", 1.0]}]}})
 
     def test_compute_exit_code_fails_closed(self):
         clean_report = {

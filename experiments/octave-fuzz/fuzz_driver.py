@@ -24,7 +24,6 @@ HERE = Path(__file__).resolve().parent
 if str(HERE) not in sys.path:
     sys.path.insert(0, str(HERE))
 
-from active_cases import SPEC as ACTIVE_SPEC, branches, materialize
 from mcgill import (
     MCGILL_SHA256,
     LEAK_INJECTION_TEMPLATE,
@@ -857,19 +856,20 @@ def evaluate_both_engines(
     test_t = torch.from_numpy(test_i16)
     with torch.inference_mode():
         s_feat = waveform_features(ref_t, test_t)
-        s_score = waveform_score(ref_t, test_t)
         b_feat = features_batch(ref_t[None], test_t[None])
-        b_score = score_batch(ref_t[None], test_t[None])
+        # The public scores raise on nonfinite features. Report those cases as divergences.
+        s_score = b_score = None
+        if all(torch.isfinite(value).all() for value in (*s_feat, *b_feat)):
+            s_score = waveform_score(ref_t, test_t)
+            b_score = score_batch(ref_t[None], test_t[None])
 
     s_mod = s_feat.avg_mod_diff_1b.item()
     s_adb = s_feat.adb_b.item()
-    s_raw = s_score.raw.item()
-    s_clip = s_score.clipped.item()
+    s_raw, s_clip = (math.nan, math.nan) if s_score is None else (x.item() for x in s_score)
 
     b_mod = b_feat.avg_mod_diff_1b[0].item()
     b_adb = b_feat.adb_b[0].item()
-    b_raw = b_score.raw[0].item()
-    b_clip = b_score.clipped[0].item()
+    b_raw, b_clip = (math.nan, math.nan) if b_score is None else (x[0].item() for x in b_score)
 
     adb_diff = abs(s_adb - mcgill.adb)
     mod_diff = abs(s_mod - mcgill.avg_mod_diff_1b)
@@ -1285,6 +1285,9 @@ def run_hypothesis_bug_hunt(
         "crush_shift": st.sampled_from([2, 6, 10]),
     })
     if profile == "active":
+        # Hypothesis draws constants from every imported local module, so importing
+        # this at the top would change the inputs of the fixed broad sweep.
+        from active_cases import SPEC as ACTIVE_SPEC, branches, materialize
         spec_strategy = st.fixed_dictionaries({key: st.sampled_from(values) for key, values in ACTIVE_SPEC.items()})
     elif profile != "broad":
         raise ValueError(f"Unknown hunt profile: {profile}")
@@ -1292,6 +1295,7 @@ def run_hypothesis_bug_hunt(
     examples_run = 0
     active_both_count = 0
     distinct_pairs: set[tuple[str, str]] = set()
+    inputs_digest = hashlib.sha256()
     branch_counts: dict[str, int] = {}
     worst: dict[str, dict] = {}
     bit_exact_count = 0
@@ -1327,6 +1331,7 @@ def run_hypothesis_bug_hunt(
         examples_run += 1
         family_counts[spec["family"]] = family_counts.get(spec["family"], 0) + 1
         distortion_counts[spec["distortion"]] = distortion_counts.get(spec["distortion"], 0) + 1
+        inputs_digest.update(json.dumps(spec, sort_keys=True).encode())
         if profile == "active":
             ref, test = materialize(spec, synthesize_signal, apply_distortion)
         else:
@@ -1339,9 +1344,6 @@ def run_hypothesis_bug_hunt(
         for feature in ("adb", "mod"):
             if res[f"{feature}_diff"] > worst.get(feature, {"diff": 0.0})["diff"]:
                 worst[feature] = {"diff": res[f"{feature}_diff"], "spec": spec}
-        if profile == "active":
-            for name in branches(ref, test, spec, res["mcgill_adb"], res["mcgill_raw"]):
-                branch_counts[name] = branch_counts.get(name, 0) + 1
         max_adb = max(max_adb, res["adb_diff"])
         max_mod = max(max_mod, res["mod_diff"])
         max_raw = max(max_raw, res["raw_diff"])
@@ -1369,6 +1371,9 @@ def run_hypothesis_bug_hunt(
                 f"adb_diff={res['adb_diff']}, mod_diff={res['mod_diff']}, spec={spec}",
                 witness=witness,
             )
+        if profile == "active":
+            for name in branches(ref, test, spec, res["mcgill_adb"], res["mcgill_raw"]):
+                branch_counts[name] = branch_counts.get(name, 0) + 1
 
     caught_failure, completed = _execute_hunt_runner(
         run_one,
@@ -1385,6 +1390,7 @@ def run_hypothesis_bug_hunt(
         "profile": profile,
         "seed": seed,
         "distinct_pairs": len(distinct_pairs),
+        "inputs_sha256": inputs_digest.hexdigest(),
         "wall_seconds": round(wall, 3),
         "bit_exact": bit_exact_count,
         "post_warmup_examples": post_warmup_count,
@@ -1405,6 +1411,15 @@ def run_hypothesis_bug_hunt(
         "caught_failure": caught_failure,
         "divergences": divergences,
     }
+
+
+def finite_json(value):
+    """Spell nonfinite floats as strings so a divergence that contains one is still reported."""
+    if isinstance(value, Mapping):
+        return {key: finite_json(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple)):
+        return [finite_json(item) for item in value]
+    return str(value) if isinstance(value, float) and not math.isfinite(value) else value
 
 
 def compute_exit_code(report: Mapping[str, object]) -> int:
@@ -1560,7 +1575,7 @@ def main(argv=None) -> int:
                     )
 
     report["total_wall_seconds"] = round(time.perf_counter() - t_total, 3)
-    serialized = json.dumps(report, indent=2, allow_nan=False)
+    serialized = json.dumps(finite_json(report), indent=2, allow_nan=False)
     if args.output_json is not None:
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(serialized + "\n", encoding="utf-8")
