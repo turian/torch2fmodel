@@ -20,6 +20,7 @@ from typing import Callable, Mapping, Sequence
 
 # Exact pinned GNU Octave version required from the persistent worker handshake.
 EXPECTED_OCTAVE_VERSION: str = "8.4.0"
+EXPECTED_FFTW = ("1", "estimate")  # threads and planner that worker.m pins
 
 # Warning IDs empirically proven to fire as warnings on GNU Octave 8.4.0 and
 # abort when promoted via warning('error', id).
@@ -147,13 +148,15 @@ def parse_ready_line(
 ) -> str:
     stripped = line.rstrip("\r\n")
     parts = stripped.split("\t")
-    if len(parts) != 2 or parts[0] != "READY" or not parts[1]:
-        raise ProtocolError(f"Expected READY\\t<version>, got {stripped!r}")
+    if len(parts) != 4 or parts[0] != "READY" or not parts[1]:
+        raise ProtocolError(f"Expected READY\\t<version>\\t<threads>\\t<planner>, got {stripped!r}")
     version = parts[1]
     if not expected_version or version != expected_version:
         raise ProtocolError(
             f"Unexpected GNU Octave version: expected {expected_version!r}, got {version!r}"
         )
+    if tuple(parts[2:]) != EXPECTED_FFTW:
+        raise ProtocolError(f"Unexpected FFTW threads and planner: expected {EXPECTED_FFTW}, got {tuple(parts[2:])}")
     return version
 
 
