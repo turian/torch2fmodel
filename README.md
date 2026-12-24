@@ -327,17 +327,21 @@ this check has three scope limits.
   example `loss.grad_fn._saved_self`) triggers recomputation outside an active
   backward graph task. This check does not catch it.
 
-Do not apply `torch.func.jvp` or `torch.func.jacfwd` to the backward pass of
-nested non-reentrant checkpoints. PyTorch can then return a wrong gradient
-without an error, with all checkpoint options at their defaults and whether or
-not the region calls our scores. Upgrading does not avoid this. We reproduced
-wrong values with `jvp` from 2.8 to 2.16 and with `jacfwd` from 2.12 to 2.16, and
-`determinism_check` does not guard against them. Plain backward gave the right
-gradient in every case we tried, as did `torch.autograd.forward_ad.dual_level`
-around the backward pass. We add no error of our own, because a score cannot
-tell whether forward mode will follow, and an affected checkpoint need not call
-torch2fmodel.
-[`tests/test_compat_safety.py`](tests/test_compat_safety.py) pins an example.
+Do not apply `torch.func.jvp` or `torch.func.jacfwd` to the backward pass of a
+non-reentrant checkpoint. PyTorch can then return a wrong gradient without an
+error, with all checkpoint options at their defaults and whether or not the
+region calls our scores. Two known triggers are a checkpoint nested inside
+another, and a gradient penalty inside the region that differentiates at a
+detached point. Other regions may trigger it too. Upgrading does not avoid this:
+we reproduced wrong values from 2.8 to 2.16. Neither `determinism_check` nor
+`set_checkpoint_early_stop(False)` guards against every case. Plain backward gave
+the right gradient in every case we tried. So did
+`torch.autograd.forward_ad.dual_level` around the backward pass, with the
+gradient taken by `torch.autograd.grad`; do not use `.backward()` there. We add
+no error of our own, because a score cannot tell whether forward mode will
+follow, and an affected checkpoint need not call torch2fmodel.
+[`tests/test_compat_safety.py`](tests/test_compat_safety.py) pins one example of
+each trigger.
 
 We multiply both signals by 32,768 in float64, round the target to
 nearest-even PCM16 and cap both signals at 32,767 counts. Predictions keep

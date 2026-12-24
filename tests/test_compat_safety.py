@@ -10,7 +10,7 @@ Covers:
 - Multi-rank uneven-workload DDP equivalence with unequal example counts, partial final
   batches, reset(), and repeated evaluation.
 - Fast deterministic cross-platform parity and gradient smoke check.
-- The nested-checkpoint limit under forward mode that README.md describes.
+- The checkpoint limit under forward mode that README.md describes.
 """
 from __future__ import annotations
 
@@ -699,53 +699,75 @@ class CrossPlatformSmoke(unittest.TestCase):
         self.assertIsNone(val_det.grad_fn)
 
 
-class NestedCheckpointLimit(unittest.TestCase):
-    """Pin PyTorch's error with nested checkpoints under forward mode."""
+class CheckpointForwardModeLimit(unittest.TestCase):
+    """Pin PyTorch's error under forward mode over the backward pass of a checkpoint."""
 
-    def test_nested_checkpoints_give_the_documented_derivative(self):
+    @staticmethod
+    def _checkpoint(region):  # every checkpoint option at its default
+        return lambda *args: checkpoint(region, *args, use_reentrant=False)
+
+    @staticmethod
+    def _score(reference, degraded):
+        return twof.two_f_model_details(reference=reference, degraded=degraded).raw.sum()
+
+    def _nested_checkpoints(self, reference, preds):
+        """Two checkpoints inside a third, fed our score. Returns a gradient function."""
+        weight = torch.tensor(1.0, dtype=torch.float64, requires_grad=True)
+        first = self._checkpoint(lambda d, w: d.sin() + w)
+        second = self._checkpoint(lambda d, w: d.sin() + w.sin())
+
+        def outer(x, w):
+            d = self._score(reference, x)
+            return first(d, w) + second(d, w)
+
+        out = self._checkpoint(outer)(preds, weight)
+        right = 1 + weight.detach().cos()
+        return (lambda c: torch.autograd.grad(out, weight, c)[0]), right
+
+    def _penalty_in_one_checkpoint(self, reference, preds):
+        """One checkpoint with a gradient penalty taken at a detached point."""
+        weight = torch.ones_like(reference, requires_grad=True)
+
+        def region(x, w):
+            point = x.detach()
+            point.requires_grad = True
+            slope = torch.autograd.grad(self._score(reference, point), point, create_graph=True)[0]
+            return (w * slope).square().sum() + (w * x).sin().sum()
+
+        right = torch.autograd.grad(region(preds, weight), weight)[0]
+        out = self._checkpoint(region)(preds, weight)
+        return (lambda c: torch.autograd.grad(out, weight, c)[0]), right
+
+    def test_checkpoints_give_the_documented_derivative(self):
         generator = torch.Generator().manual_seed(3)
         reference = torch.rand(SAMPLES, generator=generator, dtype=torch.float64) * 0.8 - 0.4
         preds = (reference * 0.5).requires_grad_()
+        one = torch.tensor(1.0, dtype=torch.float64)
 
-        def keep(region):  # every checkpoint option at its default
-            return lambda *args: checkpoint(region, *args, use_reentrant=False)
-
-        first = keep(lambda d, w: d.sin() + w)
-        second = keep(lambda d, w: d.sin() + w.sin())
-
-        def outer(x, w):
-            d = twof.two_f_model_details(reference=reference, degraded=x).raw.sum()
-            return first(d, w) + second(d, w)
-
-        for pullback in ("backward", "dual_level", "jvp", "jacfwd"):
-            with self.subTest(pullback=pullback):
-                weight = torch.tensor(1.0, dtype=torch.float64, requires_grad=True)
-                out = keep(outer)(preds, weight)
-
-                def row(c):
-                    return torch.autograd.grad(out, weight, c)[0]
-
-                one = torch.ones_like(out)
-                right = 1 + weight.detach().cos()
-                if pullback == "backward":
-                    actual = row(one)
-                elif pullback == "dual_level":
-                    with forward_ad.dual_level():
-                        actual = forward_ad.unpack_dual(row(forward_ad.make_dual(one, one))).tangent
-                else:
-                    # TorchVersion orders pre-releases before the release.
-                    if pullback == "jacfwd" and torch.__version__ < "2.12":
-                        with self.assertRaises(RuntimeError):
-                            torch.func.jacfwd(row)(one)
+        for trigger in (self._nested_checkpoints, self._penalty_in_one_checkpoint):
+            for pullback in ("backward", "dual_level", "jvp", "jacfwd"):
+                with self.subTest(trigger=trigger.__name__, pullback=pullback):
+                    row, right = trigger(reference, preds)
+                    if pullback == "backward":
+                        self.assertTrue(torch.allclose(row(one), right))
+                        continue
+                    if pullback == "dual_level":
+                        with forward_ad.dual_level():
+                            tangent = forward_ad.unpack_dual(row(forward_ad.make_dual(one, one))).tangent
+                        self.assertTrue(torch.allclose(tangent, right))
                         continue
                     if pullback == "jvp":
-                        actual = torch.func.jvp(row, (one,), (one,))[1]
+                        forward = lambda: torch.func.jvp(row, (one,), (one,))[1]
                     else:
-                        actual = torch.func.jacfwd(row)(one)
+                        forward = lambda: torch.func.jacfwd(row)(one)
+                    # TorchVersion orders pre-releases before the release.
+                    if (trigger.__name__, pullback) == ("_nested_checkpoints", "jacfwd") \
+                            and torch.__version__ < "2.12":
+                        with self.assertRaises(RuntimeError):
+                            forward()
+                        continue
                     # PyTorch returns a wrong value. If it stops, revisit the note in README.md.
-                    self.assertGreater((actual - right).abs().item(), 0.1)
-                    continue
-                self.assertTrue(torch.allclose(actual, right), actual.item())
+                    self.assertGreater(((forward() - right).norm() / right.norm()).item(), 0.1)
 
 
 if __name__ == "__main__":
