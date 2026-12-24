@@ -575,47 +575,33 @@ def _weighted_mean_tangent(dx, dw, x, w, shift_w):
     return torch.zeros_like(w_total_s.squeeze(-1)) if tangent is None else tangent
 
 
-class _WeightedChannelMeanJvp(torch.autograd.Function):
-    """_weighted_mean_tangent with a scaled reverse rule.
+class _WeightedChannelMeanTangent(torch.autograd.Function):
+    """Return the tangent of _WeightedChannelMean unchanged, with a scaled reverse rule.
 
-    Reverse over forward mode would otherwise differentiate its operations one by one, where a
-    factor can overflow and meet a zero although the derivative is representable.
+    Reverse over forward mode would otherwise differentiate the operations that computed it
+    one by one, where a factor can overflow and meet a zero although the derivative is
+    representable. Forward mode still differentiates those operations: it passes dtangent on.
     """
 
     generate_vmap_rule = True
 
     @staticmethod
-    def forward(dx, dw, x, w, shift_w):
-        with _cuda_device_guard(x.device):
-            return _weighted_mean_tangent(dx, dw, x, w, shift_w)
+    def forward(tangent, dx, dw, x, w, shift_w):
+        return tangent.clone()
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        ctx.save_for_backward(*inputs)
-        ctx.save_for_forward(*inputs)
+        _, dx, dw, x, w, shift_w = inputs
+        ctx.save_for_backward(dx, dw, x, w, shift_w)
 
     @staticmethod
-    def jvp(ctx, ddx, ddw, x_tangent, w_tangent, shift_tangent):
-        dx, dw, x, w, shift_w = ctx.saved_for_forward
-        with _cuda_device_guard(x.device), _keep_outer_forward_mode():
-            dx, dw, x, w = (None if t is None else forward_ad.unpack_dual(t).primal for t in (dx, dw, x, w))
-            names, primals, tangents = zip(*(
-                (name, primal, tangent)
-                for name, primal, tangent in (("dx", dx, ddx), ("dw", dw, ddw), ("x", x, x_tangent), ("w", w, w_tangent))
-                if primal is not None
-            ), strict=True)
-            tangents = tuple(torch.zeros_like(p) if t is None else t for p, t in zip(primals, tangents, strict=True))
-
-            def tangent_of(*values):
-                named = {"dx": None, "dw": None, **dict(zip(names, values, strict=True))}
-                return _weighted_mean_tangent(**named, shift_w=shift_w)
-
-            return torch.func.jvp(tangent_of, primals, tangents)[1]
+    def jvp(ctx, dtangent, *_):
+        return dtangent.clone()
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
         dx, dw, x, w, shift_w = ctx.saved_tensors
-        need_dx, need_dw, need_x, need_w = ctx.needs_input_grad[:4]
+        need_dx, need_dw, need_x, need_w = ctx.needs_input_grad[1:5]
         d_dx = d_dw = d_x = d_w = None
         with _cuda_device_guard(x.device):
             # The tangent is linear in (dx, dw), with the mean's own gradient as its coefficients.
@@ -626,7 +612,7 @@ class _WeightedChannelMeanJvp(torch.autograd.Function):
                 _, d_x, d_w = _apply(
                     _WeightedChannelMeanVjp, dx, dw, grad_out, x, w, shift_w, False, need_x, need_w
                 )
-        return (d_dx if need_dx else None, d_dw if need_dw else None,
+        return (None, d_dx if need_dx else None, d_dw if need_dw else None,
                 d_x if need_x else None, d_w if need_w else None, None)
 
 
@@ -684,7 +670,8 @@ class _WeightedChannelMean(torch.autograd.Function):
         x, w, _, shift_w = ctx.saved_for_forward
         with _cuda_device_guard(x.device), _keep_outer_forward_mode():
             x, w = _primals(x, w)
-            return _apply(_WeightedChannelMeanJvp, dx, dw, x, w, shift_w)
+            tangent = _weighted_mean_tangent(dx, dw, x, w, shift_w)
+            return _apply(_WeightedChannelMeanTangent, tangent, dx, dw, x, w, shift_w)
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):

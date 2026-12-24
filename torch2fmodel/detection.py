@@ -101,7 +101,9 @@ def _detection(reference, test, pool=_pool_detection, *, straight_through=False)
     # The exponents are even, so the sign does not matter to the value. PyTorch's reverse over
     # forward mode takes the logarithm of the base, which must therefore be positive.
     different = signed_db != 0
-    exponent_arg = torch.where(different, _cpu_pow(torch.where(different, ratio.abs(), 1.0), exponent), 0.0)
+    # Every ratio from 1100 on saturates below. Limiting it here keeps a forward tangent of its power finite.
+    base = torch.where(different, ratio.abs().clamp_max(1100), 1.0)
+    exponent_arg = torch.where(different, _cpu_pow(base, exponent), 0.0)
     # 0.5**x is 0 from 1100 on, and so are its derivatives. The limit also zeroes them, so that
     # a tiny excitation cannot give 0 times an overflow.
     exponent_arg = exponent_arg.clamp_max(1100)

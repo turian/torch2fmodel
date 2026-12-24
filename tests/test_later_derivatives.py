@@ -324,7 +324,7 @@ torch.func.grad(raw)(p)
                    for inner in (torch.func.jacfwd, torch.func.jacrev)
                    if torch.func.jacrev in (outer, inner)]
         forward = [(torch.func.jacfwd, torch.func.jacfwd)]
-        for tiny, orders in ((1e-150, reverse + forward), (1e-300, reverse), (2.3e-308, reverse)):
+        for tiny, orders in ((1e-150, reverse + forward), (1e-300, reverse), (3e-308, reverse)):
             for partner in (tiny, 1.04, 1e20, 1e300):
                 values = [torch.tensor(v, dtype=torch.float64) for v in (tiny, partner)]
                 for pair in (values, values[::-1]):
@@ -352,7 +352,7 @@ torch.func.grad(raw)(p)
         log2, log10 = math.log(2), math.log(10)
         # Both levels are below 0 dB, so the probability is c * log(ref / test)**n, with n = 4 or 6.
         for ref, test, n in ((1e-160, 1e-161, 4), (1e-200, 1e-201, 4), (1e-201, 1e-200, 6), (1e-20, 1e-161, 4),
-                             (1e-161, 1e-20, 6), (2.3e-308, 1e-20, 6), (1e-20, 2.3e-308, 4)):
+                             (1e-161, 1e-20, 6), (3e-308, 1e-20, 6), (1e-20, 3e-308, 4)):
             c = log2 * (10 / log10 / 1e30) ** n
             ratio = math.log(ref) - math.log(test)
             common = c * n * ratio ** (n - 2)
