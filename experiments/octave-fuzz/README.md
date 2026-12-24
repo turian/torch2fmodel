@@ -31,17 +31,6 @@ Before promoting any warning ID to an error in `worker.m`, we probe planted trig
 2. **Planted-divergence controls**: Verifies that `Hypothesis` catches and shrinks both a planted `+0.05` bias on nonzero `ADBB` in the waveform harness and a planted detection exponent (`bM = 4` instead of `6` when `test >= ref`) in the per-band detection calculation.
 3. **Differential bug-hunt**: Exercises 8 direct `float64` subnormal probes on `torch2fmodel.two_f_model`, 32 targeted adversarial PCM16 edge cases (edge lengths `1..4097` and `26624`, silence, boundary impulses `1..32767` / `-32768`, DC offsets, Nyquist, unequal-amplitude stereo, multi-tone transients, extreme dynamic ranges), and a 200-example `Hypothesis` sweep including post-24-frame-warmup waveforms (`>= 25,600` samples) across both scalar (`features`/`score`) and batched (`features_batch`/`score_batch`) entry points.
 
-## Replaying a weekly failure
-
-[`experiments/weekly/reference.py`](../weekly/reference.py) runs all stages every week with seed `20260417`, then the bug-hunt with the public workflow run ID as its seed. A failed run prints one line. `FAIL numerical difference` (exit 1) means the engines disagreed. `NOT MEASURED` (exit 2) names a setup failure, timeout, worker crash, or failed control or incomplete coverage.
-
-The job log leaves out the failing signal. To replay it, we check out the failed commit on a Linux worker with GNU Octave `8.4.0` and FFmpeg, install the wheel as the workflow does, and pass the run ID. The driver's log and any report stay in the chosen directory:
-
-```sh
-uv run --locked --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
-  python -I experiments/weekly/reference.py replay private-replay RUN_ID
-```
-
 ## Usage
 
 We can replay the installed wheel on a GitHub-hosted Linux runner at a selected branch. The optional step uses the pinned archive from the mono job and runs the 65,536-sample [gradient diagnostic](../batch/diagnose_tied_gradients.py), then all four stages with seed `20260417` and 200 examples. We use Hypothesis 6.170.29 on Actions under the project's 14-day package cutoff. A fixed seed can produce different examples across Hypothesis versions. We check the gradient substitutions and restoration separately from McGill equivalence.
@@ -63,6 +52,12 @@ MODAL_PROFILE=turian /opt/homebrew/Cellar/modal/1.7.0/libexec/bin/python \
   experiments/octave-fuzz/modal_fuzz.py \
   --scorer-commit HEAD --mode all --examples 200 --seed 20260417 --run
 ```
+
+## Active sweep
+
+`--profile active` replaces the 200-example sweep's inputs with those in [`active_cases.py`](active_cases.py). In the broad sweep about one case in ten reaches the modulation average, which starts at frame 24. The active sweep places the reference around start, stop and warmup boundaries, delays the second channel, adds five-sample bursts that sum to 200 or 201, and uses quiet, clipped and nearly one-decibel changes. The run fails if fewer than half of its cases have nonzero values for both features. Its report counts distinct pairs, each unusual branch reached, and the generated input with the largest difference for each feature.
+
+[The weekly workflow](../../.github/workflows/weekly.yml) runs 200 broad cases at seed `20260417`, then 100 broad and 120 active cases at a seed taken from the run ID. It pins a hash of the fixed sweep's generated inputs. Hypothesis draws constants from imported local modules and the harness source, so an unrelated edit can change those inputs. After an intended change, or a new Hypothesis version, we update the hash. A failure names its cause and the commit and arguments that replay it.
 
 ## Limitations
 
