@@ -4,6 +4,7 @@ from typing import NamedTuple
 import torch
 
 from .excitation import _cpu_pow
+from .reducers import _apply, _Log10
 
 
 class PooledDetection(NamedTuple):
@@ -84,8 +85,8 @@ def mcgill_detection(reference: torch.Tensor, test: torch.Tensor) -> Detection:
 
 
 def _detection(reference, test, pool=_pool_detection, *, straight_through=False):
-    ref_db = 10 * torch.log10(reference)
-    test_db = 10 * torch.log10(test)
+    ref_db = 10 * _apply(_Log10, reference)
+    test_db = 10 * _apply(_Log10, test)
     signed_db = ref_db - test_db
     ref_louder = signed_db > 0
     level = torch.where(ref_louder, 0.3 * ref_db + 0.7 * test_db, test_db)
