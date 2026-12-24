@@ -33,7 +33,9 @@ Source = "https://github.com/turian/torch2fmodel"
 Issues = "https://github.com/turian/torch2fmodel/issues"
 
 [dependency-groups]
-dev = ["packaging==26.4"]
+dev = [{ include-group = "build" }, "packaging==26.4"]
+# A devbox requires hashes for build requirements and reads them from uv.lock.
+build = ["uv-build==0.13.13"]
 # These upstream reducer measurements use the Linux reference interpreter.
 reducers = [
     "numpy==2.1.3; python_version == '3.12' and sys_platform == 'linux'",

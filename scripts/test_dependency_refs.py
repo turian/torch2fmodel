@@ -114,7 +114,7 @@ class DependencyRefs(unittest.TestCase):
 
     def test_missing_loose_or_duplicated_build_backend_pin_fails(self):
         tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=dependencies.ROOT, text=True).split("\0")
-        files = [name for name in tracked if name.startswith((".github/", "tools/")) or name == "pyproject.toml"]
+        files = [name for name in tracked if name.startswith((".github/", "tools/")) or name in ("pyproject.toml", "uv.lock")]
         pin, project, launcher = "uv-build==0.13.13", "pyproject.toml", "tools/cuda_audit.py"
         constraints, release = dependencies.BUILD_CONSTRAINTS, dependencies.RELEASE_BUILD
         cases = [
@@ -131,6 +131,7 @@ class DependencyRefs(unittest.TestCase):
             (constraints, pin, "uv-build>=0.13.13", "exact pinned package"),
             (constraints, pin, f"{pin} --hash=sha256:{'0' * 64}\n{pin}", "exactly one uv-build pin"),
             (constraints, "--hash=sha256:", "--hash=md5:", "Expected SHA-256 hashes"),
+            ("uv.lock", 'name = "uv-build"\nversion', 'name = "other"\nversion', "uv.lock to record"),
             (launcher, f'    "{pin}",\n', "", f"in {launcher}"),
             (launcher, f'"{pin}"', '"uv-build"', "exact pinned package"),
             (launcher, f'"{pin}"', '"uv-build==0.13.12"', f"in {launcher}"),

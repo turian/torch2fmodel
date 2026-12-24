@@ -85,6 +85,8 @@ We use `uv_build` 0.13.13 to build the package in CI and on GPU workers.
 The release build checks the backend against the SHA-256 hashes in
 [build-constraints.txt](../.github/build-constraints.txt). Update that file and the GPU
 launchers with the pin in `pyproject.toml`, or `make check-deps` fails.
+The `build` dependency group repeats the pin so that `uv.lock` records the backend's
+hashes. A devbox requires them when `uv sync` builds our package.
 
 We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
