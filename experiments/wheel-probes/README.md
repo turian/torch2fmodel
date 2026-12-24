@@ -18,7 +18,9 @@ gh workflow run upstream-paper.yml --ref main -f wheel_probes=true
 ```
 
 [replay.sh](replay.sh) installs the hash-pinned 0.9.1 wheel with CPU Torch
-2.13.0, checks the import outside the checkout and runs all paths. In a
+2.13.0, checks the import outside the checkout and runs all paths. It takes
+`numpy==2.5.5` and `scipy==1.18.1`, with the other peer dependencies, from the
+[six-pair lock](../six-pairs/requirements.lock). In a
 prepared Linux environment with the installed wheel, NumPy and Torch, we
 can also run just the wheel from the repository root.
 

@@ -23,8 +23,8 @@ gstpeaq HSU-ANT/gstpeaq 7397e49f5ede2f2429fb78f6663784e548401fec
 eaqual spxnn/eaqual 827130680b4871f8eaeb03f3140588e8198bb506
 mcgill-audioread jholfelt/PEAQ 362996fd5041c6bfdf9a5d31d5d137d9ce29d512
 SOURCES
-curl -fsSL --max-time 70 -o data/extras/afsp.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/AFsp/AFsp-v9r0.tar.gz
-curl -fsSL --max-time 70 -o data/extras/peaqb-beta.tar.gz \
+curl -fsSL --retry 2 --max-time 70 -o data/extras/afsp.tar.gz https://www.mmsp.ece.mcgill.ca/Documents/Downloads/AFsp/AFsp-v9r0.tar.gz
+curl -fsSL --retry 2 --max-time 70 -o data/extras/peaqb-beta.tar.gz \
     https://raw.githubusercontent.com/ngtrphuong/peaq/4c54fbb9e7080ce93fb83210163674a21dda94e8/peaqb-1.0.beta.tar.gz
 
 uv run --project "$GITHUB_WORKSPACE" --locked --no-sync --python "$(command -v python)" python -Iu \

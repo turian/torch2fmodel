@@ -29,7 +29,15 @@ def check_detection_gradient():
                 out.steps == out.steps.amax(dim=0), out.pc > 0.5)
 
     expected = fingerprint(base)
-    slope = torch.autograd.grad(base.qc, test)[0][1, 0].item()
+    gradient = torch.autograd.grad(base.qc, test, retain_graph=True)[0]
+    if not torch.isfinite(gradient).all():
+        raise AssertionError("Qc has a nonfinite gradient outside the checked direction")
+    slope = gradient[1, 0].item()
+    # Same Qc value with the sensitivity detached: its derivative must fail the check below.
+    detached_q = (base.trunc_db.abs() / base.sensitivity.detach()).amax(dim=0).cumsum(dim=0)[-1]
+    detached = torch.autograd.grad(detached_q, test)[0][1, 0].item()
+    if detached_q != base.qc:
+        raise AssertionError("The sensitivity-detach control changed Qc itself")
     estimates = []
     for h in (1e-4, 3e-5, 1e-5):
         sides = [mcgill_detection(reference, test.detach() + sign * h * direction)
@@ -40,7 +48,9 @@ def check_detection_gradient():
         fd = ((sides[1].qc - sides[0].qc) / (2 * h)).item()
         if not (slope > 0 and abs(fd - slope) <= 2e-7 * slope):
             raise AssertionError(f"Qc derivative mismatch at {h}: {fd} versus {slope}")
+        if abs(fd - detached) <= 2e-7 * slope:
+            raise AssertionError(f"The check accepts a detached sensitivity at {h}: {fd} versus {detached}")
         estimates.append(fd)
-    return {"autograd_qc": slope, "centered_qc": estimates,
+    return {"autograd_qc": slope, "detached_sensitivity_qc": detached, "centered_qc": estimates,
             "pc": base.pc.item(), "qc": base.qc.item(),
             "coupled_winner_qc": coupled_q.item(), "floor_before_abs_q": wrong_floor[1, 0].item()}
