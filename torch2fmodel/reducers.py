@@ -584,7 +584,6 @@ class _WeightedChannelMeanTangent(torch.autograd.Function):
     """
 
     @staticmethod
-    @staticmethod
     def vmap(info, in_dims, *inputs):
         def _align(t, d):
             if t is None:
