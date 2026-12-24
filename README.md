@@ -636,8 +636,10 @@ even at -72 dBFS.
 **The batch and single-clip gradients can differ.** With identical stereo
 channels, the maximum over channels has a kink, and both gradients are valid
 there. The derivative along one direction differed by at most 0.2% in our clips.
-Rounding also separates the two scorers on some mono clips, by 2.5% on
-[one nearly equal clip](experiments/precision-search/README.md) (seed 201516).
+Rounding also separates the two scorers on one mono clip, by 2.5%
+([seed 201516](experiments/precision-search/README.md), nearly equal to its
+reference). Both derivatives there are more than three times too large, because
+the exact value is close to zero.
 
 **The gradient can change direction after a tiny step on clean tones.**
 One cause is an estimate that repeats every 1,024 samples.

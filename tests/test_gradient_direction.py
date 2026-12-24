@@ -164,53 +164,59 @@ class DeadZones(unittest.TestCase):
     def test_positive_saturation_passes_its_zero_derivative(self):
         # The score is flat for a sample in (32767/32768, 1]:
         # https://github.com/turian/torch2fmodel/issues/554
+        # clamp_max would make the derivative at exactly 32767/32768 depend on the Torch version.
         target = _noise(8192, 0)
         cap, h = 32767 / 32768, 1e-7
-        at_cap = target.clone()
-        at_cap[4000], at_cap[4100] = cap, -1.0
+        others = torch.arange(8192) != 4000
 
-        def second_derivatives(preds):
+        def sample(value):
+            preds = target.clone()
+            preds[4000], preds[4100] = value, -1.0
+            return preds
+
+        def derivatives(preds):
+            """Score, gradient, second derivatives of samples 4000 and 4100, and the forward-mode checks."""
+            score, _, grad = _gain_slope(preds, target)
             x = preds.clone().requires_grad_()
             first, = torch.autograd.grad(twof.two_f_model(x, target), x, create_graph=True)
-            return torch.stack([torch.autograd.grad(first[i], x, retain_graph=True)[0]
-                                for i in (4000, 4100)])
-
-        def tangent(preds):
+            second = torch.stack([torch.autograd.grad(first[i], x, retain_graph=True)[0] for i in (4000, 4100)])
             unit = torch.zeros_like(preds)
             unit[4000] = 1.0
-            with torch.autograd.forward_ad.dual_level():
-                dual = torch.autograd.forward_ad.make_dual(preds, unit)
-                return torch.autograd.forward_ad.unpack_dual(twof.two_f_model(dual, target)).tangent.item()
+            _, tangent = torch.func.jvp(lambda v: twof.two_f_model(v, target), (preds,), (unit,))
+            _, over = torch.func.jvp(torch.func.grad(lambda v: twof.two_f_model(v, target)), (preds,), (unit,))
+            return score, grad, second, tangent.item(), over
 
         # Both range ends, 32767/32768 and -1, pass their one-sided inward derivative.
-        cap_score, _, cap_grad = _gain_slope(at_cap, target)
+        cap_score, cap_grad, cap_second, *_ = derivatives(sample(cap))
         for index, inward in ((4000, -h), (4100, h)):
-            moved = at_cap.clone()
+            moved = sample(cap)
             moved[index] += inward
             slope = (_score(moved, target) - cap_score) / inward
             self.assertGreater(slope * inward, 0)
             self.assertAlmostEqual(cap_grad[index].item(), slope, delta=1e-5 * abs(slope))
-        self.assertAlmostEqual(tangent(at_cap), cap_grad[4000].item(), delta=1e-10 * abs(cap_grad[4000].item()))
-        cap_second = second_derivatives(at_cap)
-        self.assertNotEqual(cap_second[0, 4000].item(), 0)
 
-        others = torch.arange(8192) != 4000
-        for value, steps in ((0.99999, (-h, h)), (1.0, (-h,))):
+        for value in (math.nextafter(cap, 0), cap):
             with self.subTest(positive_sample=value):
-                preds = at_cap.clone()
-                preds[4000] = value
-                score, _, grad = _gain_slope(preds, target)
+                _, grad, second, tangent, over = derivatives(sample(value))
+                torch.testing.assert_close(grad, cap_grad, rtol=1e-9, atol=1e-12)
+                self.assertAlmostEqual(tangent, cap_grad[4000].item(), delta=1e-9 * abs(cap_grad[4000].item()))
+                self.assertNotEqual(second[0, 4000].item(), 0)
+                scale = second[0].abs().max().item()
+                torch.testing.assert_close(second[0], cap_second[0], rtol=0, atol=1e-6 * scale)
+                torch.testing.assert_close(over, second[0], rtol=0, atol=1e-6 * scale)
+
+        for value, steps in ((math.nextafter(cap, 1), (h,)), (0.99999, (-h, h)), (1.0, (-h,))):
+            with self.subTest(positive_sample=value):
+                score, grad, second, tangent, over = derivatives(sample(value))
                 # Projecting onto [-1, 32767/32768] therefore changes no score.
                 self.assertEqual(score, cap_score)
                 for step in steps:
-                    moved = preds.clone()
-                    moved[4000] += step
-                    self.assertEqual(_score(moved, target), score)
+                    self.assertEqual(_score(sample(value + step), target), score)
                 self.assertEqual(grad[4000].item(), 0)
                 self.assertTrue(torch.equal(grad[others], cap_grad[others]))
-                self.assertEqual(tangent(preds), 0)
-                second = second_derivatives(preds)
+                self.assertEqual(tangent, 0)
                 self.assertEqual(second[0].count_nonzero().item(), 0)
+                self.assertEqual(over.count_nonzero().item(), 0)
                 self.assertEqual(second[1, 4000].item(), 0)
                 self.assertTrue(torch.equal(second[1, others], cap_second[1, others]))
 

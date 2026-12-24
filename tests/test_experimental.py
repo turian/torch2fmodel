@@ -234,6 +234,27 @@ class StraightThrough(unittest.TestCase):
         product, = torch.autograd.grad((slope * direction).sum(), x)
         self.assertClose(product, _curvature(surrogate, self.target, self.preds, direction, channel_dim=1))
 
+    def test_full_scale_samples_get_zero_gradient_unlike_in_the_experiment(self):
+        # The experiment ran when samples above 32767/32768 took the slope at 32767/32768.
+        cap = 32767 / 32768
+        target = _noise(SAMPLES, 5, 0.3)
+        preds = (2 * target).clamp(-1, 1)
+        at_cap = preds.clamp(max=cap)
+        top = preds > cap
+        self.assertGreater(top.sum().item(), 100)
+        for name, a, b in zip(twof.TwoFModelDetails._fields, surrogate(reference=target, degraded=preds),
+                              surrogate(reference=target, degraded=at_cap), strict=True):
+            self.assertTrue(same_bits(a, b), name)
+        got, old_rule = _gradient(surrogate, target, preds), _gradient(experiment, target, at_cap)
+        self.assertEqual(got[top].count_nonzero().item(), 0)
+        self.assertTrue(same_bits(got[~top], old_rule[~top]))
+        self.assertTrue((old_rule[top] != 0).any())
+        self.assertFar(got, _gradient(released, target, preds))
+        direction = _noise(SAMPLES, 6)
+        curvature = _curvature(surrogate, target, preds, direction)
+        self.assertEqual(curvature[top].count_nonzero().item(), 0)
+        self.assertGreater(curvature[~top].count_nonzero().item(), 0)
+
     def test_torch_func_matches_backward_and_unsupported_vmap_raises(self):
         target, preds = self.target[0, 0], self.preds[0, 0]
 
@@ -241,7 +262,8 @@ class StraightThrough(unittest.TestCase):
             return surrogate(reference=target, degraded=x).raw
 
         self.assertTrue(same_bits(torch.func.grad(raw)(preds), _gradient(surrogate, target, preds)))
-        with self.assertRaisesRegex(RuntimeError, "vmap"):
+        # Torch 2.8.0 raises TypeError here under python -O.
+        with self.assertRaisesRegex((RuntimeError, TypeError), "vmap"):
             torch.func.vmap(raw)(preds.expand(2, -1))
         # Below, vmap runs over a weight and the scorer sees one unbatched waveform.
         weights, x = torch.tensor([1.0, -2.0], dtype=torch.float64), preds.clone().requires_grad_()

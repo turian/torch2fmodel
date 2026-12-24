@@ -151,7 +151,10 @@ def _prepare_normalized(
         shape = tuple(preds.shape[:-2])
         batch = (prod(shape), *preds.shape[-2:])
         reference = (target.detach().reshape(batch).double() * 32768).round().clamp_max(32767).short()
-        estimate = (preds.reshape(batch).double() * 32768).clamp_max(32767)
+        estimate = preds.reshape(batch).double() * 32768
+        # Unlike clamp_max, whose derivative at the limit depends on the Torch
+        # version, this always passes the inward derivative at exactly 32767.
+        estimate = estimate.masked_fill(estimate > 32767, 32767)
         return reference, estimate, shape, device
 
 
