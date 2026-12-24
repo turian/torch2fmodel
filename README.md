@@ -1075,7 +1075,10 @@ exact per-version commits, run IDs and receipt links.
 
 At raw scores exactly 0 and 100, the derivative through clipping depends
 on the Torch build. We observed a slope of one on the CPU reference and
-zero in both compatibility tests. The forward endpoint scores agreed.
+zero in both compatibility tests. The forward endpoint scores agreed. On
+Torch 2.15.0+cpu we also [measured zero slope through the score
+head](https://github.com/turian/torch2fmodel/issues/261#issuecomment-7734955810),
+so a training loss receives no gradient from a score exactly at either limit.
 
 | CPU test | Python | Torch | Clamp slopes at 0 and 100 |
 | --- | --- | --- | --- |
