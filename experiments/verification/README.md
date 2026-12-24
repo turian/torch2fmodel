@@ -36,6 +36,10 @@ checks the observations against its own expectations.
   on verifier-supplied PCM, with the first or the second backward batched. It
   also emits ordinary slopes at nearby points, so the verifier can form finite
   differences.
+- `draft_export_gradient.py` exports the raw score with
+  `torch.export.draft_export` and reports the first and second derivatives of
+  the program beside the eager ones. It also emits eager scores at nearby
+  points, so the verifier can form a finite difference.
 - `nested_forward_mode.py` emits the Hessian of the weighted mean behind
   `AvgModDiff1B` in all four orders of forward and reverse mode.
 - `pooled_detection.py` emits the Hessians of the pooled detection probability,
