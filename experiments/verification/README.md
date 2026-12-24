@@ -52,10 +52,9 @@ checks the observations against its own expectations.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.
-
-`autograd_edges.py` and `metric_state.py` record the SHA-256 of the observer and
-of the wheel given by `--wheel`. A wheel does not say which commit built it, so
-the verifier can pass `--commit`, which we record as given in `source_commit`.
+- `metric_dist_sync.py` starts two `gloo` ranks and reports what `forward()` and
+  `compute()` return under `dist_sync_on_step=True` after one rank rejects a
+  batch and carries on, beside each pair's own score.
 - `compiled_jacobian.py` compiles `torch.func.jacrev` of a function of the score,
   and of `a**2` before and after it, to show PyTorch's silently zero Jacobians.
 - `waveform_invariants.py` scores verifier-supplied PCM16 waveforms through the
@@ -70,6 +69,13 @@ the verifier can pass `--commit`, which we record as given in `source_commit`.
 - `later_derivatives.py` emits second and third derivatives of the score, the
   weighted mean and the detection step, the results of a first scoring call inside
   `torch.func.hessian`, and gradients at full-scale samples.
+- `draft_export_first.py` runs `torch.export.draft_export` as the first scoring
+  call of its process, then reports the next eager score and a real total that
+  took it in place.
+
+`autograd_edges.py` and `metric_state.py` record the SHA-256 of the observer and
+of the wheel given by `--wheel`. A wheel does not say which commit built it, so
+the verifier can pass `--commit`, which we record as given in `source_commit`.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
