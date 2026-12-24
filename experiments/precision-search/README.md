@@ -2,7 +2,7 @@
 
 We compared the shipped CPU scorer, its first two derivatives and its metric
 state with high-precision or exact arithmetic. We found no defect in these
-synthetic CPU clips. One clip stays unexplained. One stage function, called directly with inputs the scorer
+synthetic CPU clips. One stage function, called directly with inputs the scorer
 never supplies, returns NaN second derivatives.
 
 ## Run it
@@ -20,15 +20,16 @@ locked environment and a hash-pinned gmpy2 wheel for CPython 3.13 on Linux.
 | `STATE_SECONDS` | 30 | Time for the state walks |
 | `CLIP_SECONDS` | 120 | Time for whole clips |
 | `STAGE_SECONDS` | 20 | Time for each stage and input range |
-| `REPLAY` | none | Clip seeds or files to diagnose as well, separated by commas, such as `flagged.txt,50006` |
+| `TORCH` | locked version | `2.14.1` installs the CPU wheel pinned in `torch-2.14.1.txt` |
+| `REPLAY` | none | Clip seeds or files to diagnose as well, separated by commas, such as `flagged.txt,flagged-later.txt` |
 
 The command fails if:
 
 - a planted mistake passes, or ends as explained;
 - a state walk mismatches;
 - a raw score differs by more than 1e-8, or a derivative is nonfinite;
-- the batch and scalar first derivatives differ by more than 1e-8, except at the
-  tie described below;
+- the batch and scalar first derivatives differ by more than 1e-8, unless one of
+  the rules below explains it;
 - a clip difference stays unexplained; or
 - a stage differs in the physical input range.
 
@@ -44,7 +45,8 @@ seeds run, so compare results by seed.
 - `explain.py` replays a clip whose derivatives differ, and decides whether
   rounding explains it.
 - `rounding.py` bounds the rounding error of every compared value.
-- `flagged.txt` lists the 82 clips that the two large runs flagged.
+- `flagged.txt` lists the 82 clips that the two large runs flagged, and
+  `flagged-later.txt` lists 35 more.
 - `stages.py` compares single stages, in the physical range and at extreme
   magnitudes. The make target runs it at 4,000 bits.
 - `state.py` saves, loads, merges, resets, casts and rejects metric state, and
@@ -57,16 +59,16 @@ The scorer has absolute values and maxima. When the two compared numbers are
 nearly equal, rounding can pick the other side of the kink, where the derivative
 is different. We accept that cause only if all of these hold:
 
-1. **The replay is faithful.** Replayed with Torch's own choices, the clip
-   returns the package's first and second derivatives within 1e-12. A defect in
-   the package therefore stays visible.
-2. **A comparison did go the other way.**
+1. **The replay is faithful.** Replayed with Torch's own choices, both the batch
+   and the scalar scorer return the package's derivatives exactly. A defect in the
+   package therefore stays visible.
+2. **A comparison did go the other way,** in each scorer that disagrees.
 3. **Every compared gap is right to within its rounding bound.** We derive the
    bounds from operation counts and published FFT error analysis, and never from
    an observed gap. The FFT bound assumes that Torch's library is at least as
    accurate as a textbook radix-2 transform.
 4. **The exact choices restore agreement,** to 1e-8 for the first derivative and
-   1e-6 for the second.
+   1e-6 for the second. The batch and scalar scorers then agree to 1e-8 too.
 
 Clips with identical stereo channels need a separate rule, because the maximum
 over channels is then an exact tie. We accept a tie only if the first derivative
@@ -84,13 +86,14 @@ on that clip:
 3. In a shared direction the two scorers agree to 1e-8, and the clip matches the
    exact derivatives or is itself explained by rounding at a kink.
 
-Every other difference between the scorers fails. The output counts these ties
+A difference between the scorers can also be rounding at a kink, under the first
+set of rules. Every other difference fails. The output counts these ties
 separately, beside the number of clips with identical channels.
 
 ## Results
 
-All runs used Torch 2.13.0, TorchMetrics 1.9.0 and gmpy2 2.3.2 on 8 x86-64 CPUs.
-The large runs used development commits that are on no branch. Their seeds and
+All runs but the last used Torch 2.13.0. All used TorchMetrics 1.9.0 and gmpy2
+2.3.2 on 8 x86-64 CPUs. The large runs used development commits that are on no branch. Their seeds and
 arithmetic match the committed scripts. The committed version added the controls,
 the rules above, a tie test and a floor for subnormal errors.
 
@@ -99,14 +102,15 @@ the rules above, a tie test and a floor for subnormal errors.
 | First | `53b69067fd8d` | 1000 | excluded, see below | 10,520 |
 | Earlier large run | `496b151a0042` | 50000 | 963 | 18,833 |
 | Final large run | `846d0a906093` | 200000 | 1,454 | none |
-| Committed form, 900 seconds of clips | `9ea6446` | 200000 | 1,982, repeating and passing the final run's seeds | 12,401 |
-| Committed form, default settings | `9ea6446` | 200000 | 261, repeating them again | 12,147 |
+| Before the scalar replay | `9ea6446` | 200000 | 1,982, repeating the final run's seeds | 12,401 |
+| Committed form, 900 seconds of clips | `9daf474` | 200000 | 1,830, repeating them again | 11,115 |
+| Committed form, default settings | `90e3a3b` | 200000 | 194, repeating them again | 9,279 |
+| Committed form, default settings, Torch 2.14.1 | `90e3a3b` | 200000 | 208, repeating them again | 10,493 |
 
 We exclude the first run's clips because the high-precision code rounded to the
 nearest integer where it should truncate. In the earlier large run another 951
-clips stopped on a reporting error in our script. They are not counted. We
-stopped the 900-second run after its clips, once it had found the unexplained
-clip below. The default run passed.
+clips stopped on a reporting error in our script. They are not counted. The run
+before the scalar replay found seed 201516, described below.
 
 ### Whole clips
 
@@ -155,25 +159,30 @@ more than 1e-6. We then replayed all 82 under the rules above:
   clips, the largest relative gap error was 3e-13.
 
 **The batch and scalar scorers can differ when both channels are identical.** The
-900-second run found 14 such ties in 1,982 clips, 232 of them with identical channels. The first
-is seed 200419. Seed 50006 is another.
+committed run found 13 such ties in 1,830 clips, 212 of them with identical channels.
+The first is seed 200419. Seed 50006 is another.
 
 - **Cause.** The batch scorer keeps the two channels exactly equal, and the
   gradient at the tie is split between them. The scalar scorer rounds one to ten
   values per clip up to 4e-15 apart, and gives that gradient to one channel. We
   measured this with a one-off script on ten of these clips.
 - **Size.** The derivatives differ by at most 2.1e-5 of their scale (seed 201411),
-  and by at most 3.1e-6 on the other 13. Both lie
-  between the exact slopes, so each is a valid choice at the tie.
+  and by at most 3.1e-6 on the others. Both lie between the exact slopes, so each
+  is a valid choice at the tie.
 - We do not count this as a defect.
 
-**One clip is unexplained: seed 201516.** It is a mono, nearly equal clip, first
-reached by the 900-second run. The batch and scalar derivatives differ by 1.7e-4 of
-scale, and each is about 0.5% from the exact one. Replaying the batch scorer with
-the exact choices restores agreement to 2e-17, so rounding at a kink explains the
-batch side. The scalar scorer probably rounded some comparisons the other way, but
-we do not replay it, so we have not shown that. A run long enough to reach this
-seed fails. The default two minutes on 8 CPUs do not reach it.
+**Rounding can also separate the two scorers on one channel.** Seed 201516 is a
+mono, nearly equal clip whose batch and scalar derivatives differ by 1.7e-4 of
+scale. Each is about 0.5% from the exact one. Of the clip's comparisons, 616 went
+the other way in the batch scorer and 609 in the scalar scorer. With the exact
+choices, both scorers match the exact derivative within 2e-16.
+
+**The search passes on PyTorch 2.14.1 too.** PyTorch 2.14.0 changed the derivative of
+`clamp` and `clamp_min` exactly at a bound, from 1 to 0. Our first
+run on 2.14.1 failed for that reason alone: the check of the final score assumed
+the older rule exactly at 0 and 100. It now accepts the whole slope or none, and
+still rejects half a slope. On both versions, the replay of all 117 flagged clips
+gave the same causes, with none unexplained.
 
 ### Single stages
 
@@ -221,8 +230,13 @@ rounding at a kink. We scaled the modulation derivative by 1.001 on that clip:
 | Planted in | Result |
 | --- | --- |
 | Both scorers | Unexplained: the replay does not return the package's derivatives |
-| The batch scorer only | Unexplained: batch and scalar differ |
-| The scalar scorer only | Unexplained: batch and scalar differ |
+| The batch scorer only | Unexplained, for the same reason |
+| The scalar scorer only | Unexplained, for the same reason |
+
+A scalar-only defect must not hide behind a flipped comparison. On clip 201516,
+where rounding also separates the scorers, the same scalar defect ends as
+unexplained. So does the whole scalar gradient scaled by 1.001, which the replay
+reproduces, because the exact choices do not restore agreement.
 
 The controls also edit the clip's record to remove its flips, exceed a rounding
 bound, still disagree after the exact choices, or hold a NaN. Each ends as
@@ -235,7 +249,7 @@ the scalar scorer only:
 | Planted mistake | Result |
 | --- | --- |
 | Eight times the mean channel gradient moved to one channel | Unexplained: outside the exact slopes |
-| Modulation derivative scaled by 1.001 | Unexplained: differs even in a shared direction |
+| Whole gradient scaled by 1.001 | Unexplained: differs even in a shared direction |
 | 0.1% of the mean channel gradient moved to one channel | **Accepted** |
 
 The last row is a known limit, described below.
@@ -258,8 +272,8 @@ Use `61ae8a5^1` for the second. We have not planted a mistake in the state walks
   `clips.py` takes the retained frame range from the package. The search can
   catch derivative and rounding defects. It cannot catch a shared misreading, or
   a wrong start or stop frame.
-- **The exact-choice replay covers the batch scorer.** The scalar scorer is held to
-  it by the 1e-8 limit on their difference, for first derivatives only.
+- **We check second derivatives only in the batch scorer.** The scalar scorer's first
+  derivative is checked and replayed.
 - **A small enough defect can hide at a channel tie.** If it only moves gradient
   between identical channels, and stays between the exact slopes, we accept it as a
   tie. The controls plant one to show this. A sudden rise in the tie count would be
