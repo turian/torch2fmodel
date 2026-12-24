@@ -742,8 +742,9 @@ class NestedCheckpointLimit(unittest.TestCase):
                         actual = torch.func.jvp(row, (one,), (one,))[1]
                     else:
                         actual = torch.func.jacfwd(row)(one)
-                    # Wrong. If PyTorch stops returning this, revisit the note in README.md.
-                    right = torch.full_like(right, 2.0)
+                    # PyTorch returns a wrong value. If it stops, revisit the note in README.md.
+                    self.assertGreater((actual - right).abs().item(), 0.1)
+                    continue
                 self.assertTrue(torch.allclose(actual, right), actual.item())
 
 
