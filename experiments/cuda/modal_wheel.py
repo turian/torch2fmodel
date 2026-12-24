@@ -95,6 +95,12 @@ def prepare(args, directory):
                    cwd=Path(__file__).resolve().parents[2], check=True)
     with tarfile.open(harness) as archive:
         version = tomllib.load(archive.extractfile("pyproject.toml"))["project"]["version"]
+        native = "experiments/frozen-challenge/native.py"
+        challenge = archive.extractfile(native).read() if native in archive.getnames() else b""
+    # Qualification needs a challenge that runs on the GPU. Diagnostics do not run native.py.
+    diagnostic = getattr(args, "diagnose_frozen", False) or getattr(args, "diagnose_decisions", False)
+    if not diagnostic and not (b'"--device"' in challenge and b"FROZEN_BATCH_PASS" in challenge):
+        raise ValueError("Selected revision lacks the CUDA-capable frozen challenge")
     wheel = f"torch2fmodel-{version}-py3-none-any.whl"
     if args.wheel.name != wheel or not re.fullmatch("[0-9a-f]{64}", args.sha256):
         raise ValueError(f"Supply {wheel} and its expected build SHA-256")

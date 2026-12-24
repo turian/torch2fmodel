@@ -112,34 +112,56 @@ little (0.581 and 0.709 for 2f).
 
 Noise smaller than one 16-bit step can turn the whole waveform gradient in an
 [unrelated direction](https://github.com/turian/torch2fmodel/issues/552). We
-traced this in the modulation feature on four sine tones (440, 751, 997 and
-1,000 Hz), each compared with a copy at half its amplitude, with three noise
-seeds. We report the cosine between that feature's gradient before and after
-adding noise. One means the direction is unchanged.
+traced this in the modulation feature on six clean signals: sine tones at 440,
+751, 997 and 1,000 Hz, a 220 Hz tone with eight harmonics, and a 440 Hz tone
+with vibrato. Each is compared with a copy at half its amplitude, with three
+noise seeds. We report the cosine between that feature's gradient before and
+after adding noise. One means the direction is unchanged.
 
-| Noise | Released gradient | Both signs held | Slope limited | Both |
-| ---: | ---: | ---: | ---: | ---: |
-| 10⁻⁷ | -0.19 to 1.00 | 1.00 | 0.94 to 1.00 | 1.00 |
-| 10⁻⁵ | -0.19 to 0.10 | 0.10 to 0.43 | 0.03 to 0.58 | 0.66 to 0.79 |
+The waveform gradient is a product of two parts. One is the feature's
+sensitivity to the excitation in each band and frame. The other carries that
+sensitivity back to the samples. We moved one part to the noisy point and left
+the other at the clean one.
 
-- **At the smaller noise, sign flips are enough to explain the change.** The
+| Signal, noise 10⁻⁵ | Released gradient | Only the sensitivity moves | Only the path to the samples moves | Both signs held | Signs held and slope limited |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 440 Hz | -0.06 to 0.10 | -0.03 to 0.23 | 0.33 to 0.43 | 0.33 to 0.43 | 0.73 to 0.75 |
+| 751 Hz | -0.11 to 0.09 | -0.16 to 0.22 | 0.36 to 0.43 | 0.36 to 0.43 | 0.74 to 0.79 |
+| 997 Hz | -0.19 to 0.03 | -0.56 to -0.01 | 0.39 to 0.41 | 0.39 to 0.41 | 0.73 to 0.79 |
+| 1,000 Hz | -0.06 to 0.07 | -0.33 to 0.52 | 0.10 to 0.14 | 0.10 to 0.14 | 0.66 to 0.69 |
+| Harmonics | -0.18 to -0.08 | -0.40 to -0.05 | 0.34 to 0.45 | 0.34 to 0.45 | 0.99 |
+| Vibrato | 0.14 to 0.18 | 0.27 to 0.51 | 0.35 to 0.43 | 0.35 to 0.43 | 0.84 to 0.87 |
+
+At noise of 10⁻⁷, only 440 and 1,000 Hz changed direction (cosines -0.19 to
+0.51). Moving only the sensitivity reproduced those cosines, moving only the
+path left 1.00, and holding both signs restored 1.00.
+
+- **Sign flips account for the whole change in sensitivity that matters.** The
   feature takes two absolute values, one across frames and one between the two
-  signals. At this noise the direction changed for 440 and 1,000 Hz. Holding both signs fixed
-  restored it. Holding either alone did not.
-- **A steep slope makes the flips matter.** The feature raises band energy to the
-  power 0.3, which is steepest in quieter bands. Limiting that slope alone
-  nearly restored the direction at the smaller noise.
-- **At the larger noise, the two explain part of it.** The limit that helped
-  is a floor of 10,000 internal power units, which reaches well beyond nearly
-  empty bands. With both signs held, floors of 1 and 100 moved the cosine by
-  less than 0.1. The rest is unexplained.
+  signals. With both signs held, the cosines equal those from moving only the
+  path to the samples, to the two digits we print. Holding either sign alone did
+  not restore the direction for 440 or 1,000 Hz at 10⁻⁷, or for any signal at
+  10⁻⁵.
+- **The rest at 10⁻⁵ is the squaring of the spectrum.** Moving the path at the
+  FFT power and at the excitation gave the same cosines, so band grouping and
+  spreading add nothing visible. The derivative of a bin's power is
+  proportional to the bin itself. We infer that noise changes the phase and size
+  of weak bins, and the gradient changes with them. We did not identify those bins.
+- **A steep slope makes both matter.** The feature raises band energy to the
+  power 0.3, which is steepest in quieter bands. A floor of 10,000 internal
+  power units limits that slope and reaches well beyond nearly empty bands. With
+  both signs held at 10⁻⁵, floors of 1 and 100 moved the four sines by less than
+  0.1 and vibrato by at most 0.02. A floor of 100 did raise harmonics, from 0.34
+  to 0.45 without a floor to 0.73 to 0.74. A floor changes the gradient and is
+  only a diagnostic.
 
-The slopes that matter for the tone are steadier. For the complete raw score at
-10⁻⁵, the pitch and phase slopes moved by less than 3%, while gain moved by 5 to
-38%. Most of the scrambled gradient lies in directions that barely affect the tone.
+The slopes that matter for a tone are steadier. For the complete raw score at
+10⁻⁵, the pitch and phase slopes moved by less than 3%. Gain moved by 5 to 38%
+for the sine tones and harmonics, and by less than 2% with vibrato. Most of the
+scrambled gradient lies in directions that barely affect the signal.
 
-This is a partial answer for 2f to a question the paper leaves open, why the
-search space is "apparently bumpy at very fine resolutions".
+This is an answer for 2f on these signals to a question the paper leaves open,
+why the search space is "apparently bumpy at very fine resolutions".
 
 ## What should a user do?
 
@@ -165,7 +187,7 @@ search space is "apparently bumpy at very fine resolutions".
   trial. They are separate code, so the match above does not check them. The 2f
   test runs in 64 bits, so we have not measured whether 32-bit rounding hides its
   pitch information too.
-- We measured CPU only, and sign flips at four frequencies.
+- We measured CPU only, and the causes of the jumps on six synthetic signals.
 
 ## Run it again
 
@@ -179,6 +201,9 @@ python3 experiments/clean-tones/orientation.py total FILE
 
 [`paper.py`](paper.py) tests the paper's settings,
 [`orientation.py`](orientation.py) tests the two scorers, and
-[`signs.py`](signs.py) holds signs fixed and limits slopes. The tables come from commit
+[`signs.py`](signs.py) holds signs fixed, limits slopes and splits the change by
+stage; `make clean-tone-signs` runs it alone in under a minute. The pitch and
+level tables come from commit
 [`5a256a8`](https://github.com/turian/torch2fmodel/commit/5a256a8b4f1d749c322c979faa2ab919ab0f3bca)
-with Torch 2.13.0 and torchzimtohrli 0.9.5.
+with Torch 2.13.0 and torchzimtohrli 0.9.5. The results on why the gradient jumps
+come from commit [`1e22c53`](https://github.com/turian/torch2fmodel/commit/1e22c53d3c084c4ea10a4acb398564d91e6e3a3e) with Torch 2.13.0.

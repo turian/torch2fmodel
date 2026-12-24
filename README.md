@@ -327,6 +327,22 @@ this check has three scope limits.
   example `loss.grad_fn._saved_self`) triggers recomputation outside an active
   backward graph task. This check does not catch it.
 
+Do not apply `torch.func.jvp` or `torch.func.jacfwd` to the backward pass of a
+non-reentrant checkpoint. PyTorch can then return a wrong gradient without an
+error, with all checkpoint options at their defaults and whether or not the
+region calls our scores. Two known triggers are a checkpoint nested inside
+another, and a gradient penalty inside the region that differentiates at a
+detached point. Other regions may trigger it too. Upgrading does not avoid this:
+we reproduced wrong values from 2.8 to 2.16. Neither `determinism_check` nor
+`set_checkpoint_early_stop(False)` guards against every case. Plain backward gave
+the right gradient in every case we tried. So did
+`torch.autograd.forward_ad.dual_level` around the backward pass, with the
+gradient taken by `torch.autograd.grad`; do not use `.backward()` there. We add
+no error of our own, because a score cannot tell whether forward mode will
+follow, and an affected checkpoint need not call torch2fmodel.
+[`tests/test_compat_safety.py`](tests/test_compat_safety.py) pins one example of
+each trigger.
+
 We multiply both signals by 32,768 in float64, round the target to
 nearest-even PCM16 and cap both signals at 32,767 counts. Predictions keep
 fractional counts and local gradients through the selected branches. The score
@@ -454,13 +470,19 @@ caching, so every rank enters the collective even after uneven per-rank updates
 without `reset()`. Single-process `compute()` caching remains intact.
 
 With `dist_sync_on_step=True`, every `forward()` call synchronizes too, so every
-rank must make the same `forward()` and `compute()` calls in the same order. If one
-rank rejects a batch, catches the error and carries on, its next synchronization
-pairs with a different step on the other ranks. Later step means, and even
-`compute()`, can then be wrong without an error, or a rank can wait for the others
-until the process group times out. We therefore check inputs before
-`forward()` and agree across ranks to skip a step, or let the error stop the whole
-run. During evaluation with the default `dist_sync_on_step=False`, a rank may skip
+rank must make the same `forward()` and `compute()` calls in the same order. Before
+each synchronization the ranks compare how many `forward()` calls they have made
+and whether each is inside one. If `forward()` rejects a batch on one rank and that
+rank carries on, to another `forward()` or to `compute()`, every rank raises
+`RuntimeError` at the next synchronization. The metric refuses every later one,
+and `reset()` does not clear this, so continuing needs a newly constructed metric.
+The comparison has limits. It cannot see a batch that a rank skips
+before calling `forward()`: step means can then be wrong without an error until the
+counts differ at a later synchronization. It does not run with a custom
+`dist_sync_fn`. A rank that stops calling the metric still leaves the others waiting
+until the process group times out. We therefore check inputs before `forward()` and
+agree across ranks to skip a step, or let the error stop the whole run. During
+evaluation with the default `dist_sync_on_step=False`, a rank may skip
 a batch: only `compute()` synchronizes, and it averages the examples that were
 accumulated.
 
@@ -704,9 +726,9 @@ repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
 10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
 vibrato tones, after random noise smaller than one 16-bit step. Broadband
-noise did not. For four plain sine tones, [sign flips in two absolute values](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones)
-and a steep power law explain part of this. We do not know the cause for
-harmonic and vibrato tones. Avoid relying on
+noise did not. On six sine, harmonic and vibrato signals, we traced this to
+[sign flips in two absolute values and, at larger noise, the squaring of the spectrum](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones).
+Avoid relying on
 individual gradient samples for such signals. For exact repeats, we
 [kept PyTorch's gradient](https://github.com/turian/torch2fmodel/issues/335).
 One alternative took about 2.5 times as long in our instrumented run and still
@@ -823,6 +845,36 @@ need. We measured on CPU.
   inside of vmap`. It is an error, not a wrong value. We could not reproduce it
   on Torch 2.13.0 with a non-reentrant checkpoint around the score. If you hit
   it, compute the Hessian without vectorizing.
+
+We refuse `torch.jit.trace`. A trace records the example's frame selection as
+constants. Traced on a silent reference, the scorer returned 100 for an active
+pair that scores 69.9. Scoring now raises `RuntimeError` while tracing.
+0.9.6 and earlier releases have no such check.
+
+**Known limit: before PyTorch 2.12, a compiled Jacobian can be silently zero.**
+On these versions, do not apply `torch.compile` to a `torch.func.jacrev` or
+`torch.func.vjp` call that reaches our score. Use PyTorch 2.12 or later, leave
+that call uncompiled, or take the gradient of a scalar loss with
+`torch.func.grad`.
+
+- With more arithmetic after the score, as in
+  `torch.compile(torch.func.jacrev(lambda a: 100 - score(a)))`, the
+  result can be all zeros, with no error.
+- With the score alone, or a model followed by the score, the result is right,
+  also when we call the same compiled function again, as long as no earlier call
+  has done the damage below.
+- After any compiled `jacrev` that reaches our score, including a right one, any
+  other compiled `jacrev` in the process can return zeros, at any input shape
+  and even if it was compiled earlier and was right. This includes `jacrev` of
+  the score alone. `torch._dynamo.reset()` restores them until the next such
+  call.
+
+The fault is in PyTorch, where a graph break inside such a call can trigger it
+without our package. We raise no error. While our score runs, we cannot see
+whether arithmetic follows it, so an error would also stop calls that return
+the right result, and it would not protect later calls. We measured on CPU with
+`backend="aot_eager"`: 2.8.0 to 2.11.0 showed the limit and 2.12.0, 2.13.0
+and 2.14.1 did not. We did not measure CUDA.
 
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
@@ -1034,7 +1086,10 @@ exact per-version commits, run IDs and receipt links.
 
 At raw scores exactly 0 and 100, the derivative through clipping depends
 on the Torch build. We observed a slope of one on the CPU reference and
-zero in both compatibility tests. The forward endpoint scores agreed.
+zero in both compatibility tests. The forward endpoint scores agreed. On
+Torch 2.15.0+cpu we also [measured zero slope through the score
+head](https://github.com/turian/torch2fmodel/issues/261#issuecomment-7734955810),
+so a training loss receives no gradient from a score exactly at either limit.
 
 | CPU test | Python | Torch | Clamp slopes at 0 and 100 |
 | --- | --- | --- | --- |

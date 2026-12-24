@@ -327,7 +327,10 @@ class Handoff(unittest.TestCase):
                 sdist_sha256=sdist_hash,
                 mode="public",
                 verifier_cmd=["fake-replay-odaq"],
+                expected_sha256=digest(receipt_bytes),
             )
+            if kwargs.get("prior_fresh_receipt"):
+                params["prior_fresh_sha256"] = digest(kwargs["prior_fresh_receipt"][0])
             params.update(kwargs)
             return verify_odaq_receipt(receipt_bytes, sha_bytes, **params)
 
@@ -371,6 +374,14 @@ class Handoff(unittest.TestCase):
                 with self.subTest(mutation=label), self.assertRaisesRegex(ValueError, pattern):
                     check(m_bytes, m_sha)
 
+            # An edited record with a rewritten sidecar is consistent; only the supplied digest rejects it.
+            edited = json.loads(fresh_bytes)
+            edited["timings_s"]["total_s"] += 1.0
+            run_mock.reset_mock()
+            with self.assertRaisesRegex(ValueError, "differs from the supplied"):
+                check(*canonical_receipt_pair(edited), expected_sha256=digest(fresh_bytes))
+            run_mock.assert_not_called()
+
             # Unexpected prior receipt passed for a fresh receipt must fail.
             with self.assertRaisesRegex(ValueError, "Unexpected prior fresh ODAQ receipt"):
                 check(fresh_bytes, fresh_sha, prior_fresh_receipt=(fresh_bytes, fresh_sha),
@@ -389,6 +400,12 @@ class Handoff(unittest.TestCase):
             check(reused_bytes, reused_sha, prior_fresh_receipt=(prior_bytes, prior_sha),
                   prior_fresh_version=prior_ver)
             self.assertEqual(run_mock.call_count, 2)
+
+            # The earlier fresh receipt needs its own supplied digest.
+            for pin in (None, "0" * 64):
+                with self.subTest(prior_pin=pin), self.assertRaisesRegex(ValueError, "differs from the supplied"):
+                    check(reused_bytes, reused_sha, prior_fresh_receipt=(prior_bytes, prior_sha),
+                          prior_fresh_version=prior_ver, prior_fresh_sha256=pin)
 
             # Reused without earlier fresh receipt fails.
             with self.assertRaisesRegex(ValueError, "earlier fresh ODAQ receipt"):
@@ -435,7 +452,7 @@ class Handoff(unittest.TestCase):
              patch("publish_candidate.subprocess.check_output",
                    side_effect=subprocess.CalledProcessError(1, ["gh", "api"])), \
              self.assertRaisesRegex(ValueError, "Missing turian/verify2fmodel file"):
-            verify_off_github_odaq("9" * 40, version=self.version, source_sha=self.sha,
+            verify_off_github_odaq("9" * 40, expected_sha256=digest(fresh_bytes), version=self.version, source_sha=self.sha,
                                    wheel_sha256=wheel_hash, sdist_sha256=sdist_hash,
                                    mode="public", verifier_cmd=["fake-replay-odaq"])
 
@@ -445,7 +462,7 @@ class Handoff(unittest.TestCase):
         files = {f"{base}/odaq.json": receipt, f"{base}/odaq.sha256": sidecar}
 
         def verify(ref="9" * 40):
-            return verify_off_github_odaq(ref, version=self.version, source_sha=self.sha,
+            return verify_off_github_odaq(ref, expected_sha256=digest(receipt), version=self.version, source_sha=self.sha,
                                           wheel_sha256=self.hashes[self.names[1]],
                                           sdist_sha256=self.hashes[self.names[0]],
                                           mode="public", verifier_cmd=["fake-replay-odaq"])
@@ -491,7 +508,7 @@ class Handoff(unittest.TestCase):
         fresh_bytes, fresh_sha = canonical_receipt_pair(self.make_odaq_receipt())
         verify_odaq_receipt(fresh_bytes, fresh_sha, version=self.version, source_sha=self.sha,
                             wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
-                            verifier_cmd=[verifier_bin])
+                            verifier_cmd=[verifier_bin], expected_sha256=digest(fresh_bytes))
 
         reused_bytes, reused_sha = canonical_receipt_pair(
             self.make_odaq_receipt(provenance="reused", answers_sha256=answers_pin)
@@ -502,7 +519,8 @@ class Handoff(unittest.TestCase):
         verify_odaq_receipt(reused_bytes, reused_sha, version=self.version, source_sha=self.sha,
                             wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
                             verifier_cmd=[verifier_bin], prior_fresh_receipt=(prior_bytes, prior_sha),
-                            prior_fresh_version=prior_ver)
+                            prior_fresh_version=prior_ver, expected_sha256=digest(reused_bytes),
+                            prior_fresh_sha256=digest(prior_bytes))
 
         # Even a consistent receipt and sidecar must fail with the legacy driver.
         legacy = self.make_odaq_receipt()
@@ -510,7 +528,7 @@ class Handoff(unittest.TestCase):
         legacy["runtime"]["observer_revision"] = legacy["historical_product_sha"]
         legacy_bytes, legacy_sha = canonical_receipt_pair(legacy)
         with self.assertRaisesRegex(ValueError, "receipt historical_product_sha"):
-            verify_odaq_receipt(legacy_bytes, legacy_sha, version=self.version, source_sha=self.sha,
+            verify_odaq_receipt(legacy_bytes, legacy_sha, expected_sha256=digest(legacy_bytes), version=self.version, source_sha=self.sha,
                                 wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
                                 verifier_cmd=[verifier_bin])
 
@@ -518,7 +536,7 @@ class Handoff(unittest.TestCase):
         pretty_bytes = (json.dumps(self.make_odaq_receipt(), indent=2, sort_keys=True) + "\n").encode("ascii")
         pretty_sha = f"{digest(pretty_bytes)}  odaq.json\n".encode("ascii")
         with self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):
-            verify_odaq_receipt(pretty_bytes, pretty_sha, version=self.version, source_sha=self.sha,
+            verify_odaq_receipt(pretty_bytes, pretty_sha, expected_sha256=digest(pretty_bytes), version=self.version, source_sha=self.sha,
                                 wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
                                 verifier_cmd=[verifier_bin])
 
@@ -528,7 +546,7 @@ class Handoff(unittest.TestCase):
         over_budget["maximum_absolute_error_from_original_by_condition"]["DE"]["raw"] = 1.0
         over_bytes, over_sha = canonical_receipt_pair(over_budget)
         with self.assertRaisesRegex(ValueError, "Pinned replay_odaq --verify-receipt failed"):
-            verify_odaq_receipt(over_bytes, over_sha, version=self.version, source_sha=self.sha,
+            verify_odaq_receipt(over_bytes, over_sha, expected_sha256=digest(over_bytes), version=self.version, source_sha=self.sha,
                                 wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
                                 verifier_cmd=[verifier_bin])
 
@@ -590,6 +608,7 @@ class Handoff(unittest.TestCase):
         self.jobs.append(dict(self.jobs[0], name="ODAQ full-reference replay", conclusion="skipped"))
         odaq_receipt_ref = "7" * 40
         receipt_bytes, receipt_sha = canonical_receipt_pair(self.make_odaq_receipt())
+        odaq_receipt_pin = f"{odaq_receipt_ref}:{digest(receipt_bytes)}"
         archive_hash = digest(self.bundle().read_bytes())
         self.artifact["digest"] = "sha256:" + archive_hash
         tag = f"v{self.version}"
@@ -610,7 +629,7 @@ class Handoff(unittest.TestCase):
         env = dict(VERSION=self.version, MODE="public", GITHUB_SHA=self.sha, GITHUB_REF=f"refs/tags/{tag}",
                    GITHUB_REPOSITORY=REPO, QUALIFICATION_RUN="12", ARTIFACT_ID="13", ARCHIVE_SHA256=archive_hash,
                    RUNNER_TEMP=str(self.tmp), GITHUB_OUTPUT=str(output), GITHUB_STEP_SUMMARY=str(self.tmp / "summary"),
-                   ODAQ_RECEIPT_REF=odaq_receipt_ref, ODAQ_VERIFIER_BIN="/fake/replay_odaq")
+                   ODAQ_RECEIPT_REF=odaq_receipt_pin, ODAQ_VERIFIER_BIN="/fake/replay_odaq")
         real_archives = os.getenv("CONTROL_ARCHIVES")
         self.enterContext(patch.dict(os.environ, env, clear=True))
         self.enterContext(patch.object(publish_candidate, "ROOT", root))
@@ -626,8 +645,11 @@ class Handoff(unittest.TestCase):
 
         for fixture, change, reason in (
             (os.environ, {"GITHUB_REF": "refs/heads/main"}, "exact release tag"),
+            (os.environ, {"GITHUB_REF": "refs/tags/v0.0.0"}, "exact release tag"),
             (os.environ, {"PRIOR_FRESH_ODAQ_VERSION": self.prior_version(), "ODAQ_RECEIPT_REF": ""},
              "PRIOR_FRESH_ODAQ_VERSION requires ODAQ_RECEIPT_REF"),
+            (os.environ, {"ODAQ_RECEIPT_REF": odaq_receipt_ref}, "COMMIT:SHA256"),
+            (os.environ, {"PRIOR_FRESH_ODAQ_VERSION": self.prior_version()}, "VERSION:SHA256"),
             (target, {"sha": "c" * 40}, "exact release tag"),
             (environment, {"protection_rules": []}, "release reviewer"),
             (rule, {"reviewers": []}, "release reviewer"),

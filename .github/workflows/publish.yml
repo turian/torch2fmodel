@@ -5,9 +5,12 @@ on:
       - '.github/actions/locked-python/**'
       - '.github/actions/observer-control/**'
       - 'pyproject.toml'
+      - 'uv.lock'
+      - 'docs/release.md'
       - '.github/workflows/publish.yml'
       - '.github/workflows/release-qualification.yml'
       - 'scripts/check_dist.py'
+      - 'scripts/check_installed.py'
       - 'scripts/publish_candidate.py'
       - 'scripts/test_publish_candidate.py'
       - 'scripts/release.py'
@@ -41,6 +44,11 @@ on:
         default: ''
 
 permissions: {}
+
+# A new push to a pull request cancels the older run. Every other event runs in full.
+concurrency:
+  group: publish-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   controls:

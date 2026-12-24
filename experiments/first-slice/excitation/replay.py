@@ -8,10 +8,12 @@ import json
 from pathlib import Path
 import struct
 from tempfile import TemporaryDirectory
+from unittest.mock import patch
 import wave
 
 import torch
 
+from torch2fmodel import excitation
 from torch2fmodel.excitation import mcgill_excitation
 from torch2fmodel.power import mcgill_frame_power
 from torch2fmodel.temporal import temporal_spread
@@ -75,6 +77,37 @@ def gradient_and_floor():
     return dict(autograd=analytic, centered=finite)
 
 
+def captured_power_gradient():
+    """Check the derivative through the level-dependent upward slope at the captured spectra."""
+    power = mcgill_frame_power(read_frames()).requires_grad_()
+    bins = torch.linspace(0, 1, 1025, dtype=torch.float64)
+    # A component of the direction is its bin's power times 0.25 to 1.25, and h
+    # multiplies the whole direction, so each bin moves by that fraction of h.
+    direction = power.detach() * (0.25 + bins.square())
+    weights = torch.linspace(0.5, 1.5, 109, dtype=torch.float64)
+    h = 1e-5
+    finite = ((mcgill_excitation(power.detach() + h * direction).unsmeared
+               - mcgill_excitation(power.detach() - h * direction).unsmeared) @ weights).sum().item() / (2 * h)
+
+    def derivative():
+        value = (mcgill_excitation(power).unsmeared @ weights).sum()
+        grad, = torch.autograd.grad(value, power)
+        return value.item(), (grad * direction).sum().item()
+
+    value, analytic = derivative()
+    assert finite != 0 and abs(analytic - finite) <= 1e-6 * abs(finite)
+    original = excitation._cpu_pow
+
+    def detached_slope(base, exponent):
+        result = original(base, exponent)
+        return result.detach() if exponent == 0.2 / 4 else result
+
+    with patch.object(excitation, "_cpu_pow", detached_slope):
+        detached_value, detached = derivative()
+    assert detached_value == value and abs(detached - finite) > 1e-4 * abs(finite)
+    return dict(autograd=analytic, centered=finite, detached_slope=detached)
+
+
 def single_bins(rows):
     bins = (-1, 197, 198)
     if [(label, int(b), int(k)) for label, b, k, *_ in rows] != [
@@ -90,19 +123,17 @@ def single_bins(rows):
         results[name] = compare(getattr(actual, name), ref, tol * ref.abs())
     assert (actual.band_power[0] == 1e-12).all() and (actual.pitch_pattern[0] > 1e-12).all()
 
-    # Only band 70 is changed. Compute the wrong band's power under the
-    # published upper edge, using the single active bin and group floor.
-    wrong = []
-    for row, b in enumerate(bins[1:], 1):
-        width = 48000 / 2048
-        lo = (b - 0.5) * width
-        hi = (b + 0.5) * width
-        fraction = max(0, min(4616.482, hi) - max(4452.890, lo)) / width
-        wrong.append(max(1e-12, actual.weighted_power[row, b].item() * fraction))
-    native70 = torch.tensor([float(row[3 + 70]) for row in rows[1::4][1:]], dtype=torch.float64)
-    assert ((torch.tensor(wrong, dtype=torch.float64) - native70).abs() > 5e-13 * native70).all()
-    results['native_band_70'] = native70.tolist()
-    results['published_edge_control'] = wrong
+    # Put the published upper edge of band 70 into the table that the scorer
+    # builds, and require the same witnesses to reject that band alone.
+    edited = [list(row) for row in excitation.BANDS_HZ]
+    edited[70][2] = 4616.482
+    with (patch.object(excitation, "BANDS_HZ", edited),
+          patch.object(excitation, "_excitation_constants_cpu", excitation._excitation_constants_cpu.__wrapped__)):
+        wrong = mcgill_excitation(power).band_power
+    native = torch.tensor([[float(x) for x in row[3:]] for row in rows[1::4]], dtype=torch.float64)
+    assert ((wrong - native).abs() > 5e-13 * native).nonzero().tolist() == [[1, 70], [2, 70]]
+    results['native_band_70'] = native[1:, 70].tolist()
+    results['published_edge_control'] = wrong[1:, 70].tolist()
     return results
 
 
