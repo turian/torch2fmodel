@@ -335,9 +335,79 @@ for dev in devices:
 """
 
 
+# The limit the README documents: before PyTorch 2.12 a compiled jacrev or vjp over our score
+# can return zeros. These are observations of PyTorch, pinned so that the README stays accurate.
+_COMPILED_JACOBIAN_LIMIT_SCRIPT = r"""
+import torch
+import torch2fmodel as twof
+
+idx = torch.arange(5120, dtype=torch.float32)
+target = ((idx // 24) % 2 * 2 - 1) * 0.25
+preds = (target * 0.8 + 0.02 * torch.sin(idx * 0.07)).clamp(-0.9, 0.9)
+
+def score(x):
+    return twof.two_f_model(x, target)
+
+affected = torch.torch_version.TorchVersion(torch.__version__) < "2.12"
+
+def vjp(f):
+    def pullback(x):
+        value, pull = torch.func.vjp(f, x)
+        return pull(torch.ones_like(value))[0]
+    return pullback
+
+def compiled(f):
+    return torch.compile(f, backend="aot_eager")
+
+def check(name, got, want, zero):
+    assert want.any(), f"{name}: eager result is zero"
+    if zero:
+        assert not got.any(), f"{name}: expected the documented zeros, got max {got.abs().max()}"
+    else:
+        assert torch.allclose(got, want, rtol=1e-6, atol=0), f"{name}: differs from eager"
+
+def later(name, zero):
+    # A function without our package, compiled afterwards, on an input of the same shape.
+    check(name, compiled(torch.func.jacrev(lambda a: a**2))(preds), torch.func.jacrev(lambda a: a**2)(preds), zero)
+
+def more(x):
+    return 3 - score(x) * 2 + x.square().mean()
+
+# Uncompiled transforms leave nothing behind.
+torch.func.jacrev(more)(preds)
+later("after an eager jacrev", zero=False)
+
+def model_then_score(x):
+    return score((x * 0.9).clamp(-0.875, 0.875))
+
+# The score alone, or after a model, is right on every call. Later compiled calls are not.
+for name, f in (("the score alone", score), ("a model then the score", model_then_score)):
+    torch._dynamo.reset()
+    eager = torch.func.jacrev(f)
+    fn = compiled(eager)
+    for call in ("first", "second"):
+        check(f"{call} jacrev of {name}", fn(preds), eager(preds), zero=False)
+    later(f"after jacrev of {name}", zero=affected)
+    torch._dynamo.reset()
+    later("after torch._dynamo.reset()", zero=False)
+
+for name, transform, zero in (
+    ("jacrev", torch.func.jacrev, affected),
+    ("vjp", vjp, affected),
+    ("grad", torch.func.grad, False),
+):
+    torch._dynamo.reset()
+    check(f"{name} with arithmetic after the score", compiled(transform(more))(preds), transform(more)(preds), zero)
+"""
+
+
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
         _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
+
+    @unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on Python 3.15+")
+    def test_compiled_jacobian_limit_is_as_documented(self):
+        _run_compile_subprocess(_COMPILED_JACOBIAN_LIMIT_SCRIPT)
 
     def test_public_entries_carry_compiler_disable_marker(self):
         import torch2fmodel as twof
