@@ -1,7 +1,8 @@
 """Observe decisions and gradients on the scalar path and the per-frame batch path.
 
 We replace stages to observe them. On CUDA that turns off the tiles that ordinary
-batch calls use, so probe_gradients.py also checks a call that replaces nothing.
+batch calls use, so probe_gradients.py takes scores and gradients from calls that
+replace no per-frame stage, and compares them with the observed ones.
 """
 from contextlib import ExitStack
 from unittest.mock import patch

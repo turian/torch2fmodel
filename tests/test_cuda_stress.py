@@ -815,6 +815,29 @@ class CudaDerivatives(unittest.TestCase):
                     planted = self.outside(inputs, expected, extra=lambda x: (x - here).square().sum((1, 2)))[1]
                     self.assertEqual(set(planted), {k for k, order in ORDER.items() if order == "second"})
 
+    def test_forward_mode_against_reverse_mode(self):
+        """A mistake in forward mode alone must show on one device, without the CPU as reference."""
+        def gap(inputs):
+            out = derivatives(*(x.to(DEVICE) for x in inputs))
+            want = out["Hessian-vector"]
+            return ((out["forward over reverse"] - want).abs().max() / want.abs().max()).item()
+
+        backward = modulation._SafePow03Backward
+        ordinary_jvp = backward.jvp
+
+        def without_second_derivative(ctx, dscale, des, dout):
+            return ordinary_jvp(ctx, dscale, None, dout)
+
+        for name in ("mono", "stereo"):
+            with self.subTest(name):
+                inputs = derivative_inputs()[name]
+                ordinary = gap(inputs)
+                with patch.object(backward, "jvp", staticmethod(without_second_derivative)):
+                    planted = gap(inputs)
+                report("forward mode against reverse mode", inputs=name, gap=ordinary, planted=planted)
+                self.assertLess(ordinary, DERIVATIVE_RTOL["second"])
+                self.assertGreater(planted, 100 * DERIVATIVE_RTOL["second"])
+
     def test_each_order_against_differences_of_the_one_before(self):
         g = torch.Generator().manual_seed(4)
         reference, noise, v = (torch.randn(1, 1, 27 * 1024, generator=g, dtype=torch.float64).to(DEVICE)

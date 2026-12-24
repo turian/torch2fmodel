@@ -422,6 +422,38 @@ for stage in ("in a fresh compiler", "after torch._dynamo.reset()"):
     check(f"{stage}: a new jacrev on 7 samples", compiled(new)(seven), new(seven), zero=affected)
 """
 
+# Inside a compiled torch.func transform PyTorch differentiates the forward of a custom
+# autograd.Function and ignores its jvp and backward. Data-dependent checks in the stage
+# functions keep our Functions out of the compiled graph.
+_COMPILED_STAGE_TRANSFORMS_SCRIPT = r"""
+import torch
+from torch.func import grad, jacfwd, jvp
+from torch2fmodel.modulation import mcgill_modulation
+from torch2fmodel.reducers import _SafeLog10Mean, adb_b
+
+# Control: the compiled transform does lose the derivative of a Function that it traces.
+def push(x):
+    return jvp(lambda x: _SafeLog10Mean.apply(x, x.detach()), (x,), (torch.ones_like(x),))[1]
+
+x = torch.tensor([2.0], dtype=torch.float64)
+assert push(x).item() != 0
+assert torch.compile(push, backend="eager")(x).item() == 0
+
+probability = torch.tensor([0.6, 0.7, 0.8], dtype=torch.float64)
+steps = probability * 2
+excitation = torch.full((2, 1, 109), 50.0, dtype=torch.float64)
+excitation[:, :, 5] = 0  # The forward of es**0.3 has an infinite slope here, and our rule gives 0.
+excitation[1, :, 6:] = 80
+for stage, point in ((lambda s: adb_b(probability, s), steps),
+                     (lambda es: mcgill_modulation(es).modulation.sum(), excitation)):
+    for transform in (grad, jacfwd):
+        torch.compiler.reset()
+        derivative = transform(stage)
+        want = derivative(point)
+        got = torch.compile(derivative, backend="aot_eager")(point)
+        assert want.any() and same_bits(got, want), (want, got)
+"""
+
 
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
@@ -481,6 +513,13 @@ class TestCompileContract(unittest.TestCase):
     )
     def test_aot_eager_fullgraph_and_twofmodel_boundary(self):
         _run_compile_subprocess(_AOT_EAGER_AND_FULLGRAPH_SCRIPT)
+
+    @unittest.skipIf(
+        sys.version_info >= (3, 15),
+        "torch.compile is not supported on Python 3.15+",
+    )
+    def test_compiled_stage_transforms_match_eager(self):
+        _run_compile_subprocess(_COMPILED_STAGE_TRANSFORMS_SCRIPT)
 
     @unittest.skipIf(
         sys.version_info >= (3, 15),

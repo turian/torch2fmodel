@@ -8,7 +8,7 @@ import torch
 from torch.autograd import forward_ad
 
 from torch2fmodel import two_f_model_details
-from torch2fmodel.detection import mcgill_detection
+from torch2fmodel.detection import mcgill_detection, pool_detection
 from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.modulation import _SafePow03
 from torch2fmodel.reducers import _SafeLog10Mean, _WeightedChannelMean, adb_b, avg_mod_diff_1b
@@ -258,6 +258,32 @@ torch.func.grad(raw)(p)
         got = torch.func.jacrev(torch.func.jacfwd(probability))(self.p)
         torch.testing.assert_close(got, want, rtol=1e-10, atol=1e-10)
 
+    def test_pooled_probability_with_a_band_at_exactly_one(self):
+        steps = torch.zeros((1, 109), dtype=torch.float64)
+        for ones in ([3], [3, 7]):
+            probability = torch.full((1, 109), 0.01, dtype=torch.float64)
+            probability[0, ones] = 1
+
+            def pc(p, probability=probability, ones=ones):
+                moved = probability.clone()
+                moved[0, ones] = p
+                return pool_detection(moved, steps).pc
+
+            # pc = 1 - (1 - p[0]) * ... * 0.99**(109 - len(ones)), at p = 1.
+            rest = 0.99 ** (109 - len(ones))
+            p = torch.ones(len(ones), dtype=torch.float64)
+            gradient = torch.full_like(p, rest if len(ones) == 1 else 0)
+            hessian = torch.zeros((2, 2), dtype=torch.float64)
+            if len(ones) == 2:
+                hessian[0, 1] = hessian[1, 0] = -rest
+            hessian = hessian[: len(ones), : len(ones)]
+            self.assertEqual(pc(p).item(), 1)
+            for first in (torch.func.jacfwd, torch.func.jacrev):
+                torch.testing.assert_close(first(pc)(p), gradient)
+                for second in (torch.func.jacfwd, torch.func.jacrev):
+                    with self.subTest(ones=ones, first=first.__name__, second=second.__name__):
+                        torch.testing.assert_close(second(first(pc))(p), hessian)
+
     def test_detection_gradient_survives_until_its_probability_underflows(self):
         reference = torch.full((1, 1, 109), 1e6, dtype=torch.float64)
         test = (reference * 10**-0.38).requires_grad_()
@@ -285,6 +311,21 @@ torch.func.grad(raw)(p)
             with self.subTest(ref=ref, test=test):
                 self.assertAlmostEqual(mixed / want, 1, delta=1e-10)
                 self.assertAlmostEqual(swapped / want, 1, delta=1e-10)
+
+    def test_detection_second_derivatives_are_not_nan_from_1e_150(self):
+        # The README documents NaN only below about 1e-153.
+        def probability(reference, test):
+            return mcgill_detection(reference.expand(1, 109), test.expand(1, 109)).probability[0, 0]
+
+        tiny = torch.tensor(1e-150, dtype=torch.float64)
+        for partner in (1e-150, 1.04, 1e20, 1e300):
+            partner = torch.tensor(partner, dtype=torch.float64)
+            for pair in ((tiny, partner), (partner, tiny)):
+                for outer in (torch.func.jacfwd, torch.func.jacrev):
+                    for inner in (torch.func.jacfwd, torch.func.jacrev):
+                        hessian = outer(inner(probability, argnums=(0, 1)), argnums=(0, 1))(*pair)
+                        with self.subTest(pair=pair, outer=outer.__name__, inner=inner.__name__):
+                            self.assertFalse(torch.stack([x for row in hessian for x in row]).isnan().any())
 
 
 if __name__ == "__main__":
