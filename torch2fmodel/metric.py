@@ -34,6 +34,32 @@ def _exit_inference() -> AbstractContextManager[None]:
     return torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
 
 
+def _outside_func_transforms() -> AbstractContextManager[Any]:
+    """Suspend active ``torch.func`` transforms while persistent state changes.
+
+    A transform wraps every tensor created inside it, even from unrelated inputs.
+    Stored in metric state, such a wrapper outlives the transform and later breaks
+    pickling, ``deepcopy`` and ``.numpy()``. Wrapped inputs are still refused.
+    """
+    peek = getattr(torch._C._functorch, "peek_interpreter_stack", None)
+    if peek is None or peek() is None:
+        return nullcontext()
+    try:
+        from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack
+    except ImportError:
+        return nullcontext()
+    return temporarily_clear_interpreter_stack()
+
+
+def _isolated(method: Callable) -> Callable:
+    @wraps(method)
+    def isolated(*args: Any, **kwargs: Any) -> Any:
+        with _outside_func_transforms():
+            return method(*args, **kwargs)
+
+    return isolated
+
+
 def _in_autograd_backward() -> bool:
     """Return True while the autograd engine is executing a backward graph task.
 
@@ -224,6 +250,7 @@ class _RestoreOnError:
 
 
 @_compiler_disable
+@_isolated
 def _run_wrapped_compute(
     metric: "TwoFModel", synced: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Tensor:
@@ -264,6 +291,7 @@ def _refuse_while_synced(metric: "TwoFModel", call: str) -> None:
 
 
 @_compiler_disable
+@_isolated
 def _run_wrapped_update(
     metric: "TwoFModel", counted: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> None:
@@ -315,6 +343,7 @@ class TwoFModel(Metric):
     sum_score: Tensor
     total: Tensor
 
+    @_isolated
     def __init__(
         self,
         fs: int = 48_000,
@@ -341,6 +370,7 @@ class TwoFModel(Metric):
         self._device = self.sum_score.device
         self._recomputing_forward = False
 
+    @_isolated
     def _apply(self, fn: Callable, *args: Any, **kwargs: Any) -> Any:
         # Preserve float64 sum_score and int64 total across direct, parent,
         # .to(dtype=...), .type(...) and set_dtype(...) casts while honoring
@@ -402,6 +432,7 @@ class TwoFModel(Metric):
             self.sum_score = primal_sum.detach().clone()
             self.total = self.total.detach().clone()
 
+    @_isolated
     def reset(self) -> None:
         # An interrupted reset must not leave a zero sum beside the old count.
         with _exit_inference(), _cuda_device_guard(self.sum_score.device), self._restore_on_error():
@@ -426,6 +457,7 @@ class TwoFModel(Metric):
             )
 
     @_compiler_disable
+    @_isolated
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """Return the differentiable current batch mean and accumulate each example once."""
         self._check_call_inputs(preds, target)
@@ -447,6 +479,7 @@ class TwoFModel(Metric):
                 self._detach_state()
             return value
 
+    @_isolated
     def sync(
         self,
         dist_sync_fn: Callable | None = None,
@@ -591,6 +624,7 @@ class TwoFModel(Metric):
             assign=assign,
         )
 
+    @_isolated
     def load_state_dict(
         self,
         state_dict: Mapping[str, Any],
@@ -611,6 +645,7 @@ class TwoFModel(Metric):
     # TorchMetrics 1.9 replaces state attributes directly with checkpoint tensors
     # without preserving float64/int64 dtypes, device placement, or invalidating
     # compute(). Nested modules also load through this hook.
+    @_isolated
     def _load_from_state_dict(
         self,
         state_dict: dict[str, Any],
@@ -746,6 +781,7 @@ class TwoFModel(Metric):
         )
         super()._reduce_states(incoming_state)
 
+    @_isolated
     def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
         """Merge incoming running totals onto this metric's device without mutating the source."""
         _refuse_while_synced(self, "merge_state")

@@ -1,7 +1,9 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
+import copy
 import importlib.util
 import inspect
 import os
+import pickle
 import platform
 import re
 import shutil
@@ -30,6 +32,77 @@ class AudioMetric(unittest.TestCase):
         test = ref.clone()
         test[0, :1024] = 22000 * (2 * ((time[:1024] // 7) % 2) - 1)
         return test.float() / 32768, ref.float() / 32768
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_state_written_inside_func_transforms_holds_no_wrappers(self):
+        ref, test = self.signals()
+        ref, test = ref.double() / 32768, test.double() / 32768
+        score = two_f_model(test, ref).mean().item()
+
+        def filled(pairs=1):
+            metric = twof.TwoFModel()
+            metric.persistent(True)
+            for _ in range(pairs):
+                metric.update(test, ref)
+            return metric
+
+        source = filled()
+        checkpoint = filled(2).state_dict()
+        nested = {f"metric.{key}": value for key, value in checkpoint.items()}
+
+        def sync_unsync(metric):
+            # One process stands in for two ranks that hold the same totals.
+            metric.sync(dist_sync_fn=lambda value, group=None: [value, value.clone()],
+                        distributed_available=lambda: True)
+            self.assertTrue(metric._is_synced)
+            metric.unsync()
+
+        # Each operation is the only state write inside its transform, so that a
+        # later write cannot replace a leaked wrapper. The number is the updates' worth of clips held after.
+        operations = {
+            "construct": (lambda _: twof.TwoFModel(), 0),
+            "update": (lambda m: m.update(test, ref), 2),
+            "forward": (lambda m: m(test, ref), 2),
+            "compute": (lambda m: m.compute(), 1),
+            "reset": (lambda m: m.reset(), 0),
+            "merge": (lambda m: m.merge_state(source), 2),
+            "to": (lambda m: m.to("cpu"), 1),
+            "load": (lambda m: m.load_state_dict(checkpoint), 2),
+            # A parent module reaches only the metric's loading hook.
+            "nested load": (
+                lambda m: torch.nn.ModuleDict({"metric": m}).load_state_dict(nested), 2),
+            "sync": (sync_unsync, 1),
+        }
+        zero = torch.tensor(0.0, dtype=torch.float64)
+        transforms = {
+            "grad": lambda f: torch.func.grad(f)(zero),
+            "jvp": lambda f: torch.func.jvp(f, (zero,), (zero,)),
+        }
+        is_wrapped = torch._C._functorch.is_functorch_wrapped_tensor
+        for transform_name, transform in transforms.items():
+            for name, (operation, pairs) in operations.items():
+                with self.subTest(transform=transform_name, operation=name):
+                    metric = filled()
+                    made = []
+
+                    def body(value):
+                        made.append(operation(metric))
+                        return value * 2
+
+                    transform(body)
+                    if name == "construct":
+                        metric = made[0]
+                    states = [metric.sum_score, metric.total, *metric._defaults.values(),
+                              metric._computed, metric._forward_cache]
+                    for state in states:
+                        if isinstance(state, torch.Tensor):
+                            self.assertFalse(is_wrapped(state))
+                    copy.deepcopy(metric)
+                    pickle.dumps(metric)
+                    self.assertEqual(metric.total.item(), pairs * source.total.item())
+                    if not pairs:
+                        metric.update(test, ref)
+                    self.assertAlmostEqual(metric.compute().numpy().item(), score)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_joint_channels_argument_order_and_backward(self):
