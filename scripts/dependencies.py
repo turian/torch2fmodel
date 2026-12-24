@@ -17,6 +17,19 @@ from urllib.request import Request, urlopen
 
 
 ROOT = Path(__file__).resolve().parents[1]
+BUILD_CONSTRAINTS = ".github/build-constraints.txt"
+RELEASE_BUILD = ".github/workflows/waveform-score.yml"
+RELEASE_JOB = "build"
+LOCKED_PYTHON = ".github/actions/locked-python/action.yml"
+RELEASE_COMMANDS = [
+    f"uv build --build-constraints {BUILD_CONSTRAINTS} --require-hashes "
+    f"--no-sources --no-create-gitignore {output}"
+    for output in ("--sdist --out-dir dist", "--wheel --out-dir dist dist/*.tar.gz")
+]
+_COMMENT_RE = re.compile(r"(?m)(?:^|(?<=\s))#.*$")
+# A word can hold quoted spaces. A global option can take the next word as its value.
+_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|])+"""
+_UV_BUILD_RE = re.compile(rf"\buv(?:\s+-{_WORD}(?:\s+(?!-){_WORD})?)*\s+build\b")
 
 
 _PINNED_SPEC_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9._+-]*)$")
@@ -346,6 +359,76 @@ def extract_script_packages(text, filename, *, check_inline_pip=False):
     return packages
 
 
+def check_build_backend(root, files):
+    """Require one exact uv-build pin and its hashes wherever we install the backend."""
+    project = tomllib.loads((root / "pyproject.toml").read_text())
+    system = project.get("build-system", {})
+    # Another key, backend-path, could replace the hashed backend with a module from this repository.
+    require(set(system) == {"requires", "build-backend"},
+            "Expected only requires and build-backend in build-system")
+    pins = [parse_pinned_spec(spec, "pyproject.toml") for spec in system["requires"]]
+    require(len(pins) == 1 and pins[0][1] == "uv-build" and system["build-backend"] == "uv_build",
+            "Expected exactly one uv_build pin in build-system.requires")
+    pin = pins[0]
+    lines = (root / BUILD_CONSTRAINTS).read_text().replace("\\\n", " ").splitlines()
+    rows = [line.split() for line in lines if line.strip() and not line.startswith("#")]
+    require(len(rows) == 1 and parse_pinned_spec(rows[0][0], BUILD_CONSTRAINTS) == pin,
+            f"Expected exactly one uv-build pin matching pyproject.toml in {BUILD_CONSTRAINTS}")
+    require(rows[0][1:] and all(re.fullmatch(r"--hash=sha256:[0-9a-f]{64}", item) for item in rows[0][1:]),
+            f"Expected SHA-256 hashes in {BUILD_CONSTRAINTS}")
+    for filename in files:
+        if filename.startswith((".github/workflows/", ".github/actions/")):
+            text = _COMMENT_RE.sub("", (root / filename).read_text())
+            for spec in re.findall(r"(?i)\buv[-_.]build\b[^\s'\"]*", text):
+                require(parse_pinned_spec(spec, filename) == pin, f"Align uv-build in {filename}")
+        elif filename.endswith(".py") and not filename.startswith(("tests/", "scripts/")):
+            text = (root / filename).read_text(encoding="utf-8")
+            # The remote launchers install this project without build isolation, so they need the backend.
+            specs = [item.value for stmt in ast.parse(text, filename=filename).body
+                     if isinstance(stmt, (ast.Assign, ast.AnnAssign))
+                     for target in (stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target])
+                     if isinstance(target, ast.Name) and target.id in _LAUNCHER_PACKAGE_NAMES
+                     for item in stmt.value.elts]
+            if specs and "--no-build-isolation" in text:
+                found = [spec for spec in (parse_pinned_spec(item, filename) for item in specs) if spec[1] == "uv-build"]
+                require(found == [pin], f"Expected exactly one uv-build pin matching pyproject.toml in {filename}")
+
+
+def _commands(steps):
+    """List the shell commands in these steps, without comments and with continued lines joined."""
+    text = "\n".join(step.get("run") or "" for step in steps)
+    lines = _COMMENT_RE.sub("", text).replace("\\\n", " ").splitlines()
+    return [" ".join(line.split()) for line in lines if line.strip()]
+
+
+def _cache_is_off(value):
+    # GitHub passes an unquoted false to an action as the string "false".
+    return str(value).lower() == "false"
+
+
+def check_release_build(workflow, action):
+    """Require the exact hash-checked commands in steps that always run, and no other uv build."""
+    jobs, job = workflow["jobs"], workflow["jobs"].get(RELEASE_JOB, {})
+    steps = [step for step in job.get("steps", []) if "if" not in step and "if" not in job]
+    commands, size = _commands(steps), len(RELEASE_COMMANDS)
+    require(RELEASE_COMMANDS in [commands[i:i + size] for i in range(len(commands))],
+            f"Expected a hash-checked build backend in the {RELEASE_JOB} job of {RELEASE_BUILD}")
+    every = _commands([step for job in jobs.values() for step in job.get("steps", [])])
+    require(sum(len(_UV_BUILD_RE.findall(line)) for line in every) == 2,
+            f"Expected only the two hash-checked uv build commands in {RELEASE_BUILD}")
+    # uv does not recheck a backend that is already unpacked in a restored cache.
+    # The job turns the cache off through an input that the local action hands to setup-uv.
+    local = "./" + LOCKED_PYTHON.removesuffix("/action.yml")
+    caches = [(step.get("with") or {}).get("cache" if step["uses"] == local else "enable-cache")
+              for step in job["steps"]
+              if step.get("uses") == local or step.get("uses", "").lower().startswith("astral-sh/setup-uv@")]
+    require(caches and all(map(_cache_is_off, caches)),
+            f"Expected the uv cache to stay off in the {RELEASE_JOB} job of {RELEASE_BUILD}")
+    passed = [(step.get("with") or {}).get("enable-cache") for step in action["runs"]["steps"]
+              if step.get("uses", "").lower().startswith("astral-sh/setup-uv@")]
+    require(passed == ["${{ inputs.cache }}"], f"Expected {LOCKED_PYTHON} to pass its cache input to setup-uv")
+
+
 def inventory(root):
     import yaml
 
@@ -359,12 +442,12 @@ def inventory(root):
         project = tomllib.loads((root / "pyproject.toml").read_text())
         require(project["tool"]["uv"]["exclude-newer"] == "14 days", "Check the uv cutoff")
         require((root / "uv.lock").is_file(), "Missing uv.lock")
-        for tool in project["build-system"]["requires"]:
-            name, version = tool.split("==")
-            packages.add(("PyPI", name.replace("_", "-"), version))
+        for tool in project.get("build-system", {}).get("requires", []):
+            packages.add(parse_pinned_spec(tool, "pyproject.toml"))
 
     files = subprocess.check_output(["git", "ls-files", "-z"], cwd=root).decode().split("\0")
-    for filename in filter(None, files):
+    files = [name for name in files if name]
+    for filename in files:
         path = root / filename
         if path.name == "Cargo.toml":
             manifest = tomllib.loads(path.read_text())
@@ -418,6 +501,9 @@ def inventory(root):
     # Dependabot updates pyproject.toml and uv.lock but not the GPU launchers.
     require(len({v for e, n, v in packages if (e, n) == ("PyPI", "uv-build")}) <= 1,
             "Align uv-build across pyproject.toml, uv.lock and the launchers")
+    if (root / "pyproject.toml").exists():
+        check_build_backend(root, files)
+        check_release_build(*(yaml.safe_load((root / name).read_text()) for name in (RELEASE_BUILD, LOCKED_PYTHON)))
     updates = config["updates"]
     actual = {(entry["package-ecosystem"], entry["directory"]) for entry in updates}
     require(actual == expected and len(actual) == len(updates), f"Expected update coverage {sorted(expected)}")

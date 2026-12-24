@@ -185,7 +185,15 @@ score cannot report hiss above about 18.5 kHz or guide a model to remove it, so
 check those regions separately. We measured [one mono reference](https://github.com/turian/torch2fmodel/issues/325)
 on macOS arm64, and Linux x86-64 gave the same scores to two decimals, both on
 CPU with PyTorch 2.13.0.
-We have not replayed these cases on McGill, and we make no claim about audibility.
+The original McGill program [has the same blind spot](https://github.com/turian/torch2fmodel/blob/9c6775cbb1b714d7dafb90c524708ab36187636f/experiments/blind-spots/README.md).
+That shows where ours comes from, not that it is acceptable. We make no claim
+about audibility.
+
+**A small error can cost far more than its level suggests.** We searched for a
+perturbation between 100 Hz and 17 kHz, 45 dB below a synthetic 0.68-second
+reference. It lowered McGill's raw score, and ours, from 118.5 for identical
+audio to 60.6. Random noise of equal power gave 117.0. On a one-second clip the
+same search gave 67.0.
 
 **Stereo and mono polarity blind spot.** PEAQ Basic compares per-channel
 magnitude spectra independently, so the scorer cannot detect polarity

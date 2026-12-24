@@ -1,0 +1,5 @@
+# The release build installs uv_build from PyPI only if it matches one of these hashes.
+# Update this file with the pin in pyproject.toml. The hashes are for Linux x86_64 and macOS arm64.
+uv-build==0.13.13 \
+    --hash=sha256:215416892214be38dc1f12ccf9165b6fa76fe4b986111a5793c62cfca2a2594f \
+    --hash=sha256:55c2a7d9e305f071463b74540f9699d25151ea8d70f3ce8f3d2c5e2ea8148c3d
