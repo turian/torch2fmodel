@@ -178,5 +178,7 @@ def report(results):
 if __name__ == "__main__":
     import multiprocessing as mp
 
+    # A file with one seed per line, or comma-separated seeds.
+    seeds = open(sys.argv[1]).read().split() if sys.argv[1].endswith(".txt") else sys.argv[1].split(",")
     with mp.Pool() as pool:
-        sys.exit(bool(report(pool.map(explain, map(int, sys.argv[1].split(",")), chunksize=1))))
+        sys.exit(bool(report(pool.map(explain, map(int, seeds), chunksize=1))))

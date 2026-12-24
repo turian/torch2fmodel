@@ -82,7 +82,7 @@ precision-search-help:
 	@echo "make precision-search compares scores and derivatives with high-precision values on a warm Python devbox, in about 5 minutes."
 
 # Seconds for the state walks, clips and each stage sweep, and the first seed.
-# Set REPLAY to comma-separated clip seeds to diagnose those clips as well.
+# Set REPLAY to comma-separated clip seeds, or to flagged.txt, to diagnose those clips as well.
 STATE_SECONDS ?= 30
 CLIP_SECONDS ?= 120
 STAGE_SECONDS ?= 20
