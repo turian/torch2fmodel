@@ -54,6 +54,8 @@ checks the observations against its own expectations.
 - `exact_models.py` runs metric totals, the weighted mean and its first derivatives by
   weight, the score formula, retained frames and bin weights on small inputs. The
   verifier evaluates its Lean definitions on the same inputs.
+- `traced_scoring.py` traces the scorer with `torch.jit.trace` on one input and
+  emits the scores of the trace and of eager calls on others, or the refusal.
 - `later_derivatives.py` emits second and third derivatives of the score, the
   weighted mean and the detection step, the results of a first scoring call inside
   `torch.func.hessian`, and gradients at full-scale samples.
