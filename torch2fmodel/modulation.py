@@ -167,8 +167,7 @@ class _SafePow03Backward(torch.autograd.Function):
     def backward(ctx, grad_out: torch.Tensor):
         scale, es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
-            if torch.is_grad_enabled() or torch.autograd.forward_ad.unpack_dual(es).tangent is not None:
-                out = _with_graph(es, out)  # A further derivative may follow.
+            out = _with_graph(es, out)
             positive = es > 0
             safe_es = torch.where(positive, es, 1.0)
             grad_scale = (

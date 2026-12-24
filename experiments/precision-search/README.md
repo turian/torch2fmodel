@@ -3,7 +3,8 @@
 We compared the shipped CPU scorer, its first two derivatives and its metric
 state with high-precision or exact arithmetic. We found no defect in these
 synthetic CPU clips. One stage function, called directly with inputs the scorer
-never supplies, returned NaN second derivatives. We have since repaired most of those cases.
+never supplies, returned NaN second derivatives. We have since repaired some of
+those cases.
 
 ## Run it
 
@@ -237,9 +238,11 @@ limits of binary64, plus the NaN below.
 
 `mcgill_detection` accepts any positive excitation. When we ran this search, its
 second derivative near 1e-300 could be NaN where the true value is finite. We have
-since repaired most of these cases. An intermediate product can still overflow
-within about a factor of 100 of the smallest normal binary64 number, for subnormal
-inputs, and where the derivative itself nears the largest binary64 number. The scorer supplies at least about 1.04, even for silence.
+since repaired some of these cases, where the probability saturates at 1. In a new
+sample of excitation pairs, one of them between 2.5e-308 and 1e-150, 7,452 second
+derivatives have a true value that binary64 can hold. NaN fell from 49 to 3 of them.
+Infinity stayed at 5, and 170 lose accuracy or underflow to 0, as before. The scorer
+supplies at least about 1.04, even for silence.
 
 ## Can the search fail?
 

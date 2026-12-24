@@ -1,5 +1,5 @@
 """McGill Basic temporal reductions on ordered, retained frame precursors."""
-from contextlib import contextmanager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 import math
 import threading
 from typing import Any, NamedTuple
@@ -63,8 +63,6 @@ def _apply(function: type[torch.autograd.Function], *args: Any) -> Any:
     derivative silently vanishes. We apply the Function to the tensors inside the
     wrappers instead, with the batch as their first dimension, and wrap the results.
     """
-    if not torch.is_grad_enabled():
-        return function.apply(*args)
     tensors = [a for a in args if isinstance(a, torch.Tensor)]
     level = max(map(_legacy_level, tensors))
     if level == 0:
@@ -130,21 +128,28 @@ def _reject_vmap(*values: Any) -> None:
             value = _get_unwrapped(value)
 
 
-try:
-    from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack as _leave_transforms
-except ImportError:  # Private. Without it only a first call inside a nested transform misbehaves.
-    _leave_transforms = nullcontext
+def _outside_func_transforms() -> AbstractContextManager[Any]:
+    """Suspend active ``torch.func`` transforms while we make tensors that outlive them.
+
+    A transform wraps every tensor created inside it, even from unrelated inputs. Kept in
+    metric state, such a wrapper later breaks pickling, ``deepcopy`` and ``.numpy()``. Kept
+    in a table that later calls reuse, it breaks every later transform in the process.
+    """
+    peek = getattr(torch._C._functorch, "peek_interpreter_stack", None)
+    if peek is None or peek() is None:
+        return nullcontext()
+    try:
+        from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack
+    except ImportError:
+        return nullcontext()
+    return temporarily_clear_interpreter_stack()
 
 
 @contextmanager
 def _building_table():
-    """Leave inference mode, autograd, CPU autocast and torch.func transforms.
-
-    A tensor made inside a transform belongs to it. If we cached one, every later
-    transform in the process would fail with an internal PyTorch error.
-    """
+    """Leave torch.func transforms, inference mode, autograd and CPU autocast."""
     exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with _leave_transforms(), exit_inference, torch.no_grad():
+    with _outside_func_transforms(), exit_inference, torch.no_grad():
         with torch.amp.autocast(device_type="cpu", enabled=False):
             yield
 
@@ -749,6 +754,44 @@ def _weighted_mean_bwd_vjp(
     return d_grad_out, d_x, d_w
 
 
+def _weighted_mean_vjp_vjp(
+    grad_out: torch.Tensor,
+    x: torch.Tensor,
+    w: torch.Tensor,
+    shift_w: torch.Tensor,
+    a: torch.Tensor | None,
+    b: torch.Tensor | None,
+    v_g: torch.Tensor | None,
+    c: torch.Tensor | None,
+    d: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return the gradient by (grad_out, x, w) of v_g * first + grad_out * second.
+
+    first is the derivative of the mean m along (a, b), and second its second derivative
+    along (a, b) and (c, d), for steps in (x, w). A third derivative needs this. Both follow
+    from differentiating m * sum(w) = sum(x * w).
+    """
+    def total(t):
+        return t.cumsum(-1)[..., -1:]
+
+    a, b, c, d = (torch.zeros_like(x) if t is None else t for t in (a, b, c, d))
+    b, d, w_s = (_scale_pow2(t, shift_w) for t in (b, d, w))  # The mean ignores the scale of w.
+    g = grad_out.unsqueeze(-1)
+    v = torch.zeros_like(g) if v_g is None else v_g.unsqueeze(-1)
+    w_total, b_total, d_total = total(w_s), total(b), total(d)
+    p = w_s / w_total
+    slope = _weighted_mean_delta(x, w, w_s, w_total) / w_total  # The derivative of m by w.
+    first_ab, first_cd = total(a * p) + total(b * slope), total(c * p) + total(d * slope)
+    second = (total(a * d + c * b) - first_ab * d_total - first_cd * b_total) / w_total
+    # The derivatives of first_ab and first_cd by x, then by w.
+    ab_x, cd_x = (b - p * b_total) / w_total, (d - p * d_total) / w_total
+    ab_w = (a - first_ab - slope * b_total) / w_total
+    cd_w = (c - first_cd - slope * d_total) / w_total
+    by_x = v * ab_x - g * (ab_x * d_total + cd_x * b_total) / w_total
+    by_w = v * ab_w - g * (second + ab_w * d_total + cd_w * b_total) / w_total
+    return second.squeeze(-1), by_x, _scale_pow2(by_w, shift_w)
+
+
 class _WeightedChannelMeanVjp(torch.autograd.Function):
     """Linear second-backward map of _WeightedChannelMean with normalized adjoint.
 
@@ -819,13 +862,7 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
                     grad_out, x, w, shift_w, v_g, v_x, v_w, need_x=need_gg_x
                 )
             if any(need_points):
-                # A third derivative also needs the gradient by grad_out, x and w.
-                def second(*points):
-                    outputs = _weighted_mean_bwd_vjp(*points, shift_w, gg_x, gg_w, *ctx.needs)
-                    return tuple(t for t in outputs if t is not None)
-
-                _, pullback = torch.func.vjp(second, grad_out, x, w)
-                points = pullback(tuple(t for t in (v_g, v_x, v_w) if t is not None))
+                points = _weighted_mean_vjp_vjp(grad_out, x, w, shift_w, gg_x, gg_w, v_g, v_x, v_w)
                 d_points = [d if need else None for d, need in zip(points, need_points, strict=True)]
         return (
             d_gg_x if need_gg_x else None,

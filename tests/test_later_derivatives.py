@@ -5,6 +5,7 @@ import sys
 import unittest
 
 import torch
+from torch.autograd import forward_ad
 
 from torch2fmodel import two_f_model_details
 from torch2fmodel.detection import mcgill_detection
@@ -115,10 +116,77 @@ class LaterDerivatives(unittest.TestCase):
 
         def through_hvp(power):
             p = x[0].clone().requires_grad_()
-            product = hvp(lambda p: (power(p) - x[0] ** 0.3).square().sum(), p, torch.ones_like(p), create_graph=True)[1]
+            def loss(p):
+                return (power(p) - x[0] ** 0.3).square().sum()
+
+            product = hvp(loss, p, torch.ones_like(p), create_graph=True)[1]
             return torch.autograd.grad(product.sum(), p)[0]
 
         torch.testing.assert_close(through_hvp(_SafePow03.apply), through_hvp(lambda p: p**0.3), rtol=1e-10, atol=1e-10)
+
+    def test_later_derivatives_by_weight_under_saved_tensor_hooks(self):
+        # Checkpoints and save_on_cpu use such hooks. torch.func refuses to run under them.
+        x, w, dw = _noise((2, 6), 1).abs() + 0.3, _noise((2, 6), 2).abs() + 0.3, 0.2 * _noise((3, 2, 6), 5)
+
+        def loss_of(mean):
+            return lambda p: mean(x, w + torch.einsum("i,ijk->jk", p + p**3, dw)).square().sum()
+
+        ours, plain = loss_of(_WeightedChannelMean.apply), loss_of(lambda x, w: (x * w).sum(-1) / w.sum(-1))
+        want_second = _hvp(plain, self.p)
+        p = self.p.clone().requires_grad_()
+        want_third = torch.autograd.grad(_hvp(plain, p, graph=True) @ V, p)[0]
+        with torch.autograd.graph.save_on_cpu():
+            second = torch.autograd.functional.hvp(ours, self.p, V)[1]
+            third = torch.autograd.grad(_hvp(ours, p, graph=True) @ V, p)[0]
+        torch.testing.assert_close(second, want_second, rtol=1e-10, atol=0)
+        torch.testing.assert_close(third, want_third, rtol=1e-10, atol=0)
+
+    def test_forward_mode_over_a_gradient_without_a_graph(self):
+        # Neither gradient below keeps a reverse graph. Forward mode still needs the derivatives of its rules.
+        x, w, c = _noise((2, 6), 1).abs() + 0.3, _noise((2, 6), 2).abs() + 0.3, _noise((2, 6), 3)
+        dx, dw = 0.2 * _noise((2, 6), 4), 0.2 * _noise((2, 6), 5)
+
+        def pow_by(power):
+            return lambda t: (power(t) * c).sum()
+
+        def log_by(log):
+            return lambda t: (log(t).square() * c).sum()
+
+        def mean_by(mean):
+            return lambda t: mean(t * w, w + t).square().sum()
+
+        for name, ours, plain in (
+            ("pow", pow_by(_SafePow03.apply), pow_by(lambda t: t**0.3)),
+            ("log10", log_by(lambda t: _SafeLog10Mean.apply(t, t.detach())), log_by(torch.log10)),
+            ("weighted mean", mean_by(_WeightedChannelMean.apply), mean_by(lambda x, w: (x * w).sum(-1) / w.sum(-1))),
+        ):
+            def third(function):
+                def second_product(s):
+                    pull = torch.func.vjp(torch.func.grad(function), x + s * dx)[1]
+
+                    def pull_back(q):
+                        with torch.no_grad():
+                            return pull(q * dw)[0]
+
+                    one = torch.ones((), dtype=torch.float64)
+                    return torch.func.jvp(pull_back, (0 * one,), (one,))[1]
+
+                return torch.func.jvp(second_product, (torch.zeros((), dtype=torch.float64),),
+                                      (torch.ones((), dtype=torch.float64),))[1]
+
+            def batched_second(function):
+                with forward_ad.dual_level():
+                    t = forward_ad.make_dual(x.clone().requires_grad_(), dx)
+                    rows, = torch.autograd.grad(function(t), t, V, is_grads_batched=True)
+                    return forward_ad.unpack_dual(rows).tangent
+
+            for check in (third, batched_second):
+                with self.subTest(function=name, check=check.__name__):
+                    if check is third and name != "pow":  # Our second backward has no forward rule. It must say so.
+                        with self.assertRaises(NotImplementedError):
+                            check(ours)
+                        continue
+                    torch.testing.assert_close(check(ours), check(plain), rtol=1e-9, atol=1e-12)
 
     def test_vmap_of_a_weight_and_reverse_over_forward(self):
         x, w = _noise((2, 6), 1).abs() + 0.3, _noise((2, 6), 2).abs() + 0.3
@@ -168,6 +236,14 @@ torch.func.grad(raw)(p)
         self.assertGreater(want.norm().item(), 1e-3)
         got = torch.func.jacrev(torch.func.jacfwd(probability))(self.p)
         torch.testing.assert_close(got, want, rtol=1e-10, atol=1e-10)
+
+    def test_detection_gradient_survives_until_its_probability_underflows(self):
+        reference = torch.full((1, 1, 109), 1e6, dtype=torch.float64)
+        test = (reference * 10**-0.38).requires_grad_()
+        detection = mcgill_detection(reference, test)
+        exponent = (10 * torch.log10(reference / test) / detection.sensitivity) ** 4
+        self.assertTrue(((exponent > 900) & (exponent < 1050)).all(), exponent[0, 0, 0].item())
+        self.assertTrue((torch.autograd.grad(detection.probability.sum(), test)[0] < 0).all())
 
     def test_detection_near_the_smallest_floats(self):
         def seconds(ref, test):
