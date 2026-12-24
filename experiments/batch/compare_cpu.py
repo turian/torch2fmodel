@@ -28,7 +28,7 @@ BOUNDARY = {
     "torch2fmodel": "warm two_f_model, normalized tensors, chunk_frames=16, including planning",
     "PyEvalAudio": "warm Basic waveform including array copies",
     "Seabass": "warm waveform including array copies",
-    "audioeval-rs": "warm dev build including pipe transfer and conversion",
+    "audioeval-rs": "warm release build including pipe transfer and conversion",
     "McGill": "cold Octave per pair including WAV reads, reducer replay and Python head",
 }
 
@@ -94,7 +94,7 @@ def prepare(engine, engines, root, rows):
         return lambda: [legacy.measure.evaluate(source, shims, *paths)[1]["clipped"] for paths in files]
 
     if engine == "audioeval-rs":
-        score = legacy.rust_peer.prepare(engines, root)
+        score = legacy.rust_peer.prepare(engines, root, release=True)
     else:
         score = legacy.python_peers.prepare(engines, root)[engine]
     pairs = list(zip(matched.normalized(refs), matched.normalized(preds), strict=True))
