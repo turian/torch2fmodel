@@ -628,7 +628,7 @@ score has its own plateau. One example stayed at 0 with zero clipped gradient
 even at -72 dBFS.
 
 **With identical stereo channels, the batch and single-clip gradients can
-differ by a few parts per million.** The maximum over channels has a kink
+differ slightly.** The largest difference in our clips was 21 parts per million. The maximum over channels has a kink
 there, and both values are valid.
 
 **The gradient can change direction after a tiny step on clean tones.**

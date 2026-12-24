@@ -162,7 +162,8 @@ is seed 200419. Seed 50006 is another.
   gradient at the tie is split between them. The scalar scorer rounds one to ten
   values per clip up to 4e-15 apart, and gives that gradient to one channel. We
   measured this with a one-off script on ten of these clips.
-- **Size.** The derivatives differ by at most 3.1e-6 of their scale. Both lie
+- **Size.** The derivatives differ by at most 2.1e-5 of their scale (seed 201411),
+  and by at most 3.1e-6 on the other 13. Both lie
   between the exact slopes, so each is a valid choice at the tie.
 - We do not count this as a defect.
 
