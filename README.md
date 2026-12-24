@@ -755,17 +755,23 @@ stateful `TwoFModel` module updates running buffers in place, so it is not a
 `torch.func` transform target. Use `two_f_model` or `two_f_model_details` under
 `torch.func` transforms.
 
-Every public scoring entry point is decorated with `@torch.compiler.disable`.
-This covers `two_f_model`, `two_f_model_details`, `TwoFModel.forward` and the
-internal update and compute helpers invoked through `TwoFModel._wrap_update`
-and `TwoFModel._wrap_compute`. We apply the decorator lazily, so importing
-torch2fmodel does not load `torch._dynamo`. Under
-`torch.compile(..., fullgraph=False)` (the default), surrounding user model and
-loss operations compile cleanly across a graph break. torch2fmodel then
-executes eagerly with bitwise forward and backward parity on both CPU and CUDA.
-Under `torch.compile(..., fullgraph=True)`, TorchDynamo raises
-`torch._dynamo.exc.Unsupported` naming the disabled boundary. It does not
-unroll frame loops or alter floating-point evaluation.
+Use `torch.compile` for the model and leave the scorer as it is. Our scoring
+and its backward pass always run eagerly, so their values match an eager call.
+
+```python
+model = torch.compile(model)
+loss = 100 - two_f_model_details(model(noisy), clean, fs=48_000).raw.mean()
+loss.backward()
+```
+
+We can also call the scorer or `TwoFModel` inside a compiled function, including
+a whole training step that calls `backward()`. PyTorch then compiles the code
+around the scorer and leaves a graph break at our call. Passing the scorer or
+metric itself to `torch.compile` changes nothing, because it still runs eagerly.
+`torch.compile(..., fullgraph=True)` around our call and `torch.export` are not
+supported, and PyTorch raises an error. Second derivatives do not work through a
+compiled function, because PyTorch does not support them there. Importing
+torch2fmodel does not load the compiler.
 
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.

@@ -1,9 +1,11 @@
 """Verify the @torch.compiler.disable contract across public torch2fmodel entry points."""
 
+import importlib
 import importlib.util
 import inspect
 import os
 from pathlib import Path
+import pkgutil
 import subprocess
 import sys
 import unittest
@@ -393,6 +395,21 @@ if METRIC is not None:
     value = compile_(m.forward)(preds, target)
     assert not compiled and same_bits(value, METRIC()(preds, target)) and int(m.total) == 1
 
+# 4. Metric state written inside a compiled step. With mode="reduce-overhead" on CUDA,
+#    PyTorch reuses the memory of a compiled graph's outputs, so state must come from eager code.
+if METRIC is not None:
+    other = METRIC()
+    other.update(preds, target)
+    def reset_and_merge(x, r):
+        m.reset()
+        m.update(x, r)
+        m.merge_state(other)
+        m.unsync(should_unsync=False)
+        return m.compute()
+    value = compile_(reset_and_merge)(preds, target)
+    assert not compiled, f"TorchDynamo compiled our metric: {compiled}"
+    assert same_bits(value, other.compute()) and int(m.total) == 2
+
 # Planted mistake: one backward function without the decorator. The count must see it.
 orig = PLANTED.backward
 PLANTED.backward = staticmethod(orig.__wrapped__)
@@ -453,14 +470,19 @@ class TestCompileContract(unittest.TestCase):
         )
 
     def test_every_custom_backward_stays_eager(self):
-        import torch2fmodel  # noqa: F401
+        import torch2fmodel
 
+        for module in pkgutil.iter_modules(torch2fmodel.__path__):
+            if module.name != "metric":  # needs torchmetrics and defines no custom function
+                importlib.import_module(f"torch2fmodel.{module.name}")
         functions = [f for f in torch.autograd.Function.__subclasses__() if f.__module__.startswith("torch2fmodel.")]
         self.assertGreaterEqual(len(functions), 8)
         for function in functions:
+            # A custom function may define vjp instead of backward.
+            name = "backward" if "backward" in vars(function) else "vjp"
             self.assertTrue(
-                getattr(function.backward, "_torchdynamo_disable", False),
-                f"{function.__qualname__}.backward needs @_compiler_disable",
+                getattr(getattr(function, name), "_torchdynamo_disable", False),
+                f"{function.__qualname__}.{name} needs @_compiler_disable",
             )
 
     @unittest.skipIf(
