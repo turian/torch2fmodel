@@ -25,7 +25,7 @@ class DependencyRefs(unittest.TestCase):
         modal = ("PyPI", "modal", "1.7.0")
         for tool in ("tools/cuda_audit.py", "tools/multigpu_audit.py"):
             self.assertEqual(pins(tool), {modal, ("PyPI", "torchmetrics", "1.9.0"),
-                                          ("PyPI", "uv-build", "0.13.10"), ("PyPI", "packaging", "26.4")})
+                                          ("PyPI", "uv-build", "0.13.13"), ("PyPI", "packaging", "26.4")})
         self.assertEqual(pins("experiments/octave-fuzz/modal_fuzz.py"),
                          {modal, ("PyPI", "torch", "2.13.0"), ("PyPI", "hypothesis", "6.177.1"),
                           ("PyPI", "numpy", "2.5.5")})
