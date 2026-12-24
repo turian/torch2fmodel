@@ -44,12 +44,15 @@ class BandFloor(unittest.TestCase):
                     power, result, grouped = band_power(k, band, values)
                     self.assertEqual(grouped.tolist(), [FLOOR, FLOOR, values[2].item() * gain])
                     slopes, = torch.autograd.grad(grouped.sum(), power, retain_graph=True)
-                    self.assertEqual(slopes[:, k].tolist(), [0.0, gain, gain])
-                    # The kink sits in the band power, so the spread pattern inherits the same two sides.
+                    below, tie, over = slopes[:, k].tolist()
+                    self.assertEqual([below, over], [0.0, gain])
+                    # PyTorch gives the gain at the tie through 2.13 and 0 from 2.14. Either side is a valid choice.
+                    self.assertIn(tie, (0.0, gain))
+                    # The kink sits in the band power, so the spread pattern inherits the same choice.
                     spread, = torch.autograd.grad(result.unsmeared[:, band].sum(), power)
                     self.assertEqual(spread[0, k].item(), 0.0)
-                    self.assertGreater(spread[1, k].item(), 0.0)
-                    self.assertEqual(spread[1, k].item(), spread[2, k].item())
+                    self.assertGreater(spread[2, k].item(), 0.0)
+                    self.assertEqual(spread[1, k].item(), spread[2, k].item() if tie else 0.0)
                     # Differences that stay on one side recover each slope. A centered one gives neither.
                     at = values[1].item()
                     left, middle, right = band_power(k, band, values.new_tensor([0, at, 2 * at]))[2].tolist()
@@ -68,7 +71,7 @@ class BandFloor(unittest.TestCase):
             return torch.maximum(total, total.new_tensor(FLOOR))
 
         with patch.object(excitation, "_apply_grouping", split), \
-                self.assertRaisesRegex(AssertionError, "First differing element 1"):
+                self.assertRaisesRegex(AssertionError, "not found in"):
             BandFloor("check").check()
 
 
