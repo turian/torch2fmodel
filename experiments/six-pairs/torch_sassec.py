@@ -62,6 +62,8 @@ def original_rows(cases, path=ORIGINAL):
 def compare_original(pair, observed, expected):
     if observed["pcm_sha256"] != expected["pcm_sha256"]:
         raise ValueError(f"{pair}: decoded PCM hashes {observed['pcm_sha256']} != {expected['pcm_sha256']}")
+    # Binary64 operands and binary64 budgets, absolute only. The published-score
+    # gate keeps its own exact decimal budget in compare.score_matches.
     for key, budget in (("avg_mod_diff1", 1e-8), ("adb", 1e-9), ("raw", 4e-8), ("clipped", 4e-8)):
         if not (math.isfinite(observed[key]) and math.isfinite(expected[key])):
             raise ValueError(f"{pair}: nonfinite {key}, native Torch {observed[key]}, McGill {expected[key]}")

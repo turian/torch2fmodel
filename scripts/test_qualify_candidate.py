@@ -50,6 +50,16 @@ class CandidateTest(unittest.TestCase):
                 path.write_bytes(original)
                 self.assertEqual(self.handoff()["artifacts"][path.name]["sha256"], sha256(path))
 
+    def test_wrong_wheel_name_in_evidence(self):
+        # Same digests, but the evidence says it tested a differently named wheel.
+        sdist, wheel = (path.name for path in self.files)
+        artifacts = self.evidence["artifacts"]
+        renamed = {sdist: artifacts[sdist], wheel.replace("-py3-", "-cp312-"): artifacts[wheel]}
+        with patch.dict(self.evidence, artifacts=renamed):
+            with self.assertRaisesRegex(ValueError, "CPU evidence belongs to another"):
+                self.handoff()
+        self.assertIn(wheel, self.handoff()["artifacts"])
+
     def test_wrong_receipt(self):
         for key, value in (("artifacts", {}), ("commit", "e"*40), ("reference_cpu", {"status": "skipped"}),
                            ("environment", {"private_rehearsal": False})):

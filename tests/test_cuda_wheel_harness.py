@@ -184,6 +184,19 @@ class ModalWheelHarnessTests(unittest.TestCase):
 
 
 class CheckWheelValidationTests(unittest.TestCase):
+    def test_worker_rejects_a_differently_named_wheel(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            other = "0" * 64
+            for name, message in (
+                ("torch2fmodel-0.0.0-py3-none-any.whl", "Worker wheel name differs"),
+                # The reviewed name gets past the name check and fails on the digest.
+                (f"torch2fmodel-{check_wheel.VERSION}-py3-none-any.whl", "Worker wheel digest differs"),
+            ):
+                wheel = Path(tmp) / name
+                wheel.write_bytes(b"not a wheel")
+                with self.subTest(name=name), self.assertRaisesRegex(ValueError, message):
+                    check_wheel.check(wheel, other, "0" * 40, Path(tmp), sku="A100-40GB")
+
     def test_parse_cc_accepts_major_minor_and_rejects_malformed(self):
         for text, expected in (("7.5", (7, 5)), ("8.0", (8, 0)), ("10.0", (10, 0)),
                                ("10.3", (10, 3)), ("12.0", (12, 0))):
