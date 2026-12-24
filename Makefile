@@ -74,3 +74,26 @@ clean-tones:
 	for args in "signs.py 440 751" "signs.py 997 1000" $(foreach k,0 1 2 3 4 5 6 7,"paper.py $(k) 8") $(foreach k,0 1 2 3 4 5 6 7,"orientation.py $(k) 8"); do \
 	    ../../.venv/bin/python -W ignore $$args & pids="$$pids $$!"; done; \
 	status=0; for pid in $$pids; do wait $$pid || status=1; done; exit $$status
+
+.PHONY: precision-search
+help: precision-search-help
+.PHONY: precision-search-help
+precision-search-help:
+	@echo "make precision-search compares scores and derivatives with high-precision values on a warm Python devbox, in about 7 minutes."
+
+# Seconds for the state walks, clips and each stage sweep, and the first seed.
+# Set REPLAY to comma-separated clip seeds to diagnose those clips as well.
+STATE_SECONDS ?= 30
+CLIP_SECONDS ?= 120
+STAGE_SECONDS ?= 20
+SEED ?= 200000
+
+precision-search:
+	@uv sync --locked --extra metrics --no-install-project
+	@uv pip install --no-config --python .venv --no-deps --only-binary :all: --require-hashes -r experiments/precision-search/requirements.txt
+	@cd experiments/precision-search && export PYTHONPATH=../..; run="../../.venv/bin/python -W ignore"; status=0; \
+	$$run controls.py || status=1; \
+	$$run state.py $(STATE_SECONDS) $(SEED) || status=1; \
+	$$run clips.py $(CLIP_SECONDS) $(SEED) || status=1; \
+	PREC=4000 $$run stages.py $(STAGE_SECONDS) $(SEED) || status=1; \
+	$(if $(REPLAY),$$run explain.py $(REPLAY) || status=1;) exit $$status
