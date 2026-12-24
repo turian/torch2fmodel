@@ -76,12 +76,13 @@ floor-test:
 	uv venv "$$work/venv"; \
 	"$$py" -I -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" "$(FLOOR_URL)" "$$work/$(FLOOR_WHEEL)"; \
 	echo "$(FLOOR_SHA)  $$work/$(FLOOR_WHEEL)" | sha256sum --strict --check; \
-	$(FLOOR_PIP) "torch==2.8.0+cpu"; \
-	uv --no-config pip install --python "$$py" --no-index --no-deps "$$work/$(FLOOR_WHEEL)"; \
+	$(FLOOR_PIP) --require-hashes -r "$$root/floor-base.txt"; \
+	printf 'torch2fmodel @ file://%s --hash=sha256:%s\n' "$$work/$(FLOOR_WHEEL)" "$(FLOOR_SHA)" > "$$work/wheel.txt"; \
+	uv --no-config pip install --python "$$py" --no-index --no-deps --require-hashes -r "$$work/wheel.txt"; \
 	cd "$$work"; export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1; \
 	"$$py" -I -c "import importlib.util, platform, torch, torch2fmodel; assert importlib.util.find_spec('torchmetrics') is None; assert torch.__version__ == '2.8.0+cpu'; assert torch2fmodel.__file__.startswith('$$work'); print('base floor, Python', platform.python_version(), torch.__version__, torch2fmodel.__version__, torch2fmodel.__file__)"; \
 	for p in test_api.py test_compat_safety.py test_compile_contract.py; do "$$py" -I -m unittest discover -s "$$root/tests" -p "$$p"; done; \
-	$(FLOOR_PIP) "torch==2.8.0+cpu" "torchmetrics==1.7.0"; \
+	$(FLOOR_PIP) --require-hashes -r "$$root/floor-metrics.txt"; \
 	uv --no-config pip check --python "$$py"; \
 	status=0; "$$py" -I -m unittest discover -s "$$root/tests" || status=$$?; \
 	echo "floor full suite exit $$status"; exit $$status

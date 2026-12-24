@@ -1,0 +1,2 @@
+torch==2.8.0+cpu
+torchmetrics==1.7.0
