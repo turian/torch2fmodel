@@ -327,17 +327,17 @@ this check has three scope limits.
   example `loss.grad_fn._saved_self`) triggers recomputation outside an active
   backward graph task. This check does not catch it.
 
-Before PyTorch 2.12, a gradient through nested checkpoints can be wrong without
-an error, in PyTorch alone as well as around our scores. We saw this only when
-all of these held: one non-reentrant checkpoint inside another,
-`determinism_check="none"` (not the default), early stopping left on (the
-default), and `torch.func.jvp` applied to the backward pass. We recommend
-PyTorch 2.12 or later for this. On an earlier version, keep the default
-`determinism_check`, or do not apply `jvp` to the backward pass of nested
-checkpoints. With the default check, the cases we tried either raised or gave
-the right value. We add no error of our own, because an affected call need not
-call torch2fmodel.
-[`tests/test_compat_safety.py`](tests/test_compat_safety.py) pins this limit.
+Do not apply `torch.func.jvp` or `torch.func.jacfwd` to the backward pass of
+nested non-reentrant checkpoints. PyTorch can then return a wrong gradient
+without an error, with all checkpoint options at their defaults and whether or
+not the region calls our scores. Upgrading does not avoid this. We reproduced
+wrong values with `jvp` from 2.8 to 2.16 and with `jacfwd` from 2.12 to 2.16, and
+`determinism_check` does not guard against them. Plain backward gave the right
+gradient in every case we tried, as did `torch.autograd.forward_ad.dual_level`
+around the backward pass. We add no error of our own, because a score cannot
+tell whether forward mode will follow, and an affected checkpoint need not call
+torch2fmodel.
+[`tests/test_compat_safety.py`](tests/test_compat_safety.py) pins an example.
 
 We multiply both signals by 32,768 in float64, round the target to
 nearest-even PCM16 and cap both signals at 32,767 counts. Predictions keep

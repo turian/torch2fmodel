@@ -10,7 +10,7 @@ Covers:
 - Multi-rank uneven-workload DDP equivalence with unequal example counts, partial final
   batches, reset(), and repeated evaluation.
 - Fast deterministic cross-platform parity and gradient smoke check.
-- The nested-checkpoint limit of PyTorch before 2.12 that README.md describes.
+- The nested-checkpoint limit under forward mode that README.md describes.
 """
 from __future__ import annotations
 
@@ -26,6 +26,7 @@ import unittest
 from unittest.mock import patch
 
 import torch
+import torch.autograd.forward_ad as forward_ad
 import torch.distributed as dist
 from torch.utils.checkpoint import checkpoint
 
@@ -699,45 +700,51 @@ class CrossPlatformSmoke(unittest.TestCase):
 
 
 class NestedCheckpointLimit(unittest.TestCase):
-    """Pin PyTorch's error with nested checkpoints under torch.func.jvp."""
+    """Pin PyTorch's error with nested checkpoints under forward mode."""
 
-    def test_nested_checkpoints_under_jvp(self):
-        # PyTorch 2.12 fixed this. TorchVersion orders pre-releases before the release.
-        fixed = torch.__version__ >= "2.12"
+    def test_nested_checkpoints_give_the_documented_derivative(self):
         generator = torch.Generator().manual_seed(3)
         reference = torch.rand(SAMPLES, generator=generator, dtype=torch.float64) * 0.8 - 0.4
         preds = (reference * 0.5).requires_grad_()
 
-        def score(x):
-            return twof.two_f_model_details(reference=reference, degraded=x).raw.sum()
+        def keep(region):  # every checkpoint option at its default
+            return lambda *args: checkpoint(region, *args, use_reentrant=False)
 
-        for check in ("none", "default"):
-            with self.subTest(determinism_check=check):
-                weight = torch.tensor(0.2, dtype=torch.float64, requires_grad=True)
+        first = keep(lambda d, w: d.sin() + w)
+        second = keep(lambda d, w: d.sin() + w.sin())
 
-                def keep(region):
-                    return lambda x, w: checkpoint(
-                        region, x, w, use_reentrant=False, determinism_check=check)
+        def outer(x, w):
+            d = twof.two_f_model_details(reference=reference, degraded=x).raw.sum()
+            return first(d, w) + second(d, w)
 
-                first = keep(lambda x, w: score(x) + w)
-                second = keep(lambda x, w: score(x) + w.sin())
-                out = keep(lambda x, w: first(x, w) + second(x, w))(preds, weight)
+        for pullback in ("backward", "dual_level", "jvp", "jacfwd"):
+            with self.subTest(pullback=pullback):
+                weight = torch.tensor(1.0, dtype=torch.float64, requires_grad=True)
+                out = keep(outer)(preds, weight)
 
                 def row(c):
                     return torch.autograd.grad(out, weight, c)[0]
 
                 one = torch.ones_like(out)
-                expected = 1 + weight.detach().cos()
-                if not fixed and check == "default":
-                    with self.assertRaises(RuntimeError):
-                        torch.func.jvp(row, (one,), (one,))
-                    continue
-                actual = torch.func.jvp(row, (one,), (one,))[1]
-                if fixed:
-                    self.assertTrue(torch.allclose(actual, expected), actual.item())
+                right = 1 + weight.detach().cos()
+                if pullback == "backward":
+                    actual = row(one)
+                elif pullback == "dual_level":
+                    with forward_ad.dual_level():
+                        actual = forward_ad.unpack_dual(row(forward_ad.make_dual(one, one))).tangent
                 else:
-                    # If this stops holding, revisit the note in README.md.
-                    self.assertGreater((actual - expected).abs().item(), 1.0)
+                    # TorchVersion orders pre-releases before the release.
+                    if pullback == "jacfwd" and torch.__version__ < "2.12":
+                        with self.assertRaises(RuntimeError):
+                            torch.func.jacfwd(row)(one)
+                        continue
+                    if pullback == "jvp":
+                        actual = torch.func.jvp(row, (one,), (one,))[1]
+                    else:
+                        actual = torch.func.jacfwd(row)(one)
+                    # Wrong. If PyTorch stops returning this, revisit the note in README.md.
+                    right = torch.full_like(right, 2.0)
+                self.assertTrue(torch.allclose(actual, right), actual.item())
 
 
 if __name__ == "__main__":
