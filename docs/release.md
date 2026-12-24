@@ -604,7 +604,9 @@ sha256sum dist/*
 
 Inspect the served description, links and install example. Save both run IDs,
 attempts, URLs, source and publication targets, served filenames and SHA-256
-values and reinstall outcome on the release issue. Keep the [0.9.0 record](https://github.com/turian/torch2fmodel/issues/142) intact.
+values and reinstall outcome on the release issue. Then update
+the [support matrix](support-matrix.md) and the README status section to the
+published version from its verify2fmodel record. Keep the [0.9.0 record](https://github.com/turian/torch2fmodel/issues/142) intact.
 
 ## Check the published package on GPUs
 

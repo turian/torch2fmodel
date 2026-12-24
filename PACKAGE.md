@@ -311,7 +311,7 @@ Reproducing SASSEC verifies numerical parity with the AudioLabs reference table.
 Matching McGill on these two features does not establish ITU-R BS.1387
 conformance, because we have not implemented the remaining PEAQ features. It
 also does not establish unseen perceptual generalization or training utility.
-[verify2fmodel v0.9.5](https://github.com/turian/verify2fmodel/releases/tag/v0.9.5)
+[verify2fmodel v0.9.6](https://github.com/turian/verify2fmodel/releases/tag/v0.9.6)
 and [docs/verification.md](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md)
 link the full qualification records and verifier revisions.
 
