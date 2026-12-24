@@ -52,8 +52,9 @@ We cannot change the packaged description by editing the README.
 
 ## Review the next pair before freezing the archives
 
-We coordinate [0.9.6 preparation](https://github.com/turian/torch2fmodel/issues/526)
-and [its verifier](https://github.com/turian/verify2fmodel/issues/410), scheduling
+We coordinate each pair in one issue per repository, as for
+[0.9.6](https://github.com/turian/torch2fmodel/issues/526) and
+[its verifier](https://github.com/turian/verify2fmodel/issues/410). We schedule
 hosted tests and approved CPU and GPU capacity before the one-day artifact window.
 
 1. **Review the documentation on the combined tree** using the [paired review](https://github.com/turian/torch2fmodel/issues/274#issuecomment-7749923086).
@@ -405,14 +406,16 @@ and both verify2fmodel proof receipts at the final `verify_release` SHA. Stop
 on any failed or missing required gate. After approval of the targets, notes
 and hashes, recheck the live qualification and push the Torch tag first. On
 interruption, verify existing targets and resume only missing steps. Never
-replace a tag.
+replace a tag. Write the approved tag message to a file first, including any
+notable release and verification timings.
 
 ```sh
 test "$mode" = public
 test "$tag" = "v$version"
 test -s "${notes:?approved Torch notes}"
+test -s "${tag_message:?approved tag message file}"
 test "$commit" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
-TZ=UTC git tag -a "$tag" "$commit" -m "$tag"
+TZ=UTC git tag -a "$tag" "$commit" -F "$tag_message"
 git push "https://github.com/$repo.git" "refs/tags/$tag"
 test "$commit" = "$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha)"
 ```
@@ -427,8 +430,8 @@ Lake import and proof. Keep Verify off PyPI and the workspace off crates.io.
 Link the matching verifier release, PyPI, original qualification and exact
 evidence. Use thematic bullets with merged PR links, a short plain-English
 Verification summary, archive SHA-256 hashes and a Full Changelog compare link.
-Include notable release/verification speed highlights in the summary and in
-the annotated tag message. Do not repeat install boilerplate. Keep the qualification
+Include notable release and verification timings in the summary, matching the
+annotated tag message. Do not repeat install boilerplate. Keep the qualification
 SHA and any observer pin distinct from the later evidence tag. Use one source
 line per paragraph or list item and preserve code blocks. Confirm Verify's
 release is public and the Torch tag matches before creating missing notes.

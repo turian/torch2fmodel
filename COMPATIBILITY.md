@@ -94,6 +94,19 @@ that `from torch2fmodel import *` does not overwrite a caller's `__version__`.
 | `TwoFModel(fs=48_000, *, channel_dim=None, chunk_frames=16, **kwargs)` | `torchmetrics.Metric` | Stateful metric subclass (`higher_is_better=True`, `is_differentiable=True`, `full_state_update=False`) using `(preds, target)` order in `forward` and `update`. Lazily imported; requires the optional `torch2fmodel[metrics]` extra. |
 | `torch2fmodel.__version__` | `str` (module attribute) | Installed package version string (lazily resolved; not in `__all__`). |
 
+On `main`, `TwoFModelDetails` also has three helpers. **No release through 0.9.6
+has them.** The six tuple fields, their order and their values are unchanged.
+We plan to cover the helpers by the `1.x` policy once a release ships them.
+
+| Helper | Contract |
+| --- | --- |
+| `details.require_score()` | Method without arguments. Returns `clipped`, or raises `ValueError` if any example retained zero frames. The check synchronizes a CUDA result. |
+| `details.score_or_nan` | Property. Returns `clipped` with `NaN` for each example that retained zero frames. Shape, dtype and device match `clipped`. |
+| `details.profile` | Property. Returns the `str` `"mcgill_v1r0_audiolabs2020"`, the only supported profile. |
+
+Code that must run on 0.9.5 or 0.9.6 can use `details.has_active_reference` with
+`details.clipped`.
+
 Submodules under `torch2fmodel.*` (including `torch2fmodel.batch`,
 `torch2fmodel.frames`, `torch2fmodel.read_plan`, `torch2fmodel.reducers`,
 `torch2fmodel.score`, `torch2fmodel.temporal`, and `torch2fmodel.waveform`) are

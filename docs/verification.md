@@ -20,6 +20,7 @@ ITU-R BS.1387 conformance.
 
 ## Release qualification matrix
 
+For 0.9.6 see its [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
 For 0.9.5 see the [tested environments and numerical limits](support-matrix.md).
 The table below covers the earlier wheels through 0.9.4.
 
