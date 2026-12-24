@@ -963,6 +963,25 @@ class DistributedTwoFModel(unittest.TestCase):
     def test_two_rank_nccl_uneven_updates_after_compute_without_reset(self):
         self._run_two_rank_subprocess("--dist-uneven-cache-nccl-worker", timeout=45)
 
+    def test_update_while_synced_raises_instead_of_losing_the_batch(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for on_step in (False, True):
+            metric = twof.TwoFModel(
+                dist_sync_on_step=on_step,
+                distributed_available_fn=lambda: True,
+                dist_sync_fn=lambda value, group=None: [value, value],
+            )
+            metric(preds, target)  # Forward updates internally and must still work.
+            count, updates = metric.total.item(), metric.update_count
+            metric.sync(dist_sync_fn=metric.dist_sync_fn)
+            for call in (metric.update, metric):
+                with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                    call(preds, target)
+            self.assertEqual((metric.total.item(), metric.update_count), (2 * count, updates))
+            metric.unsync()
+            metric.update(preds, target)
+            self.assertEqual((metric.total.item(), metric.update_count), (2 * count, updates + 1))
+
     def test_interrupted_reset_keeps_the_sum_and_count_together(self):
         class _Interrupting(torch.Tensor):
             def detach(self):

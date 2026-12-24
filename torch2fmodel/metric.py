@@ -14,6 +14,7 @@ import torch.distributed as dist
 try:
     from torchmetrics import Metric
     from torchmetrics.utilities.distributed import gather_all_tensors
+    from torchmetrics.utilities.exceptions import TorchMetricsUserError
 except ModuleNotFoundError as exc:
     if exc.name == "torchmetrics" or (exc.name or "").startswith("torchmetrics."):
         raise ModuleNotFoundError(
@@ -258,6 +259,12 @@ def _run_wrapped_update(
 ) -> None:
     if not metric._enable_grad and _in_autograd_backward():
         return
+    if metric._is_synced:
+        # unsync() would restore the earlier local totals and drop this batch.
+        raise TorchMetricsUserError(
+            "The Metric shouldn't be synced when performing ``update``. "
+            "HINT: Did you forget to call ``unsync``?"
+        )
     with _cuda_device_guard(metric.sum_score.device), metric._restore_on_error():
         counted(*args, **kwargs)
 
