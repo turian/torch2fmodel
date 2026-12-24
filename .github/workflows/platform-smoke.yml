@@ -116,6 +116,7 @@ jobs:
           "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_score_wav.py" -v
           # Run the cross-architecture gradient check (test_float32_batch_boundary is an x86-64 #306 bitwise pow-tail witness).
           "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_numerical_edges.py" -k "test_quiet_prediction_gradient" -v
+          "$SMOKE_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "test_spread_tiles.py" -v
 
   lowest-floor:
     name: lowest-floor (Python 3.11.14, Torch 2.8.0+cpu, TorchMetrics 1.7.0)

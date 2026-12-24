@@ -22,6 +22,12 @@ class TwoFModelDetails(NamedTuple):
     ``has_active_reference`` (``bool``) is ``active_frames > 0`` so callers can
     filter silent or inactive references while preserving exact historical
     ``mcgill_v1r0_audiolabs2020`` ``raw`` and ``clipped`` parity.
+
+    Releases after 0.9.6 add three helpers beside the six tuple fields.
+    ``profile`` names that frame rule and calibration. ``score_or_nan`` is
+    ``clipped`` with NaN for every example that retained no frames.
+    ``require_score()`` returns ``clipped``, and raises ``ValueError`` if any
+    example retained none.
     """
 
     raw: torch.Tensor
