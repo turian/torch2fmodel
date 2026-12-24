@@ -39,7 +39,7 @@ fixture values remain unverified on PCM.
 
 ## Reproduction
 
-The `Upstream feature reductions` workflow pins original sources, installs Octave and the declared Python wheels, then runs `measure.py` and `replay_torch.py` on `ubuntu-24.04` in `turian`. Each `measure.py` log entry is one fixture, engine, measured MOV and two profile comparisons. The summary reports the same observations. The recorded run checked out `789d1e4f7930a1e8dcc1c9990ed9df30da5f82ad` and reported Octave 8.4.0, Python 3.12.3, NumPy 2.1.3, SciPy 1.14.1 and Numba 0.61.2. [Workflow](../../.github/workflows/upstream-mov-reductions.yml) · [Fixture data](fixtures.json)
+The `Upstream feature reductions` workflow pins original sources, installs Octave and the declared Python wheels, then runs `measure.py` and `replay_torch.py` on `ubuntu-24.04` in `turian`. Each `measure.py` log entry is one fixture, engine, measured MOV and two profile comparisons. The summary reports the same observations. The recorded run predates that runner. It used `blacksmith-4vcpu-ubuntu-2404`, checked out `789d1e4f7930a1e8dcc1c9990ed9df30da5f82ad` and reported Octave 8.4.0, Python 3.12.3, NumPy 2.1.3, SciPy 1.14.1 and Numba 0.61.2. [Workflow](../../.github/workflows/upstream-mov-reductions.yml) · [Fixture data](fixtures.json)
 
 ## Native PyTorch reduction
 
