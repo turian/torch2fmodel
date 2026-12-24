@@ -82,7 +82,7 @@ precision-search-help:
 	@echo "make precision-search compares scores and derivatives with high-precision values on a warm Python devbox, in about 5 minutes."
 
 # Seconds for the state walks, clips and each stage sweep, and the first seed.
-# Set TORCH to another version, such as 2.14.1, to replace the locked CPU wheel.
+# Set TORCH=2.14.1 to replace the locked CPU wheel with the one pinned in torch-2.14.1.txt.
 # Set REPLAY to comma-separated clip seeds or files, such as flagged.txt, to diagnose those clips as well.
 STATE_SECONDS ?= 30
 CLIP_SECONDS ?= 120
@@ -92,7 +92,7 @@ SEED ?= 200000
 precision-search:
 	@uv sync --locked --extra metrics --no-install-project
 	@uv pip install --no-config --python .venv --no-deps --only-binary :all: --require-hashes -r experiments/precision-search/requirements.txt
-	$(if $(TORCH),@uv pip install --no-config --python .venv --no-deps --only-binary :all: --index-url https://download.pytorch.org/whl/cpu torch==$(TORCH)+cpu)
+	$(if $(TORCH),@uv pip install --no-config --python .venv --no-deps --only-binary :all: --require-hashes -r experiments/precision-search/torch-$(TORCH).txt)
 	@cd experiments/precision-search && export PYTHONPATH=../..; run="../../.venv/bin/python -W ignore"; status=0; \
 	$$run controls.py || status=1; \
 	$$run state.py $(STATE_SECONDS) $(SEED) || status=1; \
