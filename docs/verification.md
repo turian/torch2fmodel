@@ -20,8 +20,9 @@ ITU-R BS.1387 conformance.
 
 ## Release qualification matrix
 
-For 0.9.6 see its [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
-For 0.9.5 see the [tested environments and numerical limits](support-matrix.md).
+For 0.9.6 see the [tested environments, numerical limits and wrong results](support-matrix.md)
+and its [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
+For 0.9.5 see [its report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5).
 The table below covers the earlier wheels through 0.9.4.
 
 Each published release has an archive-bound qualification record in
@@ -260,7 +261,8 @@ identities must clip to exactly 100.
 
 We follow the [release runbook](release.md). The [qualification workflow](../.github/workflows/release-qualification.yml)
 checks the installed wheel, fresh McGill traces, 14 reference schedules and
-the independent replay for one candidate. The [metadata check](../scripts/check_dist.py)
+the independent replay for one candidate. It also installs that wheel on the
+minimum Python and Torch, macOS arm64, Windows x86-64 and Linux arm64. The [metadata check](../scripts/check_dist.py)
 requires the selected mode to match the checkout.
 
 - **Private rehearsal** — A branch run requires `Private :: Do Not Upload`.

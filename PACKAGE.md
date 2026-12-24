@@ -273,6 +273,9 @@ support `grad`, `vjp`, `jacrev` and `hessian`. We do not support
 call. The stateful `TwoFModel` module is not a `torch.func` transform target.
 Use `two_f_model` or `two_f_model_details` instead.
 
+Scoring raises `RuntimeError` under `torch.jit.trace`, which would record one
+input's frame selection as constants. No release through 0.9.6 has this check.
+
 ## What we checked
 
 We implement the [April 2020 AudioLabs 2f-model recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
@@ -308,7 +311,7 @@ Reproducing SASSEC verifies numerical parity with the AudioLabs reference table.
 Matching McGill on these two features does not establish ITU-R BS.1387
 conformance, because we have not implemented the remaining PEAQ features. It
 also does not establish unseen perceptual generalization or training utility.
-[verify2fmodel v0.9.5](https://github.com/turian/verify2fmodel/releases/tag/v0.9.5)
+[verify2fmodel v0.9.6](https://github.com/turian/verify2fmodel/releases/tag/v0.9.6)
 and [docs/verification.md](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md)
 link the full qualification records and verifier revisions.
 

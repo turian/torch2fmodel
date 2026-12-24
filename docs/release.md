@@ -131,8 +131,8 @@ Public releases require ODAQ evidence through one of two enforced paths.
    32-vCPU Linux worker (`devbox run -workload octave -size 8xlarge`). We copy
    the canonical `odaq.json` and `odaq.sha256` into verify2fmodel's
    `results/torch2fmodel/X.Y.Z/` alongside `record.sha256`, and pass
-   `odaq_receipt_ref=<verify2fmodel_commit_sha>` to `publish.yml` (and
-   `--odaq-receipt-ref` to `scripts/release.py`).
+   `odaq_receipt_ref=<verify2fmodel_commit_sha>:<odaq_json_sha256>` to
+   `publish.yml` (and `--odaq-receipt-ref` to `scripts/release.py`).
 2. **Hosted ODAQ fallback (`include_odaq=true`).** No end-to-end devbox run
    has completed yet (tracked in
    [devbox#1386](https://github.com/turian-2027/devbox/issues/1386) and
@@ -226,9 +226,11 @@ A reused-answers receipt (`mcgill.provenance == "reused"`, 4 fresh Octave
 controls + 190 reused answers + all 210 torch2fmodel scalar and batch CPU
 trials, produced by `make odaq-release` with
 `ODAQ_REUSE_ANSWERS=<SHA256>`) qualifies **only** when an earlier public
-release (`prior_fresh_odaq_version < version`) in verify2fmodel at
+release (version below `version`) in verify2fmodel at
 `odaq_receipt_ref` has a verified passing `schema_version: 2` receipt with
 `mcgill.provenance == "fresh"` and the exact same `mcgill.answers_sha256`.
+We pass it as `prior_fresh_odaq_version=X.Y.Z:<odaq_json_sha256>`, with the
+digest saved on that release's issue.
 The current verifier requires observer `1be924f9` on both receipts.
 The archived 0.9.2 through 0.9.4 receipts used `9d1aa538`, so we need
 a fresh comparison for the first release with the new observer.
@@ -346,7 +348,15 @@ separately outside the checkout. For `public` releases without hosted
 and `odaq.sha256` offline with `replay_odaq --verify-receipt`. Copy both files
 into verify2fmodel's `results/torch2fmodel/$version/` alongside
 `record.sha256`. Before tagging and PyPI upload, record the merged
-verify2fmodel commit SHA as `odaq_receipt_ref`. Until an end-to-end devbox
+verify2fmodel commit SHA.
+
+`replay_odaq --verify-receipt` checks that a record is consistent, not that a
+run produced it, so an edited record with a rewritten `odaq.sha256` passes it.
+Both `scripts/release.py` and the publisher therefore require the SHA-256 of
+`odaq.json` from us. We compute it from the devbox output as soon as the run
+ends and save it on the release issue with the devbox run. Never copy it from
+verify2fmodel. The publisher cannot tell where we obtained it, and it does not
+read the devbox run receipt. Until an end-to-end devbox
 run completes ([devbox#1386](https://github.com/turian-2027/devbox/issues/1386),
 [verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238)), the
 hosted `include_odaq=true` path remains the working fallback.
@@ -357,21 +367,25 @@ odaq_out=$(mktemp -d)
 devbox run -workload octave -size 8xlarge \
   -data-in "$dest" -data-out "$odaq_out" \
   turian/verify2fmodel@b94d743c3895a2790ea007cdc9e10a8bfbc13f9b -- make odaq-release
+odaq_sha256=$(sha256sum "$odaq_out/odaq.json" | cut -d' ' -f1)
+echo "$odaq_sha256"  # save on the release issue now
 # Verify offline with the pinned replay_odaq binary before committing to verify2fmodel:
 "${odaq_verifier_bin:?pinned replay_odaq binary}" \
   --verify-receipt "$odaq_out/odaq.json" --receipt-sha256 "$odaq_out/odaq.sha256"
 # Copy $odaq_out/odaq.json and $odaq_out/odaq.sha256 into verify2fmodel
-# results/torch2fmodel/$version/ with record.sha256 and record its commit as odaq_receipt_ref.
+# results/torch2fmodel/$version/ with record.sha256. The merged commit and the saved
+# digest form odaq_receipt_ref=<commit>:<sha256>.
 ```
 
 After off-GitHub replay, we require a fresh read of the same artifact.
 For reused answers, we set `prior_fresh_odaq_version` to the earlier fresh
-version described above. For fresh answers, we leave it unset.
+version and digest described above. For fresh answers, we leave it unset.
 
 ```sh
+odaq_receipt_ref="${odaq_commit:?merged verify2fmodel SHA}:${odaq_sha256:?digest saved after the run}"
 uv --no-config run --no-project --python 3.12 python -B scripts/release.py \
   --ref "$commit" --run "$run" --mode public \
-  --odaq-receipt-ref "${odaq_receipt_ref:?merged verify2fmodel SHA}" \
+  --odaq-receipt-ref "$odaq_receipt_ref" \
   --prior-fresh-odaq-version "${prior_fresh_odaq_version:-}" \
   --odaq-verifier-bin "${odaq_verifier_bin:?pinned replay_odaq binary}"
 ```
@@ -380,15 +394,75 @@ We require `PASS public archive handoff` and match the attempt, artifact ID,
 ZIP digest and distribution hashes to the candidate we measured.
 
 Record CPU and [CUDA](../experiments/cuda/README.md)
-results on this wheel with full audio where permitted. The command only stages
-inputs. For [comparable timing](performance.md#comparable-release-measurements)
+results on this wheel with full audio where permitted. For
+[comparable timing](performance.md#comparable-release-measurements)
 use one measurement per dedicated worker. Save hardware, runtime, hashes,
 harness SHA, outcomes and teardown. Mark missing measurements explicitly.
 
+### Which GPUs must each release run on?
+
+The [shared GPU list](https://github.com/turian/verify2fmodel/blob/main/scripts/gpu-matrix.yaml)
+is the authority. If this table differs from it, we follow the list and
+correct the table. We run each row on the qualified wheel, with the image
+profile that the [wheel launcher](../experiments/cuda/modal_wheel.py) selects
+by default.
+
+| `--gpu` | Compute capability | Device we record | Image profile | In the shared list |
+| --- | --- | --- | --- | --- |
+| `T4` | 7.5 | Tesla T4 | `cu126` | required |
+| `A10` | 8.6 | NVIDIA A10 or A10G | `cu126` | required |
+| `A100-40GB` | 8.0 | NVIDIA A100-SXM4-40GB | `cu126` | required |
+| `L40S` | 8.9 | NVIDIA L40S | `cu126` | required |
+| `H200` | 9.0 | NVIDIA H200 | `cu126` | required |
+| `B200` | 10.0 | NVIDIA B200 | `cu130` | required |
+| `RTX-PRO-6000` | 12.0 | NVIDIA RTX PRO 6000 Blackwell Server Edition | `cu130` | required |
+| `B300` | 10.3 | NVIDIA B300 SXM6 AC | `cu130` | advisory |
+
+The [`cuda.json` reader](https://github.com/turian/verify2fmodel/blob/main/scripts/cuda_matrix.rs)
+is stricter than the list. It requires all eight rows, including `B300`, and
+accepts no substitute device. The launcher also offers `H100!`, and the list
+tolerates an H100 or an 80 GB A100 with a warning, but neither completes a
+release record.
+
+We run one row at a time from the reviewed checkout, with the Modal SDK
+login set up. Each run rents one GPU for at most 300 seconds. Without `--run`
+the launcher only stages and checks the inputs. A nonzero exit is a result to
+record, so we keep the log and do not rerun until it passes.
+
 ```sh
-uv --no-config run --no-project --python 3.12 python experiments/cuda/modal_wheel.py \
-  --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit"
+logs=${logs:-$(mktemp -d)}
+log=$logs/${sku:?GPU from the table}.log
+status=0
+uv --no-config run --python 3.12 --script experiments/cuda/modal_wheel.py \
+  --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
+  --gpu "$sku" --run > "$log" 2>&1 || status=$?
+printf '%s exit=%s log=%s\n' "$sku" "$status" "$log"
+sha256sum "$log"
 ```
+
+We also require [device isolation on two L40S](../experiments/cuda/README.md#checking-the-installed-wheel-on-two-l40s-devices).
+This rents two GPUs for at most 180 seconds. It also records whether NVRTC
+was mapped before and during scoring.
+
+```sh
+uv --no-config run --python 3.12 --script experiments/cuda/modal_isolation.py \
+  --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
+  --probe "$(git rev-parse HEAD)" --run
+```
+
+These commands do not complete the [shared release matrix](https://github.com/turian/verify2fmodel/issues/239),
+and we report each gap with the release.
+
+- The `cuda.json` reader accepts only the 0.9.5 and 0.9.6 archives and version
+  1.0.0. A record for any other version fails `--cuda-check` until
+  verify2fmodel admits it.
+- Its two-device entry expects 16 passing tests, on two L40S for 0.9.6 and
+  two L4 for 1.0.0. The isolation probe above runs more tests on two L40S, so
+  its result cannot fill that entry as it stands.
+- The `cu126` image holds PyTorch 2.13.0. No launcher here runs the wheel on
+  the lowest PyTorch that the package allows.
+- No launcher here runs L40S ODAQ, the Hugging Face H200 check on driver 580,
+  a GPU install from PyPI after publication or periodic GPU monitoring.
 
 ### Record the CUDA evidence for each device
 
@@ -525,4 +599,6 @@ sha256sum dist/*
 
 Inspect the served description, links and install example. Save both run IDs,
 attempts, URLs, source and publication targets, served filenames and SHA-256
-values and reinstall outcome on the release issue. Keep the [0.9.0 record](https://github.com/turian/torch2fmodel/issues/142) intact.
+values and reinstall outcome on the release issue. Then update
+the [support matrix](support-matrix.md) and the README status section to the
+published version from its verify2fmodel record. Keep the [0.9.0 record](https://github.com/turian/torch2fmodel/issues/142) intact.
