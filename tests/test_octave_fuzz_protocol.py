@@ -43,7 +43,7 @@ stderr_spam = int(sys.argv[2]) if len(sys.argv) > 2 else 0
 ready_version = sys.argv[3] if len(sys.argv) > 3 else "8.4.0"
 
 if mode == "unterminated-ready":
-    sys.stdout.write(f"READY\t{ready_version}")
+    sys.stdout.write(f"READY\t{ready_version}\t1\testimate")
     sys.stdout.flush()
     sys.exit(0)
 
@@ -57,7 +57,7 @@ if mode == "startup-stderr-flood":
     time.sleep(5.0)
     sys.exit(0)
 
-sys.stdout.write(f"READY\t{ready_version}\n")
+sys.stdout.write(f"READY\t{ready_version}\t1\testimate\n")
 sys.stdout.flush()
 
 if mode == "block-stdin":
@@ -177,22 +177,26 @@ class ProtocolCodecTests(unittest.TestCase):
 
     def test_format_and_parse_protocol_lines_and_reject_desync(self):
         self.assertEqual(protocol.EXPECTED_OCTAVE_VERSION, "8.4.0")
-        self.assertEqual(protocol.parse_ready_line("READY\t8.4.0\n"), "8.4.0")
+        self.assertEqual(protocol.parse_ready_line("READY\t8.4.0\t1\testimate\n"), "8.4.0")
         with self.assertRaises(protocol.ProtocolError):
-            protocol.parse_ready_line("NOT_READY\t8.4.0\n")
+            protocol.parse_ready_line("NOT_READY\t8.4.0\t1\testimate\n")
         for wrong_version in ("9.4.0", "8.3.0", "8.4.1", "8.4.0-mock"):
             with self.subTest(wrong_version=wrong_version):
                 with self.assertRaisesRegex(
                     protocol.ProtocolError,
                     r"Unexpected GNU Octave version: expected '8\.4\.0'",
                 ):
-                    protocol.parse_ready_line(f"READY\t{wrong_version}\n")
+                    protocol.parse_ready_line(f"READY\t{wrong_version}\t1\testimate\n")
         self.assertEqual(
-            protocol.parse_ready_line("READY\t9.4.0\n", expected_version="9.4.0"),
+            protocol.parse_ready_line("READY\t9.4.0\t1\testimate\n", expected_version="9.4.0"),
             "9.4.0",
         )
         with self.assertRaises(protocol.ProtocolError):
-            protocol.parse_ready_line("READY\t8.4.0\n", expected_version="")
+            protocol.parse_ready_line("READY\t8.4.0\t1\testimate\n", expected_version="")
+
+        for fftw in ("\t3\testimate", "\t1\tmeasure", ""):
+            with self.subTest(fftw=fftw), self.assertRaises(protocol.ProtocolError):
+                protocol.parse_ready_line(f"READY\t8.4.0{fftw}\n")
 
         req = protocol.format_request("EVAL", "req-000001", "/tmp/a.wav", "/tmp/b.wav")
         self.assertEqual(req, "EVAL\treq-000001\t/tmp/a.wav\t/tmp/b.wav\n")
@@ -264,7 +268,7 @@ class PersistentWorkerLifecycleTests(unittest.TestCase):
     def test_eval_ping_and_automatic_restart_on_error_desync_timeout_eof(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)
-            with protocol.PersistentOctaveWorker(self._mock_cmd("clean"), cwd=cwd, timeout=0.4) as worker:
+            with protocol.PersistentOctaveWorker(self._mock_cmd("clean"), cwd=cwd, timeout=30.0) as worker:
                 self.assertEqual(worker.octave_version, "8.4.0")
                 self.assertIsNotNone(worker.stderr_path)
                 worker.ping()
@@ -285,8 +289,11 @@ class PersistentWorkerLifecycleTests(unittest.TestCase):
                 self.assertEqual(worker.restart_count, 2)
 
                 # Timeout triggers WorkerTimeoutError + automatic restart.
+                # Only this request gets the short limit; a loaded runner can be slow to reply.
+                worker.timeout = 0.4
                 with self.assertRaises(protocol.WorkerTimeoutError):
                     worker.eval_pair(cwd / "trigger-timeout.wav", cwd / "x.wav")
+                worker.timeout = 30.0
                 self.assertEqual(worker.restart_count, 3)
 
                 # Unexpected EOF triggers ProtocolError + automatic restart.
@@ -506,9 +513,12 @@ class WorkerScriptGuardrailTests(unittest.TestCase):
             "input('', 's')",
             "num2hex(",
             "fflush(stdout);",
-            "READY\\t%s\\n",
+            "READY\\t%s\\t%d\\t%s\\n', OCTAVE_VERSION, fftw('threads'), fftw('planner'));",
         ):
             self.assertIn(required, text)
+        # Match whole lines, so a commented-out pin fails too.
+        for pin in (r"fftw\('threads', 1\);", r"fftw\('planner', 'estimate'\);"):
+            self.assertRegex(text, rf"(?m)^{pin}$")
         for forbidden in ("fgetl(stdin)", "fgets(0)"):
             self.assertNotIn(forbidden, text)
         for proven in protocol.PROVEN_WARNING_IDS:
@@ -535,6 +545,14 @@ class WorkerScriptGuardrailTests(unittest.TestCase):
                 "--seed", "42",
             ],
         )
+
+    def test_modal_launcher_rejects_resources_outside_the_caps(self):
+        for flag, cap in (("--cpu", 8), ("--memory", 16384), ("--timeout", 3600)):
+            name = flag[2:]
+            self.assertEqual(getattr(modal_fuzz.parse_args([flag, str(cap)]), name), cap)
+            for bad in (str(cap + 1), "0", "-1"):
+                with self.subTest(flag=flag, bad=bad), patch("sys.stderr"), self.assertRaises(SystemExit):
+                    modal_fuzz.parse_args([flag, bad])
 
     def test_modal_launcher_pins_observer_image_and_packages(self):
         self.assertRegex(modal_fuzz.BASE_IMAGE, r"^ubuntu:24\.04@sha256:[0-9a-f]{64}$")

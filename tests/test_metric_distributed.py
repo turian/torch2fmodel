@@ -1,4 +1,5 @@
 """TorchMetrics integration, mixed-precision casts, reset/rounding fixtures and 2-rank DDP checks."""
+import contextlib
 import copy
 import datetime
 import gc
@@ -10,6 +11,7 @@ import pickle
 import subprocess
 import sys
 import tempfile
+import traceback
 import unittest
 from unittest.mock import patch
 import warnings
@@ -764,6 +766,56 @@ def _check_uneven_gradient(rank, preds, target):
     torch.testing.assert_close(metric.compute(), scores.detach().mean(), rtol=1e-6, atol=1e-7)
 
 
+def _check_training_paths(rank, preds, target):
+    """Accumulation, a rank without clips and join() keep the single-process gradient."""
+    device = preds.device
+    shard = range(0, 1) if rank == 0 else range(1, 3)
+
+    def wrapped():
+        return torch.nn.parallel.DistributedDataParallel(
+            _Gain(device), device_ids=[rank] if device.type == "cuda" else None
+        )
+
+    def total(model, clips):
+        return two_f_model(model(preds[clips]), target[clips], channel_dim=-2).sum()
+
+    def direct(*weights):
+        model = _Gain(device)
+        scores = two_f_model(model(preds), target, channel_dim=-2)
+        (scores * scores.new_tensor(weights)).sum().backward()
+        assert model.gain.grad.abs() > 1e-7
+        return model.gain.grad
+
+    def check(model, *weights):
+        torch.testing.assert_close(model.module.gain.grad, direct(*weights), rtol=1e-4, atol=1e-7)
+
+    third = (1 / 3, 1 / 3, 1 / 3)
+    model = wrapped()
+    for i in shard:  # DDP averages over two ranks, hence the factor 2.
+        with contextlib.nullcontext() if i == shard[-1] else model.no_sync():
+            (total(model, slice(i, i + 1)) * 2 / 3).backward()
+    check(model, *third)
+
+    model = wrapped()
+    (total(model, slice(0, 3)) * 2 / 3 if rank else model(preds[:0]).sum()).backward()
+    check(model, *third)
+
+    model = wrapped()
+    with model.join():  # Rank 1 takes its second step alone, and DDP still divides by two.
+        for i in shard:
+            model.zero_grad()
+            total(model, slice(i, i + 1)).backward()
+            check(model, *((0, 0, 0.5) if i == 2 else (0.5, 0.5, 0)))
+
+    # A step-synchronized mean carries only this rank's share of the gradient, and DDP then averages.
+    # Multiplying by the world size restores the full-batch gradient.
+    for own, weights in ((slice(shard[0], shard[-1] + 1), third), (slice(rank, rank + 1), (0.5, 0.5, 0))):
+        model = wrapped()
+        metric = twof.TwoFModel(channel_dim=-2, dist_sync_on_step=True).to(device)
+        (metric(model(preds[own]), target[own]) * dist.get_world_size()).backward()
+        check(model, *weights)
+
+
 def _check_rank_overflow(rank, device):
     limit = torch.iinfo(torch.int64).max
     metric = twof.TwoFModel().to(device)
@@ -860,7 +912,31 @@ def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gl
         assert local_only._computed is cached_local
         assert local_only.compute() is cached_local
 
+        # A cached local mean must not answer for the synced totals, or the reverse.
+        # Repeated calls keep the global mean until the caller unsyncs.
+        manual = twof.TwoFModel(channel_dim=-2, sync_on_compute=False).to(device)
+        manual.update(p2[rank + 1:rank + 2], t2[rank + 1:rank + 2])
+        assert abs(expected_1.item() - s2[rank + 1].item()) > 0.01
+        for _ in range(2):
+            torch.testing.assert_close(manual.compute(), s2[rank + 1], rtol=0, atol=1e-12)
+            manual.sync()
+            for _ in range(2):
+                torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
+            manual.unsync()
+            assert manual.total.item() == 1
+            with manual.sync_context():
+                for _ in range(2):
+                    torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
+
+        # Step synchronization returns the global batch mean on both ranks.
+        stepped = twof.TwoFModel(channel_dim=-2, dist_sync_on_step=True).to(device)
+        own = slice(0, 1) if rank == 0 else slice(1, 3)
+        assert abs(s2[own].mean().item() - s2.mean().item()) > 0.5
+        torch.testing.assert_close(stepped(p2[own], t2[own]), s2.mean(), rtol=0, atol=1e-12)
+        torch.testing.assert_close(stepped.compute(), s2.mean(), rtol=0, atol=1e-12)
+
         _check_uneven_gradient(rank, p2, t2)
+        _check_training_paths(rank, p2, t2)
         _check_rank_overflow(rank, device)
 
         dist.barrier()
@@ -951,6 +1027,106 @@ class DistributedTwoFModel(unittest.TestCase):
     )
     def test_two_rank_nccl_uneven_updates_after_compute_without_reset(self):
         self._run_two_rank_subprocess("--dist-uneven-cache-nccl-worker", timeout=45)
+
+    def test_update_while_synced_raises_instead_of_losing_the_batch(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for on_step in (False, True):
+            metric = twof.TwoFModel(
+                dist_sync_on_step=on_step,
+                distributed_available_fn=lambda: True,
+                dist_sync_fn=lambda value, group=None: [value, value],
+            )
+            metric(preds, target)  # Forward updates internally and must still work.
+            count, updates = metric.total.item(), metric.update_count
+            metric.sync(dist_sync_fn=metric.dist_sync_fn)
+            for call in (metric.update, metric):
+                with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                    call(preds, target)
+            other = twof.TwoFModel()
+            other.persistent(True)
+            other.update(preds, target)
+            # merge_state() already refuses dist_sync_on_step.
+            for call in (metric.load_state_dict,) if on_step else (metric.load_state_dict, metric.merge_state):
+                with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                    call(other.state_dict())
+            self.assertEqual((metric.total.item(), metric.update_count), (2 * count, updates))
+            metric.unsync()
+            metric.update(preds, target)
+            self.assertEqual((metric.total.item(), metric.update_count), (2 * count, updates + 1))
+
+    def test_compute_leaves_a_manual_sync_in_place(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for cached in (False, True):
+            metric = twof.TwoFModel(sync_on_compute=False)
+            metric.update(preds, target)
+            count = metric.total.item()
+            if cached:
+                metric.compute()
+            metric.sync(dist_sync_fn=lambda value, group=None: [value, value], distributed_available=lambda: True)
+            with self.assertRaises(TypeError):
+                metric.compute("unexpected")  # A failure must not end the sync either.
+            for _ in range(2):
+                metric.compute()
+                self.assertEqual(metric.total.item(), 2 * count)
+            with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                metric.update(preds, target)
+            metric.unsync()
+            self.assertEqual(metric.total.item(), count)
+            self.assertTrue(metric._should_unsync)
+
+    def test_each_setting_separates_metrics_with_equal_totals(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for setting in ({"chunk_frames": 8}, {"sync_on_compute": False}, {"dist_sync_on_step": True}):
+            with self.subTest(**setting):
+                collection = torchmetrics.MetricCollection(
+                    {"plain": twof.TwoFModel(), "other": twof.TwoFModel(**setting)}
+                )
+                collection.update(preds, target)
+                self.assertEqual(len(collection.compute_groups), 2)
+
+    def test_metrics_pickled_by_old_releases_stay_apart(self):
+        (preds, target), _ = _joint_stereo_batches()
+        old = {"mono": twof.TwoFModel(), "stereo": twof.TwoFModel(channel_dim=-2)}
+        for metric in old.values():
+            metric._defaults = dict(metric._defaults)  # Releases through 0.9.4 pickled this.
+        collection = pickle.loads(pickle.dumps(torchmetrics.MetricCollection(old)))
+        collection.update(preds[:, :1], target[:, :1])
+        self.assertEqual(len(collection.compute_groups), 2)
+
+    def test_interrupted_unsync_can_be_repeated(self):
+        class _Interrupting(dict):
+            def items(self):
+                yield next(iter(super().items()))
+                raise KeyboardInterrupt
+
+        (preds, target), _ = _joint_stereo_batches()
+        metric = twof.TwoFModel(sync_on_compute=False)
+        metric.update(preds, target)
+        local, count = metric.sum_score.item(), metric.total.item()
+        metric.sync(dist_sync_fn=lambda value, group=None: [value, value], distributed_available=lambda: True)
+        metric._cache = _Interrupting(metric._cache)
+        with self.assertRaises(KeyboardInterrupt):
+            metric.unsync()
+        self.assertEqual((metric.sum_score.item(), metric.total.item()), (2 * local, 2 * count))
+        metric._cache = dict(dict.items(metric._cache))
+        metric.unsync()
+        self.assertEqual((metric.sum_score.item(), metric.total.item()), (local, count))
+
+    def test_interrupted_reset_keeps_the_sum_and_count_together(self):
+        class _Interrupting(torch.Tensor):
+            def detach(self):
+                raise KeyboardInterrupt
+
+        (preds, target), _ = _joint_stereo_batches()
+        metric = twof.TwoFModel()
+        metric.update(preds, target)
+        expected = metric.compute().item()
+        # TorchMetrics clears sum_score, then asks for the default count.
+        metric._defaults["total"] = torch.tensor(0).as_subclass(_Interrupting)
+        with self.assertRaises(KeyboardInterrupt):
+            metric.reset()
+        metric.update(preds, target)
+        self.assertAlmostEqual(metric.compute().item(), expected, delta=1e-12)
 
     def test_rank_total_can_overflow_to_a_positive_number(self):
         limit = torch.iinfo(torch.int64).max
@@ -1078,6 +1254,53 @@ def _trace_points(invoke, metric) -> list[tuple[str, str, int, str]]:
     finally:
         sys.settrace(None)
     return points
+
+
+def _interrupt_stops(points) -> list[int]:
+    """Every event in metric.py and grad_mode.py, every 10th elsewhere, and the last three."""
+    return [
+        index
+        for index, (filename, _, _, _) in enumerate(points, 1)
+        if filename in ("metric.py", "grad_mode.py") or index % 10 == 0 or index > len(points) - 3
+    ]
+
+
+def _interrupt_raises(invoke, metric, stop: int) -> bool:
+    """Raise KeyboardInterrupt at one trace event and report whether the caller sees it."""
+    seen = 0
+
+    def interrupt(frame, event, arg):
+        nonlocal seen
+        if event in ("call", "line", "return"):
+            seen += 1
+            if seen == stop:
+                sys.settrace(None)
+                raise KeyboardInterrupt
+        return interrupt
+
+    sys.settrace(interrupt)
+    try:
+        invoke(metric)
+    except KeyboardInterrupt:
+        return True
+    finally:
+        sys.settrace(None)
+    return False
+
+
+def _losing_late_interrupts(call):
+    """Swallow an interrupt that arrives as call returns, after its work is done."""
+    def losing(self, *args, **kwargs):
+        count = self.update_count
+        try:
+            return call(self, *args, **kwargs)
+        except KeyboardInterrupt as error:
+            # Python versions differ on whether a frame interrupted as it returns is listed.
+            names = [name for _, _, name, _ in traceback.extract_tb(error.__traceback__)]
+            if self.update_count > count and len([n for n in names if n != "interrupt"]) <= 2:
+                return None
+            raise
+    return losing
 
 
 @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
@@ -1268,39 +1491,18 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                             torch.set_grad_enabled(grad_enabled)
                             invoke(make_metric())
                             points = _trace_points(invoke, make_metric())
-                            selected = [
-                                index
-                                for index, (filename, _, _, _) in enumerate(points, 1)
-                                if filename in ("metric.py", "grad_mode.py") or index % 10 == 0
-                            ]
+                            selected = _interrupt_stops(points)
                             self.assertTrue(selected)
                             for stop in selected:
                                 torch.set_grad_enabled(grad_enabled)
                                 metric = make_metric()
                                 before = _metric_snapshot(metric)
-                                seen = 0
-
-                                def interrupt(frame, event, arg, stop=stop):
-                                    nonlocal seen
-                                    if event in ("call", "line", "return"):
-                                        seen += 1
-                                        if seen == stop:
-                                            sys.settrace(None)
-                                            raise KeyboardInterrupt
-                                    return interrupt
-
-                                sys.settrace(interrupt)
-                                raised = False
-                                try:
-                                    invoke(metric)
-                                except KeyboardInterrupt:
-                                    raised = True
-                                finally:
-                                    sys.settrace(None)
-                                    # Interrupts injected inside torch.amp.autocast.__enter__ can
-                                    # leave PyTorch's thread-local autocast nesting counter elevated.
-                                    if points[stop - 1][0] == "autocast_mode.py":
-                                        _restore_autocast()
+                                raised = _interrupt_raises(invoke, metric, stop)
+                                # An interrupt while entering or leaving torch.amp.autocast, in
+                                # metric.py or in PyTorch, can leave its thread-local nesting
+                                # counter elevated. Later calls would then make fewer events
+                                # and could end before their last stop.
+                                _restore_autocast()
                                 self.assertTrue(
                                     raised,
                                     f"{mode}@{stop} ({points[stop - 1]}) swallowed KeyboardInterrupt",
@@ -1362,24 +1564,7 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                                 metric = _NoGradRestoreMetric()
                                 metric.update(preds, target)
                                 metric.compute()
-                                seen = 0
-
-                                def interrupt(frame, event, arg, stop=stop):
-                                    nonlocal seen
-                                    if event in ("call", "line", "return"):
-                                        seen += 1
-                                        if seen == stop:
-                                            sys.settrace(None)
-                                            raise KeyboardInterrupt
-                                    return interrupt
-
-                                sys.settrace(interrupt)
-                                try:
-                                    invoke(metric)
-                                except KeyboardInterrupt:
-                                    pass
-                                finally:
-                                    sys.settrace(None)
+                                _interrupt_raises(invoke, metric, stop)
                                 if not torch.is_grad_enabled():
                                     flipped += 1
                             self.assertGreater(flipped, 0, f"Control did not observe grad flip in {mode}")
@@ -1387,6 +1572,35 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                 sys.settrace(None)
                 torch.set_grad_enabled(saved_grad)
                 _restore_autocast()
+
+    def test_interrupt_sweep_notices_an_interrupt_lost_at_the_very_end(self):
+        # Negative control for the sweep above, whatever the number of events.
+        class LosesForward(twof.TwoFModel):
+            __call__ = _losing_late_interrupts(twof.TwoFModel.__call__)
+
+        class LosesUpdate(twof.TwoFModel):
+            def __init__(self, **kwargs):
+                super().__init__(**kwargs)
+                update = self.update
+                self.update = _losing_late_interrupts(lambda _, *args: update(*args)).__get__(self)
+
+        preds, target = torch.tensor([0.2, -0.3]), torch.tensor([0.0, 0.1])
+        sync = {"dist_sync_on_step": True, "distributed_available_fn": lambda: True,
+                "dist_sync_fn": lambda value, group=None: [value]}
+        with patch.object(metric_module, "two_f_model", _fast_stub_score):
+            for mode, broken, kwargs, invoke in (
+                ("forward", LosesForward, {}, lambda m: m(preds, target)),
+                ("forward_sync", LosesForward, sync, lambda m: m(preds, target)),
+                ("update", LosesUpdate, {}, lambda m: m.update(preds, target)),
+            ):
+                for cls in (broken, twof.TwoFModel):
+                    with self.subTest(mode=mode, cls=cls.__name__):
+                        invoke(cls(**kwargs))
+                        points = _trace_points(invoke, cls(**kwargs))
+                        late = [stop for stop in _interrupt_stops(points) if stop > len(points) - 3]
+                        self.assertEqual(len(late), 3)
+                        raised = [_interrupt_raises(invoke, cls(**kwargs), stop) for stop in late]
+                        self.assertEqual(all(raised), cls is not broken, raised)
 
     def test_generator_exit_and_abandoned_restore_context(self):
         preds = torch.tensor([0.2, -0.3])

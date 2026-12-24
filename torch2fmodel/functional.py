@@ -7,7 +7,7 @@ import torch
 
 from .batch import _BatchPrecursors, _check_chunk_frames, _score_details_batch, score_batch
 from .read_plan import _check_sample_rate
-from .reducers import _check_supported_device, _cuda_device_guard
+from .reducers import _check_supported_device, _cuda_device_guard, _reject_vmap
 from .score import _compiler_disable
 
 
@@ -114,6 +114,7 @@ def _prepare_normalized(
 ) -> tuple[torch.Tensor, torch.Tensor, tuple[int, ...], torch.device]:
     _check_fs(fs)
     _check_chunk_frames(chunk_frames)
+    _reject_vmap(preds, target)
     for name, value in ((preds_name, preds), (target_name, target)):
         if (not isinstance(value, torch.Tensor) or value.layout != torch.strided or value.is_nested
                 or value.dtype not in (torch.float32, torch.float64)):
@@ -124,16 +125,6 @@ def _prepare_normalized(
     _check_supported_device(target.device)
     if preds.device != target.device:
         raise ValueError("Both inputs must share a CPU or CUDA device")
-    for tensor in (preds, target):
-        current = tensor
-        while torch._C._functorch.is_functorch_wrapped_tensor(current):
-            if torch._C._functorch.is_batchedtensor(current):
-                raise RuntimeError(
-                    "torch2fmodel does not support torch.func.vmap because scoring uses "
-                    "data-dependent frame selection and detection thresholds; pass batched "
-                    "waveforms directly to two_f_model or two_f_model_details instead"
-                )
-            current = torch._C._functorch.get_unwrapped(current)
     if channel_dim is None:
         preds, target = preds.unsqueeze(-2), target.unsqueeze(-2)
     else:
@@ -151,11 +142,10 @@ def _prepare_normalized(
         shape = tuple(preds.shape[:-2])
         batch = (prod(shape), *preds.shape[-2:])
         reference = (target.detach().reshape(batch).double() * 32768).round().clamp_max(32767).short()
-        scaled = preds.reshape(batch).double() * 32768
-        # On (32767/32768, 1], min(32768 * x, 32767) is constant (true local
-        # derivative 0); pass a straight-through surrogate using the
-        # 32767/32768 boundary slope (32,768 counts per unit input).
-        estimate = scaled + (scaled.clamp_max(32767) - scaled).detach()
+        estimate = preds.reshape(batch).double() * 32768
+        # Unlike clamp_max, whose derivative at the limit depends on the Torch
+        # version, this always passes the inward derivative at exactly 32767.
+        estimate = estimate.masked_fill(estimate > 32767, 32767)
         return reference, estimate, shape, device
 
 
@@ -188,11 +178,13 @@ def two_f_model(
 
     We scale by 32,768 in ``float64``, saturate the positive endpoint at 32,767,
     and round the fixed target to nearest-even PCM16. Predictions retain
-    fractional counts and local gradients through the selected branches. On
-    ``(32767/32768, 1]``, the forward map ``min(32768 * x, 32767)`` is constant
-    (true local derivative ``0``); we clamp forward values to 32,767 counts
-    while passing a straight-through surrogate using the 32767/32768 boundary
-    slope (32,768 counts per unit input).
+    fractional counts and local gradients through the selected branches. The
+    score is flat for a prediction sample in ``(32767/32768, 1]``, so that
+    sample receives zero gradient. If your optimizer projects onto the valid
+    range, project onto ``[-1, 32767/32768]``: the scores are identical and
+    samples at that upper bound keep their inward gradient. Releases 0.9.2
+    through 0.9.6 passed an inward gradient here. If you project to 1 and
+    optimize 2f alone, samples that reach 1 stay there.
     We support ``torch.func.grad``, ``vjp``, ``jacrev``, and ``hessian``, and
     reject ``torch.func.vmap``; pass batched waveforms directly to
     ``two_f_model`` or ``two_f_model_details`` instead. Under

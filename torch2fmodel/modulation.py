@@ -5,7 +5,14 @@ import torch
 
 from ._basic_bands import BANDS_HZ
 from .excitation import _cpu_pow, _internal_noise
-from .reducers import _apply, _cuda_device_guard, _scale_pow2, _scale_pow2_safe
+from .reducers import (
+    _apply,
+    _cuda_device_guard,
+    _keep_outer_forward_mode,
+    _primals,
+    _scale_pow2,
+    _scale_pow2_safe,
+)
 from .temporal import mcgill_retention
 
 
@@ -95,17 +102,24 @@ def _safe_pow03_d2_term(
     d1_u = _scale_pow2(d1, -ed1)
     es_u = _scale_pow2(safe_es, -ees)
     mantissa = (-0.7) * (a_u * b_u) * (d1_u / es_u)
-    term = _scale_pow2_safe(mantissa, ea + eb + ed1 - ees)
+    exponent = ea + eb + ed1 - ees
+    term = _scale_pow2_safe(mantissa, exponent)
     # Normalize -0.0 from zero a or b to +0.0 while preserving signed inf and nan,
-    # and short-circuit when both factors are zero so functional.hvp avoids (+inf)*0=NaN.
-    return torch.where(positive & ((a != 0) | (b != 0)), term + 0.0, 0.0)
+    # and short-circuit when both factors are zero and the scale would overflow, so that
+    # functional.hvp avoids (+inf)*0=NaN. Otherwise a zero product keeps its derivatives.
+    return torch.where(positive & ((a != 0) | (b != 0) | (exponent < 1000)), term + 0.0, 0.0)
+
+
+def _with_graph(es: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
+    """Return out = es^0.3 unchanged, but differentiable by es."""
+    fresh = _apply(_SafePow03, es)
+    return out + (fresh - fresh.detach())
 
 
 class _SafePow03Backward(torch.autograd.Function):
     """Differentiable first derivative of _SafePow03: scale * (0.3 * es^(-0.7)) on es > 0.
 
-    Supports derivatives up to second order of _SafePow03 (out is detached,
-    so third-order and higher derivatives are incomplete).
+    We pass out detached and return no gradient for it. Each rule below reattaches it to es.
     """
 
     @staticmethod
@@ -136,7 +150,9 @@ class _SafePow03Backward(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dscale, des, dout):
         scale, es, out = ctx.saved_for_forward
-        with _cuda_device_guard(es.device):
+        with _cuda_device_guard(es.device), _keep_outer_forward_mode():
+            scale, es, out = _primals(scale, es, out)
+            out = _with_graph(es, out)
             positive = es > 0
             safe_es = torch.where(positive, es, 1.0)
             tangent = None
@@ -151,6 +167,7 @@ class _SafePow03Backward(torch.autograd.Function):
     def backward(ctx, grad_out: torch.Tensor):
         scale, es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
+            out = _with_graph(es, out)
             positive = es > 0
             safe_es = torch.where(positive, es, 1.0)
             grad_scale = (

@@ -17,9 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import torch
+from torch.func import grad, jvp, vmap
+from torch.utils.checkpoint import checkpoint
 
 import torch2fmodel as twof
 from torch2fmodel import batch, detection, excitation, modulation, power, temporal, waveform
+from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.read_plan import mcgill_read_plan
 from torch2fmodel.score import score_from_features
 
@@ -314,15 +317,15 @@ class CudaStress(unittest.TestCase):
             if name == "random":
                 with self.subTest(name):
                     self.assertEqual(int(miss.sum()), 0)
-        # #336: normalized +1 clamps forward to 32767 counts while passing the gradient at 32767/32768.
+        # Normalized +1 scores as 32767/32768 but sits on a plateau, so only the latter has a gradient.
         ep_preds, ep_target = (x.to(DEVICE) for x in self.families["endpoints"])
         at_one_scores, at_one_grad = scores_and_gradient(ep_preds, ep_target)
         at_cap_preds = ep_preds.clone()
         at_cap_preds[0, 0, 4000] = 32767 / 32768
         at_cap_scores, at_cap_grad = scores_and_gradient(at_cap_preds, ep_target)
         self.assertTrue(bitwise(at_one_scores, at_cap_scores))
-        self.assertNotEqual(at_one_grad[0, 0, 4000].item(), 0.0)
-        self.assertEqual(at_one_grad[0, 0, 4000].item(), at_cap_grad[0, 0, 4000].item())
+        self.assertEqual(at_one_grad[0, 0, 4000].item(), 0.0)
+        self.assertNotEqual(at_cap_grad[0, 0, 4000].item(), 0.0)
         self.assertNotEqual(at_one_grad[0, 0, 4100].item(), 0.0)
 
     def test_gradcheck_stages(self):
@@ -650,6 +653,182 @@ class CudaStress(unittest.TestCase):
         report("threads and streams", threads=2, jobs=8, bitwise=same, side_stream=stream)
         self.assertTrue(all(same))
         self.assertIn(stream, (None, True))
+
+
+def derivative_inputs():
+    """Normalized [B, C, T] (reference, degraded) without periodic ties, by name."""
+    g = torch.Generator().manual_seed(442)
+
+    def noise(*shape):
+        return torch.randn(shape, generator=g, dtype=torch.float64)
+
+    def pair(*shape):
+        reference = on_grid((0.1 * noise(*shape)).clamp(-1, 1))
+        return reference, (0.6 * reference + 0.01 * noise(*shape)).clamp(-1, 1)
+
+    n = 27 * 1024  # long enough for the modulation feature
+    mono, stereo = pair(2, 1, n), pair(2, 2, n)
+    silent_row = tuple(x.clone() for x in pair(2, 1, n))
+    silent_row[0][1] = 0
+    loud = on_grid((0.5 * noise(2, 1, n)).clamp(-1, 1))
+    return {
+        "mono": mono,
+        "stereo": stereo,
+        "silent reference in one row": silent_row,
+        "silent estimate": (mono[0][:1], torch.zeros(1, 1, n, dtype=torch.float64)),
+        "full scale": (loud, (1.6 * loud + 0.01 * noise(2, 1, n)).clamp(-1, 1)),
+        "4,096 samples": pair(2, 1, 4096),
+        "one sample": pair(1, 1, 1),
+    }
+
+
+def derivatives(reference, degraded, extra=lambda x: 0):
+    """Raw-score derivatives of every order and mode that we support, on the inputs' device.
+
+    extra(x) is added to the score of each row, to plant a mistake.
+    """
+    rows = len(reference)
+    g = torch.Generator().manual_seed(7)
+    u, v = (0.01 * torch.randn(degraded.shape, generator=g, dtype=torch.float64).to(degraded) for _ in range(2))
+    weight = torch.linspace(1, 2, rows, dtype=torch.float64).to(degraded)
+
+    def raw_scores(x):
+        return twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw + extra(x)
+
+    def score(x):
+        return raw_scores(x) @ weight
+
+    def push(f, direction):
+        return lambda x: jvp(f, (x,), (direction,))[1]
+
+    x = degraded.clone().requires_grad_()
+    raw = raw_scores(x)
+    out = {"score": raw.detach()}
+    if not raw.requires_grad:
+        return out
+    first, = torch.autograd.grad(raw @ weight, x, create_graph=True)
+    out["first"] = first.detach()
+    if first.requires_grad:
+        second, = torch.autograd.grad((first * v).sum(), x, create_graph=True)
+        out["Hessian-vector"] = second.detach()
+        out["third"] = torch.autograd.grad((second * u).sum(), x)[0] if second.requires_grad else second.detach()
+    # One batched call per order, as torch.autograd.functional.jacobian(vectorize=True) makes.
+    cotangents = torch.eye(rows, dtype=torch.float64).to(degraded)
+    x = degraded.clone().requires_grad_()
+    raw = raw_scores(x)
+    each, = torch.autograd.grad(raw, x, cotangents, is_grads_batched=True, create_graph=True)
+    out["batched first"] = each.detach()
+    if each.requires_grad:
+        out["second after batched first"], = torch.autograd.grad((each * v).sum(), x)
+    for reentrant in (False, True):
+        x = degraded.clone().requires_grad_()
+        checkpoint(score, x, use_reentrant=reentrant).backward()
+        out[f"checkpoint, reentrant={reentrant}"] = x.grad
+    out["forward"] = push(score, v)(degraded)
+    out["forward over forward"] = push(push(score, v), u)(degraded)
+    out["forward over reverse"] = push(grad(score), v)(degraded)
+    return out
+
+
+# Largest CPU-versus-CUDA difference relative to the largest entry of the whole tensor.
+# The second-order limit is the one of tools/cuda_audit.py for float64.
+DERIVATIVE_RTOL = {"first": 1e-6, "second": 1e-5, "third": 1e-4}
+ORDER = {"Hessian-vector": "second", "second after batched first": "second", "forward over forward": "second",
+         "forward over reverse": "second", "third": "third"}
+
+
+def derivative_gaps(actual, expected):
+    """Return {name: (relative gap, limit)}, comparing finite patterns and zeros exactly."""
+    gaps = {}
+    assert actual.keys() == expected.keys(), (actual.keys(), expected.keys())
+    for name, want in expected.items():
+        got = actual[name].cpu()
+        if not (got.isfinite().all() and want.isfinite().all()):
+            gap = math.inf
+        elif not want.any():
+            gap = 0.0 if not got.any() else math.inf
+        elif name == "score":
+            gap = (got - want).abs().max().item() / BUDGET["raw"] * DERIVATIVE_RTOL["first"]
+        else:
+            gap = ((got - want).abs().max() / want.abs().max()).item()
+        gaps[name] = gap, DERIVATIVE_RTOL[ORDER.get(name, "first")]
+    return gaps
+
+
+@unittest.skipUnless(DEVICE, "CUDA is unavailable and TORCH2FMODEL_STRESS_DEVICE is unset")
+class CudaDerivatives(unittest.TestCase):
+    """Higher derivatives, forward mode, batched derivatives and checkpoints on the device."""
+
+    ORDERS = 3
+
+    def outside(self, inputs, expected, **planted):
+        gaps = derivative_gaps(derivatives(*(x.to(DEVICE) for x in inputs), **planted), expected)
+        return gaps, [k for k, (gap, limit) in gaps.items() if not gap <= limit]
+
+    def test_every_order_and_mode_against_cpu(self):
+        for name, inputs in derivative_inputs().items():
+            with self.subTest(name):
+                expected = derivatives(*inputs)
+                gaps, outside = self.outside(inputs, expected)
+                report("derivatives against CPU", inputs=name, gaps={k: g for k, (g, _) in gaps.items()},
+                       scale={k: v.abs().max().item() for k, v in expected.items()})
+                self.assertEqual(outside, [], gaps)
+                if "Hessian-vector" in expected:
+                    # Forward mode must agree with reverse mode: both devices could share a forward-mode mistake.
+                    want = expected["Hessian-vector"]
+                    gap = (expected["forward over reverse"] - want).abs().max()
+                    self.assertLessEqual(gap, DERIVATIVE_RTOL["second"] * want.abs().max())
+                if name == "mono":
+                    self.assertTrue(all(v.any() for v in expected.values()))
+                    # Control: this term is zero here, and so are its first and third derivatives.
+                    here = inputs[1].to(DEVICE)
+                    planted = self.outside(inputs, expected, extra=lambda x: (x - here).square().sum((1, 2)))[1]
+                    self.assertEqual(set(planted), {k for k, order in ORDER.items() if order == "second"})
+
+    def test_each_order_against_differences_of_the_one_before(self):
+        g = torch.Generator().manual_seed(4)
+        reference, noise, v = (torch.randn(1, 1, 27 * 1024, generator=g, dtype=torch.float64).to(DEVICE)
+                               for _ in range(3))
+        reference, v = 0.1 * reference.clamp(-10, 10), 0.01 * v
+        degraded = 0.6 * reference + 0.01 * noise
+
+        def along(t, skew=0.0):
+            """The score and its derivatives at degraded + t * v, along v."""
+            t = torch.tensor(t, dtype=torch.float64, device=DEVICE, requires_grad=True)
+            x = degraded + t * v
+            x = x + skew * (x - x.detach())
+            out = [twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw.sum()]
+            for _ in range(self.ORDERS):
+                out.append(torch.autograd.grad(out[-1], t, create_graph=True)[0])
+            return torch.stack(out).detach().cpu()
+
+        def gaps(skew=0.0):
+            h = 1e-5
+            want = (along(h, skew) - along(-h, skew))[:-1] / (2 * h)
+            self.assertTrue((want.abs() > 1e-5).all(), want)
+            return ((along(0.0, skew)[1:] - want) / want).abs().tolist()
+
+        ordinary, planted = gaps(), gaps(1e-3)
+        report("derivatives against differences", gaps=ordinary, planted=planted)
+        self.assertLess(max(ordinary), 1e-5)
+        self.assertGreater(min(planted), 5e-4)
+
+    def test_vmap_refuses_under_other_transforms(self):
+        reference, degraded = (x.to(DEVICE) for x in derivative_inputs()["4,096 samples"])
+        for scorer in (twof.two_f_model_details, two_f_model_details_straight_through):
+            def score(x, r):
+                return scorer(reference=r, degraded=x, channel_dim=0).raw
+
+            for name, call in {
+                "vmap": lambda: vmap(score)(degraded, reference),
+                "vmap of grad": lambda: vmap(grad(score))(degraded, reference),
+                "grad of vmap": lambda: grad(lambda x: vmap(score)(x, reference).sum())(degraded),
+                "vmap of jvp": lambda: vmap(lambda x, r: jvp(lambda y: score(y, r), (x,), (x,))[1])(degraded, reference),
+                "vmap of the reference": lambda: vmap(score, in_dims=(None, 0))(degraded[0], reference),
+            }.items():
+                with self.subTest(name, scorer=scorer.__name__), self.assertRaisesRegex(
+                        RuntimeError, r"does not support torch\.func\.vmap"):
+                    call()
 
 
 if __name__ == "__main__":

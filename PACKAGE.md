@@ -106,11 +106,13 @@ stereo, use `channel_dim=-2` on `[..., 2, time]`.
 
 We scale both signals by 32,768 and cap both at 32,767 counts. We round targets
 to nearest-even PCM16. Predictions retain fractional counts below saturation.
-On `(32767/32768, 1]`, the forward map `min(32768 * x, 32767)` is constant, so
-its actual local inward derivative at `x = 1.0` and its interior derivative on
-`(32767/32768, 1)` are `0`. We clamp forward values to 32,767 counts and pass a
-straight-through surrogate with the `32767/32768` boundary slope (`32,768`
-counts per unit input). Spectral power uses a hardcoded
+The score is flat for a prediction sample in `(32767/32768, 1]`, so that sample
+receives zero gradient. If your optimizer projects onto the valid range, use
+`preds.clamp_(-1, 32767 / 32768)`. The scores are identical to those from
+`clamp_(-1, 1)`, and samples at that upper bound keep their inward gradient.
+Releases 0.9.2 through 0.9.6 passed an inward gradient here. If you project to
+1 and optimize 2f alone, samples that reach 1 stay there.
+Spectral power uses a hardcoded
 **`L_p = 92 dB SPL`** full-scale sine calibration
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 [`torch2fmodel/power.py:26`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/power.py#L26))
@@ -158,9 +160,11 @@ retaining the backward graph on the metric. Use `update` to accumulate only,
 `compute` synchronizes `float64` `sum_score` and `int64` `total` across an
 initialized `torch.distributed` process group, and it returns `NaN` when empty.
 While distributed synchronization is active, every `compute()` is a collective.
-We call it on all ranks every time, even on ranks without new examples. We use
-`compute_groups=False` in `MetricCollection` when metrics with different
-settings can produce identical states on the first batch.
+We call it on all ranks every time, even on ranks without new examples.
+After a manual `sync()`, `update()`, `forward()`, `merge_state()` and
+`load_state_dict()` raise. With `sync_on_compute=False`, `compute()` then returns
+the global mean until `unsync()`.
+Metrics with different settings keep separate totals in one `MetricCollection`.
 Running states keep `float64` and `int64` precision across module dtype casts,
 `.type(...)`, `.set_dtype(...)` and combined device/dtype moves. Keep
 `TwoFModel` outside `DistributedDataParallel` (or set `broadcast_buffers=False`
@@ -259,6 +263,8 @@ Larger steps may explain some or all of it, because we tuned the two gradients
 separately and they chose 3e-4, the largest rate we tried, and 1e-4. Overall the
 option did not improve on a plain multi-resolution STFT loss, alone or combined.
 In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
+The experiment gave samples above 32767/32768 an inward gradient. The option now
+gives them zero, and we have not repeated the experiment.
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support

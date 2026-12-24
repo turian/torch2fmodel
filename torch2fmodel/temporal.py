@@ -1,5 +1,4 @@
 """Temporal spreading for one McGill Basic FFT ear-model frame."""
-from contextlib import nullcontext
 from functools import lru_cache
 import math
 from typing import NamedTuple
@@ -7,7 +6,7 @@ from typing import NamedTuple
 import torch
 
 from ._basic_bands import BANDS_HZ
-from .reducers import _CudaTableCache, _cuda_device_guard, _normalize_device
+from .reducers import _building_table, _CudaTableCache, _cuda_device_guard, _is_functorch_wrapped, _normalize_device
 
 
 class TemporalSpread(NamedTuple):
@@ -27,8 +26,7 @@ def _mcgill_retention_eval(center_hz: torch.Tensor, tau_100: float) -> torch.Ten
 
 @lru_cache(maxsize=8)
 def _basic_retention_cpu(tau_100: float) -> torch.Tensor:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+    with _building_table():
         center = torch.tensor(BANDS_HZ, dtype=torch.float64, device="cpu")[:, 1]
         return _mcgill_retention_eval(center, tau_100)
 
@@ -69,7 +67,7 @@ def mcgill_retention(center_hz: torch.Tensor, tau_100: float) -> torch.Tensor:
             center_hz.device.type == "cuda"
             and not center_hz.requires_grad
             and torch.autograd.forward_ad.unpack_dual(center_hz).tangent is None
-            and not torch._C._functorch.is_functorch_wrapped_tensor(center_hz)
+            and not _is_functorch_wrapped(center_hz)
         ):
             with torch.amp.autocast(device_type="cpu", enabled=False):
                 retention = _mcgill_retention_eval(center_hz.detach().cpu(), tau_100)
