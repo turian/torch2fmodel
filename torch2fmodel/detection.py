@@ -45,11 +45,25 @@ def pool_detection(probability: torch.Tensor, steps: torch.Tensor) -> PooledDete
     return pooled
 
 
+def _product_with_zero(factors):
+    """Multiply along the last axis in pairs, without a division in any derivative."""
+    while factors.size(-1) > 1:
+        if factors.size(-1) % 2:
+            factors = torch.cat((factors, torch.ones_like(factors[..., :1])), -1)
+        factors = factors[..., 0::2] * factors[..., 1::2]
+    return factors[..., 0]
+
+
 def _pool_detection(probability, steps):
     p = probability.amax(dim=-2)
     q = steps.amax(dim=-2)
     # McGill rounds the complement before the reducer's strict Pc > 0.5 test.
-    pc = 1 - (1 - p).cumprod(dim=-1)[..., -1]
+    factors = 1 - p
+    # PyTorch's forward rule for cumprod divides by each factor, so a probability of exactly 1
+    # makes reverse over forward mode NaN. Such a row's product is exactly 0 either way.
+    zero = (factors == 0).any(-1)
+    ordered = torch.where(zero[..., None], 1.0, factors).cumprod(dim=-1)[..., -1]
+    pc = 1 - torch.where(zero, _product_with_zero(factors), ordered)
     qc = q.cumsum(dim=-1)[..., -1]
     return PooledDetection(pc, qc)
 
