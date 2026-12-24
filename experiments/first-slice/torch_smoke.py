@@ -10,7 +10,7 @@ import torch
 
 from detection.gradient import check_detection_gradient
 from excitation.domain import check_stage_domains
-from excitation.replay import gradient_and_floor
+from excitation.replay import captured_power_gradient, gradient_and_floor
 from excitation.wave_gradient import replay_wave_gradient
 from mcgill.replay_frames import frozen_probes
 from temporal.replay import replay_temporal
@@ -154,6 +154,7 @@ def main():
         "temporal_spreading": temporal,
         "power": power,
         "excitation_gradient_and_floor": gradient_and_floor(),
+        "captured_power_gradient": captured_power_gradient(),
         "status": "PASS",
     }, allow_nan=False))
 

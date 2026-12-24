@@ -147,10 +147,10 @@ def retained_rows(rows, i, native_plan):
     retained = native_plan.retained
     if not (rows.plans[i].bounds == native_plan.bounds and rows.plans[i].retained == retained):
         raise ValueError(f"Example {i} plan differs from {native_plan}")
-    actual = rows.retained_mask[i].nonzero().flatten().tolist()
-    eligible = rows.eligible_mask[i].nonzero().flatten().tolist()
-    if actual != list(retained) or eligible != [j for j in retained if j >= 24]:
-        raise ValueError(f"Example {i} wrong retained or eligible absolute frames: {actual}, {eligible}")
+    frames = torch.arange(rows.retained_mask.size(1))
+    expected = (frames >= retained.start) & (frames < retained.stop)
+    check_samples(f"Example {i}", "retained", 0, rows.retained_mask[i].cpu(), expected)
+    check_samples(f"Example {i}", "eligible", 0, rows.eligible_mask[i].cpu(), expected & (frames >= 24))
     times = slice(retained.start, retained.stop)
     return waveform._Precursors(rows.plans[i], rows.modulation[i, :, times].cpu(),
                                 rows.weights[i, :, times].cpu(), rows.probability[i, times].cpu(),
@@ -236,6 +236,20 @@ def verify_mixed(device):
                 raise
         else:
             raise ValueError("A swapped plan passed the batch check")
+
+        # Change one frame of the mask the reducer consumes and keep the plans.
+        rows = batch._batch_precursors(ref[:2].to(device), test[:2].to(device))
+        retained_rows(rows, 0, oracle[0][0].plan)
+        for name in ("retained", "eligible"):
+            mask = getattr(rows, f"{name}_mask").clone()
+            mask[0, 40] = False
+            try:
+                retained_rows(rows._replace(**{f"{name}_mask": mask}), 0, oracle[0][0].plan)
+            except ValueError as exc:
+                if str(exc) != f"Example 0 frame 40 {name}(): False != True":
+                    raise
+            else:
+                raise ValueError(f"A changed {name} mask passed the batch check")
 
         check([0, 1], 16)  # restored plans
         for order in ([0], [0, 1, 2], [2, 1, 0], [1, 0, 1]):
