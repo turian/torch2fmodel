@@ -189,7 +189,7 @@ any audio was compared).
   batched scoring. Inference and consumer GPUs have much lower theoretical
   FP64:FP32 throughput (1:32 on T4, 1:64 on L4, L40S and consumer RTX
   30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64` FP64), unbatched
-  `B = 1` scoring (`17.0x–17.6x` RTF) trails `8`-thread CPU (`22.8x–23.9x` RTF),
+  `B = 1` scoring in `0.9.3` (`17.0x–17.6x` RTF) trailed `8`-thread CPU (`22.8x–23.9x` RTF),
   although this gap does not isolate FP64 throttling. Large batches
   (`B = 64 × 10 s`) still reach `656.5x` RTF
   ([docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave)).
@@ -589,7 +589,7 @@ We plan reads on CPU and run float64 scoring on the input device.
 > batched scoring. Inference and consumer GPUs have much lower theoretical
 > FP64:FP32 throughput (1:32 on T4, 1:64 on L4, L40S and consumer RTX
 > 30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64` FP64), unbatched
-> `B = 1` (`17.0x–17.6x` RTF) trails `8`-thread CPU (`22.8x–23.9x` RTF),
+> `B = 1` in `0.9.3` (`17.0x–17.6x` RTF) trailed `8`-thread CPU (`22.8x–23.9x` RTF),
 > although this gap does not isolate FP64 throttling. Large batches
 > (`B = 64 × 10 s`) reach `656.5x` RTF
 > ([speed and memory frontier](#speed-and-memory-frontier)). T4, L40S and
@@ -822,14 +822,15 @@ Each cell gives latency, then RTF and, for CUDA, GPU memory.
   At `B = 64 × 10 s` it scores `640` audio-seconds in `974.8 ms` with
   `1,566.6 MiB` GPU memory. No tested `B ≤ 64, D ≤ 10 s` cell hit a
   batch-extent rejection.
-- **8-thread CPU beats L4 at `B = 1`.** `8`-thread CPU (`22.8x–23.9x` RTF) is
-  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF). L4 latency grows
+- **8-thread CPU beat L4 at `B = 1` in `0.9.3`.** `8`-thread CPU (`22.8x–23.9x` RTF) was
+  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF). [Later CUDA code](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave)
+  scores one clip in about a third of the time. In `0.9.3`, L4 latency grew
   sublinearly from `B = 1` to `B = 64` (`569.7 ms` → `974.8 ms` at `10 s`),
-  which suggests that unbatched L4 is bound by latency more than by FP64
+  which suggested that unbatched L4 was bound by latency more than by FP64
   throughput. We have not isolated the cause. Batched, the 8-thread CPU reaches
   `76.5x–91.6x` RTF (`~626×–730×` faster than persistent Octave across
-  `B = 8..64`). Single-thread CPU (`13.0x–14.1x` RTF) trails L4 CUDA by
-  `1.22×–1.31×` at `B = 1` and still runs `103×–116×` faster than persistent
+  `B = 8..64`). Single-thread CPU (`13.0x–14.1x` RTF) trailed L4 CUDA by
+  `1.22×–1.31×` at `B = 1` and still ran `103×–116×` faster than persistent
   Octave (`0.12x–0.13x` RTF).
 - **Differentiable forward+backward on L4 CUDA (`MEASURED`).** `B = 1 × 5 s`
   takes `631.2 ms` (`7.92x` RTF, `120.6 MiB` GPU memory) and `B = 8 × 5 s`
