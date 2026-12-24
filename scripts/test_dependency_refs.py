@@ -1,6 +1,7 @@
 """Verify immutable GitHub Actions pins and setup-uv SHA-256 checksum enforcement."""
 import json
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import types
@@ -32,6 +33,46 @@ class DependencyRefs(unittest.TestCase):
         self.assertEqual(pins("experiments/cuda/modal_isolation.py"), {modal, ("PyPI", "torchmetrics", "1.9.0")})
         for path in ("experiments/cuda/modal_stress.py", "experiments/cuda/modal_wheel.py"):
             self.assertEqual(pins(path), {modal})
+
+    def test_missing_loose_or_duplicated_build_backend_pin_fails(self):
+        tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=dependencies.ROOT, text=True).split("\0")
+        files = [name for name in tracked if name.startswith((".github/", "tools/")) or name == "pyproject.toml"]
+        pin, project, launcher = "uv-build==0.13.13", "pyproject.toml", "tools/cuda_audit.py"
+        constraints, release = dependencies.BUILD_CONSTRAINTS, dependencies.RELEASE_BUILD
+        cases = [
+            (project, '"uv_build==0.13.13"', "", "exactly one uv_build pin"),
+            (project, '"uv_build==0.13.13"', '"uv_build"', "exact pinned package"),
+            (project, '"uv_build==0.13.13"', '"uv_build == 0.13.13"', "exact pinned package"),
+            (project, '"uv_build==0.13.13"', '"uv_build>=0.13.13"', "exact pinned package"),
+            (project, '"uv_build==0.13.13"', '"uv_build==0.13.13", "uv-build==0.13.13"', "exactly one uv_build pin"),
+            (project, "uv_build==0.13.13", "uv_build==0.13.12", constraints),
+            (constraints, pin, "uv-build==0.13.12", "exactly one uv-build pin"),
+            (constraints, pin, "uv-build>=0.13.13", "exact pinned package"),
+            (constraints, pin, f"{pin} --hash=sha256:{'0' * 64}\n{pin}", "exactly one uv-build pin"),
+            (constraints, "--hash=sha256:", "--hash=md5:", "Expected SHA-256 hashes"),
+            (launcher, f'    "{pin}",\n', "", f"in {launcher}"),
+            (launcher, f'"{pin}"', '"uv-build"', "exact pinned package"),
+            (launcher, f'"{pin}"', '"uv-build==0.13.12"', f"in {launcher}"),
+            (launcher, f'"{pin}"', f'"{pin}", "{pin}"', f"in {launcher}"),
+            (release, "uv lock --check", "uv run --with uv_build==0.13.12 true", "Align uv-build"),
+            (release, "uv lock --check", "uv run --with uv-build true", "exact pinned package"),
+            (release, " --require-hashes", "", "hash-checked build backend"),
+        ]
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for name in files:
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_bytes((dependencies.ROOT / name).read_bytes())
+            dependencies.check_build_backend(root, files)
+            for name, old, new, message in cases:
+                with self.subTest(file=name, change=new):
+                    original = (root / name).read_text()
+                    self.assertIn(old, original)
+                    (root / name).write_text(original.replace(old, new))
+                    with self.assertRaisesRegex(SystemExit, message):
+                        dependencies.check_build_backend(root, files)
+                    (root / name).write_text(original)
+            dependencies.check_build_backend(root, files)
 
     def test_untracked_install_requests_fail(self):
         header = '# /// script\n# dependencies = ["modal==1.7.0"]\n# ///\n'
