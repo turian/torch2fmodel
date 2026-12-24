@@ -626,6 +626,7 @@ class Handoff(unittest.TestCase):
 
         for fixture, change, reason in (
             (os.environ, {"GITHUB_REF": "refs/heads/main"}, "exact release tag"),
+            (os.environ, {"GITHUB_REF": "refs/tags/v0.0.0"}, "exact release tag"),
             (os.environ, {"PRIOR_FRESH_ODAQ_VERSION": self.prior_version(), "ODAQ_RECEIPT_REF": ""},
              "PRIOR_FRESH_ODAQ_VERSION requires ODAQ_RECEIPT_REF"),
             (target, {"sha": "c" * 40}, "exact release tag"),
