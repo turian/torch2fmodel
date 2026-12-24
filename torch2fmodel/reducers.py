@@ -31,6 +31,17 @@ def _cuda_device_guard(device: torch.device):
     return nullcontext()
 
 
+# is_grads_batched=True and vectorize=True run PyTorch's legacy vmap. Function.apply
+# does not see it and attaches the graph to the batched wrapper, where the next
+# operation loses it. The value is right, but the derivative silently vanishes.
+_is_legacy_batched = getattr(torch._C._functorch, "is_legacy_batchedtensor", lambda _: False)
+
+
+def _records_legacy_batch(grad_out: torch.Tensor) -> bool:
+    """Whether this backward builds a graph under legacy vmap, where Function.apply drops it."""
+    return torch.is_grad_enabled() and _is_legacy_batched(grad_out)
+
+
 def _autocast_disabled(device: torch.device):
     """Disable autocast for CPU/CUDA without touching unsupported device types like meta."""
     if device.type in ("cpu", "cuda"):
@@ -494,7 +505,8 @@ class _WeightedChannelMean(torch.autograd.Function):
                 w_s = _scale_pow2(w, shift_w)
                 w_total_s = w_s.cumsum(-1)[..., -1:]
                 return grad_out.unsqueeze(-1) * (w_s / w_total_s), None
-            grad_x, grad_w = _WeightedChannelMeanBackward.apply(
+            first = _WeightedChannelMeanBackward
+            grad_x, grad_w = (first.forward if _records_legacy_batch(grad_out) else first.apply)(
                 grad_out, x, w, shift_w, need_x
             )
             return grad_x, grad_w
@@ -990,7 +1002,8 @@ class _SafeLog10Mean(torch.autograd.Function):
         if not ctx.needs_input_grad[0]:
             return None, None
         with _cuda_device_guard(total.device):
-            return _SafeLog10MeanBackward.apply(grad_out, total), None
+            first = _SafeLog10MeanBackward
+            return (first.forward if _records_legacy_batch(grad_out) else first.apply)(grad_out, total), None
 
 
 def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
