@@ -234,7 +234,10 @@ def _run_wrapped_compute(
     metric: "TwoFModel", synced: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Tensor:
     with _cuda_device_guard(metric.sum_score.device):
-        dist_sync = _distributed_sync_active(metric)
+        # After a manual sync() the totals are global, so the cached local mean is
+        # stale. TorchMetrics also unsyncs as compute() returns, so the global mean
+        # must not be cached for the local totals either.
+        dist_sync = _distributed_sync_active(metric) or metric._is_synced
         if not dist_sync and (metric._computed is not None or not metric._to_sync):
             return synced(*args, **kwargs)
         # When distributed synchronization is active, bypass and do not retain
@@ -387,7 +390,8 @@ class TwoFModel(Metric):
             self.total = self.total.detach().clone()
 
     def reset(self) -> None:
-        with _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        # An interrupted reset must not leave a zero sum beside the old count.
+        with _exit_inference(), _cuda_device_guard(self.sum_score.device), self._restore_on_error():
             super().reset()
 
     def _check_call_inputs(self, preds: Tensor, target: Tensor) -> None:

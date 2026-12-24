@@ -860,6 +860,17 @@ def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gl
         assert local_only._computed is cached_local
         assert local_only.compute() is cached_local
 
+        # A cached local mean must not answer for the synced totals, or the reverse.
+        # TorchMetrics unsyncs by itself when this compute() returns.
+        manual = twof.TwoFModel(channel_dim=-2, sync_on_compute=False).to(device)
+        manual.update(p2[rank + 1:rank + 2], t2[rank + 1:rank + 2])
+        assert abs(expected_1.item() - s2[rank + 1].item()) > 0.01
+        for _ in range(2):
+            torch.testing.assert_close(manual.compute(), s2[rank + 1], rtol=0, atol=1e-12)
+            manual.sync()
+            torch.testing.assert_close(manual.compute(), expected_1, rtol=0, atol=1e-12)
+            assert manual.total.item() == 1
+
         _check_uneven_gradient(rank, p2, t2)
         _check_rank_overflow(rank, device)
 
@@ -951,6 +962,22 @@ class DistributedTwoFModel(unittest.TestCase):
     )
     def test_two_rank_nccl_uneven_updates_after_compute_without_reset(self):
         self._run_two_rank_subprocess("--dist-uneven-cache-nccl-worker", timeout=45)
+
+    def test_interrupted_reset_keeps_the_sum_and_count_together(self):
+        class _Interrupting(torch.Tensor):
+            def detach(self):
+                raise KeyboardInterrupt
+
+        (preds, target), _ = _joint_stereo_batches()
+        metric = twof.TwoFModel()
+        metric.update(preds, target)
+        expected = metric.compute().item()
+        # TorchMetrics clears sum_score, then asks for the default count.
+        metric._defaults["total"] = torch.tensor(0).as_subclass(_Interrupting)
+        with self.assertRaises(KeyboardInterrupt):
+            metric.reset()
+        metric.update(preds, target)
+        self.assertAlmostEqual(metric.compute().item(), expected, delta=1e-12)
 
     def test_rank_total_can_overflow_to_a_positive_number(self):
         limit = torch.iinfo(torch.int64).max
