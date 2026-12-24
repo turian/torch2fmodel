@@ -1239,6 +1239,10 @@ def _metric_snapshot(metric) -> tuple:
     )
 
 
+def _modes() -> tuple[bool, bool]:
+    return torch.is_inference_mode_enabled(), torch.is_grad_enabled()
+
+
 def _trace_points(invoke, metric) -> list[tuple[str, str, int, str]]:
     points: list[tuple[str, str, int, str]] = []
 
@@ -1265,8 +1269,8 @@ def _interrupt_stops(points) -> list[int]:
     ]
 
 
-def _interrupt_raises(invoke, metric, stop: int) -> bool:
-    """Raise KeyboardInterrupt at one trace event and report whether the caller sees it."""
+def _interrupt_raises(invoke, metric, stop: int) -> KeyboardInterrupt | None:
+    """Raise KeyboardInterrupt at one trace event and return it if the caller sees it."""
     seen = 0
 
     def interrupt(frame, event, arg):
@@ -1281,11 +1285,11 @@ def _interrupt_raises(invoke, metric, stop: int) -> bool:
     sys.settrace(interrupt)
     try:
         invoke(metric)
-    except KeyboardInterrupt:
-        return True
+    except KeyboardInterrupt as error:
+        return error
     finally:
         sys.settrace(None)
-    return False
+    return None
 
 
 def _losing_late_interrupts(call):
@@ -1434,6 +1438,11 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
         # Sweeping every trace point inside metric.py and torch's grad_mode.py
         # (plus every 10th point elsewhere) hits TorchMetrics' set_grad_enabled
         # and no_grad transitions as well as the restore path.
+        # An inference-mode caller also reaches every exit from inference mode.
+        # The interrupt is caught inside the caller's block, and a guard that its
+        # traceback keeps alive would switch the thread back into inference mode
+        # when it is released after the block.
+        # https://github.com/turian/torchzimtohrli/issues/257
         preds = torch.tensor([0.2, -0.3])
         target = torch.tensor([0.0, 0.1])
         next_preds = torch.tensor([-0.4, 0.5])
@@ -1461,7 +1470,7 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
 
         with patch.object(metric_module, "two_f_model", _fast_stub_score):
             try:
-                for mode in ("forward", "update", "forward_sync", "merge_state"):
+                for mode in ("forward", "update", "forward_sync", "merge_state", "reset", "construct"):
                     sync = mode == "forward_sync"
 
                     def make_metric(cls=twof.TwoFModel, sync=sync):
@@ -1481,37 +1490,53 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                     elif mode == "update":
                         invoke = lambda m: m.update(next_preds, next_target)  # noqa: E731
                         expected_delta = (float(_fast_stub_score(next_preds, next_target).item()), 1, 1)
-                    else:
+                    elif mode == "merge_state":
                         invoke = lambda m, d=donor: m.merge_state(d)  # noqa: E731
                         expected_delta = (float(donor.sum_score.item()), int(donor.total.item()), 0)
+                    elif mode == "reset":
+                        invoke = lambda m: m.reset()  # noqa: E731
+                        expected_delta = (
+                            -float(donor.sum_score.item()), -int(donor.total.item()), -donor.update_count
+                        )
+                    else:
+                        invoke = lambda m: twof.TwoFModel()  # noqa: E731
+                        expected_delta = None  # The existing metric is not touched.
 
-                    for grad_enabled in (True, False):
-                        with self.subTest(mode=mode, grad_enabled=grad_enabled):
+                    for caller in ("grad", "no_grad", "inference"):
+                        grad_enabled = caller != "no_grad"  # The mode around the caller's block.
+                        context = torch.inference_mode if caller == "inference" else contextlib.nullcontext
+                        with self.subTest(mode=mode, caller=caller):
                             _restore_autocast()
                             torch.set_grad_enabled(grad_enabled)
-                            invoke(make_metric())
-                            points = _trace_points(invoke, make_metric())
+                            with context():
+                                entry = _modes()
+                                invoke(make_metric())
+                                points = _trace_points(invoke, make_metric())
                             selected = _interrupt_stops(points)
                             self.assertTrue(selected)
                             for stop in selected:
                                 torch.set_grad_enabled(grad_enabled)
                                 metric = make_metric()
                                 before = _metric_snapshot(metric)
-                                raised = _interrupt_raises(invoke, metric, stop)
+                                with context():
+                                    kept = _interrupt_raises(invoke, metric, stop)
+                                    inside = _modes()
                                 # An interrupt while entering or leaving torch.amp.autocast, in
                                 # metric.py or in PyTorch, can leave its thread-local nesting
                                 # counter elevated. Later calls would then make fewer events
                                 # and could end before their last stop.
                                 _restore_autocast()
-                                self.assertTrue(
-                                    raised,
-                                    f"{mode}@{stop} ({points[stop - 1]}) swallowed KeyboardInterrupt",
-                                )
+                                where = f"{mode}@{stop} ({points[stop - 1]})"
+                                self.assertIsNotNone(kept, f"{where} swallowed KeyboardInterrupt")
+                                self.assertEqual(inside, entry, f"{where} changed modes in the block")
+                                self.assertEqual(_modes(), (False, grad_enabled), f"{where} left modes")
+                                kept = None  # The traceback can hold the last reference to a guard.
+                                gc.collect(0)
                                 self.assertEqual(
-                                    torch.is_grad_enabled(),
-                                    grad_enabled,
-                                    f"{mode}@{stop} ({points[stop - 1]}) flipped grad mode",
+                                    _modes(), (False, grad_enabled), f"{where} changed modes on release"
                                 )
+                                self.assertFalse(metric.sum_score.is_inference(), where)
+                                self.assertFalse(metric.total.is_inference(), where)
                                 if metric.total.item() == before[1].item():
                                     self._assert_snapshot_unchanged(metric, before)
                                 else:
