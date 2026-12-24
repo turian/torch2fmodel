@@ -394,15 +394,75 @@ We require `PASS public archive handoff` and match the attempt, artifact ID,
 ZIP digest and distribution hashes to the candidate we measured.
 
 Record CPU and [CUDA](../experiments/cuda/README.md)
-results on this wheel with full audio where permitted. The command only stages
-inputs. For [comparable timing](performance.md#comparable-release-measurements)
+results on this wheel with full audio where permitted. For
+[comparable timing](performance.md#comparable-release-measurements)
 use one measurement per dedicated worker. Save hardware, runtime, hashes,
 harness SHA, outcomes and teardown. Mark missing measurements explicitly.
 
+### Which GPUs must each release run on?
+
+The [shared GPU list](https://github.com/turian/verify2fmodel/blob/main/scripts/gpu-matrix.yaml)
+is the authority. If this table differs from it, we follow the list and
+correct the table. We run each row on the qualified wheel, with the image
+profile that the [wheel launcher](../experiments/cuda/modal_wheel.py) selects
+by default.
+
+| `--gpu` | Compute capability | Device we record | Image profile | In the shared list |
+| --- | --- | --- | --- | --- |
+| `T4` | 7.5 | Tesla T4 | `cu126` | required |
+| `A10` | 8.6 | NVIDIA A10 or A10G | `cu126` | required |
+| `A100-40GB` | 8.0 | NVIDIA A100-SXM4-40GB | `cu126` | required |
+| `L40S` | 8.9 | NVIDIA L40S | `cu126` | required |
+| `H200` | 9.0 | NVIDIA H200 | `cu126` | required |
+| `B200` | 10.0 | NVIDIA B200 | `cu130` | required |
+| `RTX-PRO-6000` | 12.0 | NVIDIA RTX PRO 6000 Blackwell Server Edition | `cu130` | required |
+| `B300` | 10.3 | NVIDIA B300 SXM6 AC | `cu130` | advisory |
+
+The [`cuda.json` reader](https://github.com/turian/verify2fmodel/blob/main/scripts/cuda_matrix.rs)
+is stricter than the list. It requires all eight rows, including `B300`, and
+accepts no substitute device. The launcher also offers `H100!`, and the list
+tolerates an H100 or an 80 GB A100 with a warning, but neither completes a
+release record.
+
+We run one row at a time from the reviewed checkout, with the Modal SDK
+login set up. Each run rents one GPU for at most 300 seconds. Without `--run`
+the launcher only stages and checks the inputs. A nonzero exit is a result to
+record, so we keep the log and do not rerun until it passes.
+
 ```sh
-uv --no-config run --no-project --python 3.12 python experiments/cuda/modal_wheel.py \
-  --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit"
+logs=${logs:-$(mktemp -d)}
+log=$logs/${sku:?GPU from the table}.log
+status=0
+uv --no-config run --python 3.12 --script experiments/cuda/modal_wheel.py \
+  --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
+  --gpu "$sku" --run > "$log" 2>&1 || status=$?
+printf '%s exit=%s log=%s\n' "$sku" "$status" "$log"
+sha256sum "$log"
 ```
+
+We also require [device isolation on two L40S](../experiments/cuda/README.md#checking-the-installed-wheel-on-two-l40s-devices).
+This rents two GPUs for at most 180 seconds. It also records whether NVRTC
+was mapped before and during scoring.
+
+```sh
+uv --no-config run --python 3.12 --script experiments/cuda/modal_isolation.py \
+  --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
+  --probe "$(git rev-parse HEAD)" --run
+```
+
+These commands do not complete the [shared release matrix](https://github.com/turian/verify2fmodel/issues/239),
+and we report each gap with the release.
+
+- The `cuda.json` reader accepts only the 0.9.5 and 0.9.6 archives and version
+  1.0.0. A record for any other version fails `--cuda-check` until
+  verify2fmodel admits it.
+- Its two-device entry expects 16 passing tests, on two L40S for 0.9.6 and
+  two L4 for 1.0.0. The isolation probe above runs more tests on two L40S, so
+  its result cannot fill that entry as it stands.
+- The `cu126` image holds PyTorch 2.13.0. No launcher here runs the wheel on
+  the lowest PyTorch that the package allows.
+- No launcher here runs L40S ODAQ, the Hugging Face H200 check on driver 580,
+  a GPU install from PyPI after publication or periodic GPU monitoring.
 
 ### Record the CUDA evidence for each device
 
