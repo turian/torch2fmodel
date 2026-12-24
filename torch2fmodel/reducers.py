@@ -1,5 +1,5 @@
 """McGill Basic temporal reductions on ordered, retained frame precursors."""
-from contextlib import nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 import math
 import threading
 from typing import Any, NamedTuple
@@ -47,6 +47,11 @@ def _legacy_level(x: torch.Tensor) -> int:
     """Return the innermost legacy vmap level that batches x, or 0."""
     level = 0
     while _is_legacy_batched(x):
+        if level == 64:  # PyTorch's kVmapNumLevels. A torch.func wrapper hides the batch from us.
+            raise RuntimeError(
+                "torch2fmodel cannot differentiate this batched gradient inside a torch.func transform; "
+                "compute its rows one at a time, without is_grads_batched=True or vectorize=True"
+            )
         level += 1
         # A tensor without this level gains a dimension of the size we pass, here 0.
         inside = torch._remove_batch_dim(x, level, 0, 0)
@@ -63,8 +68,6 @@ def _apply(function: type[torch.autograd.Function], *args: Any) -> Any:
     derivative silently vanishes. We apply the Function to the tensors inside the
     wrappers instead, with the batch as their first dimension, and wrap the results.
     """
-    if not torch.is_grad_enabled():
-        return function.apply(*args)
     tensors = [a for a in args if isinstance(a, torch.Tensor)]
     level = max(map(_legacy_level, tensors))
     if level == 0:
@@ -130,6 +133,32 @@ def _reject_vmap(*values: Any) -> None:
             value = _get_unwrapped(value)
 
 
+def _outside_func_transforms() -> AbstractContextManager[Any]:
+    """Suspend active ``torch.func`` transforms while we make tensors that outlive them.
+
+    A transform wraps every tensor created inside it, even from unrelated inputs. Kept in
+    metric state, such a wrapper later breaks pickling, ``deepcopy`` and ``.numpy()``. Kept
+    in a table that later calls reuse, it breaks every later transform in the process.
+    """
+    peek = getattr(torch._C._functorch, "peek_interpreter_stack", None)
+    if peek is None or peek() is None:
+        return nullcontext()
+    try:
+        from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack
+    except ImportError:
+        return nullcontext()
+    return temporarily_clear_interpreter_stack()
+
+
+@contextmanager
+def _building_table():
+    """Leave torch.func transforms, inference mode, autograd and CPU autocast."""
+    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+    with _outside_func_transforms(), exit_inference, torch.no_grad():
+        with torch.amp.autocast(device_type="cpu", enabled=False):
+            yield
+
+
 class _CudaCacheInfo(NamedTuple):
     hits: int
     misses: int
@@ -178,8 +207,7 @@ class _CudaTableCache:
                 self._hits += 1
                 return val
         cpu_args = args[:-1]
-        exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-        with exit_inference, torch.no_grad(), torch.cuda.device(device):
+        with _building_table(), torch.cuda.device(device):
             cpu_val = self._cpu_fn(*cpu_args)
             with self._lock:
                 pinned = self._pinned.get(cpu_args)
@@ -332,6 +360,12 @@ def _anchor_active_ref(x: torch.Tensor, w: torch.Tensor) -> tuple[torch.Tensor, 
     return pos, x_ref
 
 
+def _keep_unweighted(r_u: torch.Tensor, er: torch.Tensor, r: torch.Tensor, pos: torch.Tensor) -> torch.Tensor:
+    """Put back entries of r with zero weight. They add nothing to a weighted sum, except its derivative by w."""
+    rest = _scale_pow2(r, -er)
+    return torch.where(pos | ~torch.isfinite(rest), r_u, rest)
+
+
 def _weighted_mean_shifted(
     x: torch.Tensor,
     w: torch.Tensor,
@@ -349,6 +383,7 @@ def _weighted_mean_shifted(
     r = x - x_ref
     r_active = torch.where(pos, r, 0.0)
     r_u, er = _row_normalize_pow2(r_active)
+    r_u = _keep_unweighted(r_u, er, r, pos)
     mean_r_u = (r_u * w_s).cumsum(-1)[..., -1:] / w_total_s
     mean_r = _scale_pow2(mean_r_u, er)
     return x_ref, r, mean_r
@@ -442,6 +477,7 @@ def _project_x_tangent(
     r = x - x_ref
     r_active = torch.where(pos, r, 0.0)
     r_u, er = _row_normalize_pow2(r_active)
+    r_u = _keep_unweighted(r_u, er, r, pos)
     sum_wr_u = (r_u * w_s_u).cumsum(-1)[..., -1:]
     er_el = _frexp_exp(r)
     r_el_u = _scale_pow2(r, -er_el)
@@ -482,6 +518,20 @@ def _weighted_mean_jvp_dw(
     _, _, perp_m, perp_e = _project_weight_tangent(w_s_u, w_total_u, dw)
     dot_u, e_dot = _scaled_dot_pair(delta, perp_m, perp_e)
     return (dot_u / w_total_u) / w_total_u, eff_shift + e_dot
+
+
+def _keep_outer_forward_mode():
+    """Turn forward mode back on inside a custom jvp.
+
+    PyTorch turns it off while it calls the method. The operations inside would then
+    silently lose the tangents of an enclosing torch.func.jvp or jacfwd. Pass the saved
+    tensors through _primals too: we get their tangents of the current level as arguments.
+    """
+    return forward_ad._set_fwd_grad_enabled(True)
+
+
+def _primals(*tensors: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    return tuple(forward_ad.unpack_dual(t).primal for t in tensors)
 
 
 class _WeightedChannelMean(torch.autograd.Function):
@@ -529,17 +579,15 @@ class _WeightedChannelMean(torch.autograd.Function):
         x, w = inputs
         with _cuda_device_guard(w.device):
             shift_w = _weight_shift(w)
-        ctx.save_for_backward(x, w, shift_w)
+        # Under vmap, PyTorch assumes that both lists hold the same tensors.
+        ctx.save_for_backward(x, w, output, shift_w)
         ctx.save_for_forward(x, w, output, shift_w)
 
     @staticmethod
     def jvp(ctx, dx, dw):
         x, w, means, shift_w = ctx.saved_for_forward
-        # PyTorch turns forward mode off while it calls this method. The operations below would
-        # then silently lose the tangents of an enclosing torch.func.jvp or jacfwd. We turn it on
-        # and drop only the tangents that we get here as dx and dw.
-        with _cuda_device_guard(x.device), forward_ad._set_fwd_grad_enabled(True):
-            x, w = (forward_ad.unpack_dual(t).primal for t in (x, w))
+        with _cuda_device_guard(x.device), _keep_outer_forward_mode():
+            x, w = _primals(x, w)
             w_s = _scale_pow2(w, shift_w)
             w_total_s = w_s.cumsum(-1)[..., -1:]
             tangent = None
@@ -565,7 +613,7 @@ class _WeightedChannelMean(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
-        x, w, shift_w = ctx.saved_tensors
+        x, w, _, shift_w = ctx.saved_tensors
         need_x, need_w = ctx.needs_input_grad
         if not need_x and not need_w:
             return None, None
@@ -711,6 +759,44 @@ def _weighted_mean_bwd_vjp(
     return d_grad_out, d_x, d_w
 
 
+def _weighted_mean_vjp_vjp(
+    grad_out: torch.Tensor,
+    x: torch.Tensor,
+    w: torch.Tensor,
+    shift_w: torch.Tensor,
+    a: torch.Tensor | None,
+    b: torch.Tensor | None,
+    v_g: torch.Tensor | None,
+    c: torch.Tensor | None,
+    d: torch.Tensor | None,
+) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
+    """Return the gradient by (grad_out, x, w) of v_g * first + grad_out * second.
+
+    first is the derivative of the mean m along (a, b), and second its second derivative
+    along (a, b) and (c, d), for steps in (x, w). A third derivative needs this. Both follow
+    from differentiating m * sum(w) = sum(x * w).
+    """
+    def total(t):
+        return t.cumsum(-1)[..., -1:]
+
+    a, b, c, d = (torch.zeros_like(x) if t is None else t for t in (a, b, c, d))
+    b, d, w_s = (_scale_pow2(t, shift_w) for t in (b, d, w))  # The mean ignores the scale of w.
+    g = grad_out.unsqueeze(-1)
+    v = torch.zeros_like(g) if v_g is None else v_g.unsqueeze(-1)
+    w_total, b_total, d_total = total(w_s), total(b), total(d)
+    p = w_s / w_total
+    slope = _weighted_mean_delta(x, w, w_s, w_total) / w_total  # The derivative of m by w.
+    first_ab, first_cd = total(a * p) + total(b * slope), total(c * p) + total(d * slope)
+    second = (total(a * d + c * b) - first_ab * d_total - first_cd * b_total) / w_total
+    # The derivatives of first_ab and first_cd by x, then by w.
+    ab_x, cd_x = (b - p * b_total) / w_total, (d - p * d_total) / w_total
+    ab_w = (a - first_ab - slope * b_total) / w_total
+    cd_w = (c - first_cd - slope * d_total) / w_total
+    by_x = v * ab_x - g * (ab_x * d_total + cd_x * b_total) / w_total
+    by_w = v * ab_w - g * (second + ab_w * d_total + cd_w * b_total) / w_total
+    return second.squeeze(-1), by_x, _scale_pow2(by_w, shift_w)
+
+
 class _WeightedChannelMeanVjp(torch.autograd.Function):
     """Linear second-backward map of _WeightedChannelMean with normalized adjoint.
 
@@ -741,7 +827,8 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
         gg_x, gg_w, grad_out, x, w, shift_w, need_g, need_x, need_w = inputs
         ctx.has_gg_x = gg_x is not None
         ctx.has_gg_w = gg_w is not None
-        ctx.save_for_backward(grad_out, x, w, shift_w)
+        ctx.needs = need_g, need_x, need_w
+        ctx.save_for_backward(grad_out, x, w, shift_w, gg_x, gg_w)
 
     @staticmethod
     def vmap(info, in_dims, gg_x, gg_w, grad_out, x, w, shift_w, need_g, need_x, need_w):
@@ -768,21 +855,24 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, v_g: torch.Tensor | None, v_x: torch.Tensor | None, v_w: torch.Tensor | None):
-        grad_out, x, w, shift_w = ctx.saved_tensors
+        grad_out, x, w, shift_w, gg_x, gg_w = ctx.saved_tensors
         need_gg_x = ctx.has_gg_x and ctx.needs_input_grad[0]
         need_gg_w = ctx.has_gg_w and ctx.needs_input_grad[1]
-        if not need_gg_x and not need_gg_w:
-            return (None,) * 9
+        need_points = ctx.needs_input_grad[2:5]
+        d_gg_x = d_gg_w = None
+        d_points = [None, None, None]
         with _cuda_device_guard(x.device):
-            d_gg_x, d_gg_w = _weighted_mean_bwd_jvp(
-                grad_out, x, w, shift_w, v_g, v_x, v_w, need_x=need_gg_x
-            )
+            if need_gg_x or need_gg_w:
+                d_gg_x, d_gg_w = _weighted_mean_bwd_jvp(
+                    grad_out, x, w, shift_w, v_g, v_x, v_w, need_x=need_gg_x
+                )
+            if any(need_points):
+                points = _weighted_mean_vjp_vjp(grad_out, x, w, shift_w, gg_x, gg_w, v_g, v_x, v_w)
+                d_points = [d if need else None for d, need in zip(points, need_points, strict=True)]
         return (
             d_gg_x if need_gg_x else None,
             d_gg_w if need_gg_w else None,
-            None,
-            None,
-            None,
+            *d_points,
             None,
             None,
             None,
@@ -791,10 +881,7 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
 
 
 class _WeightedChannelMeanBackward(torch.autograd.Function):
-    """Differentiable backward of _WeightedChannelMean without 2^shift_w cotangent overflow.
-
-    Supports derivatives up to second order of _WeightedChannelMean.
-    """
+    """Differentiable backward of _WeightedChannelMean without 2^shift_w cotangent overflow."""
 
     @staticmethod
     def forward(
@@ -843,7 +930,8 @@ class _WeightedChannelMeanBackward(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dg, dx, dw, dshift, dneed_x):
         grad_out, x, w, shift_w = ctx.saved_for_forward
-        with _cuda_device_guard(x.device):
+        with _cuda_device_guard(x.device), _keep_outer_forward_mode():
+            grad_out, x, w = _primals(grad_out, x, w)
             return _weighted_mean_bwd_jvp(
                 grad_out, x, w, shift_w, dg, dx, dw, need_x=ctx.need_x
             )
@@ -925,6 +1013,14 @@ def _scaled_log10_d2(a: torch.Tensor, b: torch.Tensor, t: torch.Tensor) -> torch
     return _scale_pow2_safe(mantissa, ea + eb - 2 * et) + 0.0
 
 
+def _scaled_log10_d3(a: torch.Tensor, b: torch.Tensor, c: torch.Tensor, t: torch.Tensor) -> torch.Tensor:
+    """Evaluate 2 * (a * b * c) / (t^3 * ln(10)) for finite t > 0 without intermediate overflow or 0*inf=NaN."""
+    ea, eb, ec, et = map(_frexp_exp, (a, b, c, t))
+    a_u, b_u, c_u, t_u = (_scale_pow2(x, -e) for x, e in ((a, ea), (b, eb), (c, ec), (t, et)))
+    mantissa = 2 * (a_u * b_u * c_u) / ((t_u * t_u * t_u) * _LN10)
+    return _scale_pow2_safe(mantissa, ea + eb + ec - 3 * et) + 0.0
+
+
 class _SafeLog10MeanVjp(torch.autograd.Function):
     """Linear second-backward map of _SafeLog10Mean with normalized adjoint.
 
@@ -948,8 +1044,8 @@ class _SafeLog10MeanVjp(torch.autograd.Function):
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        _gg_t, grad_out, total, _need_g, _need_t = inputs
-        ctx.save_for_backward(grad_out, total)
+        gg_t, grad_out, total, _need_g, _need_t = inputs
+        ctx.save_for_backward(gg_t, grad_out, total)
 
     @staticmethod
     def vmap(info, in_dims, gg_t, grad_out, total, need_g, need_t):
@@ -970,26 +1066,34 @@ class _SafeLog10MeanVjp(torch.autograd.Function):
 
     @staticmethod
     def backward(ctx, v_g: torch.Tensor | None, v_t: torch.Tensor | None):
-        grad_out, total = ctx.saved_tensors
-        if not ctx.needs_input_grad[0]:
-            return None, None, None, None, None
+        gg_t, grad_out, total = ctx.saved_tensors
+        need_gg, need_g, need_t = ctx.needs_input_grad[:3]
         with _cuda_device_guard(total.device):
-            d_gg_t = None
-            if v_g is not None:
-                d_gg_t = _scaled_log10_d1(v_g, total)
-            if v_t is not None:
-                t_term = _scaled_log10_d2(grad_out, v_t, total)
-                d_gg_t = t_term if d_gg_t is None else d_gg_t + t_term
-            if d_gg_t is None:
-                d_gg_t = torch.zeros_like(total)
-            return d_gg_t, None, None, None, None
+            d_gg_t = d_grad_out = d_total = None
+            if need_gg:
+                if v_g is not None:
+                    d_gg_t = _scaled_log10_d1(v_g, total)
+                if v_t is not None:
+                    t_term = _scaled_log10_d2(grad_out, v_t, total)
+                    d_gg_t = t_term if d_gg_t is None else d_gg_t + t_term
+                if d_gg_t is None:
+                    d_gg_t = torch.zeros_like(total)
+            # A third derivative also needs the gradient by grad_out and total.
+            if need_g and v_t is not None:
+                d_grad_out = _scaled_log10_d2(gg_t, v_t, total)
+            if need_t:
+                if v_g is not None:
+                    d_total = _scaled_log10_d2(gg_t, v_g, total)
+                if v_t is not None:
+                    t_term = _scaled_log10_d3(grad_out, gg_t, v_t, total)
+                    d_total = t_term if d_total is None else d_total + t_term
+            return d_gg_t, d_grad_out, d_total, None, None
 
 
 class _SafeLog10MeanBackward(torch.autograd.Function):
     """Differentiable first derivative of _SafeLog10Mean: grad_out / (total * ln(10)).
 
-    Supports derivatives up to second order of _SafeLog10Mean across reverse,
-    forward, jvp, hessian, vmap, and torch.autograd.functional.hvp.
+    Works across reverse, forward, jvp, hessian, vmap, and torch.autograd.functional.hvp.
     """
 
     @staticmethod
@@ -1018,7 +1122,8 @@ class _SafeLog10MeanBackward(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dg, dt):
         grad_out, total = ctx.saved_for_forward
-        with _cuda_device_guard(total.device):
+        with _cuda_device_guard(total.device), _keep_outer_forward_mode():
+            grad_out, total = _primals(grad_out, total)
             tangent = None
             if dg is not None:
                 tangent = _scaled_log10_d1(dg, total)

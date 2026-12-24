@@ -271,12 +271,18 @@ class StraightThrough(unittest.TestCase):
         self.assertClose(mapped, weights[:, None] * gradient)
         with torch.no_grad():
             self.assertTrue(same_bits(torch.func.vmap(lambda w: w * raw(x))(weights), weights * raw(x)))
-        # PyTorch cannot carry the gradient of x out of vmap. It must raise, in forward or
-        # backward depending on its version, and never return a wrong gradient.
+        # x is differentiated outside vmap.
+        want = weights.sum() * gradient
+        self.assertClose(torch.autograd.grad(torch.func.vmap(lambda w: w * raw(x))(weights).sum(), x)[0], want)
+        # PyTorch may refuse this with a checkpoint, but it must never return a wrong gradient.
         # Under python -O, Torch 2.8.0 skips its own assertion and raises TypeError.
-        for score in (raw, lambda x: checkpoint(raw, x, use_reentrant=False, determinism_check="none")):
-            with self.assertRaises((RuntimeError, AssertionError, TypeError)):
-                torch.autograd.grad(torch.func.vmap(lambda w: w * score(x))(weights).sum(), x)
+        try:
+            mapped = torch.func.vmap(
+                lambda w: w * checkpoint(raw, x, use_reentrant=False, determinism_check="none"))(weights)
+            got = torch.autograd.grad(mapped.sum(), x)[0]
+        except (RuntimeError, AssertionError, TypeError):
+            return
+        self.assertClose(got, want)
 
     def test_a_released_call_during_a_surrogate_call_keeps_its_own_gradient(self):
         args = self.target[0], self.preds[0]

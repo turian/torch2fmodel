@@ -82,7 +82,14 @@ def _detection(reference, test, pool=_pool_detection, *, straight_through=False)
     sensitivity = torch.where(positive, 5.95072 * _cpu_pow(6.39468 / x, 1.71332)
                               + (-0.198719) + x * polynomial, 1e30)
     exponent = torch.where(ref_louder, 4, 6)
-    exponent_arg = _cpu_pow(signed_db / sensitivity, exponent)
+    ratio = signed_db / sensitivity
+    # The exponents are even, so the sign does not matter to the value. PyTorch's reverse over
+    # forward mode takes the logarithm of the base, which must therefore be positive.
+    different = signed_db != 0
+    exponent_arg = torch.where(different, _cpu_pow(torch.where(different, ratio.abs(), 1.0), exponent), 0.0)
+    # 0.5**x is 0 from 1100 on, and so are its derivatives. The limit also zeroes them, so that
+    # a tiny excitation cannot give 0 times an overflow.
+    exponent_arg = exponent_arg.clamp_max(1100)
     raw_prob = 1 - _cpu_pow(0.5, exponent_arg)
     # Non-RNE libm/FMA rounding can push 0.5**x a few ULPs above 1.0 for tiny
     # x >= 0 (e.g. raw_prob == -2^-52). Guard strictly on small negative roundoff

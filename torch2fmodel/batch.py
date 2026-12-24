@@ -1,5 +1,4 @@
 """Fixed-length batches for the historical 48 kHz McGill waveform scorer."""
-from contextlib import nullcontext
 from functools import lru_cache
 from typing import NamedTuple
 
@@ -16,6 +15,7 @@ from .reducers import (
     _CudaTableCache,
     _SafeLog10Mean,
     _WeightedChannelMean,
+    _building_table,
     _check_supported_device,
     _cuda_device_guard,
     _normalize_device,
@@ -28,8 +28,7 @@ from .waveform import WaveformFeatures
 
 @lru_cache(maxsize=1)
 def _noise_weight_cpu() -> torch.Tensor:
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with exit_inference, torch.no_grad(), torch.amp.autocast(device_type="cpu", enabled=False):
+    with _building_table():
         return 100 * _excitation_constants("cpu").internal_noise.pow(0.3)
 
 
