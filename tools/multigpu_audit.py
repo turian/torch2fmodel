@@ -1506,6 +1506,11 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
     }
     print("CELL_RESULT " + json.dumps(summary, sort_keys=True), flush=True)
     _check_p0_2_verdict(census["unrecorded_profiler_ops"], failed)
+    # A replay that exits cleanly without a row would otherwise drop its op and pass.
+    if [r["op"] for r in replay_results] != non_ldexp_ops:
+        raise AssertionError(
+            f"P0.2 FAILED: {len(replay_results)} replay rows for {len(non_ldexp_ops)} recorded ops"
+        )
     return summary
 
 
