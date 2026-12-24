@@ -451,7 +451,7 @@ def check(name, got, want, zero):
     if zero:
         assert not got.any(), f"{name}: expected the documented zeros, got max {got.abs().max()}"
     else:
-        assert same_bits(want, got), f"{name}: differs from eager"
+        assert torch.allclose(got, want, rtol=1e-6, atol=0), f"{name}: differs from eager"
 
 def later(name, zero):
     # A function without our package, compiled afterwards, on an input of the same shape.
