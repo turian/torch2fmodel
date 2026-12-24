@@ -1,6 +1,7 @@
 """Exercise the archive checker after uv build. All mutated archives stay in temporary directories."""
 import hashlib
 import io
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -263,10 +264,33 @@ class ArchiveTests(unittest.TestCase):
         original = self.wheel.read_bytes()
         digest = hashlib.sha256(original).hexdigest()
 
-        def stage(wheel, *extra_args):
-            return subprocess.run([sys.executable, "-I", str(ROOT / "experiments/cuda/modal_wheel.py"),
-                                   "--commit", commit, "--wheel", str(wheel), "--sha256", digest, *extra_args],
+        # Block the Modal import so that --run cannot allocate. Reaching it means staging passed.
+        launch = ("import runpy, sys; sys.modules['modal'] = None; del sys.argv[0]; "
+                  "runpy.run_path(sys.argv[0], run_name='__main__')")
+
+        def stage(wheel, *extra_args, revision=commit):
+            return subprocess.run([sys.executable, "-I", "-c", launch, str(ROOT / "experiments/cuda/modal_wheel.py"),
+                                   "--commit", revision, "--wheel", str(wheel), "--sha256", digest, *extra_args],
                                   cwd=self.dist, capture_output=True, text=True)
+
+        def without_cuda_challenge():
+            """Commit HEAD with the challenge's --device option removed, without touching any ref."""
+            with tempfile.TemporaryDirectory() as tmp:
+                env = dict(os.environ, GIT_INDEX_FILE=str(Path(tmp) / "index"),
+                           GIT_AUTHOR_NAME="control", GIT_AUTHOR_EMAIL="control@example.invalid",
+                           GIT_COMMITTER_NAME="control", GIT_COMMITTER_EMAIL="control@example.invalid")
+
+                def git(*args, data=None):
+                    return subprocess.check_output(["git", *args], cwd=ROOT, env=env, input=data).decode().strip()
+
+                path = "experiments/frozen-challenge/native.py"
+                lines = subprocess.check_output(["git", "show", f"{commit}:{path}"], cwd=ROOT).splitlines(True)
+                kept = [line for line in lines if b'add_argument("--device"' not in line]
+                self.assertEqual(len(kept), len(lines) - 1)
+                git("read-tree", commit)
+                blob = git("hash-object", "-w", "--stdin", data=b"".join(kept))
+                git("update-index", "--cacheinfo", f"100644,{blob},{path}")
+                return git("commit-tree", git("write-tree"), "-m", "control")
 
         renamed = self.dist / f"torch2fmodel-{self.version}.post1-py3-none-any.whl"
         renamed.write_bytes(original)
@@ -274,10 +298,21 @@ class ArchiveTests(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertIn(f"Supply {self.wheel.name}", result.stderr)
         self.wheel.write_bytes(bytes([original[0] ^ 1]) + original[1:])
-        result = stage(self.wheel)
+        result = stage(self.wheel, "--run")
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("Wheel SHA-256 differs from the build receipt", result.stderr)
+        self.assertNotIn("import of modal halted", result.stderr)
         self.wheel.write_bytes(original)
+        old = without_cuda_challenge()
+        result = stage(self.wheel, "--run", revision=old)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("lacks the CUDA-capable frozen challenge", result.stderr)
+        self.assertNotIn("import of modal halted", result.stderr)
+        result = stage(self.wheel, "--diagnose-frozen", revision=old)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        # The same launch of a good candidate does reach the allocation step.
+        result = stage(self.wheel, "--run")
+        self.assertIn("import of modal halted", result.stderr)
         result = stage(self.wheel)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(), f"Prepared {self.wheel.name} sha256={digest} harness={commit}")
