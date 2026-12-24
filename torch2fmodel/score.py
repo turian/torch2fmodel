@@ -92,9 +92,10 @@ def score_from_features(avg_mod_diff_1b: torch.Tensor, adb_b: torch.Tensor) -> F
 
         modulation = -0.0282 * avg_mod_diff_1b - 0.8628
         denominator = 1.0 + modulation.square()
-        # Autograd squares the denominator, which overflows while the derivative is
-        # still representable. Huge entries differentiate 56.1345 / modulation**2
-        # through the reciprocal instead. The added term is zero in the forward pass.
+        # Autograd differentiates the quotient through products of 1 / denominator,
+        # which underflow while the derivative is still representable. Huge entries
+        # differentiate 56.1345 / modulation**2 through 1 / modulation instead. The
+        # added term is zero in the forward pass.
         huge = modulation.abs() > 2.0 ** 64
         reciprocal = torch.where(huge, modulation, 1.0).reciprocal()
         tail = 56.1345 * reciprocal * reciprocal
