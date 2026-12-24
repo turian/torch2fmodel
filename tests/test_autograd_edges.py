@@ -1395,14 +1395,16 @@ class ScoreFromFeaturesEdges(unittest.TestCase):
 
 
 class ScaledLog10Derivatives(unittest.TestCase):
-    def test_ln10_is_the_literal_of_torch_log10_backward(self):
-        # One ulp below math.log(10). Only this literal reproduces the bits of
-        # torch.log10's gradient, so normal first derivatives stay native.
-        self.assertEqual(reducers_mod._LN10.hex(), "0x1.26bb1bbb55515p+1")
-        t = torch.linspace(0.01, 30, 2000, dtype=torch.float64, requires_grad=True)
-        native, = torch.autograd.grad(torch.log10(t).sum(), t)
-        one = torch.ones_like(native)
-        self.assertTrue(torch.equal(_scaled_log10_d1(one, t.detach()), native))
+    def test_ln10_literal_sets_the_first_derivative_bits(self):
+        # One ulp below math.log(10). Torch 2.13's log10 backward used this
+        # literal; 2.14.1 and 2.15 round as math.log(10) does, so we compare
+        # with the explicit quotient rather than with torch.log10.
+        literal = float.fromhex("0x1.26bb1bbb55515p+1")
+        self.assertEqual(reducers_mod._LN10, literal)
+        t = torch.linspace(0.01, 30, 2000, dtype=torch.float64)
+        one = torch.ones_like(t)
+        self.assertTrue(torch.equal(_scaled_log10_d1(one, t), one / (t * literal)))
+        self.assertFalse(torch.equal(one / (t * math.log(10)), one / (t * literal)))
 
     def test_zero_second_derivative_is_positive_zero(self):
         zero, one = torch.zeros(1, dtype=torch.float64), torch.ones(1, dtype=torch.float64)
