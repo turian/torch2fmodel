@@ -1,4 +1,4 @@
-"""Observe the Hessians of the pooled detection probability in all four derivative orders, without verdicts."""
+"""Observe Hessians of detection, pooled and at tiny excitations, without verdicts."""
 import argparse
 from hashlib import sha256
 from importlib import metadata
@@ -35,9 +35,27 @@ def _observe(pc, point):
     }
 
 
+def _matrix(rows):
+    return [[_encode(x.item()) for x in row] for row in rows]
+
+
+def _observe_tiny(pair):
+    """The Hessian of one band's probability by its two excitations, in every order."""
+    def probability(reference, test):
+        return mcgill_detection(reference.expand(1, 109), test.expand(1, 109)).probability[0, 0]
+
+    x = [torch.tensor(v, dtype=torch.float64, requires_grad=True) for v in pair]
+    first = torch.autograd.grad(probability(*x), x, create_graph=True)
+    hessians = {"two_grad_calls": _matrix([torch.autograd.grad(g, x, retain_graph=True) for g in first])}
+    point = [v.detach() for v in x]
+    for name, (outer, inner) in ORDERS.items():
+        hessians[name] = _matrix(outer(inner(probability, argnums=(0, 1)), argnums=(0, 1))(*point))
+    return hessians
+
+
 def observe_recipe(raw):
     recipe = json.loads(raw)
-    if recipe["schema"] != "pooled-detection-recipe-v1":
+    if recipe["schema"] != "pooled-detection-recipe-v2":
         raise ValueError(f"Unsupported recipe {recipe['schema']!r}")
     bands = recipe["bands"]
 
@@ -58,13 +76,14 @@ def observe_recipe(raw):
 
     point = torch.tensor
     return {
-        "schema": "pooled-detection-observation-v1",
+        "schema": "pooled-detection-observation-v2",
         "recipe_sha256": sha256(raw).hexdigest(),
         "python": platform.python_version(),
         "torch": torch.__version__,
         "torch2fmodel_version": metadata.version("torch2fmodel"),
         "pooled": _observe(pooled, point(probability["bands"], dtype=torch.float64)),
         "detected": _observe(detected, point(excitation["bands"], dtype=torch.float64)),
+        "tiny": [_observe_tiny(pair) for pair in recipe["tiny"]],
     }
 
 

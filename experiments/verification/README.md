@@ -40,7 +40,9 @@ checks the observations against its own expectations.
   `AvgModDiff1B` in all four orders of forward and reverse mode.
 - `pooled_detection.py` emits the Hessians of the pooled detection probability,
   through `pool_detection` and `mcgill_detection`, in all four orders, with two
-  bands detected with probability exactly 1.
+  bands detected with probability exactly 1. It also emits one band's Hessian by
+  its excitations at tiny values, in the same orders and from two
+  `autograd.grad` calls.
 - `huge_modulation.py` emits the raw score and its derivatives by a huge
   `AvgModDiff1B`.
 - `metric_subclass_transforms.py` merges a `TwoFModel` subclass with its own
