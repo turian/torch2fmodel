@@ -148,6 +148,35 @@ class VerificationObserversContractTest(unittest.TestCase):
                 self.assertEqual(values, [[0, 0, 1, 0], [0, 0, -1, 0], [1, -1, 4, 2], [0, 0, 2, 0]])
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_exact_models_observer(self):
+        mod = _load_observer("exact_models")
+        observed = mod.observe_recipe(json.dumps({"schema": "exact-models-recipe-v1", "cases": [
+            {"id": "ranks", "kind": "metric", "steps": [{"step": "sync", "totals": [[70, 1], [20, 2]]}]},
+            {"id": "mean", "kind": "weighted", "x": [mod._hex(1.0), mod._hex(3.0)],
+             "w": [mod._hex(1.0), mod._hex(1.0)], "dw": [mod._hex(1.0), mod._hex(0.0)]},
+            {"id": "frames", "kind": "frames", "samples": 2048, "runs": [[[0, 2048, 400]], []]},
+            {"id": "bin", "kind": "bin", "bin": 197, "band": 70},
+        ]}).encode())["results"]
+        self.assertEqual(observed, [
+            {"id": "ranks", "kind": "metric", "rejected": [None], "sum": mod._hex(90.0), "total": 3,
+             "mean": mod._hex(30.0)},
+            {"id": "mean", "kind": "weighted", "mean": mod._hex(2.0),
+             "gradient": [mod._hex(-0.5), mod._hex(0.5)], "tangent": mod._hex(-0.5)},
+            {"id": "frames", "kind": "frames", "start": 0, "end": 2047, "retained": [0, 1]},
+            {"id": "bin", "kind": "bin", "weight": mod._hex(1.0)},
+        ])
+
+    def test_later_derivatives_observer(self):
+        # The score's own later derivatives take longer. The verifier runs them.
+        mod = _load_observer("later_derivatives")
+        observed = mod._observe(mod._weighted_mean(
+            {"values": [1.0, 3.0], "weights": [1.0, 1.0], "target": 2.0, "v": [1.0, 0, 0, 0], "u": [1.0, 0, 0, 0]}))
+        self.assertEqual(len(observed), 4)
+        for name, count in (("weighted mean thirds, reverse", 16), ("loss at its minimum", 1)):
+            with self.subTest(name=name):
+                self.assertEqual([len(row) for row in observed[name]["rows"]], [4] * count)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_metric_state_observer_json_contract(self):
         mod = _load_observer("metric_state")
         recipe = {
