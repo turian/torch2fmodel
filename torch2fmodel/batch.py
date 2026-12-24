@@ -22,7 +22,7 @@ from .reducers import (
     _reject_vmap,
 )
 from .score import FeatureScore, _compiler_disable, score_from_features
-from .temporal import _basic_retention, _temporal_spread, mcgill_retention
+from .temporal import _basic_retention, _temporal_spread
 from .waveform import WaveformFeatures
 
 
@@ -68,8 +68,8 @@ def _advance_stream(es, filtered, state, temporal_retention, modulation_retentio
 
     Each frame of _temporal_spread and _modulation_stream launches about twenty
     small kernels. Only three recurrences need the previous frame's result, so
-    we step those together and evaluate the other elementwise work once per tile. Every element
-    goes through the same operations in the same order.
+    we step those together and evaluate the other elementwise work once per
+    tile. Every element goes through the same operations in the same order.
     """
     update = 1 - modulation_retention
     compressed = _SafePow03.apply(es)
