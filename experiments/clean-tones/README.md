@@ -145,13 +145,15 @@ path left 1.00, and holding both signs restored 1.00.
 - **The rest at 10⁻⁵ is the squaring of the spectrum.** Moving the path at the
   FFT power and at the excitation gave the same cosines, so band grouping and
   spreading add nothing visible. The derivative of a bin's power is
-  proportional to the bin itself. We infer that noise turns the phase of weak
-  bins, and the gradient turns with them. We did not identify those bins.
+  proportional to the bin itself. We infer that noise changes the phase and size
+  of weak bins, and the gradient changes with them. We did not identify those bins.
 - **A steep slope makes both matter.** The feature raises band energy to the
   power 0.3, which is steepest in quieter bands. A floor of 10,000 internal
-  power units limits that slope. It reaches well beyond nearly empty bands, and
-  floors of 1 and 100 moved the four sines by less than 0.1. It changes the
-  gradient and is only a diagnostic.
+  power units limits that slope and reaches well beyond nearly empty bands. With
+  both signs held at 10⁻⁵, floors of 1 and 100 moved the four sines by less than
+  0.1 and vibrato by at most 0.02. A floor of 100 did raise harmonics, from 0.34
+  to 0.45 without a floor to 0.73 to 0.74. A floor changes the gradient and is
+  only a diagnostic.
 
 The slopes that matter for a tone are steadier. For the complete raw score at
 10⁻⁵, the pitch and phase slopes moved by less than 3%. Gain moved by 5 to 38%

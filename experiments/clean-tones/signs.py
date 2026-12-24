@@ -113,7 +113,7 @@ for name in sys.argv[1:]:
     for setting, floor in (("neither", 0), ("frame", 0), ("stream", 0), ("both", 0), ("both", 1), ("both", 100), ("both", 1e4), ("neither", 1e4)):
         base = gradient(preds, target, "save")[0]
         assert len({key for key, _ in saved}) == 2
-        assert torch.equal(gradient(preds, target, "neither")[0], base)
+        assert torch.equal(gradient(preds, target, "both")[0], base)
         for h in (1e-7, 1e-5):
             cosines = [cosine(base, gradient(preds + h * noise(seed), target, setting)[0]) for seed in range(3)]
             print(f"signs | {label} | held {setting} | floor {floor:g} | noise {h:.0e} |", " ".join(f"{c:.2f}" for c in cosines), flush=True)
