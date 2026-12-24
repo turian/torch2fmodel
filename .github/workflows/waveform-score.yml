@@ -262,6 +262,7 @@ jobs:
         run: |
           root="$GITHUB_WORKSPACE/experiments"
           python -B "$root/mcgill-reference/test_check.py" -v
+          python -B "$root/mcgill-reference/test_triggers.py" -v
           python "$root/mcgill-reference/check.py"
           mkdir -p "$RUNNER_TEMP/qualification-results"
           set -o pipefail
