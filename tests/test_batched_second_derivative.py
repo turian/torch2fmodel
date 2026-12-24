@@ -1,4 +1,6 @@
-"""Second derivatives through a batched first backward (legacy vmap)."""
+"""Derivatives of every order through PyTorch's legacy vmap (is_grads_batched, vectorize)."""
+import ast
+from itertools import product
 import os
 from pathlib import Path
 import subprocess
@@ -7,6 +9,7 @@ import unittest
 
 import torch
 
+import torch2fmodel
 from torch2fmodel import two_f_model_details
 from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.modulation import _SafePow03
@@ -18,49 +21,123 @@ def _noise(shape, seed):
     return torch.randn(shape, generator=generator, dtype=torch.float64)
 
 
-def _double(function, inputs, cotangents, batched):
-    """Return first derivatives per cotangent and the gradient of a scalar made from them."""
-    inputs = tuple(x.detach().requires_grad_() for x in inputs)
-    output = function(*inputs)
-    if batched:
-        first = torch.autograd.grad(output, inputs, cotangents, is_grads_batched=True, create_graph=True)
-    else:
-        rows = [torch.autograd.grad(output, inputs, c, create_graph=True) for c in cotangents]
-        first = tuple(torch.stack(r) for r in zip(*rows))
-    scalar = sum((g * _noise(g.shape, 9 + i)).sum() for i, g in enumerate(first))
-    return first, torch.autograd.grad(scalar, inputs)
+def _derivatives(function, inputs, cotangents, batched):
+    """Differentiate once per entry of batched, by the inputs and all earlier cotangents.
+
+    Each entry says whether one legacy-vmap call or a Python loop runs the rows.
+    Row k of every order depends only on row k of the first cotangents.
+    """
+    variables = [x.detach().requires_grad_() for x in inputs]
+    y = function(*variables)
+    for order, together in enumerate(batched):
+        rows = (torch.diag(_noise(len(cotangents), order)) if order else cotangents).detach().requires_grad_()
+        options = dict(retain_graph=True, create_graph=order + 1 < len(batched), allow_unused=True)
+        if together:
+            grads = torch.autograd.grad(y, variables, rows, is_grads_batched=True, **options)
+        else:
+            loop = [torch.autograd.grad(y, variables, row, **options) for row in rows]
+            grads = [None if g[0] is None else torch.stack(g) for g in zip(*loop, strict=True)]
+        variables.append(rows)
+        y = sum((g * _noise(g.shape, 20 + i)).flatten(1).sum(1) for i, g in enumerate(grads) if g is not None)
+    return grads
 
 
-class BatchedSecondDerivative(unittest.TestCase):
-    def check(self, function, inputs, cotangents):
-        first, second = _double(function, inputs, cotangents, True)
-        want_first, want_second = _double(function, inputs, cotangents, False)
-        for got, want in zip(first + second, want_first + want_second, strict=True):
-            self.assertTrue(want.any())
-            torch.testing.assert_close(got, want, rtol=1e-9, atol=1e-9 * want.abs().max().item())
+def _nested_applies(sources):
+    """Find each .apply that a backward or jvp reaches, directly or through our functions."""
+    functions, starts = {}, []
+    for tree in map(ast.parse, sources):
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef):
+                functions.setdefault(node.name, []).append(node)
+                if node.name in ("backward", "vjp", "jvp"):
+                    starts.append(node)
+    found, seen = [], set()
+    while starts:
+        function = starts.pop()
+        if function in seen or function.name == "_apply":
+            continue
+        seen.add(function)
+        for node in ast.walk(function):
+            name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
+            if name == "apply":
+                found.append(f"{function.name}, line {node.lineno}")
+            starts += functions.get(name, [])
+    return found
+
+
+class BatchedDerivatives(unittest.TestCase):
+    def check(self, function, inputs, cotangents, patterns):
+        want = _derivatives(function, inputs, cotangents, (False, False, False))
+        for batched in patterns:
+            with self.subTest(batched=batched):
+                try:
+                    got = _derivatives(function, inputs, cotangents, batched)
+                except RuntimeError as error:
+                    # PyTorch may refuse a batched third derivative, but it may not be silently wrong.
+                    if not batched[2] or "Batching rule not implemented" not in str(error):
+                        raise
+                    continue
+                self.assertEqual([g is None for g in got], [g is None for g in want])
+                for a, b in zip(got, want, strict=True):
+                    for row, wanted in zip(a, b, strict=True) if b is not None else ():
+                        self.assertTrue(wanted.any())
+                        torch.testing.assert_close(row, wanted, rtol=1e-9, atol=1e-9 * wanted.abs().max().item())
 
     def test_each_function(self):
-        x = _noise((2, 40), 1).abs() + 0.1
-        w = _noise((2, 40), 2).abs() + 0.1
-        self.check(_SafePow03.apply, (x,), _noise((3, 2, 40), 3))
-        self.check(lambda t: _SafeLog10Mean.apply(t, t.detach() / 7), (x[0],), _noise((3, 40), 3))
-        self.check(_WeightedChannelMean.apply, (x, w), _noise((3, 2), 3))
-        self.check(lambda v: _WeightedChannelMean.apply(x, v), (w,), _noise((3, 2), 3))
+        x = _noise((2, 6), 1).abs() + 0.1
+        w = _noise((2, 6), 2).abs() + 0.1
+        w[0, 2] = w[1, 4] = 0
+        patterns = list(product((False, True), repeat=3))[1:]
+        for name, function, inputs, shape in (
+            ("pow", _SafePow03.apply, (x,), (3, 2, 6)),
+            ("log10", lambda t: _SafeLog10Mean.apply(t, t.detach() / 7), (x[0],), (3, 6)),
+            ("weighted mean", _WeightedChannelMean.apply, (x, w), (3, 2)),
+            ("weighted mean, weights only", lambda v: _WeightedChannelMean.apply(x, v), (w,), (3, 2)),
+        ):
+            with self.subTest(function=name):
+                self.check(function, inputs, _noise(shape, 3), patterns)
+
+    def test_a_zero_weight(self):
+        # H[i, j] = -((x_i - mean) + (x_j - mean)) / total**2 = [[4, 2], [2, 0]]
+        w = torch.tensor([0.0, 1.0], dtype=torch.float64, requires_grad=True)
+        mean = _WeightedChannelMean.apply(torch.tensor([1.0, 3.0], dtype=torch.float64), w)
+        one = torch.ones(1, dtype=torch.float64)
+        first, = torch.autograd.grad(mean, w, one, is_grads_batched=True, create_graph=True)
+        second, = torch.autograd.grad(first.sum(), w)
+        self.assertEqual(second.tolist(), [6.0, 2.0])
 
     def test_score(self):
-        # 40 frames pass the 24-frame modulation delay, so both features contribute.
-        reference = (0.1 * _noise((2, 1, 40 * 1024), 4)).clamp(-1, 1)
+        reference = (0.1 * _noise((2, 1, 27 * 1024), 4)).clamp(-1, 1)
         degraded = (0.6 * reference + 0.01 * _noise(reference.shape, 5)).clamp(-1, 1)
-
+        one_score_per_row = torch.eye(3, dtype=torch.float64)[..., None] * _noise((3, 3, 2), 6)
         for scorer in (two_f_model_details, two_f_model_details_straight_through):
-            def raw(x):
-                return scorer(reference=reference, degraded=x, channel_dim=1).raw
+            def scores(x):
+                out = scorer(reference=reference, degraded=x, channel_dim=1)
+                return torch.stack((out.raw, out.adb_b, out.avg_mod_diff_1b))
 
             with self.subTest(scorer=scorer.__name__):
-                self.check(raw, (degraded,), _noise((3, 2), 6))
+                self.check(scores, (degraded,), one_score_per_row, [(True, False, False), (False, True, False)])
+
+    def test_no_backward_calls_apply_directly(self):
+        nested = """
+class Planted(Function):
+    @staticmethod
+    def backward(ctx, g):
+        return %s
+def helper(g):
+    first = Other.apply
+    return first(g)
+"""
+        self.assertEqual(len(_nested_applies([nested % "Other.apply(g)"])), 1)
+        self.assertEqual(len(_nested_applies([nested % "helper(g)"])), 1)
+        self.assertEqual(_nested_applies([nested % "_apply(Other, g)"]), [])
+        # A custom vmap rule may call .apply: functorch has already unwrapped its inputs.
+        sources = [p.read_text(encoding="utf-8") for p in Path(torch2fmodel.__file__).parent.rglob("*.py")]
+        self.assertGreater(sum(source.count("def backward(") for source in sources), 7)
+        self.assertEqual(_nested_applies(sources), [], "call reducers._apply(Function, ...) instead")
 
     def test_scoring_and_first_derivatives_do_not_need_the_private_torch_function(self):
-        # Without it the package must still import and score, and only the second derivative is lost.
+        # Without it the package must still import and score, and only later derivatives are lost.
         script = """
 import torch
 vars(torch._C._functorch).pop("is_legacy_batchedtensor", None)
@@ -74,8 +151,8 @@ batched, = torch.autograd.grad(out, x, torch.eye(2, dtype=torch.float64), is_gra
 assert gradient.any() and gradient.isfinite().all()
 torch.testing.assert_close(batched.sum(0), gradient)
 try:
-    t.BatchedSecondDerivative().test_score()
-except AssertionError:
+    t.BatchedDerivatives().test_each_function()
+except (AssertionError, RuntimeError):
     pass
 else:
     raise SystemExit("PyTorch no longer needs our workaround: remove it and this test")

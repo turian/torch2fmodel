@@ -27,25 +27,46 @@ def observe_recipe(raw):
     )
     cotangents = torch.tensor(recipe["cotangents"], dtype=torch.float64)
 
-    def score(x):
-        return torch2fmodel.two_f_model_details(reference=reference, degraded=x).raw
+    def observe(name):
+        def score(x):
+            return getattr(torch2fmodel.two_f_model_details(reference=reference, degraded=x), name)
 
-    def slope(x):
-        """Project an ordinary first derivative."""
-        x = x.clone().requires_grad_()
-        gradient, = torch.autograd.grad(score(x), x)
-        return (gradient * weight).sum()
+        def slope(x):
+            """Project an ordinary first derivative."""
+            x = x.clone().requires_grad_()
+            gradient, = torch.autograd.grad(score(x), x)
+            return (gradient * weight).sum()
 
-    def second(batched):
-        x = degraded.clone().requires_grad_()
-        out = score(x)
-        if batched:
-            rows, = torch.autograd.grad(out, x, cotangents, is_grads_batched=True, create_graph=True)
-        else:
-            rows = torch.stack([torch.autograd.grad(out, x, v, create_graph=True)[0] for v in cotangents])
-        first = (rows * weight).sum(-1)
-        product, = torch.autograd.grad(first.sum(), x)
-        return {"first": [_encode(v) for v in first], "second": _encode((product * direction).sum())}
+        def second(batched):
+            """Project the second derivative after a batched or unbatched first backward."""
+            x = degraded.clone().requires_grad_()
+            out = score(x)
+            if batched:
+                rows, = torch.autograd.grad(out, x, cotangents, is_grads_batched=True, create_graph=True)
+            else:
+                rows = torch.stack([torch.autograd.grad(out, x, v, create_graph=True)[0] for v in cotangents])
+            first = (rows * weight).sum(-1)
+            product, = torch.autograd.grad(first.sum(), x)
+            return {"first": [_encode(v) for v in first], "second": _encode((product * direction).sum())}
+
+        def batched_hessian_vector():
+            """Project the same second derivative, from a batched second backward and its cotangents."""
+            x = degraded.clone().requires_grad_()
+            first, = torch.autograd.grad(score(x), x, create_graph=True)
+            vectors = torch.zeros(len(cotangents), len(x), dtype=torch.float64, requires_grad=True)
+            rows, = torch.autograd.grad(first, x, vectors, is_grads_batched=True, create_graph=True)
+            products, = torch.autograd.grad((rows * direction).sum(), vectors)
+            return _encode(((products * weight).sum(-1) * cotangents).sum())
+
+        return {
+            "name": name,
+            "slope": _encode(slope(degraded)),
+            "nearby": [[_encode(slope(degraded - h * direction)), _encode(slope(degraded + h * direction))]
+                       for h in recipe["steps"]],
+            "unbatched": second(False),
+            "batched": second(True),
+            "batched_hessian_vector": batched_hessian_vector(),
+        }
 
     return {
         "schema": "batched-derivatives-observation-v1",
@@ -53,11 +74,7 @@ def observe_recipe(raw):
         "python": platform.python_version(),
         "torch": torch.__version__,
         "torch2fmodel_version": metadata.version("torch2fmodel"),
-        "slope": _encode(slope(degraded)),
-        "nearby": [[_encode(slope(degraded - h * direction)), _encode(slope(degraded + h * direction))]
-                   for h in recipe["steps"]],
-        "unbatched": second(False),
-        "batched": second(True),
+        "scores": [observe(name) for name in ("raw", "adb_b", "avg_mod_diff_1b")],
     }
 
 

@@ -31,15 +31,43 @@ def _cuda_device_guard(device: torch.device):
     return nullcontext()
 
 
-# is_grads_batched=True and vectorize=True run PyTorch's legacy vmap. Function.apply
-# does not see it and attaches the graph to the batched wrapper, where the next
-# operation loses it. The value is right, but the derivative silently vanishes.
+# is_grads_batched=True and vectorize=True run PyTorch's legacy vmap.
 _is_legacy_batched = getattr(torch._C._functorch, "is_legacy_batchedtensor", lambda _: False)
 
 
-def _records_legacy_batch(grad_out: torch.Tensor) -> bool:
-    """Whether this backward builds a graph under legacy vmap, where Function.apply drops it."""
-    return torch.is_grad_enabled() and _is_legacy_batched(grad_out)
+def _legacy_level(x: torch.Tensor) -> int:
+    """Return the innermost legacy vmap level that batches x, or 0."""
+    level = 0
+    while _is_legacy_batched(x):
+        level += 1
+        # A tensor without this level gains a dimension of the size we pass, here 0.
+        inside = torch._remove_batch_dim(x, level, 0, 0)
+        if inside.size(0):
+            x = inside
+    return level
+
+
+def _apply(function: type[torch.autograd.Function], *args: Any) -> Any:
+    """Call Function.apply inside a backward or jvp, keeping its graph under legacy vmap.
+
+    Function.apply does not see legacy vmap. It attaches its graph to the batched
+    wrapper, where the next operation loses it: the value is right, but the next
+    derivative silently vanishes. We apply the Function to the tensors inside the
+    wrappers instead, with the batch as their first dimension, and wrap the results.
+    """
+    if not torch.is_grad_enabled():
+        return function.apply(*args)
+    tensors = [a for a in args if isinstance(a, torch.Tensor)]
+    level = max(map(_legacy_level, tensors))
+    if level == 0:
+        return function.apply(*args)
+    size = max(torch._remove_batch_dim(t, level, 0, 0).size(0) for t in tensors)
+    outputs = _apply(function, *(
+        torch._remove_batch_dim(a, level, size, 0) if isinstance(a, torch.Tensor) else a for a in args
+    ))
+    if isinstance(outputs, tuple):
+        return tuple(None if t is None else torch._add_batch_dim(t, 0, level) for t in outputs)
+    return torch._add_batch_dim(outputs, 0, level)
 
 
 def _autocast_disabled(device: torch.device):
@@ -505,11 +533,7 @@ class _WeightedChannelMean(torch.autograd.Function):
                 w_s = _scale_pow2(w, shift_w)
                 w_total_s = w_s.cumsum(-1)[..., -1:]
                 return grad_out.unsqueeze(-1) * (w_s / w_total_s), None
-            first = _WeightedChannelMeanBackward
-            grad_x, grad_w = (first.forward if _records_legacy_batch(grad_out) else first.apply)(
-                grad_out, x, w, shift_w, need_x
-            )
-            return grad_x, grad_w
+            return _apply(_WeightedChannelMeanBackward, grad_out, x, w, shift_w, need_x)
 
 
 def _weighted_mean_bwd_jvp(
@@ -788,8 +812,8 @@ class _WeightedChannelMeanBackward(torch.autograd.Function):
         grad_out, x, w, shift_w = ctx.saved_tensors
         need_g, need_x, need_w = ctx.needs_input_grad[:3]
         with _cuda_device_guard(x.device):
-            d_grad_out, d_x, d_w = _WeightedChannelMeanVjp.apply(
-                gg_x, gg_w, grad_out, x, w, shift_w, need_g, need_x, need_w
+            d_grad_out, d_x, d_w = _apply(
+                _WeightedChannelMeanVjp, gg_x, gg_w, grad_out, x, w, shift_w, need_g, need_x, need_w
             )
         return d_grad_out, d_x, d_w, None, None
 
@@ -969,7 +993,7 @@ class _SafeLog10MeanBackward(torch.autograd.Function):
         if gg_t is None or (not need_g and not need_t):
             return None, None
         with _cuda_device_guard(total.device):
-            return _SafeLog10MeanVjp.apply(gg_t, grad_out, total, need_g, need_t)
+            return _apply(_SafeLog10MeanVjp, gg_t, grad_out, total, need_g, need_t)
 
 
 class _SafeLog10Mean(torch.autograd.Function):
@@ -994,7 +1018,7 @@ class _SafeLog10Mean(torch.autograd.Function):
         with _cuda_device_guard(total.device):
             if dtotal is None:
                 return torch.zeros_like(total)
-            return _SafeLog10MeanBackward.apply(dtotal, total)
+            return _apply(_SafeLog10MeanBackward, dtotal, total)
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
@@ -1002,8 +1026,7 @@ class _SafeLog10Mean(torch.autograd.Function):
         if not ctx.needs_input_grad[0]:
             return None, None
         with _cuda_device_guard(total.device):
-            first = _SafeLog10MeanBackward
-            return (first.forward if _records_legacy_batch(grad_out) else first.apply)(grad_out, total), None
+            return _apply(_SafeLog10MeanBackward, grad_out, total), None
 
 
 def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:

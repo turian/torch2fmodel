@@ -5,7 +5,7 @@ import torch
 
 from ._basic_bands import BANDS_HZ
 from .excitation import _cpu_pow, _internal_noise
-from .reducers import _cuda_device_guard, _records_legacy_batch, _scale_pow2, _scale_pow2_safe
+from .reducers import _apply, _cuda_device_guard, _scale_pow2, _scale_pow2_safe
 from .temporal import mcgill_retention
 
 
@@ -188,16 +188,13 @@ class _SafePow03(torch.autograd.Function):
         with _cuda_device_guard(es.device):
             if des is None:
                 return torch.zeros_like(out)
-            return _SafePow03Backward.apply(des, es, out.detach())
+            return _apply(_SafePow03Backward, des, es, out.detach())
 
     @staticmethod
     def backward(ctx, grad_out: torch.Tensor):
         es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
-            if _records_legacy_batch(grad_out):
-                # Keep out attached: these operations carry the second derivative.
-                return _SafePow03Backward.forward(grad_out, es, out)
-            return _SafePow03Backward.apply(grad_out, es, out.detach())
+            return _apply(_SafePow03Backward, grad_out, es, out.detach())
 
 
 def _modulation_stream(es: torch.Tensor, previous: ModulationState,
