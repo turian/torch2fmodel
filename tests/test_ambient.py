@@ -186,7 +186,8 @@ class AmbientState(unittest.TestCase):
             self.assertGreater(stop, 50)  # The sweep reached inside the table build.
 
     def test_fresh_interpreter_import_and_single_threads(self):
-        # Inter-op thread count (which can only be set before parallel work) and process-state isolation at import.
+        # Inter-op thread count (which can only be set before parallel work) and process-state
+        # isolation at import.
         code = FIXTURE + """
 import warnings
 before = (torch.get_rng_state(), torch.get_num_threads(), torch.get_default_dtype(), list(warnings.filters))
