@@ -2918,7 +2918,7 @@ def _stage_repo(repo_root: Path, archive: Path, revision: str) -> tuple[str, boo
         raise ValueError(f"Expected a full Git commit SHA, got {commit!r}")
     dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
     git("archive", "--format=tar.gz", "-o", str(archive), commit, "--",
-        "torch2fmodel", "tests", "tools", "scripts", "pyproject.toml", "PACKAGE.md",
+        "torch2fmodel", "tests", "tools", "scripts", "examples", "pyproject.toml", "PACKAGE.md",
         "LICENSE", "THIRD_PARTY_NOTICES.md", "uv.lock", ".python-version")
     return commit, dirty
 

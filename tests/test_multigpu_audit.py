@@ -480,6 +480,14 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         self.assertEqual(key(grid, 0, 3, op=select), key(grid, 0, 5, op=select))
         self.assertNotEqual(key(grid, 0, 3, op=select), key(grid, 1, 3, op=select))
 
+    @unittest.skipUnless((Path(__file__).parents[1] / ".git").exists(), "needs a Git checkout")
+    def test_staged_archive_holds_the_example_that_the_api_test_runs(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            archive = Path(tmp) / "source.tar.gz"
+            self.mod._stage_repo(Path(__file__).parents[1], archive, "HEAD")
+            with tarfile.open(archive) as staged:
+                self.assertIn("examples/score_wav.py", staged.getnames())
+
     def test_saved_calls_name_memory_formats_and_restore_them(self):
         kwargs = {"memory_format": torch.contiguous_format}
         entries = [{"op": "aten.clone.default", "args": (torch.ones(2), torch.preserve_format), "kwargs": kwargs}]
