@@ -799,7 +799,8 @@ metric itself to `torch.compile` changes nothing, because it still runs eagerly.
 supported, and PyTorch raises an error. Second derivatives do not work through a
 compiled function, because PyTorch does not support them there. With
 `mode="reduce-overhead"` on CUDA, PyTorch reuses the memory of a compiled
-function's outputs, so call `.clone()` on any output you keep for a later step.
+function's outputs, so call `.clone()` on any output you keep for a later step,
+and clear gradients with `zero_grad(set_to_none=True)` before the next step.
 Importing torch2fmodel does not load the compiler.
 
 **Known limit: before PyTorch 2.12, a compiled Jacobian can be silently zero.**
