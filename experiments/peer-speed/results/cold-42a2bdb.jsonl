@@ -1,0 +1,6 @@
+{"commit": "42a2bdbd5fb7c928c749bc862f75bdcd16897785", "cpu": "x86_64", "logical_cpus": 32, "load": [108.3876953125, 85.310546875, 96.1982421875], "rounds": 3}
+{"mode": "cold process, per pair", "engine": "torch2fmodel", "calls": 3, "wall_median_s": 1.7854, "wall_min_s": 1.6487, "cpu_median_s": 1.5877, "cpu_min_s": 1.4966, "cpu_over_torch": 1.0}
+{"mode": "cold process, per pair", "engine": "seabass", "calls": 3, "wall_median_s": 61.243, "wall_min_s": 59.9613, "cpu_median_s": 57.2746, "cpu_min_s": 57.2673, "cpu_over_torch": 36.315}
+{"mode": "cold process, per pair", "engine": "pyevalaudio", "calls": 3, "wall_median_s": 1.2785, "wall_min_s": 1.2158, "cpu_median_s": 1.2459, "cpu_min_s": 1.1658, "cpu_over_torch": 0.779}
+{"mode": "cold process, per pair", "engine": "audioeval-rs", "calls": 3, "wall_median_s": 0.0373, "wall_min_s": 0.0366, "cpu_median_s": 0.037, "cpu_min_s": 0.033, "cpu_over_torch": 0.021}
+{"load": [102.69287109375, 92.27001953125, 96.1748046875]}

@@ -1,0 +1,22 @@
+{"commit": "42a2bdbd5fb7c928c749bc862f75bdcd16897785", "cpu": "x86_64", "logical_cpus": 32, "load": [107.35595703125, 137.99267578125, 132.64111328125], "rounds": 5}
+{"mode": "latency, 1 thread, per pair", "engine": "torch2fmodel", "calls": 30, "wall_median_s": 0.5104, "wall_min_s": 0.3724, "cpu_median_s": 0.4385, "cpu_min_s": 0.3703, "cpu_over_torch": 1.0}
+{"mode": "latency, 1 thread, per pair", "engine": "audioeval-rs", "calls": 30, "wall_median_s": 0.028, "wall_min_s": 0.0196, "cpu_median_s": 0.0229, "cpu_min_s": 0.0183, "cpu_over_torch": 0.05}
+{"mode": "latency, 1 thread, per pair", "engine": "sori", "calls": 30, "wall_median_s": 0.1058, "wall_min_s": 0.0851, "cpu_median_s": 0.093, "cpu_min_s": 0.0849, "cpu_over_torch": 0.215}
+{"mode": "latency, 1 thread, per pair", "engine": "afsp", "calls": 30, "wall_median_s": 0.101, "wall_min_s": 0.0801, "cpu_median_s": 0.0939, "cpu_min_s": 0.08, "cpu_over_torch": 0.214}
+{"mode": "latency, 1 thread, per pair", "engine": "seabass", "calls": 30, "wall_median_s": 1.406, "wall_min_s": 1.0046, "cpu_median_s": 1.2876, "cpu_min_s": 1.0045, "cpu_over_torch": 2.915}
+{"mode": "latency, 1 thread, per pair", "engine": "pyevalaudio", "calls": 30, "wall_median_s": 0.4236, "wall_min_s": 0.3105, "cpu_median_s": 0.3701, "cpu_min_s": 0.3011, "cpu_over_torch": 0.804}
+{"engine": "torch2fmodel", "scores": [0.5331, 21.4129, 34.5496, 63.7135, 89.3674, 100.0], "largest_distance_from_published": 0.0005}
+{"engine": "audioeval-rs", "scores": [0.5331, 21.4129, 34.5496, 63.7135, 89.3674, 100.0], "largest_distance_from_published": 0.0005}
+{"engine": "sori", "scores": [0.5526, 21.5546, 34.5463, 64.4512, 89.3764, 100.0], "largest_distance_from_published": 0.7372}
+{"engine": "afsp", "scores": [0.533, 21.4127, 34.5493, 63.7132, 89.3673, 100], "largest_distance_from_published": 0.0008}
+{"engine": "seabass", "scores": [0.5319, 21.4179, 34.5453, 64.4354, 89.3711, 100.0], "largest_distance_from_published": 0.7214}
+{"engine": "pyevalaudio", "scores": [0.5331, 21.4182, 34.5496, 64.4358, 89.3712, 100.0], "largest_distance_from_published": 0.7218}
+{"load": [89.91943359375, 111.845703125, 123.17919921875]}
+{"mode": "throughput, 8 pairs, 2 threads", "engine": "torch2fmodel", "calls": 5, "wall_median_s": 2.4422, "wall_min_s": 2.3552, "cpu_median_s": 4.6739, "cpu_min_s": 4.543, "cpu_over_torch": 1.0}
+{"mode": "throughput, 8 pairs, 2 threads", "engine": "torch2fmodel x2", "calls": 5, "wall_median_s": 1.6606, "wall_min_s": 1.533, "cpu_median_s": 3.0641, "cpu_min_s": 2.8598, "cpu_over_torch": 0.623}
+{"mode": "throughput, 8 pairs, 2 threads", "engine": "audioeval-rs", "calls": 5, "wall_median_s": 0.147, "wall_min_s": 0.0977, "cpu_median_s": 0.1856, "cpu_min_s": 0.1804, "cpu_over_torch": 0.039}
+{"mode": "throughput, 8 pairs, 2 threads", "engine": "sori", "calls": 5, "wall_median_s": 0.5014, "wall_min_s": 0.377, "cpu_median_s": 0.7954, "cpu_min_s": 0.747, "cpu_over_torch": 0.163}
+{"mode": "throughput, 8 pairs, 2 threads", "engine": "afsp", "calls": 5, "wall_median_s": 0.5504, "wall_min_s": 0.3849, "cpu_median_s": 0.7633, "cpu_min_s": 0.7535, "cpu_over_torch": 0.162}
+{"mode": "throughput, 8 pairs, 2 threads", "engine": "seabass", "calls": 5, "wall_median_s": 5.6419, "wall_min_s": 5.3482, "cpu_median_s": 10.5351, "cpu_min_s": 10.2443, "cpu_over_torch": 2.232}
+{"mode": "throughput, 8 pairs, 2 threads", "engine": "pyevalaudio", "calls": 5, "wall_median_s": 1.8848, "wall_min_s": 1.5698, "cpu_median_s": 3.3152, "cpu_min_s": 2.9213, "cpu_over_torch": 0.64}
+{"load": [89.14404296875, 106.48388671875, 119.57958984375]}
