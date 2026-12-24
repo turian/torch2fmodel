@@ -209,6 +209,47 @@ def two_f_model(
         return scores.clipped.reshape(shape)
 
 
+def _details(
+    reference: torch.Tensor,
+    degraded: torch.Tensor,
+    *,
+    fs: int,
+    channel_dim: int | None,
+    chunk_frames: int,
+    return_coverage: bool = False,
+    straight_through: bool = False,
+) -> TwoFModelDetails | tuple[TwoFModelDetails, _AnalysisCoverage]:
+    ref_pcm, est_f64, shape, device = _prepare_normalized(
+        degraded,
+        reference,
+        fs=fs,
+        channel_dim=channel_dim,
+        chunk_frames=chunk_frames,
+        preds_name="degraded",
+        target_name="reference",
+    )
+    with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
+        scores, feats, rows = _score_details_batch(
+            ref_pcm,
+            est_f64,
+            sample_rate=fs,
+            chunk_frames=chunk_frames,
+            straight_through=straight_through,
+        )
+        active_frames = rows.retained_mask.sum(-1)
+        details = TwoFModelDetails(
+            raw=scores.raw.reshape(shape),
+            clipped=scores.clipped.reshape(shape),
+            avg_mod_diff_1b=feats.avg_mod_diff_1b.reshape(shape),
+            adb_b=feats.adb_b.reshape(shape),
+            active_frames=active_frames.reshape(shape),
+            has_active_reference=(active_frames > 0).reshape(shape),
+        )
+        if return_coverage:
+            return details, _analysis_coverage(rows, details.raw, degraded, channel_dim)
+        return details
+
+
 @_compiler_disable
 def two_f_model_details(
     *,
@@ -246,31 +287,7 @@ def two_f_model_details(
     """
     if type(return_coverage) is not bool:
         raise TypeError("return_coverage must be a bool")
-    ref_pcm, est_f64, shape, device = _prepare_normalized(
-        degraded,
-        reference,
-        fs=fs,
-        channel_dim=channel_dim,
-        chunk_frames=chunk_frames,
-        preds_name="degraded",
-        target_name="reference",
+    return _details(
+        reference, degraded, fs=fs, channel_dim=channel_dim, chunk_frames=chunk_frames,
+        return_coverage=return_coverage,
     )
-    with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
-        scores, feats, rows = _score_details_batch(
-            ref_pcm,
-            est_f64,
-            sample_rate=fs,
-            chunk_frames=chunk_frames,
-        )
-        active_frames = rows.retained_mask.sum(-1)
-        details = TwoFModelDetails(
-            raw=scores.raw.reshape(shape),
-            clipped=scores.clipped.reshape(shape),
-            avg_mod_diff_1b=feats.avg_mod_diff_1b.reshape(shape),
-            adb_b=feats.adb_b.reshape(shape),
-            active_frames=active_frames.reshape(shape),
-            has_active_reference=(active_frames > 0).reshape(shape),
-        )
-        if return_coverage:
-            return details, _analysis_coverage(rows, details.raw, degraded, channel_dim)
-        return details

@@ -14,11 +14,13 @@ Scoring runs in `float64` on CPU or GPU, accepts batches and provides experiment
 branch-conditioned [waveform gradients](#waveform-gradients).
 [verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies selected discrete rules of the model.
 
-[0.9.6](https://github.com/turian/torch2fmodel/issues/526) keeps the
-public API of 0.9.5. We report [0.9.5 results](#implementation-status)
-separately from checks of the new archives. This development checkout adds
-`require_score()`, `score_or_nan` and `profile` to the details result. On 0.9.5
-and 0.9.6, check `details.has_active_reference` before using `details.clipped`.
+The latest release is [0.9.6](https://github.com/turian/torch2fmodel/releases/tag/v0.9.6),
+with the public API of 0.9.5 and its own
+[qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
+The [status section](#implementation-status) below covers 0.9.5. This README
+follows `main`, which adds `require_score()`, `score_or_nan` and `profile` to
+the details result. No release has them yet. On 0.9.5 and 0.9.6, check
+`details.has_active_reference` before using `details.clipped`.
 
 > [!WARNING]
 > **torch2fmodel 0.9.5 removed the reference-first PCM functions and McGill
@@ -76,9 +78,11 @@ can change in any release.
 
 > [!CAUTION]
 > **We [check coverage before averaging](#check-coverage-before-averaging).**
-> Use `details.require_score()` to catch empty comparisons. The historical
+> Use `details.has_active_reference` to catch empty comparisons. The historical
 > output for zero frames is 100. Even an active reference left 31,744 prediction
 > samples unexamined in one example. We check that energy separately.
+> **Errors above 18 kHz or near DC can also score 100,** even when they are
+> more powerful than the reference. We [measured this blind spot](#psychoacoustic-blind-spots-and-cross-corpus-summary).
 > **Training remains experimental.** Clipping gives zero gradient outside
 > the score range. Even inside it, a [quiet prediction gave zero gradient](https://github.com/turian/torch2fmodel/issues/309)
 > and [a local step could move away from the reference](https://github.com/turian/torch2fmodel/issues/333).
@@ -239,7 +243,8 @@ Scoring requires no model download, MATLAB or Octave.
 **We [check coverage before averaging](#check-coverage-before-averaging).** All package
 scorers use the historical `mcgill_v1r0_audiolabs2020` rule. The reference
 selects the boundaries. Neither `reference=` nor `return_coverage=True`
-switches profiles. We compare two mono pairs at 48 kHz.
+switches profiles. We compare two mono pairs at 48 kHz. Releases through 0.9.6
+lack `profile`, `score_or_nan` and `require_score()`, so this example needs `main`.
 
 ```pycon
 >>> import torch
@@ -353,7 +358,7 @@ disabled boundary rejection for dialogue remixing on silent targets, and
 permits excluding inactive reference frames. torch2fmodel retains McGill’s
 active `DataBounds=1` profile for reference parity.
 
-With this revision, we use `details.require_score()` for a single score or
+On `main` (not in 0.9.6), we use `details.require_score()` for a single score or
 `details.require_score().mean()` for an all-pairs mean. Both raise
 `ValueError` if any example retained zero frames. Checking that condition
 synchronizes a CUDA result. For a batch with missing measurements,
@@ -524,7 +529,9 @@ python examples/score_wav.py reference.wav estimate.wav
 ```
 
 The [script](examples/score_wav.py) reports the number of retained frames,
-the raw score and the clipped score. It warns when no frames remain.
+the raw score and the clipped score. It warns when no frames remain. It accepts
+plain and `WAVE_FORMAT_EXTENSIBLE` headers, and rejects malformed files and
+other sample formats.
 
 ## Inspect features, raw scores, and coverage
 
@@ -626,6 +633,12 @@ Above the floor the slope can be tiny, and it can favor silence. The clipped
 score has its own plateau. One example stayed at 0 with zero clipped gradient
 even at -72 dBFS.
 
+**The batch and single-clip gradients can differ.** With identical stereo
+channels, the maximum over channels has a kink, and both gradients are valid
+there. The derivative along one direction differed by at most 0.2% in our clips.
+Rounding also separates the two scorers on some mono clips, by 2.5% on
+[one nearly equal clip](experiments/precision-search/README.md) (seed 201516).
+
 **The gradient can change direction after a tiny step on clean tones.**
 One cause is an estimate that repeats every 1,024 samples.
 The score takes the absolute value of the change between frames, and an exact
@@ -652,7 +665,7 @@ cover level and Zimtohrli.
 > [!WARNING]
 > **A correct local derivative does not make a useful optimization direction.
 > Autograd can push predictions away from the reference.** Inside a
-> `torch.trunc(signed_db)` cell ([`torch2fmodel/detection.py:100-101`](torch2fmodel/detection.py#L100-L101)),
+> `torch.trunc(signed_db)` cell ([`torch2fmodel/detection.py:100-104`](torch2fmodel/detection.py#L100-L104)),
 > `trunc_db` has zero local derivative, but the denominator `sensitivity`
 > remains differentiable with respect to prediction level. Raising a quieter
 > prediction toward the reference lowers `sensitivity`, raises
@@ -677,6 +690,25 @@ cover level and Zimtohrli.
 > training loss. Pair `two_f_model_details(...).raw` with smooth complementary
 > waveform or spectral losses, and verify the optimization direction on your
 > target task.
+
+**We offer that substitute as an explicit option.**
+[`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
+returns the same scores as `two_f_model_details` with a surrogate gradient that
+passes through the truncation. It is not the derivative of the score, and the
+default gradient does not change. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+in excerpts of 15 held-out ODAQ originals, with ODAQ damage (coding artifacts and dialogue
+separation) and three synthetic kinds:
+
+- It raised waveform SNR by 0.40 dB more than the released gradient (95%
+  interval 0.20 to 0.57) and reduced band error by 1.03 dB more.
+- The SNR advantage showed only on synthetic damage. On ODAQ damage alone, the
+  difference was inconclusive.
+- Larger steps may explain some or all of the advantage. We tuned the two gradients
+  separately. The surrogate chose 3e-4, the largest rate we tried, and the
+  released gradient 1e-4.
+- Averaged over all damage, it did not improve on a plain multi-resolution STFT
+  loss, alone or combined with it. We would start with that loss.
+- In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
 
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not
@@ -774,9 +806,33 @@ unquantized `float32` `preds` in `two_f_model`. L4 CUDA matches CPU to
 SNR (`60 → 0 dB`), low-pass cutoff (`16 → 3.5 kHz`) and hard clipping
 (`-9 → -18 dBFS`). It shows strong simultaneous masking (`100.0000` in-band
 `1.05 kHz` vs. `42.58` out-of-band `4.0 kHz`) and penalizes trailing noise in a
-silent tail (`29.51`). Practitioners should account for four measured blind
-spots inherited from McGill `PQevalAudio-v1r0` / ITU-R BS.1387-1.
+silent tail (`29.51`). Practitioners should account for the measured blind
+spots below. McGill `PQevalAudio-v1r0` has all of them, so we inherited them. That
+explains where they come from. It does not make them acceptable.
 
+- **Errors above 18 kHz or near DC.** The model analyzes 109 bands from 80 Hz
+  to 18 kHz. We added one tone to a one-second mono reference. At a peak of 0.3,
+  each tone carried 1.1 dB more power than the whole reference. Tones at 18.5,
+  20, 22 and 23.5 kHz scored `100`, and the same tone at 4 kHz scored `32.91`.
+  A constant offset of 0.3, faded in and out, also scored `100`. The low edge is
+  gradual: at a peak of 0.1, tones at 10 and 20 Hz scored `100`, 40 Hz scored
+  `85.30` and 80 Hz scored `59.24`. The score therefore cannot report hiss above
+  about 18.5 kHz or guide a model to remove it. Check those regions separately.
+  We measured the [full table](https://github.com/turian/torch2fmodel/issues/325)
+  on macOS arm64, and Linux x86-64 gave the same scores to two decimals, both
+  on CPU with PyTorch 2.13.0.
+  [`tests/test_band_limits.py`](tests/test_band_limits.py) checks 20 kHz,
+  23.5 kHz and a faded offset of 0.1 in Linux CI. The original McGill program
+  has the same blind spot: on [identical PCM16 copies of these inputs](experiments/blind-spots/README.md)
+  the largest raw-score difference was 2.84 × 10⁻¹⁴. Other references and levels
+  can move the edges, and we make no claim about audibility.
+- **Small errors can also cost far more than their level suggests.** We searched
+  for a perturbation between 100 Hz and 17 kHz, 45 dB below a 0.68-second
+  reference. It lowered McGill's raw score, and ours, from 118.5 for identical
+  audio to 60.6. Random noise of equal power gave 117.0. On a one-second
+  clip the same search gave 67.0. This is
+  [one synthetic reference](experiments/blind-spots/README.md) and a search
+  aimed at our scorer, not a typical error.
 - **Silent-reference ceiling (`100.0`).** `silent_ref (0, x)` scores `100.0000`
   in both McGill and torch2fmodel (`0` active reference frames under
   `DataBounds=1`), whereas `silent_deg (x, 0)` scores `6.6693`. Check reference
