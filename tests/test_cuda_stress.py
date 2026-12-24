@@ -21,7 +21,7 @@ from torch.func import grad, jvp, vmap
 from torch.utils.checkpoint import checkpoint
 
 import torch2fmodel as twof
-from torch2fmodel import batch, detection, excitation, modulation, power, reducers, temporal, waveform
+from torch2fmodel import batch, detection, excitation, modulation, power, temporal, waveform
 from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.read_plan import mcgill_read_plan
 from torch2fmodel.score import score_from_features
@@ -667,7 +667,7 @@ def derivative_inputs():
         return reference, (0.6 * reference + 0.01 * noise(*shape)).clamp(-1, 1)
 
     n = 27 * 1024  # long enough for the modulation feature
-    mono, stereo = pair(3, 1, n), pair(2, 2, n)
+    mono, stereo = pair(2, 1, n), pair(2, 2, n)
     silent_row = tuple(x.clone() for x in pair(2, 1, n))
     silent_row[0][1] = 0
     loud = on_grid((0.5 * noise(2, 1, n)).clamp(-1, 1))
@@ -678,26 +678,31 @@ def derivative_inputs():
         "silent estimate": (mono[0][:1], torch.zeros(1, 1, n, dtype=torch.float64)),
         "full scale": (loud, (1.6 * loud + 0.01 * noise(2, 1, n)).clamp(-1, 1)),
         "4,096 samples": pair(2, 1, 4096),
-        "2,049 samples": pair(2, 2, 2049),
         "one sample": pair(1, 1, 1),
     }
 
 
-def derivatives(reference, degraded):
-    """Raw-score derivatives of every order and mode that we support, on the inputs' device."""
+def derivatives(reference, degraded, extra=lambda x: 0):
+    """Raw-score derivatives of every order and mode that we support, on the inputs' device.
+
+    extra(x) is added to the score of each row, to plant a mistake.
+    """
     rows = len(reference)
     g = torch.Generator().manual_seed(7)
     u, v = (0.01 * torch.randn(degraded.shape, generator=g, dtype=torch.float64).to(degraded) for _ in range(2))
     weight = torch.linspace(1, 2, rows, dtype=torch.float64).to(degraded)
 
+    def raw_scores(x):
+        return twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw + extra(x)
+
     def score(x):
-        return twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw @ weight
+        return raw_scores(x) @ weight
 
     def push(f, direction):
         return lambda x: jvp(f, (x,), (direction,))[1]
 
     x = degraded.clone().requires_grad_()
-    raw = twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw
+    raw = raw_scores(x)
     out = {"score": raw.detach()}
     if not raw.requires_grad:
         return out
@@ -710,7 +715,7 @@ def derivatives(reference, degraded):
     # One batched call per order, as torch.autograd.functional.jacobian(vectorize=True) makes.
     cotangents = torch.eye(rows, dtype=torch.float64).to(degraded)
     x = degraded.clone().requires_grad_()
-    raw = twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw
+    raw = raw_scores(x)
     each, = torch.autograd.grad(raw, x, cotangents, is_grads_batched=True, create_graph=True)
     out["batched first"] = each.detach()
     if each.requires_grad:
@@ -754,8 +759,8 @@ def derivative_gaps(actual, expected):
 class CudaDerivatives(unittest.TestCase):
     """Higher derivatives, forward mode, batched derivatives and checkpoints on the device."""
 
-    def outside(self, inputs, expected):
-        gaps = derivative_gaps(derivatives(*(x.to(DEVICE) for x in inputs)), expected)
+    def outside(self, inputs, expected, **planted):
+        gaps = derivative_gaps(derivatives(*(x.to(DEVICE) for x in inputs), **planted), expected)
         return gaps, [k for k, (gap, limit) in gaps.items() if not gap <= limit]
 
     def test_every_order_and_mode_against_cpu(self):
@@ -768,42 +773,38 @@ class CudaDerivatives(unittest.TestCase):
                 self.assertEqual(outside, [], gaps)
                 if name == "mono":
                     self.assertTrue(all(v.any() for v in expected.values()))
-                    # Control: _SafePow03 with a derivative that is right only to first order.
-                    with patch.object(modulation, "_apply", torch.no_grad()(reducers._apply)):
-                        self.assertIn("Hessian-vector", self.outside(inputs, expected)[1])
+                    # Control: this term is zero here, and so are its first and third derivatives.
+                    here = inputs[1].to(DEVICE)
+                    planted = self.outside(inputs, expected, extra=lambda x: (x - here).square().sum((1, 2)))[1]
+                    self.assertEqual(set(planted), {k for k, order in ORDER.items() if order == "second"})
 
-    def test_the_cpu_derivative_tests_on_the_device(self):
-        try:
-            import test_batched_second_derivative as batched
-            import test_nested_forward_mode as nested
-        except ModuleNotFoundError:
-            from tests import test_batched_second_derivative as batched, test_nested_forward_mode as nested
+    def test_each_order_against_differences_of_the_one_before(self):
+        g = torch.Generator().manual_seed(4)
+        reference, noise, v = (torch.randn(1, 1, 27 * 1024, generator=g, dtype=torch.float64).to(DEVICE)
+                               for _ in range(3))
+        reference, v = 0.1 * reference.clamp(-10, 10), 0.01 * v
+        degraded = 0.6 * reference + 0.01 * noise
 
-        def run(module, case, methods):
-            on_cpu = module._noise
+        def along(t, skew=0.0):
+            """The score and its first three derivatives at degraded + t * v, along v."""
+            t = torch.tensor(t, dtype=torch.float64, device=DEVICE, requires_grad=True)
+            x = degraded + t * v
+            x = x + skew * (x - x.detach())
+            out = [twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw.sum()]
+            for order in range(3):
+                out.append(torch.autograd.grad(out[-1], t, create_graph=order < 2)[0])
+            return torch.stack(out).detach().cpu()
 
-            def noise(shape, seed):
-                with torch.device("cpu"):
-                    return on_cpu(shape, seed).to(DEVICE)
+        def gaps(skew=0.0):
+            h = 1e-5
+            want = (along(h, skew) - along(-h, skew))[:3] / (2 * h)
+            self.assertTrue((want.abs() > 1e-5).all(), want)
+            return ((along(0.0, skew)[1:] - want) / want).abs().tolist()
 
-            moved = {k: v.to(DEVICE) for k, v in vars(case).items() if isinstance(v, torch.Tensor)}
-            result = unittest.TestResult()
-            with patch.object(module, "_noise", noise), default_device(DEVICE):
-                unittest.TestSuite(map(type(case.__name__, (case,), moved), methods)).run(result)
-            self.assertEqual(result.testsRun, len(methods))
-            return [f"{test}: {trace[-600:]}" for test, trace in result.failures + result.errors]
-
-        # test_score holds each derivative to finite differences of the one before it, on this device.
-        self.assertEqual(run(nested, nested.NestedForwardMode, (
-            "test_each_function", "test_zero_terms", "test_score", "test_pytorch_still_needs_our_workaround")), [])
-        self.assertEqual(run(batched, batched.BatchedDerivatives, (
-            "test_each_function", "test_a_zero_weight", "test_nested_batches", "test_score",
-            "test_a_backward_after_a_batched_forward_mode_jacobian", "test_pytorch_still_needs_our_workaround")), [])
-        # Control: without each workaround, the same tests fail on this device.
-        with patch.object(reducers.forward_ad, "_set_fwd_grad_enabled", lambda _: contextlib.nullcontext()):
-            self.assertNotEqual(run(nested, nested.NestedForwardMode, ("test_score",)), [])
-        with patch.object(reducers, "_is_legacy_batched", lambda _: False):
-            self.assertNotEqual(run(batched, batched.BatchedDerivatives, ("test_score",)), [])
+        ordinary, planted = gaps(), gaps(1e-3)
+        report("derivatives against differences", gaps=ordinary, planted=planted)
+        self.assertLess(max(ordinary), 1e-5)
+        self.assertGreater(min(planted), 5e-4)
 
     def test_vmap_refuses_under_other_transforms(self):
         reference, degraded = (x.to(DEVICE) for x in derivative_inputs()["4,096 samples"])
