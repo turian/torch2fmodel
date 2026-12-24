@@ -118,6 +118,25 @@ class BatchedDerivatives(unittest.TestCase):
             with self.subTest(scorer=scorer.__name__):
                 self.check(scores, (degraded,), one_score_per_row, [(True, False, False), (False, True, False)])
 
+    def test_a_backward_after_a_batched_forward_mode_jacobian(self):
+        # PyTorch refuses create_graph=True here, but the Jacobian stays attached to the graph.
+        reference = (0.1 * _noise((2, 1, 27 * 1024), 4)).clamp(-1, 1)
+        degraded = (0.6 * reference + 0.01 * _noise(reference.shape, 5)).clamp(-1, 1)
+        directions = 0.01 * _noise((3, *reference.shape), 7)
+        for name in ("raw", "adb_b", "avg_mod_diff_1b"):
+            def score(p):
+                x = degraded + torch.einsum("i,ibct->bct", p, directions)
+                return getattr(two_f_model_details(reference=reference, degraded=x, channel_dim=1), name)
+
+            with self.subTest(output=name):
+                p = torch.tensor([0.1, -0.2, 0.05], dtype=torch.float64, requires_grad=True)
+                y = score(p)
+                want = torch.stack([torch.autograd.grad(row, p, create_graph=True)[0] for row in y])
+                got = torch.autograd.functional.jacobian(score, p, vectorize=True, strategy="forward-mode")
+                torch.testing.assert_close(got, want, rtol=1e-9, atol=0)
+                got, want = (torch.autograd.grad((j * _noise(j.shape, 8)).sum(), p)[0] for j in (got, want))
+                torch.testing.assert_close(got, want, rtol=1e-9, atol=1e-9 * want.abs().max().item())
+
     def test_no_backward_calls_apply_directly(self):
         nested = """
 class Planted(Function):
