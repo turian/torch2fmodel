@@ -147,6 +147,23 @@ class VerificationObserversContractTest(unittest.TestCase):
                 values = [[entry["value"] for entry in row] for row in hessian]
                 self.assertEqual(values, [[0, 0, 1, 0], [0, 0, -1, 0], [1, -1, 4, 2], [0, 0, 2, 0]])
 
+    def test_pooled_detection_observer_json_contract(self):
+        mod = _load_observer("pooled_detection")
+        recipe = {"schema": "pooled-detection-recipe-v2", "bands": [3, 7],
+                  "probability": {"bands": [1.0, 1.0], "other": 0.01},
+                  "excitation": {"bands": [1.0, 1.0], "reference": 1e6},
+                  "tiny": [[1e-150, 1e20], [2.3e-308, 1e-20]]}
+        obs = json.loads(json.dumps(mod.observe_recipe(json.dumps(recipe).encode()), allow_nan=False))
+        self.assertEqual(obs["schema"], "pooled-detection-observation-v2")
+        for case in (obs["pooled"], obs["detected"]):
+            self.assertEqual(case["pc"]["value"], 1)
+            self.assertEqual(list(case["hessians"]), list(mod.ORDERS))
+        saturated, tiny = obs["tiny"]
+        self.assertEqual(list(saturated), ["two_grad_calls", *mod.ORDERS])
+        self.assertEqual([entry["value"] for matrix in saturated.values() for row in matrix for entry in row],
+                         [0] * 20)
+        self.assertAlmostEqual(tiny["forward_over_reverse"][0][1]["value"] / -1.1672776967758408e164, 1, delta=1e-10)
+
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_exact_models_observer(self):
         mod = _load_observer("exact_models")
