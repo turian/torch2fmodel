@@ -51,6 +51,10 @@ checks the observations against its own expectations.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.
+- `waveform_invariants.py` scores verifier-supplied PCM16 waveforms through the
+  scalar, batch and `TwoFModel` calls and reports the planned bounds, the retained
+  frames, both features and both scores as binary64 bit patterns, or the raised
+  `ValueError`.
 - `exact_models.py` runs metric totals, the weighted mean and its first derivatives by
   weight, the score formula, retained frames and bin weights on small inputs. The
   verifier evaluates its Lean definitions on the same inputs.
