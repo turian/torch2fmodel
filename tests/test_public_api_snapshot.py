@@ -316,6 +316,68 @@ class PublicApiSnapshot(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             one.require_score()
 
+    def _assert_batch_matches_singles(self, reference, degraded, frames, **options):
+        """Score every row alone and in a shuffled batch, and require the expected frame counts."""
+        order = [2, 0, 1]
+        details = twof.two_f_model_details(reference=reference[order], degraded=degraded[order], **options)
+        self.assertEqual(details.active_frames.tolist(), [frames[j] for j in order])
+        self.assertEqual(details.has_active_reference.tolist(), [frames[j] > 0 for j in order])
+        for i, j in enumerate(order):
+            one = twof.two_f_model_details(reference=reference[j], degraded=degraded[j], **options)
+            self.assertEqual(one.active_frames.item(), frames[j])
+            torch.testing.assert_close(one.clipped, details.clipped[i], rtol=0, atol=1e-10)
+            torch.testing.assert_close(one.score_or_nan, details.score_or_nan[i], rtol=0, atol=1e-10,
+                                       equal_nan=True)
+        return details
+
+    @torch.no_grad()
+    def test_unequal_inputs_at_the_pcm_activity_threshold(self):
+        # The reference alone decides which frames count, so a loud prediction
+        # cannot activate a reference that stays at the threshold.
+        counts = torch.tensor([[40, -40, 40, -40, n] for n in (39, 40, 41)])
+        reference = counts.repeat(1, 1024).float() / 32768
+        square = ((torch.arange(5120) // 24) % 2 * 2 - 1).float()
+        degraded = reference + 0.25 * square
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                details = self._assert_batch_matches_singles(
+                    reference.to(device), degraded.to(device), [0, 0, 5])
+                # Shuffled rows are the active one, then the two inactive ones.
+                self.assertLess(details.score_or_nan[0].item(), 100.)
+                self.assertEqual(details.score_or_nan.isnan().tolist(), [False, True, True])
+                self.assertEqual(details.clipped[1:].tolist(), [100., 100.])
+
+    @torch.no_grad()
+    def test_crossing_inside_an_endpoint_search_block(self):
+        # Every five-sample window of 40 counts sums to exactly 200. One sample
+        # of 41 lifts a window above it, so the first such window starts four
+        # samples before the step. McGill searches in 2,048-sample blocks; these
+        # steps lie inside the second one, on either side of frame 3's start.
+        counts = torch.full((3, 8192), 40.)
+        counts[0, 3075:] = 41
+        counts[1, 3076:] = 41
+        reference = counts / 32768
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                values = reference.to(device)
+                self._assert_batch_matches_singles(values, values, [6, 5, 0])
+
+    @torch.no_grad()
+    def test_stereo_channels_that_start_at_different_samples(self):
+        # McGill takes the later channel's start when both become active in the
+        # first active block, and ignores a channel that starts in a later block.
+        def pair(left, right):
+            counts = torch.zeros(2, 8192)
+            counts[0, left:] = 41
+            counts[1, right:] = 41
+            return counts / 32768
+
+        reference = torch.stack([pair(100, 1500), pair(1500, 100), pair(100, 5000)])
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                values = reference.to(device)
+                self._assert_batch_matches_singles(values, values, [7, 7, 8], channel_dim=-2)
+
     @torch.no_grad()
     def test_quiet_bands_alone_and_permuted(self):
         t = torch.arange(48_000, dtype=torch.float64) / 48_000
