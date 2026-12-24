@@ -2,13 +2,13 @@
 
 **Yes.** On 103 pairs of identical PCM16 samples, the original program and our scorer agree, and every input that scores 100 in one scores 100 in the other. This shows where our blind spots come from. It does not make them acceptable, and we make no claim about audibility.
 
-Our scorer gives 100 to some errors that are louder than the reference: tones above 18 kHz, a constant offset, very low tones and reversed polarity ([measurements](https://github.com/turian/torch2fmodel/issues/325)). We ask whether pinned McGill `PQevalAudio` Basic v1r0 does the same on identical samples. If it does, we inherited the blind spots. If only our scorer returns 100, we have a bug.
+Our scorer gives 100 to some errors that carry more power than the reference: tones above 18 kHz, a constant offset, very low tones and reversed polarity ([measurements](https://github.com/turian/torch2fmodel/issues/325)). We ask whether pinned McGill `PQevalAudio` Basic v1r0 does the same on identical samples. If it does, we inherited the blind spots. If only our scorer returns 100, we have a bug.
 
 We committed the inputs, predictions and tolerances [before running McGill](https://github.com/turian/torch2fmodel/tree/16cce140cc5b8363a8576a519950187a1147b2ce/experiments/blind-spots).
 
 ## Result
 
-MEASURED in [one GitHub Actions run](https://github.com/turian/torch2fmodel/actions/runs/51528106932) with GNU Octave 8.4.0, torch2fmodel 0.9.6 and PyTorch 2.13.0 on CPU. All three predictions below held. Both programs score 37 pairs at 100 and the other 66 below it. The largest differences are 4.5e-16 in `ADBB`, 8.6e-14 in `AvgModDiff1B` and 2.9e-14 in the raw score.
+MEASURED in [one GitHub Actions run](https://github.com/turian/torch2fmodel/actions/runs/51528106932) with GNU Octave 8.4.0, torch2fmodel 0.9.6 and PyTorch 2.13.0 on CPU. All three predictions below held. Both programs score 37 pairs at 100 and the other 66 below it. The largest differences are 4.44e-16 in `ADBB`, 8.53e-14 in `AvgModDiff1B` and 2.84e-14 in the raw score.
 
 | Input | McGill raw | Our raw | Score 100 |
 | --- | ---: | ---: | --- |
@@ -27,7 +27,7 @@ MEASURED in [one GitHub Actions run](https://github.com/turian/torch2fmodel/acti
 ### Was the McGill column really McGill?
 
 - **The code path is separate.** The harness unpacks the McGill archive after checking its SHA-256 and sends file names to an `octave-cli` process. [That worker](../octave-fuzz/worker.m) calls `PQevalAudio` and returns two features. It never loads Python or our scorer, and it must report Octave 8.4.0 before the run starts.
-- **The features differ in their last bits.** When we put our own scorer behind the same harness, both features matched exactly, with differences of 0. The McGill run differs by up to 4.5e-16 and 8.6e-14, as separate arithmetic should. Raw scores alone would not show this: they differed by 1.4e-14 even with our scorer on both sides, because the harness recomputes them.
+- **The features differ in their last bits.** When we put our own scorer behind the same harness, both features matched exactly, with differences of 0. The McGill run differs by up to 4.44e-16 and 8.53e-14, as separate arithmetic should. Raw scores alone would not show this: they differed by 1.4e-14 even with our scorer on both sides, because the harness recomputes them.
 
 The harness computes the raw score from McGill's two features with the 2020 AudioLabs formula. McGill itself does not produce a 2f score.
 
@@ -48,7 +48,9 @@ McGill reads WAV files, so we round every signal to PCM16 and give both programs
 2. **Every blind spot is shared.** No pair scores 100 in only one program.
 3. **The gradient-search perturbations also lower McGill's score,** by the same amount.
 
-[`predictions.json`](predictions.json) holds the sample hashes and the values we expected from McGill. The run fails if any prediction does not hold, or if any input changes.
+[`predictions.json`](predictions.json) holds the sample hashes and the values we expected from McGill. The run fails if the two programs disagree beyond the tolerances, if only one of them scores a pair at 100, or if an input changes.
+
+**The gradient searches are an exception.** Each takes 200 floating-point steps, so its samples may differ on another CPU. If they do, the run prints a message and still passes. It also does not check that a search lowered the score, so a search that found nothing would pass. In the recorded run no input changed, and the searches lowered both scores as the table shows.
 
 ## Controls
 
