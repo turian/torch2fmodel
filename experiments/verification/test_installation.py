@@ -35,7 +35,7 @@ class Installation(unittest.TestCase):
                     self.assertEqual(str(error.exception), f"Expected the torch2fmodel {expected} wheel")
                     check_version(expected, wheel)
 
-    def test_unsupported_pin_cannot_approve_itself(self):
+    def test_malformed_pin_cannot_approve_itself(self):
         invalid_pins = (
             "",
             "0.9",
@@ -47,11 +47,20 @@ class Installation(unittest.TestCase):
             " 0.9.2",
             "0.9.2\n",
             "latest",
+            "0.9.2.0",
+            "1\u0660.0.0",  # Arabic-Indic zero, which \d would accept.
         )
         for version in invalid_pins:
             with self.subTest(version=version), patch.dict(os.environ, TORCH2FMODEL_EXPECTED_VERSION=version):
                 with self.assertRaisesRegex(RuntimeError, "^Unsupported torch2fmodel version pin"):
                     check_version(version, Path(f"torch2fmodel-{version}-py3-none-any.whl"))
+
+    def test_non_string_project_version_is_rejected(self):
+        # An environment pin is always a string; only pyproject.toml can supply another type.
+        with patch.dict(os.environ), patch.object(tomllib, "loads", return_value={"project": {"version": 1}}):
+            os.environ.pop("TORCH2FMODEL_EXPECTED_VERSION", None)
+            with self.assertRaisesRegex(RuntimeError, "^Unsupported torch2fmodel version pin 1$"):
+                check_version(1)
 
     def test_smoke_uses_reviewed_project_metadata(self):
         with patch.dict(os.environ):
