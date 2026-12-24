@@ -241,7 +241,8 @@ commit/review in verify2fmodel, tagging and PyPI preflight must complete
 within that window. Report integrity failures separately.
 
 For **each** dispatch,
-check the input names against the workflow at the selected ref. Save the
+check the input names against the workflow at the selected ref, using
+[the input check](#check-the-dispatch-inputs). Save the
 workflow, ref, SHA, exact inputs and UTC start and end times with the run URL.
 
 ```sh
@@ -249,20 +250,38 @@ gh workflow run release-qualification.yml -R "$repo" --ref main \
   -f mode="$mode" -f include_odaq="$odaq"
 ```
 
+### Check the dispatch inputs
+
+Set `workflow` to the file we are about to dispatch and `inputs` to the names
+we will pass with `-f`, for example `mode include_odaq`. An undeclared name
+stops the block.
+
+```sh
+declared=$(gh workflow view "${workflow:?workflow filename}" -R "$repo" --ref "$commit" --yaml |
+  sed -n '/^  workflow_dispatch:/,/^[^ ]/s/^      \([a-z0-9_]*\):.*/\1/p')
+for name in ${inputs:?names passed with -f}; do
+  grep -Fx "$name" <<<"$declared" || { echo "Undeclared input: $name" >&2; false; }
+done
+```
+
 ### Recover either dispatch
 
 On a [missing ID or HTTP error](https://github.com/turian/torch2fmodel/issues/246#issuecomment-7733624475)
 allow for registration. Set `workflow` to `release-qualification.yml` or
-`publish.yml` and `window` to the UTC interval around dispatch. Repeat only
-the lookup while pending.
+`publish.yml`, `ref` to the dispatched branch or tag (`main` or `$tag`) and
+`window` to the UTC interval around dispatch. The lookup prints a run only when
+exactly one matches the workflow, event, commit, ref and time range. Repeat only
+the lookup while it finds none, and stop if it finds several.
 
 ```sh
 gh run list -R "$repo" -w "${workflow:?workflow filename}" -e workflow_dispatch \
   --commit "$commit" --created "${window:?UTC start..end}" \
-  --json databaseId,attempt,createdAt,headBranch,headSha,url
+  --json databaseId,attempt,createdAt,headBranch,headSha,url |
+  jq -e --arg ref "${ref:?dispatched branch or tag}" '[.[] | select(.headBranch == $ref)] |
+    if length == 1 then .[0] else error("expected one run, found \(length)") end'
 ```
 
-Match the ref and attempt. Inspect the summary and job logs with
+Check the attempt. Inspect the summary and job logs with
 `gh run view "$id" -R "$repo" --attempt "$attempt" --log`. The run list
 alone cannot prove the inputs. Reconcile mode and ODAQ
 selection with the build and qualification summaries, or mode, version,
