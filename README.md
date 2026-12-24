@@ -463,7 +463,18 @@ dataless `meta` cross-device merges with `RuntimeError`. Before mutating state,
 `ValueError` on non-finite or negative batch sums or states, and they leave
 prior totals and cached results unchanged. If the cross-rank count or sum
 overflows, `sync()` and synchronized `compute()` raise `OverflowError` and
-restore the local state. For training with a local batch mean and DDP's default
+restore the local state.
+
+While a metric is synced, `update()`, `forward()`, `merge_state()` and
+`load_state_dict()` raise an error, because `unsync()` restores the earlier
+local totals and would drop the change. With `sync_on_compute=False`,
+`compute()` returns the global mean for as long as the metric is synced, and
+the local mean again after `unsync()` or `sync_context()`. This differs from
+TorchMetrics' own metrics such as `MeanMetric`. They can return a mean cached
+before the sync, end the sync when `compute()` returns, and accept an
+`update()` that is then lost.
+
+For training with a local batch mean and DDP's default
 gradient averaging, we multiply the loss by `world_size * local_count / global_count`
 before backward to give each example equal weight on unequal shards.
 
@@ -472,11 +483,12 @@ Keep `TwoFModel` outside `torch.nn.parallel.DistributedDataParallel`, or pass
 `TwoFModel`'s TorchMetrics states are not registered module buffers, so DDP's
 `broadcast_buffers=True` does not overwrite them. Keeping evaluation metrics
 outside DDP still decouples the metric lifecycle from model synchronization.
-When one `MetricCollection` holds `TwoFModel` instances with different
-`channel_dim` semantics, pass `compute_groups=False` in addition to relying on
-`TwoFModel`'s configuration-scoped state defaults. Otherwise TorchMetrics can
-merge mono and joint-stereo instances after an initial single-channel
-`[B, 1, T]` batch. This collection keeps them separate.
+One `MetricCollection` can hold `TwoFModel` instances with different settings,
+such as `channel_dim`. Since 0.9.5 they keep separate totals, even after
+a first `[B, 1, T]` batch that gives them equal ones. Instances with the same settings
+share updates, so `compute_groups=False` is not needed. A collection that 0.9.4
+or earlier pickled after its first batch has already merged its metrics and stays
+merged after loading, so we build a new collection instead.
 
 ```python
 from torchmetrics import MetricCollection
@@ -485,8 +497,7 @@ metrics = MetricCollection(
     {
         "two_f_mono": twof.TwoFModel(),
         "two_f_stereo": twof.TwoFModel(channel_dim=-2),
-    },
-    compute_groups=False,
+    }
 ).to(device)  # keep outside DistributedDataParallel
 for preds, target in local_loader:
     metrics.update(preds.float(), target.float())
