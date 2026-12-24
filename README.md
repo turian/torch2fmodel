@@ -601,9 +601,26 @@ True
 ```
 
 `chunk_frames` defaults to 16. It limits the number of frames in each
-spectral calculation. Backward can retain state across chunks. We report
-[development measurements of throughput and memory](docs/performance.md)
-separately.
+spectral calculation. Backward keeps every chunk, so it needs far more memory
+than scoring.
+
+**How much memory a batch needs on CPU.** Count channel-seconds: clips ×
+channels × seconds per clip. Memory beyond PyTorch and your own tensors is
+about:
+
+| | MiB needed | 1 mono clip, 10 s | 8 stereo clips, 10 s |
+| --- | --- | ---: | ---: |
+| Score, no gradient | 20 + 6.5 × channels in the batch + 1.15 × channel-seconds | 40 MiB | 244 MiB |
+| Score and gradient | 27 + 24.4 × channel-seconds | 273 MiB | 3.6 GiB |
+
+Allow 30% extra for scoring and 15% for gradients. For gradients on clips
+shorter than 1.5 seconds, also add 5 MiB per channel in the batch (clips ×
+channels). If a batch does not fit,
+score inside `torch.no_grad()` when you need no gradient, or split the clips
+over several calls and accumulate their gradients. Splitting clips between
+calls does not change their scores, but cutting a clip shorter does. Lowering
+`chunk_frames` does not reduce gradient memory. CUDA memory for this version is
+`UNMEASURED`. [How we measured](docs/performance.md#memory-budget-per-channel-second).
 
 ## Waveform gradients
 

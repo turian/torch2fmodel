@@ -206,6 +206,15 @@ separation, pair torch2fmodel with phase-sensitive or interchannel-coherence
 checks or losses, such as mono-downmix energy or mid/side losses. The 2f-model
 score alone does not catch this failure.
 
+**Memory on CPU.** Beyond PyTorch and your own tensors, a score with its
+gradient needs about 27 MiB plus 24.4 MiB per channel-second (clips × channels ×
+seconds). Allow 15% extra. For clips shorter than 1.5 seconds, also add 5 MiB per
+channel in the batch. Ten seconds of eight stereo clips took 3.6 GiB. Scoring under
+`torch.no_grad()` took 244 MiB. If a batch does not fit, split the clips over
+several calls, which leaves their scores unchanged.
+[Rules, errors and measurements](https://github.com/turian/torch2fmodel/blob/main/docs/performance.md#memory-budget-per-channel-second).
+CUDA memory for this version is unmeasured.
+
 **GPU `float64` throttling.** torch2fmodel computes in `float64`. Datacenter
 GPUs with a 1:2 theoretical FP64:FP32 arithmetic ratio (such as NVIDIA A100,
 H200 and B200, measured on A100 40 GB) accelerate batched scoring. Inference

@@ -53,12 +53,27 @@ jobs:
           sudo apt-get -qq update
           sudo apt-get -qy install --no-install-recommends octave ffmpeg
           octave --version
-          for seed in 20260417 "$GITHUB_RUN_ID"; do
-            mode=hunt
-            if [[ "$seed" == 20260417 ]]; then mode=all; fi
+          result="$RUNNER_TEMP/result.json"
+          # The active profile aims at the modulation average and boundary branches the broad sweep rarely reaches.
+          while read -r seed mode profile examples inputs; do
+            rm -f "$result"
             uv run --locked --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
-              python -I experiments/octave-fuzz/fuzz_driver.py --mode "$mode" --seed "$seed" --examples 200 \
-              --scorer-commit "$GITHUB_SHA" --output-json "$RUNNER_TEMP/result.json" > "$RUNNER_TEMP/discovery.log" 2>&1
-            jq -e '.hunt | select(.executed_examples == 200 and (.divergences | length) == 0) |
-              {executed_examples, post_warmup_examples, active_adb_examples, active_mod_examples}' "$RUNNER_TEMP/result.json"
-          done
+              python -I experiments/octave-fuzz/fuzz_driver.py --mode "$mode" --seed "$seed" --profile "$profile" --examples "$examples" \
+              --scorer-commit "$GITHUB_SHA" --output-json "$result" < /dev/null > "$RUNNER_TEMP/discovery.log" 2>&1 && code=0 || code=$?
+            reason=$(jq -r --argjson code "$code" --arg inputs "$inputs" '
+              if ([.hunt, .adversarial | .divergences[]?] | length) > 0 then "divergence from McGill"
+              elif .hunt.profile == "active" and 2 * .hunt.active_both_examples < .hunt.executed_examples then "low coverage of active features"
+              elif $code != 0 then "failed control or incomplete run"
+              elif $inputs != "any" and .hunt.inputs_sha256 != $inputs then "changed inputs in the fixed sweep"
+              else "none" end' "$result" 2>/dev/null) || reason="worker or setup fault, no report written"
+            if [[ "$reason" != none ]]; then
+              echo "::error::$reason. Replay at $GITHUB_SHA with --mode $mode --seed $seed --profile $profile --examples $examples"
+              exit 1
+            fi
+            jq '.hunt | {profile, seed, executed_examples, distinct_pairs, inputs_sha256, post_warmup_examples, active_adb_examples,
+              active_mod_examples, active_both_examples, branch_counts, max_adb_diff, max_mod_diff, max_raw_diff, worst}' "$result"
+          done <<EOF
+          20260417 all broad 200 7aa1d497589a63262bcf24c2e078c2697990eaa905e49c1506a8cfa60704ec81
+          $GITHUB_RUN_ID hunt broad 100 any
+          $GITHUB_RUN_ID hunt active 120 any
+          EOF
