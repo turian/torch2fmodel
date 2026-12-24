@@ -82,6 +82,7 @@ def observe_transform(recipe, transform, operation):
         "load_state_dict": lambda: metric.load_state_dict(checkpoint),
         "nested_load_state_dict": lambda: parent.load_state_dict(nested),
         "sync_unsync": sync_unsync,
+        "refused_unsync": lambda: metric.unsync(),  # Nothing is synced.
     }
     raised = []
 
