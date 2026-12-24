@@ -10,6 +10,7 @@ Covers:
 - Multi-rank uneven-workload DDP equivalence with unequal example counts, partial final
   batches, reset(), and repeated evaluation.
 - Fast deterministic cross-platform parity and gradient smoke check.
+- The nested-checkpoint limit of PyTorch before 2.12 that README.md describes.
 """
 from __future__ import annotations
 
@@ -26,6 +27,7 @@ from unittest.mock import patch
 
 import torch
 import torch.distributed as dist
+from torch.utils.checkpoint import checkpoint
 
 import torch2fmodel as twof
 from torch2fmodel import batch, frames, reducers, score as score_mod, waveform
@@ -694,6 +696,48 @@ class CrossPlatformSmoke(unittest.TestCase):
         gain_det = torch.tensor(0.5, dtype=torch.float64, requires_grad=True)
         val_det = twof.two_f_model((gain_det * preds).detach(), target, channel_dim=-2)
         self.assertIsNone(val_det.grad_fn)
+
+
+class NestedCheckpointLimit(unittest.TestCase):
+    """Pin PyTorch's error with nested checkpoints under torch.func.jvp."""
+
+    def test_nested_checkpoints_under_jvp(self):
+        # PyTorch 2.12 fixed this. TorchVersion orders pre-releases before the release.
+        fixed = torch.__version__ >= "2.12"
+        generator = torch.Generator().manual_seed(3)
+        reference = torch.rand(SAMPLES, generator=generator, dtype=torch.float64) * 0.8 - 0.4
+        preds = (reference * 0.5).requires_grad_()
+
+        def score(x):
+            return twof.two_f_model_details(reference=reference, degraded=x).raw.sum()
+
+        for check in ("none", "default"):
+            with self.subTest(determinism_check=check):
+                weight = torch.tensor(0.2, dtype=torch.float64, requires_grad=True)
+
+                def keep(region):
+                    return lambda x, w: checkpoint(
+                        region, x, w, use_reentrant=False, determinism_check=check)
+
+                first = keep(lambda x, w: score(x) + w)
+                second = keep(lambda x, w: score(x) + w.sin())
+                out = keep(lambda x, w: first(x, w) + second(x, w))(preds, weight)
+
+                def row(c):
+                    return torch.autograd.grad(out, weight, c)[0]
+
+                one = torch.ones_like(out)
+                expected = 1 + weight.detach().cos()
+                if not fixed and check == "default":
+                    with self.assertRaises(RuntimeError):
+                        torch.func.jvp(row, (one,), (one,))
+                    continue
+                actual = torch.func.jvp(row, (one,), (one,))[1]
+                if fixed:
+                    self.assertTrue(torch.allclose(actual, expected), actual.item())
+                else:
+                    # If this stops holding, revisit the note in README.md.
+                    self.assertGreater((actual - expected).abs().item(), 1.0)
 
 
 if __name__ == "__main__":
