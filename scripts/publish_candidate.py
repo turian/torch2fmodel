@@ -53,6 +53,22 @@ def parse_release_version(version):
     return tuple(int(part) for part in version.split("."))
 
 
+def parse_odaq_pins(receipt_pin, prior_pin):
+    """Split COMMIT:SHA256 and the optional earlier VERSION:SHA256.
+
+    Each digest is that of odaq.json as the dispatcher saved it from the devbox run. It must not be
+    copied from the verify2fmodel commit, whose record and sidecar can be edited together.
+    """
+    ref, _, receipt_sha256 = receipt_pin.partition(":")
+    require(re.fullmatch("[0-9a-f]{40}", ref) and re.fullmatch("[0-9a-f]{64}", receipt_sha256),
+            "Expected the ODAQ receipt as COMMIT:SHA256 (40 and 64 hex characters)")
+    prior_version, _, prior_sha256 = prior_pin.partition(":")
+    if prior_pin:
+        parse_release_version(prior_version)
+        require(re.fullmatch("[0-9a-f]{64}", prior_sha256), "Expected the prior fresh ODAQ receipt as VERSION:SHA256")
+    return ref, receipt_sha256, prior_version, prior_sha256
+
+
 def require_on_verifier_main(ref):
     """Accept only a commit already merged into the verifier's main branch."""
     require(re.fullmatch("[0-9a-f]{40}", ref), "Expected a 40-character verify2fmodel commit SHA")
@@ -111,11 +127,14 @@ def run_odaq_verifier(receipt_bytes, sha256_bytes, verifier_cmd):
 
 
 def verify_odaq_receipt(receipt_bytes, sha256_bytes, *, version, source_sha, wheel_sha256, sdist_sha256,
-                        mode, verifier_cmd, prior_fresh_receipt=None, prior_fresh_version=None,
+                        mode, verifier_cmd, expected_sha256, prior_fresh_receipt=None, prior_fresh_version=None,
+                        prior_fresh_sha256=None,
                         expected_verifier_sha=PINNED_VERIFIER_SHA, expected_observer_sha=PINNED_OBSERVER_SHA):
     require(mode == "public", "Off-GitHub ODAQ receipt verification applies only to public mode")
     sdist_name, wheel_name = filenames(version)
     receipt_digest = check_receipt_sidecar(receipt_bytes, sha256_bytes)
+    require(receipt_digest == expected_sha256,
+            f"ODAQ receipt SHA-256 {receipt_digest} differs from the supplied {expected_sha256}")
     try:
         receipt = json.loads(receipt_bytes.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -171,7 +190,9 @@ def verify_odaq_receipt(receipt_bytes, sha256_bytes, *, version, source_sha, whe
         require(parse_release_version(prior_fresh_version) < parse_release_version(version),
                 f"Prior fresh ODAQ version {prior_fresh_version} must precede {version}")
         prior_bytes, prior_sha_bytes = prior_fresh_receipt
-        check_receipt_sidecar(prior_bytes, prior_sha_bytes)
+        prior_digest = check_receipt_sidecar(prior_bytes, prior_sha_bytes)
+        require(prior_digest == prior_fresh_sha256,
+                f"Prior fresh ODAQ receipt SHA-256 {prior_digest} differs from the supplied {prior_fresh_sha256}")
         try:
             prior = json.loads(prior_bytes.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -196,7 +217,7 @@ def verify_odaq_receipt(receipt_bytes, sha256_bytes, *, version, source_sha, whe
 
 
 def verify_off_github_odaq(odaq_receipt_ref, *, version, source_sha, wheel_sha256, sdist_sha256, mode,
-                           verifier_cmd, prior_fresh_version=""):
+                           verifier_cmd, expected_sha256, prior_fresh_version="", prior_fresh_sha256=""):
     require(mode == "public", "Off-GitHub ODAQ receipt is only valid for public mode")
     parse_release_version(version)
     require_on_verifier_main(odaq_receipt_ref)
@@ -221,8 +242,10 @@ def verify_off_github_odaq(odaq_receipt_ref, *, version, source_sha, wheel_sha25
         sdist_sha256=sdist_sha256,
         mode=mode,
         verifier_cmd=verifier_cmd,
+        expected_sha256=expected_sha256,
         prior_fresh_receipt=prior_receipt,
         prior_fresh_version=prior_ver,
+        prior_fresh_sha256=prior_fresh_sha256,
     )
 
 
@@ -384,7 +407,8 @@ def main():
         require(bool(odaq_receipt_ref), "PRIOR_FRESH_ODAQ_VERSION requires ODAQ_RECEIPT_REF")
     if odaq_receipt_ref:
         require(mode == "public", "ODAQ_RECEIPT_REF is only valid for public mode")
-        require(re.fullmatch("[0-9a-f]{40}", odaq_receipt_ref), "Expected a 40-character verify2fmodel commit SHA")
+        odaq_receipt_ref, odaq_sha256, prior_fresh_version, prior_sha256 = parse_odaq_pins(
+            odaq_receipt_ref, prior_fresh_version)
     require(tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"] == version,
             "Version does not match checked out source")
     require(env["GITHUB_REPOSITORY"] == REPO and api("git/ref/heads/main")["object"]["sha"] == sha,
@@ -427,7 +451,9 @@ def main():
             sdist_sha256=hashes[source],
             mode=mode,
             verifier_cmd=[odaq_verifier_bin],
+            expected_sha256=odaq_sha256,
             prior_fresh_version=prior_fresh_version,
+            prior_fresh_sha256=prior_sha256,
         )
     subprocess.run([sys.executable, "-I", str(ROOT / "scripts/check_dist.py"), "--mode", mode,
                     "--dist-dir", str(dest)], check=True)

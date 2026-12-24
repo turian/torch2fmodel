@@ -94,11 +94,14 @@ We run `make check-deps` in CI to check weekly Dependabot coverage, the
 14-day cooldown for routine proposals and consistent GitHub Action pins.
 We also check the uv cutoff.
 
-Before changing the numerical reference lock, we review the cutoff and
-advisory results, then compare the installed scorer on the same inputs
-under both environments. We check frame choices, feature and score errors,
-clipping and backward behavior separately. The [Torch 2.15 compatibility
-test](https://github.com/turian/torch2fmodel/issues/261#issuecomment-7734955810)
+A new numerical reference lock has to pass two gates. For **security** we run
+`make audit`, respect the 14-day cutoff or record the exception above, and pin
+the exact Torch wheel by SHA-256. For **numerics** we compare the installed
+scorer on the same inputs under both environments. We check frame choices,
+feature and score errors within the existing budgets, clipping, and backward
+behavior including the slopes at the clip limits, each separately. The
+comparison must also reject a fault planted in the scorer. The [Torch 2.15
+compatibility test](https://github.com/turian/torch2fmodel/issues/261#issuecomment-7734955810)
 shows why matching a displayed score alone is insufficient.
 
 Run `make audit` in a trusted checkout with uv. We send `GH_TOKEN` or

@@ -131,8 +131,8 @@ Public releases require ODAQ evidence through one of two enforced paths.
    32-vCPU Linux worker (`devbox run -workload octave -size 8xlarge`). We copy
    the canonical `odaq.json` and `odaq.sha256` into verify2fmodel's
    `results/torch2fmodel/X.Y.Z/` alongside `record.sha256`, and pass
-   `odaq_receipt_ref=<verify2fmodel_commit_sha>` to `publish.yml` (and
-   `--odaq-receipt-ref` to `scripts/release.py`).
+   `odaq_receipt_ref=<verify2fmodel_commit_sha>:<odaq_json_sha256>` to
+   `publish.yml` (and `--odaq-receipt-ref` to `scripts/release.py`).
 2. **Hosted ODAQ fallback (`include_odaq=true`).** No end-to-end devbox run
    has completed yet (tracked in
    [devbox#1386](https://github.com/turian-2027/devbox/issues/1386) and
@@ -226,9 +226,11 @@ A reused-answers receipt (`mcgill.provenance == "reused"`, 4 fresh Octave
 controls + 190 reused answers + all 210 torch2fmodel scalar and batch CPU
 trials, produced by `make odaq-release` with
 `ODAQ_REUSE_ANSWERS=<SHA256>`) qualifies **only** when an earlier public
-release (`prior_fresh_odaq_version < version`) in verify2fmodel at
+release (version below `version`) in verify2fmodel at
 `odaq_receipt_ref` has a verified passing `schema_version: 2` receipt with
 `mcgill.provenance == "fresh"` and the exact same `mcgill.answers_sha256`.
+We pass it as `prior_fresh_odaq_version=X.Y.Z:<odaq_json_sha256>`, with the
+digest saved on that release's issue.
 The current verifier requires observer `1be924f9` on both receipts.
 The archived 0.9.2 through 0.9.4 receipts used `9d1aa538`, so we need
 a fresh comparison for the first release with the new observer.
@@ -241,7 +243,8 @@ commit/review in verify2fmodel, tagging and PyPI preflight must complete
 within that window. Report integrity failures separately.
 
 For **each** dispatch,
-check the input names against the workflow at the selected ref. Save the
+check the input names against the workflow at the selected ref, using
+[the input check](#check-the-dispatch-inputs). Save the
 workflow, ref, SHA, exact inputs and UTC start and end times with the run URL.
 
 ```sh
@@ -249,20 +252,38 @@ gh workflow run release-qualification.yml -R "$repo" --ref main \
   -f mode="$mode" -f include_odaq="$odaq"
 ```
 
+### Check the dispatch inputs
+
+Set `workflow` to the file we are about to dispatch and `inputs` to the names
+we will pass with `-f`, for example `mode include_odaq`. An undeclared name
+stops the block.
+
+```sh
+declared=$(gh workflow view "${workflow:?workflow filename}" -R "$repo" --ref "$commit" --yaml |
+  sed -n '/^  workflow_dispatch:/,/^[^ ]/s/^      \([a-z0-9_]*\):.*/\1/p')
+for name in ${inputs:?names passed with -f}; do
+  grep -Fx "$name" <<<"$declared" || { echo "Undeclared input: $name" >&2; false; }
+done
+```
+
 ### Recover either dispatch
 
 On a [missing ID or HTTP error](https://github.com/turian/torch2fmodel/issues/246#issuecomment-7733624475)
 allow for registration. Set `workflow` to `release-qualification.yml` or
-`publish.yml` and `window` to the UTC interval around dispatch. Repeat only
-the lookup while pending.
+`publish.yml`, `ref` to the dispatched branch or tag (`main` or `$tag`) and
+`window` to the UTC interval around dispatch. The lookup prints a run only when
+exactly one matches the workflow, event, commit, ref and time range. Repeat only
+the lookup while it finds none, and stop if it finds several.
 
 ```sh
 gh run list -R "$repo" -w "${workflow:?workflow filename}" -e workflow_dispatch \
   --commit "$commit" --created "${window:?UTC start..end}" \
-  --json databaseId,attempt,createdAt,headBranch,headSha,url
+  --json databaseId,attempt,createdAt,headBranch,headSha,url |
+  jq -e --arg ref "${ref:?dispatched branch or tag}" '[.[] | select(.headBranch == $ref)] |
+    if length == 1 then .[0] else error("expected one run, found \(length)") end'
 ```
 
-Match the ref and attempt. Inspect the summary and job logs with
+Check the attempt. Inspect the summary and job logs with
 `gh run view "$id" -R "$repo" --attempt "$attempt" --log`. The run list
 alone cannot prove the inputs. Reconcile mode and ODAQ
 selection with the build and qualification summaries, or mode, version,
@@ -327,7 +348,15 @@ separately outside the checkout. For `public` releases without hosted
 and `odaq.sha256` offline with `replay_odaq --verify-receipt`. Copy both files
 into verify2fmodel's `results/torch2fmodel/$version/` alongside
 `record.sha256`. Before tagging and PyPI upload, record the merged
-verify2fmodel commit SHA as `odaq_receipt_ref`. Until an end-to-end devbox
+verify2fmodel commit SHA.
+
+`replay_odaq --verify-receipt` checks that a record is consistent, not that a
+run produced it, so an edited record with a rewritten `odaq.sha256` passes it.
+Both `scripts/release.py` and the publisher therefore require the SHA-256 of
+`odaq.json` from us. We compute it from the devbox output as soon as the run
+ends and save it on the release issue with the devbox run. Never copy it from
+verify2fmodel. The publisher cannot tell where we obtained it, and it does not
+read the devbox run receipt. Until an end-to-end devbox
 run completes ([devbox#1386](https://github.com/turian-2027/devbox/issues/1386),
 [verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238)), the
 hosted `include_odaq=true` path remains the working fallback.
@@ -338,21 +367,25 @@ odaq_out=$(mktemp -d)
 devbox run -workload octave -size 8xlarge \
   -data-in "$dest" -data-out "$odaq_out" \
   turian/verify2fmodel@b94d743c3895a2790ea007cdc9e10a8bfbc13f9b -- make odaq-release
+odaq_sha256=$(sha256sum "$odaq_out/odaq.json" | cut -d' ' -f1)
+echo "$odaq_sha256"  # save on the release issue now
 # Verify offline with the pinned replay_odaq binary before committing to verify2fmodel:
 "${odaq_verifier_bin:?pinned replay_odaq binary}" \
   --verify-receipt "$odaq_out/odaq.json" --receipt-sha256 "$odaq_out/odaq.sha256"
 # Copy $odaq_out/odaq.json and $odaq_out/odaq.sha256 into verify2fmodel
-# results/torch2fmodel/$version/ with record.sha256 and record its commit as odaq_receipt_ref.
+# results/torch2fmodel/$version/ with record.sha256. The merged commit and the saved
+# digest form odaq_receipt_ref=<commit>:<sha256>.
 ```
 
 After off-GitHub replay, we require a fresh read of the same artifact.
 For reused answers, we set `prior_fresh_odaq_version` to the earlier fresh
-version described above. For fresh answers, we leave it unset.
+version and digest described above. For fresh answers, we leave it unset.
 
 ```sh
+odaq_receipt_ref="${odaq_commit:?merged verify2fmodel SHA}:${odaq_sha256:?digest saved after the run}"
 uv --no-config run --no-project --python 3.12 python -B scripts/release.py \
   --ref "$commit" --run "$run" --mode public \
-  --odaq-receipt-ref "${odaq_receipt_ref:?merged verify2fmodel SHA}" \
+  --odaq-receipt-ref "$odaq_receipt_ref" \
   --prior-fresh-odaq-version "${prior_fresh_odaq_version:-}" \
   --odaq-verifier-bin "${odaq_verifier_bin:?pinned replay_odaq binary}"
 ```
