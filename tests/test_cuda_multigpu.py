@@ -3,9 +3,8 @@
 Regression coverage for https://github.com/turian/torch2fmodel/issues/435.
 
 Fast CPU unit tests (device-guard contract, CPU ldexp parity, and source scan
-ensuring no unguarded torch.ldexp calls remain in torch2fmodel) run in PR CI in
-under 10 ms. Real multi-GPU tests skip cleanly when fewer than two CUDA devices
-are available and execute on scheduled or Modal 2x GPU runs.
+for unguarded ldexp in torch2fmodel) run in PR CI. Real multi-GPU tests skip
+when fewer than two CUDA devices are available.
 """
 from __future__ import annotations
 
@@ -54,6 +53,28 @@ def _assert_bitwise_equal(test: unittest.TestCase, lhs: Tensor, rhs: Tensor, lab
             f"{label}: bitwise mismatch at flat index {idx} "
             f"(lhs=0x{int(lhs_bits[idx].item()):x}, rhs=0x{int(rhs_bits[idx].item()):x})"
         )
+
+
+_LDEXP_NAMES = frozenset({"ldexp", "ldexp_", "ldexp_out"})
+
+
+def _ldexp_references(tree: ast.AST) -> list[ast.AST]:
+    """Find every spelling of torch's ldexp, called or merely referenced.
+
+    Any receiver counts (torch.ldexp, x.ldexp_, torch.Tensor.ldexp), so an alias
+    such as ``f = x.ldexp`` or ``import torch as th`` is caught too. Only the
+    standard library's math.ldexp is exempt. Names built at run time, such as
+    getattr(torch, "ld" + "exp"), are out of reach of a source scan.
+    """
+    found: list[ast.AST] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Attribute) and node.attr in _LDEXP_NAMES:
+            if not (isinstance(node.value, ast.Name) and node.value.id == "math"):
+                found.append(node)
+        elif isinstance(node, ast.ImportFrom) and (node.module or "").split(".")[0] == "torch":
+            if any(alias.name in _LDEXP_NAMES for alias in node.names):
+                found.append(node)
+    return found
 
 
 def _make_non_saturated_pcm_batch(*, stereo: bool = True, length: int = 32_768) -> tuple[Tensor, Tensor]:
@@ -205,17 +226,8 @@ class CudaDeviceGuardUnitTests(unittest.TestCase):
 
     def test_no_unguarded_torch_ldexp_in_package(self):
         pkg_dir = Path(twof.__file__).resolve().parent
-        raw_calls: list[str] = []
-        safe_ldexp_calls = 0
-
-        def _is_torch_ldexp(node: ast.AST) -> bool:
-            return (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "ldexp"
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "torch"
-            )
+        raw_uses: list[str] = []
+        safe_ldexp_uses = 0
 
         for path in sorted(pkg_dir.glob("*.py")):
             tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
@@ -223,16 +235,34 @@ class CudaDeviceGuardUnitTests(unittest.TestCase):
             if path.name == "reducers.py":
                 for node in tree.body:
                     if isinstance(node, ast.FunctionDef) and node.name == "_safe_ldexp":
-                        for inner in ast.walk(node):
-                            if _is_torch_ldexp(inner):
-                                allowed_nodes.add(id(inner))
-                                safe_ldexp_calls += 1
-            for node in ast.walk(tree):
-                if _is_torch_ldexp(node) and id(node) not in allowed_nodes:
-                    raw_calls.append(f"{path.name}:{node.lineno}")
+                        allowed_nodes = {id(inner) for inner in _ldexp_references(node)}
+                        safe_ldexp_uses += len(allowed_nodes)
+            for node in _ldexp_references(tree):
+                if id(node) not in allowed_nodes:
+                    raw_uses.append(f"{path.name}:{node.lineno}")
 
-        self.assertEqual(safe_ldexp_calls, 1, "Expected exactly one guarded torch.ldexp inside reducers._safe_ldexp")
-        self.assertEqual(raw_calls, [], f"Found unguarded torch.ldexp calls: {raw_calls}")
+        self.assertEqual(safe_ldexp_uses, 1, "Expected exactly one guarded torch.ldexp inside reducers._safe_ldexp")
+        self.assertEqual(raw_uses, [], f"Found unguarded ldexp: {raw_uses}")
+
+    def test_ldexp_scan_catches_every_spelling(self):
+        planted = (
+            "torch.ldexp(x, e)",
+            "x.ldexp(e)",
+            "x.ldexp_(e)",
+            "torch.Tensor.ldexp(x, e)",
+            "torch.ldexp_out(x, e, out=y)",
+            "scale = torch.ldexp",
+            "import torch as th\nth.ldexp(x, e)",
+            "from torch import ldexp",
+            "from torch import ldexp as scale",
+            "from torch.special import ldexp",
+        )
+        for source in planted:
+            with self.subTest(source=source):
+                self.assertEqual(len(_ldexp_references(ast.parse(source))), 1)
+        for source in ("math.ldexp(1.0, 3)", "_safe_ldexp(x, e)", "from math import ldexp"):
+            with self.subTest(source=source):
+                self.assertEqual(_ldexp_references(ast.parse(source)), [])
 
 
 @unittest.skipUnless(MULTI_GPU, "requires at least 2 CUDA devices")
