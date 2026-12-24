@@ -793,6 +793,11 @@ Under `torch.compile(..., fullgraph=True)`, TorchDynamo raises
 `torch._dynamo.exc.Unsupported` naming the disabled boundary. It does not
 unroll frame loops or alter floating-point evaluation.
 
+We refuse `torch.jit.trace`. A trace records the example's frame selection as
+constants. Traced on a silent reference, the scorer returned 100 for an active
+pair that scores 69.9. On `main` scoring raises `RuntimeError` while tracing.
+0.9.6 and earlier releases have no such check.
+
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
 
