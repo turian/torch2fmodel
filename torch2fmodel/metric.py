@@ -39,6 +39,10 @@ from .reducers import (
 from .score import _compiler_disable
 
 
+# The modes of the public factory, so that no private class name is needed.
+_SELECTIVE_CHECKPOINT_MODES = tuple(map(type, torch_checkpoint.create_selective_checkpoint_contexts([])))
+
+
 def _outside_selective_checkpoint() -> AbstractContextManager[Any]:
     """Hide operations from selective activation checkpointing, when it is active.
 
@@ -46,11 +50,7 @@ def _outside_selective_checkpoint() -> AbstractContextManager[Any]:
     the forward pass and its recomputation must stay out of its sight. We leave every
     other dispatch mode alone: export needs its own to run its fake tensors.
     """
-    checkpoint_modes = (
-        torch_checkpoint._CachingTorchDispatchMode,
-        torch_checkpoint._CachedTorchDispatchMode,
-    )
-    if any(isinstance(mode, checkpoint_modes) for mode in _get_current_dispatch_mode_stack()):
+    if any(isinstance(mode, _SELECTIVE_CHECKPOINT_MODES) for mode in _get_current_dispatch_mode_stack()):
         return _outside_dispatch_modes()
     return nullcontext()
 
@@ -309,8 +309,9 @@ def _run_wrapped_update(
     _refuse_while_synced(metric, "update")
     # A recomputation skips a direct update, and selective checkpointing hands saved
     # results to operations by their order. It must not see this call in either pass.
-    # Inside forward() the update carries the derivative and runs in both passes.
-    modes = nullcontext() if metric._inside_forward else _outside_selective_checkpoint()
+    # The update that carries the derivative runs in both passes. With dist_sync_on_step=True,
+    # forward() first makes another that only accumulates and is skipped on recomputation.
+    modes = nullcontext() if metric._enable_grad else _outside_selective_checkpoint()
     with _cuda_device_guard(metric.sum_score.device), modes, metric._restore_on_error():
         counted(*args, **kwargs)
 
