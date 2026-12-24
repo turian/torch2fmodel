@@ -105,11 +105,11 @@ stereo, use `channel_dim=-2` on `[..., 2, time]`.
 
 We scale both signals by 32,768 and cap both at 32,767 counts. We round targets
 to nearest-even PCM16. Predictions retain fractional counts below saturation.
-On `(32767/32768, 1]`, the forward map `min(32768 * x, 32767)` is constant, so
-its actual local inward derivative at `x = 1.0` and its interior derivative on
-`(32767/32768, 1)` are `0`. We clamp forward values to 32,767 counts and pass a
-straight-through surrogate with the `32767/32768` boundary slope (`32,768`
-counts per unit input). Spectral power uses a hardcoded
+The score is flat for a prediction sample in `(32767/32768, 1]`, so that sample
+receives zero gradient. If your optimizer projects onto the valid range, use
+`preds.clamp_(-1, 32767 / 32768)`. The scores are identical to those from
+`clamp_(-1, 1)`, and samples at that upper bound keep their inward gradient.
+Spectral power uses a hardcoded
 **`L_p = 92 dB SPL`** full-scale sine calibration
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
 [`torch2fmodel/power.py:26`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/power.py#L26))

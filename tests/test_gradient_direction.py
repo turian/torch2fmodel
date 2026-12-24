@@ -161,141 +161,58 @@ class DeadZones(unittest.TestCase):
             with torch.no_grad():
                 self.assertEqual(batch.features_batch(pcm, (preds * 32768)[None, None]).adb_b.item(), -0.5)
 
-    def test_positive_endpoint_passes_inward_gradient(self):
-        # https://github.com/turian/torch2fmodel/issues/336
+    def test_positive_saturation_passes_its_zero_derivative(self):
+        # The score is flat for a sample in (32767/32768, 1]:
+        # https://github.com/turian/torch2fmodel/issues/554
         target = _noise(8192, 0)
-        reference = (target * 32768).round().clamp_max(32767).short()[None, None]
-        boundary = target.clone()
-        boundary[4000], boundary[4100] = 32767 / 32768, -1.0
-        boundary_score, _, boundary_grad = _gain_slope(boundary, target)
+        cap, h = 32767 / 32768, 1e-7
+        at_cap = target.clone()
+        at_cap[4000], at_cap[4100] = cap, -1.0
 
-        h = 1e-7
-        inward_fd = {}
+        def second_derivatives(preds):
+            x = preds.clone().requires_grad_()
+            first, = torch.autograd.grad(twof.two_f_model(x, target), x, create_graph=True)
+            return torch.stack([torch.autograd.grad(first[i], x, retain_graph=True)[0]
+                                for i in (4000, 4100)])
+
+        def tangent(preds):
+            unit = torch.zeros_like(preds)
+            unit[4000] = 1.0
+            with torch.autograd.forward_ad.dual_level():
+                dual = torch.autograd.forward_ad.make_dual(preds, unit)
+                return torch.autograd.forward_ad.unpack_dual(twof.two_f_model(dual, target)).tangent.item()
+
+        # Both range ends, 32767/32768 and -1, pass their one-sided inward derivative.
+        cap_score, _, cap_grad = _gain_slope(at_cap, target)
         for index, inward in ((4000, -h), (4100, h)):
-            moved = boundary.clone()
+            moved = at_cap.clone()
             moved[index] += inward
-            inward_fd[index] = (_score(moved, target) - boundary_score) / inward
-            self.assertAlmostEqual(boundary_grad[index].item(), inward_fd[index],
-                                   delta=1e-5 * abs(inward_fd[index]))
-        self.assertLess(inward_fd[4000], 0)
-        self.assertGreater(inward_fd[4100], 0)
+            slope = (_score(moved, target) - cap_score) / inward
+            self.assertGreater(slope * inward, 0)
+            self.assertAlmostEqual(cap_grad[index].item(), slope, delta=1e-5 * abs(slope))
+        self.assertAlmostEqual(tangent(at_cap), cap_grad[4000].item(), delta=1e-10 * abs(cap_grad[4000].item()))
+        cap_second = second_derivatives(at_cap)
+        self.assertNotEqual(cap_second[0, 4000].item(), 0)
 
-        for value in (0.99999, 1.0):
+        others = torch.arange(8192) != 4000
+        for value, steps in ((0.99999, (-h, h)), (1.0, (-h,))):
             with self.subTest(positive_sample=value):
-                preds = boundary.clone()
+                preds = at_cap.clone()
                 preds[4000] = value
                 score, _, grad = _gain_slope(preds, target)
-                clamped = batch.score_batch(reference, (preds * 32768).clamp_max(32767)[None, None]).clipped.item()
-                self.assertEqual(score, clamped)
-                self.assertEqual(score, boundary_score)
-                self.assertEqual(grad[4000].item(), boundary_grad[4000].item())
-                self.assertAlmostEqual(grad[4000].item(), inward_fd[4000],
-                                       delta=1e-5 * abs(inward_fd[4000]))
-                self.assertAlmostEqual(grad[4100].item(), inward_fd[4100],
-                                       delta=1e-5 * abs(inward_fd[4100]))
-                for index, inward in ((4000, -1e-3), (4100, 1e-3)):
+                # Projecting onto [-1, 32767/32768] therefore changes no score.
+                self.assertEqual(score, cap_score)
+                for step in steps:
                     moved = preds.clone()
-                    moved[index] += inward
-                    self.assertGreater(_score(moved, target), score)
-                    self.assertGreater(grad[index].item() * inward, 0)
-
-        # Forward-mode AD and double backward agree with the boundary at +1.0.
-        preds = boundary.clone()
-        preds[4000] = 1.0
-        unit = torch.zeros_like(preds)
-        unit[4000] = 1.0
-        with torch.autograd.forward_ad.dual_level():
-            dual = torch.autograd.forward_ad.make_dual(preds, unit)
-            tangent = torch.autograd.forward_ad.unpack_dual(twof.two_f_model(dual, target)).tangent.item()
-        self.assertAlmostEqual(tangent, boundary_grad[4000].item(),
-                               delta=1e-10 * abs(boundary_grad[4000].item()))
-
-        curvatures = []
-        for sample in (boundary, preds):
-            x = sample.clone().requires_grad_()
-            first, = torch.autograd.grad(twof.two_f_model(x, target), x, create_graph=True)
-            second, = torch.autograd.grad(first[4000], x)
-            self.assertTrue(torch.isfinite(second).all())
-            curvatures.append(second[4000].item())
-        self.assertEqual(curvatures[1], curvatures[0])
-        self.assertNotEqual(curvatures[1], 0)
-
-    def test_positive_saturation_surrogate_diverges_from_local_finite_differences(self):
-        # On (32767/32768, 1], forward clamping min(32768 * x, 32767) is constant
-        # so the true local derivative is 0, whereas autograd intentionally passes
-        # the straight-through surrogate using the 32767/32768 boundary slope
-        # (32,768 counts per unit input). See https://github.com/turian/torch2fmodel/issues/483.
-        target = _noise(8192, 0)
-        reference = (target * 32768).round().clamp_max(32767).short()[None, None]
-        cap = 32767 / 32768
-        boundary = target.clone()
-        boundary[4000], boundary[4100] = cap, -1.0
-        boundary_score, _, boundary_grad = _gain_slope(boundary, target)
-
-        counts = (boundary * 32768)[None, None].requires_grad_()
-        clipped_score = batch.score_batch(reference, counts).clipped[0]
-        count_grad, = torch.autograd.grad(clipped_score, counts)
-        expected_surrogate_slope = 32768.0 * count_grad[0, 0, 4000].item()
-        self.assertLess(expected_surrogate_slope, 0)
-        self.assertAlmostEqual(
-            boundary_grad[4000].item(),
-            expected_surrogate_slope,
-            delta=1e-12 * abs(expected_surrogate_slope),
-        )
-
-        # Strictly inside (32767/32768, 1): local centered finite difference is 0
-        # while autograd returns the nonzero 32767/32768 boundary-slope surrogate.
-        mid = 0.5 * (cap + 1.0)
-        h = 1e-6
-        self.assertGreater(mid - h, cap)
-        self.assertLess(mid + h, 1.0)
-        preds_mid = boundary.clone()
-        preds_mid[4000] = mid
-        mid_plus = preds_mid.clone()
-        mid_minus = preds_mid.clone()
-        mid_plus[4000] = mid + h
-        mid_minus[4000] = mid - h
-        mid_score, _, mid_grad = _gain_slope(preds_mid, target)
-        score_plus = _score(mid_plus, target)
-        score_minus = _score(mid_minus, target)
-        local_centered_fd = (score_plus - score_minus) / (2 * h)
-        self.assertEqual(mid_score, boundary_score)
-        self.assertEqual(score_plus, boundary_score)
-        self.assertEqual(score_minus, boundary_score)
-        self.assertEqual(local_centered_fd, 0.0)
-        self.assertEqual(mid_grad[4000].item(), boundary_grad[4000].item())
-        self.assertNotEqual(mid_grad[4000].item(), local_centered_fd)
-
-        # At x = 1.0, a strictly inward step (1.0 - h > 32767/32768) still has
-        # true local inward derivative 0, while autograd keeps the boundary slope.
-        self.assertGreater(1.0 - h, cap)
-        preds_one = boundary.clone()
-        preds_one[4000] = 1.0
-        preds_inward = boundary.clone()
-        preds_inward[4000] = 1.0 - h
-        one_score, _, one_grad = _gain_slope(preds_one, target)
-        local_inward_fd = (one_score - _score(preds_inward, target)) / h
-        self.assertEqual(local_inward_fd, 0.0)
-        self.assertEqual(one_grad[4000].item(), boundary_grad[4000].item())
-        self.assertNotEqual(one_grad[4000].item(), local_inward_fd)
-
-        # Control strictly below 32767/32768: local centered FD agrees with autograd.
-        below = boundary.clone()
-        below[4000] = cap - 1e-6
-        h_ctrl = 1e-7
-        self.assertLess(below[4000].item() + h_ctrl, cap)
-        below_plus = below.clone()
-        below_minus = below.clone()
-        below_plus[4000] += h_ctrl
-        below_minus[4000] -= h_ctrl
-        _, _, below_grad = _gain_slope(below, target)
-        below_fd = (_score(below_plus, target) - _score(below_minus, target)) / (2 * h_ctrl)
-        self.assertLess(below_fd, 0)
-        self.assertAlmostEqual(
-            below_grad[4000].item(),
-            below_fd,
-            delta=1e-5 * abs(below_fd),
-        )
+                    moved[4000] += step
+                    self.assertEqual(_score(moved, target), score)
+                self.assertEqual(grad[4000].item(), 0)
+                self.assertTrue(torch.equal(grad[others], cap_grad[others]))
+                self.assertEqual(tangent(preds), 0)
+                second = second_derivatives(preds)
+                self.assertEqual(second[0].count_nonzero().item(), 0)
+                self.assertEqual(second[1, 4000].item(), 0)
+                self.assertTrue(torch.equal(second[1, others], cap_second[1, others]))
 
 
 def _tie_aware_modulation(ref_es, test_es, ref_state, test_state, retention, noise_weight):

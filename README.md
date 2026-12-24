@@ -324,14 +324,13 @@ this check has three scope limits.
 
 We multiply both signals by 32,768 in float64, round the target to
 nearest-even PCM16 and cap both signals at 32,767 counts. Predictions keep
-fractional counts and local gradients through the selected branches. On
-`(32767/32768, 1]`, the forward map `min(32768 * x, 32767)` is constant, so its
-actual local inward derivative at `x = 1.0` and its interior derivative on
-`(32767/32768, 1)` are `0`. We clamp forward values to 32,767 counts and pass a
-straight-through surrogate with the `32767/32768` boundary slope (`32,768`
-counts per unit input).
+fractional counts and local gradients through the selected branches. The score
+is flat for a prediction sample in `(32767/32768, 1]`, so that sample receives
+zero gradient. If your optimizer projects onto the valid range, use
+`preds.clamp_(-1, 32767 / 32768)`. The scores are identical to those from
+`clamp_(-1, 1)`, and samples at that upper bound keep their inward gradient.
 [`tests/test_gradient_direction.py`](tests/test_gradient_direction.py) checks
-that slope against local finite differences.
+both against finite differences.
 
 Spectral power is calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale
 sine level
