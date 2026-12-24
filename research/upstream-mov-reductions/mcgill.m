@@ -20,17 +20,27 @@ else
   w = x;
   mov_index = 5;  % ADBB
 endif
-prefix = zeros(2, 24);
+% By default 24 zero frames cover the modulation delay at a zero warmup count.
+% A fixture with its own warmup count supplies the retained frames directly.
+if isfield(f, 'warmup')
+  warmup = f.warmup;
+  delay_frames = 0;
+else
+  warmup = 0;
+  delay_frames = 24;
+endif
+channels = rows(x);
+prefix = zeros(channels, delay_frames);
 s.MDiff.Mt1B = [prefix, x];
 s.MDiff.Mt2B = s.MDiff.Mt1B;
 s.MDiff.Wt = [prefix, w];
-s.PD.Pc = [zeros(1, 24), p];
-s.PD.Qc = [zeros(1, 24), q];
+s.PD.Pc = [zeros(1, delay_frames), p];
+s.PD.Qc = [zeros(1, delay_frames), q];
 % PQavgMOVB accepts one structure for all eleven MOVs. Fill the other fields.
 filler = ones(size(s.MDiff.Wt));
 s.BW.BWRef = s.BW.BWTest = filler;
 s.NMR.NMRavg = s.NMR.NMRmax = filler;
 s.Loud.NRef = s.Loud.NTest = filler;
 s.NLoud.NL = s.EHS.EHS = filler;
-mov = PQavgMOVB(s, 2, 0);
+mov = PQavgMOVB(s, channels, warmup);
 fprintf('%.17g\n', mov(mov_index));
