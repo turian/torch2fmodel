@@ -2,6 +2,7 @@
 from contextlib import nullcontext
 from functools import partial
 from itertools import product
+from types import SimpleNamespace
 import unittest
 from unittest import mock
 
@@ -115,7 +116,10 @@ class NestedForwardMode(unittest.TestCase):
     def test_pytorch_still_needs_our_workaround(self):
         # If this fails, PyTorch keeps forward mode on inside a jvp: simplify _WeightedChannelMean.jvp.
         score = _score_of(two_f_model_details, "avg_mod_diff_1b")
-        with mock.patch.object(reducers.forward_ad, "_set_fwd_grad_enabled", lambda _: nullcontext()):
+        # We replace only our own reference: PyTorch may use the same switch for a fix.
+        off = SimpleNamespace(
+            _set_fwd_grad_enabled=lambda _: nullcontext(), unpack_dual=reducers.forward_ad.unpack_dual)
+        with mock.patch.object(reducers, "forward_ad", off):
             self.assertGreater(_relative_error(jacfwd(jacfwd(score))(self.p), jacrev(jacrev(score))(self.p)), 0.1)
 
 

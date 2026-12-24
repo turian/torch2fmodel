@@ -771,9 +771,7 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
 
 
 class _WeightedChannelMeanBackward(torch.autograd.Function):
-    """Differentiable backward of _WeightedChannelMean without 2^shift_w cotangent overflow.
-
-    """
+    """Differentiable backward of _WeightedChannelMean without 2^shift_w cotangent overflow."""
 
     @staticmethod
     def forward(
