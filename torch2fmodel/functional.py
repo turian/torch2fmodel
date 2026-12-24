@@ -120,6 +120,9 @@ def _prepare_normalized(
 ) -> tuple[torch.Tensor, torch.Tensor, tuple[int, ...], torch.device]:
     _check_fs(fs)
     _check_chunk_frames(chunk_frames)
+    if torch.jit.is_tracing():
+        # A trace keeps the example's frame selection, so later inputs score wrongly.
+        raise RuntimeError("torch2fmodel does not support torch.jit.trace; call the scorer eagerly")
     _reject_vmap(preds, target)
     for name, value in ((preds_name, preds), (target_name, target)):
         if (not isinstance(value, torch.Tensor) or value.layout != torch.strided or value.is_nested
@@ -196,6 +199,8 @@ def two_f_model(
     ``two_f_model`` or ``two_f_model_details`` instead. Under
     ``torch.compile``, scoring executes eagerly across a clean graph break
     (``fullgraph=True`` raises an unsupported graph-break error).
+    ``torch.jit.trace`` would record one input's frame selection as constants,
+    so scoring raises ``RuntimeError`` while tracing.
     """
     reference, estimate, shape, device = _prepare_normalized(
         preds,
