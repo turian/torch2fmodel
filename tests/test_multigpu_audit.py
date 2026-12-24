@@ -574,7 +574,8 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         self.assertEqual(self.mod._unrecorded_profiler_ops([*events, *inside], recorded), [])
 
         # gather, clamp, le and where each call an idle op such as aten::to inside.
-        for op in ("gather", "clamp", "le", "where"):
+        # unfold_backward calls as_strided directly and then runs its own kernel.
+        for op in ("gather", "clamp", "le", "where", "unfold_backward"):
             kept = {r for r in recorded if not r.startswith(f"aten.{op}.")}
             self.assertNotEqual(kept, recorded, op)
             self.assertIn(f"aten::{op}", self.mod._unrecorded_profiler_ops(events, kept))
