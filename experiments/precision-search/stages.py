@@ -111,14 +111,18 @@ def detection(rng, R, wide):
             if i == 0:
                 for q in st:
                     R.n["reach detection " + q] += 1
+            info = lambda: dict(r=r[k], t=t[k], level=float(base[3]), db=float(base[2]))
             sd, lv = z.signed_db[0, 0, k].item(), z.level[0, 0, k].item()
+            # Rounding may only decide a branch for a dB value that is itself within rounding.
+            db = abs(10 * hp.log10(a)) + abs(10 * hp.log10(b)) + 1
+            R.cmp(f"{name}.db", sd, base[2], db, 1e-12, info)
+            R.cmp(f"{name}.level", lv, base[3], db, 1e-12, info)
             if (sd > 0) != (base[2] > 0) or (lv > 0) != (base[3] > 0) or int(sd) != hp.trunc(base[2]):
                 R.n["rounding-decided branch"] += 1
                 continue
             if base[2] == 0 or (i == 1 and abs(base[2] - hp.trunc(base[2] + (0.5 if base[2] > 0 else -0.5))) < 1e-15):
                 R.n["exact tie"] += 1
                 continue
-            info = lambda: dict(r=r[k], t=t[k], level=float(base[3]), db=float(base[2]))
             v0 = base[j]
             up, dn, rt, lt = f(1, 0), f(-1, 0), f(0, 1), f(0, -1)
             mix = f(1, 1) - f(1, -1) - f(-1, 1) + f(-1, -1)
@@ -306,6 +310,8 @@ def scoring(rng, R, wide):
         try:
             s = score_from_features(x, y)
         except ValueError:
+            if not wide:
+                raise
             R.n["score rejected"] += 1
             continue
         want = ex(m, b)
@@ -366,6 +372,8 @@ def reducers(rng, R, wide):
         try:
             y = avg_mod_diff_1b(x, w, warmup_frames=24)
         except ValueError:
+            if not wide:
+                raise
             R.n["mean rejected"] += 1
             continue
         X, W = [[F(a) for a in r] for r in xs], [[F(a) for a in r] for r in ws]
@@ -499,6 +507,8 @@ def work(a):
             STAGES[name](rng, R, wide)
         except ValueError as e:
             R.n["rejected: " + str(e)[:60]] += 1
+            if not wide:  # A stage must accept every physical input, or we compare nothing.
+                errs.append(traceback.format_exc()[-900:])
         except Exception:
             errs.append(traceback.format_exc()[-900:])
         n += 1

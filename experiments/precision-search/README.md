@@ -32,7 +32,7 @@ The command fails if:
 - the batch and scalar first derivatives differ by more than 1e-8 of scale, defined
   below, unless one of the rules below explains it;
 - a clip difference stays unexplained; or
-- a stage differs in the physical input range.
+- a stage differs in the physical input range, or rejects an input from it.
 
 It only reports differences in the extreme range. The time limits decide how many
 seeds run, so compare results by seed.
