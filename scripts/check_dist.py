@@ -87,8 +87,8 @@ def check_dist(root, dist, mode, checksums=None):
         raise ValueError("Distribution hashes differ from the qualified checksums")
 
     modules = {f"{name}/{part}.py" for part in (
-        "__init__", "_basic_bands", "batch", "detection", "excitation", "frames", "functional", "metric",
-        "modulation", "power", "read_plan", "reducers", "score", "temporal", "waveform",
+        "__init__", "_basic_bands", "batch", "detection", "excitation", "experimental", "frames", "functional",
+        "metric", "modulation", "power", "read_plan", "reducers", "score", "temporal", "waveform",
     )}
     capabilities = f"{name}/gpu-capabilities.json"
     package_files = modules | {f"{name}/py.typed", capabilities}

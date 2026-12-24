@@ -52,7 +52,7 @@ PINNED_IMAGES: dict[str, dict[str, str]] = {
     },
 }
 DEFAULT_IMAGE_KEY = "2.14.1+cu130"
-PACKAGES = ("torchmetrics==1.9.0", "uv-build==0.13.10", "packaging==26.4")
+PACKAGES = ("torchmetrics==1.9.0", "uv-build==0.13.13", "packaging==26.4")
 
 # Approximate Modal L4 GPU list rate (US$/GPU-second, rounded up in reporting).
 L4_USD_PER_GPU_SEC = 0.000222

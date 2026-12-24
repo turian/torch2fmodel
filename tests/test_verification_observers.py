@@ -115,6 +115,17 @@ class VerificationObserversContractTest(unittest.TestCase):
         self.assertEqual([len(row) for row in obs["hessian"]], [4] * 4)
         self.assertIsNone(mod.observe_case(dict(case, check_hessian=False))["hessian"])
 
+    def test_nested_forward_mode_observer_json_contract(self):
+        mod = _load_observer("nested_forward_mode")
+        recipe = {"schema": "nested-forward-recipe-v1", "modulation": [1, 3], "weights": [0, 1], "warmup_frames": 24}
+        obs = json.loads(json.dumps(mod.observe_recipe(json.dumps(recipe).encode()), allow_nan=False))
+        self.assertEqual(obs["schema"], "nested-forward-observation-v1")
+        self.assertEqual(len(obs["hessians"]), 4)
+        for order, hessian in obs["hessians"].items():
+            with self.subTest(order=order):
+                values = [[entry["value"] for entry in row] for row in hessian]
+                self.assertEqual(values, [[0, 0, 1, 0], [0, 0, -1, 0], [1, -1, 4, 2], [0, 0, 2, 0]])
+
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_metric_state_observer_json_contract(self):
         mod = _load_observer("metric_state")

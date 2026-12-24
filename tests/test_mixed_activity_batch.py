@@ -58,6 +58,9 @@ def _count_fft_windows(fn):
 
 
 def _saved_backward_bytes(fn):
+    # Count on one thread. CPU powers are padded to the thread count, which would
+    # otherwise inflate these small tiles and make the byte totals depend on the host.
+    threads = torch.get_num_threads()
     live = weakref.WeakValueDictionary()
 
     def pack(x):
@@ -65,8 +68,12 @@ def _saved_backward_bytes(fn):
         live[id(saved)] = saved
         return saved
 
-    with torch.autograd.graph.saved_tensors_hooks(pack, lambda x: x):
-        out = fn()
+    torch.set_num_threads(1)
+    try:
+        with torch.autograd.graph.saved_tensors_hooks(pack, lambda x: x):
+            out = fn()
+    finally:
+        torch.set_num_threads(threads)
     stores = (x.untyped_storage() for x in live.values())
     saved_bytes = sum({s.data_ptr(): s.nbytes() for s in stores}.values())
     return saved_bytes, out

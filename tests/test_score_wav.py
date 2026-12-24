@@ -77,8 +77,14 @@ def _build_wav(
     return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + bytes(body)
 
 
+def _extensible(*, size=22, valid_bits=16, mask=3, subformat=1):
+    guid = struct.pack("<I", subformat) + bytes.fromhex("00001000800000aa00389b71")
+    return struct.pack("<HHI", size, valid_bits, mask) + guid
+
+
 def _corrupt_witnesses():
-    """Build the corrupt WAV witnesses from issue #411 plus truncated_data."""
+    """Build the corrupt WAV witnesses from https://github.com/turian/torch2fmodel/issues/411
+    plus truncated_data."""
     valid_stereo = _build_wav(
         _pcm16_bytes([-32768, 0, 16384, -16384, 32767, -1, 1, 0]),
         channels=2,
@@ -176,6 +182,64 @@ class ScoreWavGuard(unittest.TestCase):
             self.assertIn("Clipped 100.000", stdout.getvalue())
             self.assertIn("no retained frames", stderr.getvalue())
 
+    def test_extensible_pcm16_matches_plain_pcm16(self):
+        samples = [-32768, 32767, 1000, -1000]
+        data = _pcm16_bytes(samples)
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "input.wav"
+            # Matching, absent, surplus and too few speaker positions all leave the samples alone.
+            for channels, mask in ((1, 4), (1, 0), (2, 3), (2, 0), (2, 0x3F), (2, 4)):
+                with self.subTest(channels=channels, mask=mask):
+                    path.write_bytes(_build_wav(data, channels=channels))
+                    plain = score_wav["read_pcm"](path)
+                    self.assertEqual(plain.T.flatten().tolist(), samples)
+                    path.write_bytes(_build_wav(
+                        data, channels=channels, format_tag=0xFFFE, fmt_extra=_extensible(mask=mask)
+                    ))
+                    extensible = score_wav["read_pcm"](path)
+                    self.assertEqual(extensible.dtype, plain.dtype)
+                    self.assertTrue(torch.equal(extensible, plain))
+
+    def test_other_extensible_variants_are_rejected(self):
+        pcm16 = r"expected 48 kHz mono or stereo PCM16"
+        header = r"invalid extensible fmt chunk"
+        valid_bits = r"valid bits differ"
+        cases = [
+            ("float_subformat", _extensible(subformat=3), 16, pcm16),
+            ("wrong_guid_tail", _extensible()[:-1] + b"\x00", 16, pcm16),
+            ("valid_bits_12", _extensible(valid_bits=12), 16, valid_bits),
+            ("valid_bits_0", _extensible(valid_bits=0), 16, valid_bits),
+            ("valid_bits_24_in_16", _extensible(valid_bits=24), 16, valid_bits),
+            ("valid_bits_16_in_24", _extensible(), 24, valid_bits),
+            ("pcm24", _extensible(valid_bits=24), 24, pcm16),
+            ("cbsize_0", _extensible(size=0), 16, header),
+            ("cbsize_24", _extensible(size=24), 16, header),
+            ("no_extension", b"", 16, header),
+            ("fmt_42_bytes", _extensible() + b"\x00\x00", 16, header),
+        ]
+        with tempfile.TemporaryDirectory() as work:
+            path = Path(work) / "input.wav"
+            for name, extra, bits, pattern in cases:
+                with self.subTest(case=name):
+                    path.write_bytes(_build_wav(
+                        bytes(12), bits_per_sample=bits, format_tag=0xFFFE, fmt_extra=extra
+                    ))
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        score_wav["read_pcm"](path)
+            # An extensible header must pass the same checks as a plain one.
+            for name, fields, pattern in (
+                ("sample_rate", {"sample_rate": 44100}, pcm16),
+                ("channels", {"channels": 3}, pcm16),
+                ("block_align", {"block_align": 2, "byte_rate": 192000}, r"inconsistent fmt block_align"),
+                ("byte_rate", {"byte_rate": 12345}, r"inconsistent fmt byte_rate"),
+            ):
+                with self.subTest(case=name):
+                    path.write_bytes(_build_wav(
+                        bytes(12), format_tag=0xFFFE, fmt_extra=_extensible(), **fields
+                    ))
+                    with self.assertRaisesRegex(ValueError, pattern):
+                        score_wav["read_pcm"](path)
+
     def test_corrupt_witnesses_fail_closed_in_read_pcm_and_cli(self):
         witnesses = _corrupt_witnesses()
         valid_bytes = _build_wav(_pcm16_bytes([1000, -1000] * 4), channels=2)
@@ -271,7 +335,42 @@ class ScoreWavGuard(unittest.TestCase):
             extra_after=[(b"fact", struct.pack("<I", 2))],
         )
 
+        mono_fmt = struct.pack("<HHIIHH", 1, 1, 48000, 96000, 2, 16)
+        stereo_fmt = struct.pack("<HHIIHH", 1, 2, 48000, 192000, 4, 16)
+        mono_data = _pcm16_bytes([1, 2])
+
+        def container(body):
+            return b"RIFF" + struct.pack("<I", 4 + len(body)) + b"WAVE" + body
+
+        duplicate_fmt = _build_wav(mono_data, channels=1, extra_before=[(b"fmt ", mono_fmt)])
+        conflicting_fmt_after_data = _build_wav(
+            mono_data, channels=1, extra_after=[(b"fmt ", stereo_fmt)]
+        )
+        short_fmt = container(_chunk(b"fmt ", mono_fmt[:14]) + _chunk(b"data", mono_data))
+        short_fact = container(
+            _chunk(b"fmt ", mono_fmt) + _chunk(b"fact", b"\x02\x00") + _chunk(b"data", mono_data)
+        )
+        partial_chunk_header = container(
+            _chunk(b"fmt ", mono_fmt) + _chunk(b"data", mono_data) + b"JUNK"
+        )
+        # A chunk header is eight bytes long.
+        seven_bytes_left = container(
+            _chunk(b"fmt ", mono_fmt) + _chunk(b"data", mono_data) + b"JUNK" + bytes(3)
+        )
+
         cases = [
+            ("duplicate_fmt", duplicate_fmt, r"duplicate fmt chunk"),
+            ("conflicting_fmt_after_data", conflicting_fmt_after_data, r"duplicate fmt chunk"),
+            ("format_tag_3_with_16_bits", _build_wav(mono_data, channels=1, format_tag=3), r"expected 48 kHz"),
+            ("fmt_20_bytes", _build_wav(mono_data, channels=1, fmt_extra=bytes(4)), r"invalid fmt chunk size 20"),
+            ("plain_fmt_40_bytes", _build_wav(mono_data, channels=1, fmt_extra=_extensible()), r"invalid fmt chunk size 40"),
+            ("fmt_14_bytes", short_fmt, r"invalid fmt chunk size 14"),
+            ("fact_2_bytes", short_fact, r"truncated fact chunk"),
+            ("missing_fmt", container(b""), r"missing fmt chunk"),
+            ("missing_data", container(_chunk(b"fmt ", mono_fmt)), r"missing data chunk"),
+            ("partial_chunk_header", partial_chunk_header, r"truncated chunk header"),
+            ("seven_bytes_left", seven_bytes_left, r"truncated chunk header"),
+            ("empty_chunk_after_riff_size", valid + _chunk(b"JUNK", b""), r"RIFF size mismatch"),
             ("empty_0byte", b"", r"empty WAV file"),
             ("truncated_header", b"RIFF\x00\x00", r"truncated RIFF/WAVE header"),
             ("corrupt_riff_magic", bad_riff, r"invalid RIFF header"),
@@ -293,6 +392,7 @@ class ScoreWavGuard(unittest.TestCase):
             ("inconsistent_block_align", _build_wav(_pcm16_bytes([0, 0]), channels=1, block_align=4, byte_rate=96000), r"inconsistent fmt block_align"),
             ("inconsistent_byte_rate", _build_wav(_pcm16_bytes([0, 0]), channels=1, byte_rate=12345), r"inconsistent fmt byte_rate"),
             ("fact_mismatch", _build_wav(_pcm16_bytes([0, 0]), channels=1, fact_samples=99), r"fact chunk declares 99 frames"),
+            ("fact_too_low", _build_wav(_pcm16_bytes([0, 0]), channels=1, fact_samples=1), r"fact chunk declares 1 frames"),
         ]
 
         with tempfile.TemporaryDirectory() as work:
@@ -305,7 +405,11 @@ class ScoreWavGuard(unittest.TestCase):
                         score_wav["read_pcm"](str(path))
 
     def test_planted_mistake_stdlib_wave_open_accepts_corrupt_witnesses(self):
-        """Prove the RIFF/WAVE guard is load-bearing by showing wave.open accepts the #411 witnesses."""
+        """Show that wave.open accepts witnesses from https://github.com/turian/torch2fmodel/issues/411.
+
+        This control relies on the standard library staying lenient. If a later Python rejects
+        one of these files, the control fails although our reader is still correct.
+        """
         witnesses = _corrupt_witnesses()
         silently_accepted_by_wave = (
             "riff_sentinel_u32max",

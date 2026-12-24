@@ -23,6 +23,20 @@ Changing one edge at a time in the Torch grouping function must affect exactly f
 
 In the archived [`BandGeometry.lean`](https://github.com/turian/torch2fmodel/blob/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/first-slice/excitation/BandGeometry.lean) at `95d8be29`, a separate closed Lean proposition checked four rows of [pre-floor numerators](band-edges.tsv) (tracked for `verify2fmodel` in [verify2fmodel#311](https://github.com/turian/verify2fmodel/issues/311)). Each row gives the zero-based bin, zero-based band, historical numerator, and printed-edge numerator. The original-Octave unit-basis replay checks the historical columns after flooring and the Torch intervention checks the alternate columns. Both use the same four rows and the already declared 2e-13 coefficient budget. The full 111,725-cell numerical study exercises all band-table entries. The universal proof concerns mathematical interval geometry. Floating-point sums on arbitrary spectra, exposure to the band floor and the rest of the auditory model each require their own evidence. [Preregistered values](https://github.com/turian-2027/2f-model/issues/68#issuecomment-7698782945) · [Original all-bin measurement](https://github.com/turian-2027/2f-model/pull/84#issuecomment-7698828811)
 
+### Derivative at the band floor
+
+Grouped band power is max(sum, 10⁻¹²), which has a kink where the sum equals the floor. [The floor test](../../../tests/test_band_floor.py) uses adjacent binary64 powers whose weighted values fall just below, exactly at and just above 10⁻¹², in four FFT bins from low to high frequency.
+
+| Weighted band sum | Band power | Derivative with respect to the bin's power |
+| --- | --- | --- |
+| Below the floor | 10⁻¹² | 0 |
+| Equal to the floor | 10⁻¹² | the bin's ear gain on PyTorch 2.8 to 2.13, 0 on 2.14 to 2.16 |
+| Above the floor | the sum | the bin's ear gain |
+
+Differences taken on one side recover 0 and the ear gain. At equality, autograd follows PyTorch's rule for `clamp_min`, which changed in 2.14.0. PyTorch 2.8 to 2.13 give the right-hand derivative, and 2.14.0 to 2.16.0 give the left-hand one. Both are valid at the kink, so the test accepts either and nothing else. A centered difference across the kink gives half the ear gain and matches neither side, so it cannot serve as an oracle there. The test also shows that a floor written with `torch.maximum`, which halves the derivative at the tie, is rejected.
+
+We measured this on CPU with ten releases, from 2.8.0 to 2.16.0. The tie needs a band sum of exactly 10⁻¹². Digital silence gives a sum of 0, which is below the floor, so its derivative is 0 on every version.
+
 ## How the check runs
 
 The original-McGill CI job regenerates six checkpoints in its working directory on each run, using a passive hook placed immediately after the original spreading calls. It then runs the Torch comparison in the same job. The independently frozen temporal fixture binds the end of this stage to two consecutive driver calls. Both signal streams belong to the left channel of one synthetic stereo pair. CI's PyTorch feature job runs the silence and derivative controls through `make test`.

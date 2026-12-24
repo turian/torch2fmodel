@@ -7,7 +7,8 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
-**This revision adds coverage checks to the details result.** We continue to pass
+**This version adds `require_score()`, `score_or_nan` and `profile` to the
+details result.** Releases through 0.9.6 lack them. We continue to pass
 the estimate first to `two_f_model(preds, target)` and `TwoFModel`. We use
 keyword arguments for `two_f_model_details(reference=target, degraded=preds)`.
 
@@ -176,6 +177,24 @@ inside a checkpointed region, so keep `merge_state`, `reset` and
 `load_state_dict` outside it. Saved-tensor reads outside backward are not
 caught.
 
+**Errors above 18 kHz or near DC can score 100.** The model analyzes 109 bands
+from 80 Hz to 18 kHz. In one test, tones at 18.5 kHz and above scored 100 while
+carrying 1.1 dB more power than the whole reference. The same tone at 4 kHz
+scored 32.91. A constant offset of 0.3, faded in and out, also scored 100. The
+score cannot report hiss above about 18.5 kHz or guide a model to remove it, so
+check those regions separately. We measured [one mono reference](https://github.com/turian/torch2fmodel/issues/325)
+on macOS arm64, and Linux x86-64 gave the same scores to two decimals, both on
+CPU with PyTorch 2.13.0.
+The original McGill program [has the same blind spot](https://github.com/turian/torch2fmodel/blob/9c6775cbb1b714d7dafb90c524708ab36187636f/experiments/blind-spots/README.md).
+That shows where ours comes from, not that it is acceptable. We make no claim
+about audibility.
+
+**A small error can cost far more than its level suggests.** We searched for a
+perturbation between 100 Hz and 17 kHz, 45 dB below a synthetic 0.68-second
+reference. It lowered McGill's raw score, and ours, from 118.5 for identical
+audio to 60.6. Random noise of equal power gave 117.0. On a one-second clip the
+same search gave 67.0.
+
 **Stereo and mono polarity blind spot.** PEAQ Basic compares per-channel
 magnitude spectra independently, so the scorer cannot detect polarity
 inversion. Mono `(-x, x)` and single-channel stereo polarity reversal
@@ -204,7 +223,7 @@ plateau. For unclipped local gradients, use
 
 **A correct local derivative does not make a useful optimization direction.**
 Inside a `torch.trunc(signed_db)` cell
-([`detection.py:100-101`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/detection.py#L100-L101)),
+([`detection.py:100-104`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/detection.py#L100-L104)),
 `trunc_db` has zero local derivative, but the `sensitivity` denominator
 remains differentiable. Autograd can therefore point opposite to genuine
 perceptual improvement.
@@ -219,6 +238,18 @@ the reference. We intentionally preserve the true local derivatives of the
 historical formula and do not silently replace `torch.trunc` with a
 straight-through estimator. Pair `two_f_model_details(...).raw` with smooth
 complementary losses instead of optimizing torch2fmodel standalone.
+
+`torch2fmodel.experimental.two_f_model_details_straight_through` offers that
+estimator as an explicit option. It returns the same scores with a surrogate
+gradient, which is not the derivative of the score. No release through 0.9.6 has
+it. On 15 held-out ODAQ originals,
+[it raised waveform SNR by 0.40 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+(95% interval 0.20 to 0.57). That advantage showed only on synthetic damage. On
+ODAQ damage (coding artifacts and dialogue separation) it was inconclusive.
+Larger steps may explain some or all of it, because we tuned the two gradients
+separately and they chose 3e-4, the largest rate we tried, and 1e-4. Overall the
+option did not improve on a plain multi-resolution STFT loss, alone or combined.
+In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support
@@ -238,14 +269,14 @@ fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).
 Scoring needs no model download, MATLAB or Octave.
 
-We track [0.9.6 qualification](https://github.com/turian/torch2fmodel/issues/526)
-separately. The [0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
-covers only the [published 0.9.5 files](https://pypi.org/project/torch2fmodel/0.9.5/#files).
-On Linux with Python 3.12.12, Torch 2.13.0+cpu and one thread, the maximum
-score difference from McGill was 2.14 × 10⁻¹⁴ points across 182 SASSEC pairs
-and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
+The [0.9.6 report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
+covers only the [published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files).
+On CPU, the score differed from McGill by less than 2.85 × 10⁻¹⁴ points across
+182 SASSEC pairs and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
 85, band 101 in three frozen cases. Sustained gradients exceeded tolerance
-at 41,954–46,720 of 131,072 samples. The table covers earlier releases.
+at 41,954–46,720 of 131,072 samples. The
+[0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+is separate, and the table covers earlier releases.
 
 | Check | `0.9.4` | `0.9.3` | `0.9.2` | `0.9.1` | `0.9.0` |
 | --- | --- | --- | --- | --- | --- |
