@@ -48,6 +48,40 @@ def _call_attr_chain(node: ast.AST) -> list[str]:
     return parts
 
 
+def _dotted_name(node: ast.AST) -> str | None:
+    chain = _call_attr_chain(node)
+    return ".".join(chain) if chain else None
+
+
+def _import_aliases(tree: ast.AST) -> dict[str, str]:
+    """Map each absolutely imported local name to the name it was imported as."""
+    aliases: dict[str, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            aliases.update({a.asname: a.name for a in node.names if a.asname})
+        elif isinstance(node, ast.ImportFrom) and node.level == 0:
+            aliases.update({a.asname or a.name: f"{node.module}.{a.name}" for a in node.names})
+    return aliases
+
+
+def _parse(source: str, filename: str) -> ast.Module:
+    """Parse with every imported alias spelled out as the name it was imported as."""
+    tree = ast.parse(source, filename=filename)
+    aliases = _import_aliases(tree)
+
+    class _Resolve(ast.NodeTransformer):
+        def visit_Name(self, node: ast.Name) -> ast.expr:
+            if not isinstance(node.ctx, ast.Load) or node.id not in aliases:
+                return node
+            head, *rest = aliases[node.id].split(".")
+            expr: ast.expr = ast.copy_location(ast.Name(head, ast.Load()), node)
+            for attr in rest:
+                expr = ast.copy_location(ast.Attribute(expr, attr, ast.Load()), node)
+            return expr
+
+    return _Resolve().visit(tree)
+
+
 def _is_device_guard_expr(expr: ast.AST) -> bool:
     if not isinstance(expr, ast.Call):
         return False
@@ -61,12 +95,20 @@ def _is_device_guard_expr(expr: ast.AST) -> bool:
 
 def lint_bare_capture_queries(source: str, filename: str = "<memory>") -> list[str]:
     """Return violations for any is_current_stream_capturing() outside a CUDA device guard."""
-    tree = ast.parse(source, filename=filename)
+    tree = _parse(source, filename)
     violations: list[str] = []
 
     class _Visitor(ast.NodeVisitor):
         def __init__(self) -> None:
             self.guard_depth = 0
+
+        def visit_FunctionDef(self, node: ast.AST) -> None:
+            # A nested function can run after the enclosing device guard has exited.
+            depth, self.guard_depth = self.guard_depth, 0
+            self.generic_visit(node)
+            self.guard_depth = depth
+
+        visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef
 
         def visit_With(self, node: ast.With) -> None:
             guarded = any(_is_device_guard_expr(item.context_expr) for item in node.items)
@@ -91,9 +133,61 @@ def lint_bare_capture_queries(source: str, filename: str = "<memory>") -> list[s
     return violations
 
 
+def lint_implicit_current_device(source: str, filename: str = "<memory>") -> list[str]:
+    """Return violations for reliance on the current device or a literal device index."""
+    tree = _parse(source, filename)
+    violations: list[str] = []
+
+    class _Visitor(ast.NodeVisitor):
+        def __init__(self) -> None:
+            self.guard_depth = 0
+            self.function: str | None = None
+
+        def visit_FunctionDef(self, node: ast.AST) -> None:
+            state = self.guard_depth, self.function
+            self.guard_depth, self.function = 0, getattr(node, "name", None)
+            self.generic_visit(node)
+            self.guard_depth, self.function = state
+
+        visit_AsyncFunctionDef = visit_Lambda = visit_FunctionDef
+
+        def visit_With(self, node: ast.With) -> None:
+            entering = any(_is_device_guard_expr(item.context_expr) for item in node.items)
+            for item in node.items:
+                self.visit(item)
+            self.guard_depth += entering
+            for stmt in node.body:
+                self.visit(stmt)
+            self.guard_depth -= entering
+
+        def visit_Call(self, node: ast.Call) -> None:
+            name = _dotted_name(node.func)
+            keywords = {kw.arg: kw.value for kw in node.keywords}
+            no_device = not node.args and "device" not in keywords
+            message = None
+            if name == "torch.cuda.current_device" and self.function != "_normalize_device":
+                message = "current_device() outside _normalize_device()"
+            elif (
+                name in ("torch.cuda.current_stream", "torch.cuda.Stream")
+                and no_device
+                and self.guard_depth == 0
+            ):
+                message = f"{name}() without a device outside a device guard"
+            elif name == "torch.cuda.device":
+                index = node.args[0] if node.args else keywords.get("device")
+                if isinstance(index, ast.Constant) and isinstance(index.value, int):
+                    message = f"torch.cuda.device({index.value}) pins one GPU"
+            if message is not None:
+                violations.append(f"{filename}:{node.lineno}: {message}")
+            self.generic_visit(node)
+
+    _Visitor().visit(tree)
+    return violations
+
+
 def lint_unindexed_cuda_literals(source: str, filename: str = "<memory>") -> list[str]:
     """Return violations for unindexed 'cuda' device literals or .cuda() calls."""
-    tree = ast.parse(source, filename=filename)
+    tree = _parse(source, filename)
     violations: list[str] = []
 
     def _is_cuda_str(node: ast.AST) -> bool:
@@ -131,7 +225,7 @@ def lint_unindexed_cuda_literals(source: str, filename: str = "<memory>") -> lis
 
 def lint_raw_set_device_or_stream(source: str, filename: str = "<memory>") -> list[str]:
     """Return violations for raw set_device() or set_stream() calls."""
-    tree = ast.parse(source, filename=filename)
+    tree = _parse(source, filename)
     violations: list[str] = []
     for node in ast.walk(tree):
         if not isinstance(node, ast.Call):
@@ -142,57 +236,133 @@ def lint_raw_set_device_or_stream(source: str, filename: str = "<memory>") -> li
     return violations
 
 
-def _is_lru_cache_decorator(dec: ast.AST) -> bool:
-    target = dec.func if isinstance(dec, ast.Call) else dec
-    chain = _call_attr_chain(target)
-    return bool(chain and chain[-1] == "lru_cache")
+def _device_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
+    found: set[str] = set()
+    for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
+        annotation = _dotted_name(arg.annotation) if arg.annotation is not None else None
+        if "device" in arg.arg or (annotation is not None and "device" in annotation.lower()):
+            found.add(arg.arg)
+    return found
 
 
-def _device_param_index(fn: ast.FunctionDef) -> int | None:
-    for idx, arg in enumerate(fn.args.args):
-        ann = ast.unparse(arg.annotation) if arg.annotation is not None else ""
-        if arg.arg == "device" or "device" in ann:
-            return idx
-    return None
+_CACHE_NAMES = ("lru_cache", "functools.lru_cache", "cache", "functools.cache")
+
+
+def _is_cache_decorator(node: ast.AST) -> bool:
+    target = node.func if isinstance(node, ast.Call) else node
+    return _dotted_name(target) in _CACHE_NAMES
+
+
+def _unwrap_cache_call(node: ast.AST) -> str | None:
+    """Return target function name if node is cache(fn) or lru_cache(...)(fn)."""
+    if not isinstance(node, ast.Call) or len(node.args) != 1:
+        return None
+    if not _is_cache_decorator(node.func):
+        return None
+    target = _dotted_name(node.args[0])
+    return None if target is None else target.rsplit(".", 1)[-1]
+
+
+def _normalizes_before(fn: ast.AST | None, lineno: int) -> bool:
+    return fn is not None and any(
+        isinstance(sub, ast.Call)
+        and (_dotted_name(sub.func) or "").rsplit(".", 1)[-1] == "_normalize_device"
+        and sub.lineno <= lineno
+        for sub in ast.walk(fn)
+    )
+
+
+def _raw_device_key_line(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int | None:
+    """Return the first line where a dict cache is keyed by an un-normalized device parameter."""
+    raw = _device_params(fn)
+
+    def is_raw(node: ast.AST) -> bool:
+        if isinstance(node, ast.Name):
+            return node.id in raw
+        return isinstance(node, ast.Tuple) and any(is_raw(e) for e in node.elts)
+
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Assign) and is_raw(node.value):
+            raw |= {t.id for t in node.targets if isinstance(t, ast.Name)}
+
+    lines = []
+    for node in ast.walk(fn):
+        if isinstance(node, ast.Subscript):
+            table, key = node.value, node.slice
+        elif (
+            isinstance(node, ast.Call)
+            and node.args
+            and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ("get", "setdefault", "pop")
+        ):
+            table, key = node.func.value, node.args[0]
+        else:
+            continue
+        name = (_dotted_name(table) or "").lower()
+        if ("cache" in name or "locks" in name) and is_raw(key):
+            if not _normalizes_before(fn, node.lineno):
+                lines.append(node.lineno)
+    return min(lines, default=None)
 
 
 def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") -> list[str]:
     """Return violations for @lru_cache or _CudaTableCache device caches used without normalization."""
-    tree = ast.parse(source, filename=filename)
+    tree = _parse(source, filename)
     violations: list[str] = []
 
-    cached_device_fns: dict[str, int] = {}
+    fn_defs = {
+        node.name: node
+        for node in ast.walk(tree)
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
+    cached_device_fns: dict[str, int] = {}  # name -> position of the device argument
     cuda_table_caches: set[str] = set()
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef):
-            if not any(_is_lru_cache_decorator(d) for d in node.decorator_list):
-                continue
-            dev_idx = _device_param_index(node)
-            if dev_idx is None:
-                continue
-            cached_device_fns[node.name] = dev_idx
-            if not node.name.startswith("_"):
-                violations.append(
-                    f"{filename}:{node.lineno}: public @lru_cache function {node.name!r} takes raw device"
-                )
-        elif isinstance(node, ast.Assign) and isinstance(node.value, ast.Call):
-            chain = _call_attr_chain(node.value.func)
-            if chain and chain[-1] == "_CudaTableCache":
-                for target in node.targets:
-                    if isinstance(target, ast.Name):
-                        cuda_table_caches.add(target.id)
-                        if not target.id.startswith("_"):
-                            violations.append(
-                                f"{filename}:{node.lineno}: public _CudaTableCache {target.id!r}"
-                            )
 
-    if not cached_device_fns and not cuda_table_caches:
-        return violations
+    def report(lineno: int, message: str) -> None:
+        violations.append(f"{filename}:{lineno}: {message}")
+
+    def device_index(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+        params = _device_params(fn)
+        return next((i for i, a in enumerate(fn.args.args) if a.arg in params), len(fn.args.args))
+
+    for name, fn in fn_defs.items():
+        if _device_params(fn) and any(_is_cache_decorator(d) for d in fn.decorator_list):
+            cached_device_fns[name] = device_index(fn)
+            if not name.startswith("_"):
+                report(fn.lineno, f"public cached function {name!r} takes raw device")
+        lineno = _raw_device_key_line(fn)
+        if lineno is not None:
+            cached_device_fns[name] = device_index(fn)
+            if not name.startswith("_"):
+                report(lineno, f"{name!r} keys a dict cache by an un-normalized torch.device")
+
+    stored: dict[ast.AST, str] = {}
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
+            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+            if len(targets) == 1 and (target := _dotted_name(targets[0])) is not None:
+                stored[node.value] = target.rsplit(".", 1)[-1]
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = stored.get(node, "")
+        chain = _call_attr_chain(node.func)
+        if chain and chain[-1] == "_CudaTableCache" and name:
+            cuda_table_caches.add(name)
+            if not name.startswith("_"):
+                report(node.lineno, f"public _CudaTableCache {name!r}")
+        wrapped = _unwrap_cache_call(node)
+        if wrapped not in fn_defs or not _device_params(fn_defs[wrapped]):
+            continue
+        if name.startswith("_"):
+            cached_device_fns[name] = device_index(fn_defs[wrapped])
+        else:
+            report(node.lineno, f"public or unnamed cache wraps device-taking {wrapped!r}")
 
     # Every call site to a device-keyed cache helper in the module must pass
     # a variable produced by _normalize_device(...) in the enclosing function.
-    for node in tree.body:
-        if not isinstance(node, ast.FunctionDef):
+    for node in fn_defs.values():
+        if node.name in cached_device_fns:  # its callers must normalize instead
             continue
         normalized_vars: set[str] = set()
         for inner in ast.walk(node):
@@ -211,8 +381,8 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
             if not isinstance(inner, ast.Call):
                 continue
             chain = _call_attr_chain(inner.func)
-            if len(chain) == 1 and chain[0] in cached_device_fns:
-                fn_name = chain[0]
+            if chain and chain[-1] in cached_device_fns:
+                fn_name = chain[-1]
                 dev_idx = cached_device_fns[fn_name]
                 dev_expr: ast.AST | None = None
                 if dev_idx < len(inner.args):
@@ -224,7 +394,7 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
                             break
                 if not (isinstance(dev_expr, ast.Name) and dev_expr.id in normalized_vars):
                     violations.append(
-                        f"{filename}:{inner.lineno}: call to @lru_cache {fn_name}() passes "
+                        f"{filename}:{inner.lineno}: call to device cache {fn_name}() passes "
                         f"un-normalized device {ast.unparse(dev_expr) if dev_expr else '<missing>'!r}"
                     )
             elif (
@@ -243,6 +413,51 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
                     )
 
     return violations
+
+
+_BARE = "bare-capture-query"
+_CUDA = "unindexed-cuda-literal"
+_SETTER = "raw-device-or-stream-setter"
+_CURRENT = "implicit-current-device"
+_CACHE = "unnormalized-device-cache"
+
+
+_WIDENED_CONTROLS = (
+        ([_CUDA] * 2, "def f(x):\n    return x.cuda(), x.cuda(non_blocking=True)\n"),
+        ([_CUDA], "import torch\nd = torch.device(type='cuda')\n"),
+        ([], "import torch\nd = torch.device(type='cuda', index=1)\n"),
+        ([_SETTER], "from torch.cuda import set_device as pick\npick(1)\n"),
+        ([_SETTER], "from torch.cuda import set_stream as use\ndef f(s):\n    use(s)\n"),
+        ([_BARE], "from torch.cuda import is_current_stream_capturing as busy\nbusy()\n"),
+        ([_CURRENT] * 3, "import torch as t\nt.cuda.current_device()\n"
+                         "t.cuda.current_stream()\nt.cuda.Stream()\n"),
+        ([], "import torch\ndef _normalize_device(d):\n    return torch.cuda.current_device()\n"),
+        ([], "import torch\ndef f(d):\n    torch.cuda.current_stream(d)\n"
+             "    torch.cuda.Stream(device=d)\n"
+             "    with torch.cuda.device(d):\n        torch.cuda.Stream()\n"),
+        ([_CURRENT], "from torch import cuda as c\nwith c.device(0):\n    pass\n"),
+        ([_BARE] * 2, "import torch\ndef f(d):\n    with torch.cuda.device(d):\n"
+                      "        def later():\n"
+                      "            return torch.cuda.is_current_stream_capturing()\n"
+                      "        return later, lambda: torch.cuda.is_current_stream_capturing()\n"),
+        ([_CACHE], "from functools import lru_cache as memo\n@memo(maxsize=2)\n"
+                   "def f(device):\n    return device\n"),
+        ([_CACHE] * 3, "import functools\ndef _probe(device):\n    return device\n"
+                       "class A:\n    public = functools.cache(_probe)\n"
+                       "def f():\n    return functools.lru_cache(maxsize=1)(_probe)\n"
+                       "if True:\n    exported = functools.cache(_probe)\n"),
+        ([_CACHE], "import functools\ndef _probe(device):\n    return device\n"
+                   "class A:\n    def __init__(self):\n"
+                   "        self._cached = functools.cache(_probe)\n"
+                   "    def f(self, device):\n        return self._cached(device)\n"),
+        ([_CACHE], "_cache = {}\ndef probe(device):\n    _cache[device] = 1\n"),
+        ([_CACHE], "_cache = {}\ndef probe(device, walk):\n    key = (device, walk)\n"
+                   "    return _cache.get(key)\n"),
+        ([_CACHE], "_cache = {}\ndef _probe(device):\n    return _cache.get(device)\n"
+                   "def f(device):\n    return _probe(device)\n"),
+        ([], "_cache = {}\ndef _probe(device):\n    return _cache.get(device)\n"
+             "def f(device):\n    device = _normalize_device(device)\n    return _probe(device)\n"),
+)
 
 
 class MultiGpuAstLintTests(unittest.TestCase):
@@ -337,6 +552,28 @@ class MultiGpuAstLintTests(unittest.TestCase):
             "    return _cached_table_cuda(device)\n"
         )
         self.assertTrue(lint_unnormalized_device_lru_cache(bad_call, "planted_unnorm_call.py"))
+
+    def test_no_implicit_current_device_in_package(self):
+        violations: list[str] = []
+        for name, src in self._package_sources():
+            violations.extend(lint_implicit_current_device(src, name))
+        self.assertEqual(violations, [], f"Current-device reliance found: {violations}")
+
+    def test_widened_planted_controls(self):
+        lints = {
+            _BARE: lint_bare_capture_queries,
+            _CUDA: lint_unindexed_cuda_literals,
+            _SETTER: lint_raw_set_device_or_stream,
+            _CURRENT: lint_implicit_current_device,
+            _CACHE: lint_unnormalized_device_lru_cache,
+        }
+        for rules, source in _WIDENED_CONTROLS:
+            # Each case names the lint that must fire and how often; a clean case runs all.
+            for rule, lint in lints.items():
+                if rules and rule != rules[0]:
+                    continue
+                with self.subTest(rule=rule, source=source):
+                    self.assertEqual(len(lint(source, "planted.py")), rules.count(rule))
 
 
 @unittest.skipUnless(MULTI_GPU, "requires >= 2 distinct CUDA devices")
