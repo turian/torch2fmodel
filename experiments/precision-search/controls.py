@@ -11,6 +11,7 @@ from torch2fmodel import batch, excitation, reducers, waveform
 SEEDS = (1007, 1000)  # The first has no detected frames. The second has some.
 ROUNDED = 200243  # Its derivatives differ only because rounding flips comparisons.
 CHANNELS = 200131  # Its two channels are identical.
+SPLIT = 201516  # Rounding flips different comparisons in the batch and scalar scorers.
 TIED = 200419  # Its channels are identical too, and the batch and scalar scorers choose differently at the tie.
 power, spread, second = excitation._cpu_pow, batch._temporal_spread, reducers._scaled_log10_d2
 modulation, scalar = batch._modulation, clips.scalar_score
@@ -63,6 +64,7 @@ PLANTS = {
     ],
 }
 BOTH = [(batch, "_modulation", modulation_wrong), (waveform, "_modulation_detached", modulation_wrong)]
+SCALED = [(clips, "scalar_score", lambda ref, x: scalar(ref, Slope.apply(x)))]
 BATCH, SCALAR = BOTH[:1], BOTH[1:]
 
 
@@ -105,27 +107,37 @@ ok &= not any(caught("restored"))
 # The replay may excuse rounding at a kink. It must not excuse a defect, on the same clip.
 rounded = explain.explain(ROUNDED)
 ok &= cause("rounding", rounded, "rounding at a kink")
-split, unfaithful = "without identical channels", "does not return"
+unfaithful = "does not return"
 for name, patches, reason in (
     ("modulation derivative scaled by 1.001 in both scorers", BOTH, unfaithful),
-    ("modulation derivative scaled by 1.001 in the batch scorer", BATCH, split),
-    ("modulation derivative scaled by 1.001 in the scalar scorer", SCALAR, split),
+    ("modulation derivative scaled by 1.001 in the batch scorer", BATCH, unfaithful),
+    ("modulation derivative scaled by 1.001 in the scalar scorer", SCALAR, unfaithful),
 ):
     ok &= cause(name, planted(patches, explain.explain, ROUNDED), "unexplained", reason)
 for name, change in (
     ("record without a flip", dict(flips=0)),
+    ("record without a scalar flip", dict(scalar_flips=0)),
     ("record with a gap error above its limit", dict(worst=1.01)),
     ("record that still disagrees", dict(after_second=2 * clips.SECOND)),
     ("record with a NaN", dict(after_first=float("nan"))),
 ):
     ok &= cause(name, rounded | change, "unexplained")
 
+# A scalar-only defect must not hide behind a flipped comparison, even if the replay reproduces the defect.
+ok &= cause("rounding, different in each scorer", explain.explain(SPLIT), "rounding at a kink")
+for name, patches, reason in (
+    ("modulation derivative scaled by 1.001 in the scalar scorer, with flips", SCALAR, unfaithful),
+    ("whole scalar gradient scaled by 1.001, with flips", SCALED, "do not restore"),
+):
+    r = planted(patches, explain.explain, SPLIT)
+    ok &= cause(name, r, "unexplained", reason) and r["scalar_flips"] > 0
+
 # At the tie between identical channels, the two scorers may choose differently, but only between the exact slopes.
 ok &= cause("channel tie", explain.explain(TIED), explain.TIE)
 outside, inside = "outside the exact slopes", "even in a shared direction"
 for name, patches, reason in (
     ("scalar gradient moved far between channels", shifted(8.0), outside),
-    ("modulation derivative scaled by 1.001 in the scalar scorer, inside the slopes", SCALAR, inside),
+    ("whole scalar gradient scaled by 1.001, inside the slopes", SCALED, inside),
 ):
     ok &= cause(name, planted(patches, explain.explain, TIED), "unexplained", reason)
 # This is the known limit of the rule. A shift that stays inside and cancels in a shared direction is accepted.
@@ -141,7 +153,16 @@ for bump in (0.0, 2**-52):
     print(f"identical channels, directions {bump:.1e} apart | second {r['e2']:.1e}")
     ok &= r["same_channels"] and (r["e2"] > clips.SECOND) == bool(bump)
     if bump:
-        tie = r | dict(replay_first=0.0, replay_second=0.0, flips=0, worst=0.0, apart=bump, symmetric=same)
+        tie = r | dict(
+            replay_first=0.0,
+            replay_second=0.0,
+            replay_scalar=0.0,
+            flips=0,
+            scalar_flips=0,
+            worst=0.0,
+            apart=bump,
+            symmetric=same,
+        )
         ok &= cause("identical channels", tie, "identical channels")
         ok &= cause("identical channels, wrong first derivative", tie | dict(e1=1e-3, e1s=1e-3), "unexplained")
         ok &= cause("identical channels, distant directions", tie | dict(apart=1e-9), "unexplained")

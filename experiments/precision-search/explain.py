@@ -13,28 +13,46 @@ import torch
 import clips
 import rounding
 from clips import FIRST, SECOND, agrees, within, wrong
-from torch2fmodel import batch
+from torch2fmodel import batch, waveform
 from torch2fmodel.modulation import ModulationState, _SafePow03
 
-FAITHFUL = 1e-12  # The replay repeats the package's operations, so only accumulated rounding may differ.
+FAITHFUL = 0.0  # The replay repeats the package's operations, so it must return the same numbers.
 APART = 4 * 2.0**-52  # Two directions, each a gradient divided by its maximum, may differ by a few units.
 TIE = "batch-scalar channel tie"
+BATCH_STAGES = ("_modulation", "_temporal_spread")
+SCALAR_STAGES = ("_modulation_detached", "temporal_spread")
 KINDS = ("change", "pattern", "carry")
 
 
 def channel_tie(r):
-    """Accept different batch and scalar derivatives only at the tie between identical channels."""
+    """Return why different batch and scalar derivatives are no tie between channels, or an empty string."""
     differ = "batch and scalar derivatives differ, "
     if not r["same_channels"]:
-        return "unexplained", differ + "without identical channels"
+        return differ + "without identical channels"
     if not (r["kink"] and within(r["e1"], r["allowance"]) and within(r["e1s"], r["allowance"])):
-        return "unexplained", differ + "and one is outside the exact slopes"
+        return differ + "and one is outside the exact slopes"
     if not within(r["symmetric"]["split"], FIRST):
-        return "unexplained", differ + "even in a shared direction"
+        return differ + "even in a shared direction"
     # In the shared direction, rounding may still explain a difference from the exact derivatives.
     if r["shared_cause"] not in ("agrees", "rounding at a kink"):
-        return "unexplained", differ + "and the shared direction is unexplained"
-    return TIE, ""
+        return differ + "and the shared direction is unexplained"
+    return ""
+
+
+def rounding_at_kink(r):
+    """Return why flipped comparisons do not explain the clip, or an empty string if they do."""
+    batch_off = not (within(r["e1"], FIRST) and within(r["e2"], SECOND))
+    scalar_off = not within(r["e1s"], FIRST)
+    if (batch_off and not r["flips"]) or (scalar_off and not r["scalar_flips"]):
+        return "no comparison went the other way"
+    if not (r["flips"] or r["scalar_flips"]):
+        return "no comparison went the other way"
+    if not (r["worst"] <= 1 and r["scalar_worst"] <= 1):
+        return "a compared gap is further from the exact one than rounding allows"
+    restored = (("after_first", FIRST), ("after_second", SECOND), ("after_scalar", FIRST), ("after_split", FIRST))
+    if not all(within(r[k], limit) for k, limit in restored):
+        return "the exact choices do not restore agreement"
+    return ""
 
 
 def verdict(r):
@@ -43,26 +61,28 @@ def verdict(r):
         return "unexplained", wrong(r)
     if agrees(r):
         return "agrees", ""
-    if not within(r["split"], FIRST):
-        return channel_tie(r)
-    if not (within(r["replay_first"], FAITHFUL) and within(r["replay_second"], FAITHFUL)):
+    if not all(within(r[k], FAITHFUL) for k in ("replay_first", "replay_second", "replay_scalar")):
         return "unexplained", "the replay with Torch's own choices does not return the package's derivatives"
     tie = r["symmetric"]
-    if tie and within(r["e1"], FIRST) and within(r["e1s"], FIRST) and 0 < r["apart"] <= APART:
+    reason = ""
+    if not within(r["split"], FIRST):
+        reason = channel_tie(r)
+        if not reason:
+            return TIE, ""
+    elif tie and within(r["e1"], FIRST) and within(r["e1s"], FIRST) and 0 < r["apart"] <= APART:
         if not wrong(tie) and agrees(tie):
             return "identical channels", ""
-    if not r["flips"]:
-        return "unexplained", "no comparison went the other way"
-    if not r["worst"] <= 1:
-        return "unexplained", "a compared gap is further from the exact one than rounding allows"
-    if not (within(r["after_first"], FIRST) and within(r["after_second"], SECOND)):
-        return "unexplained", "the exact choices do not restore agreement"
-    return "rounding at a kink", ""
+    unexplained = rounding_at_kink(r)
+    if not unexplained:
+        return "rounding at a kink", ""
+    return "unexplained", unexplained + (f" ({reason})" if reason else "")
 
 
-def replay(c, v, stop, exact=None, limit=None):
-    """Differentiate again with the package's choices, or with the exact ones, and measure each flip."""
-    package_modulation, package_temporal = batch._modulation, batch._temporal_spread
+def replay(c, v, stop, exact=None, limit=None, scalar=False):
+    """Differentiate the batch or scalar scorer again with the package's choices, or with the exact ones, and measure each flip."""
+    module, names = (waveform, SCALAR_STAGES) if scalar else (batch, BATCH_STAGES)
+    package_modulation, package_temporal = (getattr(module, name) for name in names)
+    clip = ... if scalar else 0  # Only the batch scorer has a leading axis for clips.
     calls = {"modulation": 0, "temporal": 0}
     flips = dict.fromkeys(KINDS, 0)
     notes = {}
@@ -101,8 +121,8 @@ def replay(c, v, stop, exact=None, limit=None):
             rise = torch.sign(own.compressed - state.compressed)
             above = torch.sign(own_pattern - ref_pattern)
             if frame < stop:
-                rise[0] = choose("change", frame, (own.compressed - state.compressed)[0], own.compressed[0])
-                above[0] = choose("pattern", frame, (own_pattern - ref_pattern)[0], own_pattern[0])
+                rise[clip] = choose("change", frame, (own.compressed - state.compressed)[clip], own.compressed[clip])
+                above[clip] = choose("pattern", frame, (own_pattern - ref_pattern)[clip], own_pattern[clip])
         update = 1 - retention
         compressed = _SafePow03.apply(es)
         change = retention * state.change + (update * (48000 / 1024)) * (rise * (compressed - state.compressed))
@@ -121,18 +141,22 @@ def replay(c, v, stop, exact=None, limit=None):
         if exact is None or frame >= stop:
             return out
         with torch.no_grad():
-            gap = (out.filtered - es)[0]
-            side = choose("carry", frame, gap, es[0])
+            gap = (out.filtered - es)[clip]
+            side = choose("carry", frame, gap, es[clip])
             same = side == torch.sign(gap)
-        chosen = torch.where(side > 0, out.filtered[0], torch.where(side < 0, es[0], (out.filtered[0] + es[0]) / 2))
-        pattern = torch.where(same, out.pattern[0], chosen)
-        return type(out)(torch.cat((pattern[None], out.pattern[1:])), out.filtered)
+        filtered, instant = out.filtered[clip], es[clip]
+        chosen = torch.where(side > 0, filtered, torch.where(side < 0, instant, (filtered + instant) / 2))
+        pattern = out.pattern.clone()
+        pattern[clip] = torch.where(same, out.pattern[clip], chosen)
+        return type(out)(pattern, out.filtered)
 
-    batch._modulation, batch._temporal_spread = modulation, temporal
+    for name, stage in zip(names, (modulation, temporal)):
+        setattr(module, name, stage)
     try:
-        return clips.batch_side(c, v), flips, notes, error[0]
+        return (clips.scalar_side if scalar else clips.batch_side)(c, v), flips, notes, error[0]
     finally:
-        batch._modulation, batch._temporal_spread = package_modulation, package_temporal
+        for name, stage in zip(names, (package_modulation, package_temporal)):
+            setattr(module, name, stage)
 
 
 def explain(seed):
@@ -148,8 +172,11 @@ def diagnose(c, v=None):
     stop = b.plan.retained.stop
     exact = {k: torch.tensor([row[k] for row in trace], dtype=torch.float64) for k in KINDS}
     own, *_ = replay(c, b.v, stop)
-    forced, flips, notes, error = replay(c, b.v, stop, exact, rounding.limits(c.ref, c.t, stop))
-    after = clips.compare(forced, s, e)
+    own_scalar, *_ = replay(c, b.v, stop, scalar=True)
+    limit = rounding.limits(c.ref, c.t, stop)  # Both scorers perform the same operations.
+    forced, flips, notes, error = replay(c, b.v, stop, exact, limit)
+    forced_scalar, scalar_flips, scalar_notes, scalar_error = replay(c, b.v, stop, exact, limit, scalar=True)
+    after = clips.compare(forced, forced_scalar, e)
     r.update(
         seed=c.seed,
         same_channels=c.same,
@@ -163,6 +190,12 @@ def diagnose(c, v=None):
         notes=notes,
         after_first=after["e1"],
         after_second=after["e2"],
+        replay_scalar=abs(own_scalar.first - s.first) / r["scale"],
+        scalar_flips=sum(scalar_flips.values()),
+        scalar_worst=scalar_error,
+        scalar_notes=scalar_notes,
+        after_scalar=after["e1s"],
+        after_split=after["split"],
         symmetric=None,
         shared_cause=None,
         apart=None,
@@ -186,9 +219,10 @@ def report(results):
         print(
             f"CAUSE {r['seed']} {r['fam']} | {r['cause']} {r['reason']}"
             f"| batch-scalar {show(r['split'])} first {show(r['e1'])} scalar {show(r['e1s'])} second {show(r['e2'])}"
-            f"| own choices {show(r['replay_first'])} {show(r['replay_second'])}"
-            f"| exact choices {show(r['after_first'])} {show(r['after_second'])}"
-            f"| flips {r['flips']} largest gap error {r['worst']:.2g} of limit",
+            f"| own choices {show(r['replay_first'])} {show(r['replay_second'])} scalar {show(r['replay_scalar'])}"
+            f"| exact choices {show(r['after_first'])} {show(r['after_second'])} scalar {show(r['after_scalar'])} batch-scalar {show(r['after_split'])}"
+            f"| flips {r['flips']} scalar {r['scalar_flips']}"
+            f" largest gap error {max(r['worst'], r['scalar_worst']):.2g} of limit",
             f"| directions {r['apart']:.1e} apart" if r["symmetric"] else "",
         )
         if r["cause"] == "unexplained":
