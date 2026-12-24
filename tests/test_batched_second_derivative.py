@@ -43,9 +43,17 @@ def _derivatives(function, inputs, cotangents, batched):
 
 
 def _nested_applies(sources):
-    """Find each .apply that a backward or jvp reaches, directly or through our functions."""
+    """Find each .apply that a backward or jvp names, directly or through our functions and module-level aliases.
+
+    This reads names only, so an .apply built or passed around at run time can escape it.
+    The numerical tests are the real protection.
+    """
     functions, starts = {}, []
     for tree in map(ast.parse, sources):
+        for node in tree.body:
+            for target in node.targets if isinstance(node, ast.Assign) else ():
+                if isinstance(target, ast.Name):
+                    functions.setdefault(target.id, []).append(node)
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef):
                 functions.setdefault(node.name, []).append(node)
@@ -54,13 +62,13 @@ def _nested_applies(sources):
     found, seen = [], set()
     while starts:
         function = starts.pop()
-        if function in seen or function.name == "_apply":
+        if function in seen or getattr(function, "name", None) == "_apply":
             continue
         seen.add(function)
         for node in ast.walk(function):
             name = node.id if isinstance(node, ast.Name) else node.attr if isinstance(node, ast.Attribute) else None
-            if name == "apply":
-                found.append(f"{function.name}, line {node.lineno}")
+            if name == "apply" or isinstance(node, ast.Constant) and node.value == "apply":
+                found.append(f"line {node.lineno}: {ast.unparse(node)}")
             starts += functions.get(name, [])
     return found
 
@@ -106,6 +114,23 @@ class BatchedDerivatives(unittest.TestCase):
         second, = torch.autograd.grad(first.sum(), w)
         self.assertEqual(second.tolist(), [6.0, 2.0])
 
+    def test_nested_batches(self):
+        # is_grads_batched calls this function. Two calls give the cotangents two batch levels.
+        from torch._vmap_internals import _vmap
+
+        x = (_noise(3, 1).abs() + 0.1).requires_grad_()
+        outer, inner = _noise((2, 3), 2), _noise((4, 3), 3)
+        y = _SafePow03.apply(x)
+
+        def first(u, v):
+            return torch.autograd.grad(y, x, u * v, create_graph=True)[0]
+
+        got = _vmap(lambda u: _vmap(lambda v: first(u, v))(inner))(outer)
+        want = torch.stack([torch.stack([first(u, v) for v in inner]) for u in outer])
+        torch.testing.assert_close(got, want, rtol=1e-12, atol=0)
+        got, want = (torch.autograd.grad((g * _noise(g.shape, 4)).sum(), x)[0] for g in (got, want))
+        torch.testing.assert_close(got, want, rtol=1e-12, atol=0)
+
     def test_score(self):
         reference = (0.1 * _noise((2, 1, 27 * 1024), 4)).clamp(-1, 1)
         degraded = (0.6 * reference + 0.01 * _noise(reference.shape, 5)).clamp(-1, 1)
@@ -146,9 +171,12 @@ class Planted(Function):
 def helper(g):
     first = Other.apply
     return first(g)
+alias = Other.apply
 """
         self.assertEqual(len(_nested_applies([nested % "Other.apply(g)"])), 1)
         self.assertEqual(len(_nested_applies([nested % "helper(g)"])), 1)
+        self.assertEqual(len(_nested_applies([nested % "alias(g)"])), 1)
+        self.assertEqual(len(_nested_applies([nested % 'getattr(Other, "apply")(g)'])), 1)
         self.assertEqual(_nested_applies([nested % "_apply(Other, g)"]), [])
         # A custom vmap rule may call .apply: functorch has already unwrapped its inputs.
         sources = [p.read_text(encoding="utf-8") for p in Path(torch2fmodel.__file__).parent.rglob("*.py")]
