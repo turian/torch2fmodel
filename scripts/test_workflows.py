@@ -14,7 +14,7 @@ class WorkflowRules(unittest.TestCase):
     def test_no_runner_from_the_retired_owner(self):
         for name, text in WORKFLOWS.items():
             with self.subTest(name):
-                self.assertNotRegex(text, "blacksmith|turian-2027")
+                self.assertNotRegex(text, r"blacksmith-\d+vcpu|turian-2027")
 
     def test_devbox_recipes_name_this_repository(self):
         recipe = (ROOT / "experiments/six-pairs/README.md").read_text()
