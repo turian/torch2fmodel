@@ -24,7 +24,7 @@ import torch
 
 from _bitwise import same_bits
 import torch2fmodel as twof
-from torch2fmodel import batch, excitation, waveform
+from torch2fmodel import batch, detection, excitation, waveform
 from torch2fmodel._basic_bands import BANDS_HZ
 
 
@@ -190,6 +190,61 @@ class ExcitationInvariance(unittest.TestCase):
         ):
             with self.subTest(label):
                 self.assertTrue(same_bits(excitation._spread(batch_pitch, center)[index], single))
+
+
+class ThresholdGradients(unittest.TestCase):
+    """Gradients at the detector's boundaries (https://github.com/turian/torch2fmodel/issues/323)."""
+
+    def test_adbb_gradient_of_the_only_frame_at_the_detection_threshold(self):
+        # A tone added to the reference decides frame 0. No other frame is detected, so
+        # ADBB and its gradient are exactly zero below Pc = 0.5 and come from frame 0 above.
+        t = torch.arange(2048, dtype=torch.float64) / 48000
+        tone = 60 * torch.sin(2 * math.pi * 9000 * t)
+        pcm = (3000 * torch.sin(2 * math.pi * 300 * t) + tone).round().short()[None]
+
+        def preds(gain):
+            return pcm.double() + gain * tone
+
+        low, high = 0.0, 1.0
+        for _ in range(50):
+            mid = (low + high) / 2
+            if waveform._precursors(pcm, preds(mid)).probability[0] > 0.5:
+                high = mid
+            else:
+                low = mid
+
+        paths = {
+            "scalar": lambda x: waveform.features(pcm, x).adb_b,
+            "batch": lambda x: batch.features_batch(pcm[None], x[None]).adb_b[0],
+        }
+        for gain, detected in ((low, False), (high, True)):
+            rows = waveform._precursors(pcm, preds(gain))
+            self.assertAlmostEqual(rows.probability[0].item(), 0.5, delta=1e-9)
+            self.assertEqual((rows.probability > 0.5).nonzero().flatten().tolist(), [0] if detected else [])
+            self.assertGreater(rows.steps[0].item(), 0)
+            for name, adbb in paths.items():
+                with self.subTest(path=name, detected=detected):
+                    x = preds(gain).requires_grad_()
+                    value = adbb(x)
+                    grad, = torch.autograd.grad(value, x)
+                    self.assertTrue(torch.isfinite(grad).all())
+                    self.assertEqual(value.item() > 0, detected)
+                    self.assertEqual(bool(grad.any()), detected)
+
+    def test_gradients_beside_the_truncation_and_sign_boundaries(self):
+        # Level differences at and beside 0 dB (the sign) and 1 dB (the truncation).
+        # Steps are zero below a whole decibel, so only beyond it do they move with test.
+        for level in (1e2, 1e4, 1e6, 1e8):
+            reference = torch.full((1, 109), level, dtype=torch.float64)
+            for decibels in (-1 - 1e-9, -1 + 1e-9, -1e-9, 0.0, 1e-9, 1 - 1e-9, 1 + 1e-9):
+                with self.subTest(level=level, decibels=decibels):
+                    test = (reference * 10 ** (-decibels / 10)).requires_grad_()
+                    result = detection.mcgill_detection(reference, test)
+                    self.assertEqual(result.trunc_db[0, 0].item(), math.trunc(decibels))
+                    pc, = torch.autograd.grad(result.pc, test, retain_graph=True)
+                    qc, = torch.autograd.grad(result.qc, test)
+                    self.assertTrue(torch.isfinite(pc).all() and torch.isfinite(qc).all())
+                    self.assertEqual(bool(qc.any()), abs(decibels) > 1)
 
 
 class BatchChunkInvariance(unittest.TestCase):

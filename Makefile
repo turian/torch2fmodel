@@ -1,10 +1,15 @@
 .DEFAULT_GOAL := help
-.PHONY: help test verify check deploy
+.PHONY: help test verify check deploy box-test
+
+OMP_NUM_THREADS ?= 1
+MKL_NUM_THREADS ?= 1
+UNITTEST_ARGS ?= -v
 
 help:
 	@$(info make compare-six and compare-existing run six pairs. make compare-sassec runs audioeval-rs on all 182.)
 	@$(info make verify (or check) waits for hosted checks at HEAD and compares the report with published main.)
 	@$(info make test runs the PyTorch feature and gradient checks on CI or a warm Python devbox.)
+	@$(info make box-test installs the locked environment with uv and runs every checkout test on a Linux devbox or CI worker.)
 
 verify:
 	@bakery ci-wait -workflow 'First-slice verification'
@@ -14,6 +19,15 @@ check: verify
 
 test:
 	@python3 experiments/first-slice/run.py --torch-only
+
+box-test:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make box-test runs on a Linux devbox or CI worker, not $$(uname -s); run it through devbox run" >&2; exit 2; }
+	@command -v uv >/dev/null || { echo "BLOCKED install uv before running make box-test" >&2; exit 2; }
+	@# A caller that sets UV_PYTHON, such as CI or a devbox, has chosen the interpreter.
+	test -n "$${UV_PYTHON:-}" || uv python install
+	uv sync --locked --extra metrics
+	@uv run --locked --offline --no-sync python -I -c 'import platform, torch; print("Python", platform.python_version(), "(.python-version $(shell cat .python-version)) Torch", torch.__version__)'
+	OMP_NUM_THREADS="$(OMP_NUM_THREADS)" MKL_NUM_THREADS="$(MKL_NUM_THREADS)" uv run --locked --offline --no-sync python -m unittest discover -s tests $(UNITTEST_ARGS) || { echo "FAIL make box-test: unittest exit $$?" >&2; exit 1; }
 
 deploy:
 	@$(error The metric library has no deployable service)
@@ -61,17 +75,27 @@ audit:
 lock: check-uv
 	@uv lock
 
-.PHONY: clean-tones
+.PHONY: clean-tones clean-tone-signs
 help: clean-tones-help
 .PHONY: clean-tones-help
 clean-tones-help:
 	@echo "make clean-tones reruns the clean-tone gradient study on a warm Python devbox, in about 20 minutes."
+	@echo "make clean-tone-signs reruns only its study of why the 2f gradient jumps."
+
+SIGN_RUNS = "signs.py 440 751" "signs.py 997 1000" "signs.py harmonics vibrato"
+
+clean-tone-signs:
+	@uv sync --locked --no-dev --no-install-project
+	@cd experiments/clean-tones && export PYTHONPATH=../..; pids=; \
+	for args in $(SIGN_RUNS); do \
+	    ../../.venv/bin/python -W ignore $$args & pids="$$pids $$!"; done; \
+	status=0; for pid in $$pids; do wait $$pid || status=1; done; exit $$status
 
 clean-tones:
 	@uv sync --locked --no-dev --no-install-project
 	@uv pip install --no-config --python .venv --no-deps --only-binary :all: --require-hashes -r experiments/clean-tones/requirements.txt
 	@cd experiments/clean-tones && export PYTHONPATH=../..; pids=; \
-	for args in "signs.py 440 751" "signs.py 997 1000" $(foreach k,0 1 2 3 4 5 6 7,"paper.py $(k) 8") $(foreach k,0 1 2 3 4 5 6 7,"orientation.py $(k) 8"); do \
+	for args in $(SIGN_RUNS) $(foreach k,0 1 2 3 4 5 6 7,"paper.py $(k) 8") $(foreach k,0 1 2 3 4 5 6 7,"orientation.py $(k) 8"); do \
 	    ../../.venv/bin/python -W ignore $$args & pids="$$pids $$!"; done; \
 	status=0; for pid in $$pids; do wait $$pid || status=1; done; exit $$status
 
