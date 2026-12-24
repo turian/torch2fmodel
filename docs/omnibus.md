@@ -60,11 +60,13 @@ The bot's delay excludes security proposals. Our [uv cutoff](../pyproject.toml)
 also covers transitive packages and **does apply to security fixes**. A recent
 fix may need a manual PR before the bot can resolve it.
 
-We keep Torch out of `constraint-dependencies`, because an exact pin there makes
-every Torch proposal fail without opening a PR. `uv.lock` holds the tested
-versions, and `uv lock` keeps them until someone asks for an upgrade. The bot
-moves only the lock. Our tests name the versions they expect, so its PR fails
-until we review the new release and update them.
+We keep Torch and torchmetrics out of `constraint-dependencies`, because an
+exact pin there stops the resolver from taking any other version of that
+package. `uv.lock` holds the tested versions, and `uv lock` keeps them until
+someone asks for an upgrade. The bot moves only the lock. Our tests name the
+Torch versions they expect, so a Torch PR fails until we review the new release
+and update them. CI and the GPU launchers install torchmetrics 1.9.0 by name,
+so we update those names when we accept a new torchmetrics.
 
 For an urgent fix we record the advisory, exact package and version, reason and
 expiry in the PR. In `[tool.uv]` we constrain that package to the reviewed

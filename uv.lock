@@ -22,10 +22,7 @@ exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for 
 exclude-newer-span = "P14D"
 
 [manifest]
-constraints = [
-    { name = "numpy", marker = "python_full_version >= '3.14'", specifier = "==2.5.5" },
-    { name = "torchmetrics", specifier = "==1.9.0" },
-]
+constraints = [{ name = "numpy", marker = "python_full_version >= '3.14'", specifier = "==2.5.5" }]
 
 [[package]]
 name = "filelock"
