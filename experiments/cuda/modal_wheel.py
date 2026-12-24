@@ -39,6 +39,9 @@ GPU_SPECS = {
     "B300": {"cc": "10.3", "default_profile": "cu130", "min_profile": "cu130"},
     "RTX-PRO-6000": {"cc": "12.0", "default_profile": "cu130", "min_profile": "cu130"},
 }
+# The rows of verify2fmodel's scripts/gpu-matrix.yaml. A release needs every required row.
+REQUIRED_GPUS = ("T4", "A10", "A100-40GB", "L40S", "H200", "B200", "RTX-PRO-6000")
+ADVISORY_GPUS = ("B300",)
 HARNESSES = ["pyproject.toml", "experiments/cuda", "experiments/batch", "experiments/first-slice",
              "experiments/six-pairs", "experiments/original-mcgill-182",
              "experiments/frozen-challenge", "experiments/mcgill-reference"]
@@ -138,13 +141,33 @@ def measure(args, directory, runtime=None):
             sandbox.terminate()
 
 
+def run_rows(gpus, run, advisory=()):
+    """Attempt every row once, report each one and return whether all required rows passed."""
+    failed = []
+    for gpu in gpus:
+        try:
+            run(gpu)
+        except Exception as error:
+            result = f"FAIL error={type(error).__name__}: {error}"
+            if gpu not in advisory:
+                failed.append(gpu)
+        else:
+            result = "PASS"
+        print(f"ROW gpu={gpu} required={'no' if gpu in advisory else 'yes'} result={result}", flush=True)
+    print(f"ROWS attempted={len(gpus)} required_failed={','.join(failed) or 'none'}", flush=True)
+    return not failed
+
+
 def parse_args(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, required=True)
     parser.add_argument("--sha256", required=True)
     parser.add_argument("--commit", required=True)
-    parser.add_argument("--gpu", choices=tuple(GPU_SPECS), default=DEFAULT_GPU,
-                        help=f"Modal GPU SKU to allocate (default: {DEFAULT_GPU})")
+    rows = parser.add_mutually_exclusive_group()
+    rows.add_argument("--gpu", choices=tuple(GPU_SPECS), default=DEFAULT_GPU,
+                      help=f"Modal GPU SKU to allocate (default: {DEFAULT_GPU})")
+    rows.add_argument("--matrix", action="store_true",
+                      help="Run every required row and the advisory row, one sandbox each")
     parser.add_argument("--image-profile", choices=tuple(IMAGE_PROFILES), default=None,
                         help="Pinned PyTorch CUDA image profile (default: cu126 on sm_75..sm_90, cu130 on Blackwell)")
     parser.add_argument("--run", action="store_true", help="Allocate the metered sandbox after staging")
@@ -153,7 +176,10 @@ def parse_args(argv=None):
                       help="Probe forward budgets and sustained backward signs outside qualification")
     mode.add_argument("--diagnose-frozen", action="store_true",
                         help="Inventory frozen detection differences without running the qualification gate")
-    return parser.parse_args(argv)
+    args = parser.parse_args(argv)
+    if args.matrix and (args.image_profile or args.diagnose_frozen or args.diagnose_decisions):
+        parser.error("--matrix qualifies each row on its default image without diagnostics")
+    return args
 
 
 if __name__ == "__main__":
@@ -162,5 +188,11 @@ if __name__ == "__main__":
         directory = Path(tmp)
         runtime = prepare(args, directory)
         print(f"Prepared {args.wheel.name} sha256={args.sha256} harness={args.commit}", flush=True)
-        if args.run:
+        if args.matrix:
+            gpus = REQUIRED_GPUS + ADVISORY_GPUS
+            if not args.run:
+                print(f"Would rent, one at a time: {', '.join(gpus)}", flush=True)
+            elif not run_rows(gpus, lambda gpu: measure(args, directory, resolve_runtime(gpu)), ADVISORY_GPUS):
+                raise SystemExit(1)
+        elif args.run:
             measure(args, directory, runtime)

@@ -1,11 +1,15 @@
 """Unit tests for multi-architecture CUDA wheel harness parameterization without calling Modal or CUDA."""
 import contextlib
+import hashlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import subprocess
 import sys
+import tarfile
 import tempfile
+import tomllib
 import unittest
 from unittest.mock import patch
 
@@ -23,6 +27,7 @@ def _load(name, relative_path):
 modal_wheel = _load("modal_wheel_under_test", "experiments/cuda/modal_wheel.py")
 check_wheel = _load("check_wheel_under_test", "experiments/cuda/check_wheel.py")
 isolation = _load("isolation_under_test", "experiments/cuda/modal_isolation.py")
+pypi_check = _load("pypi_check_under_test", "experiments/cuda/pypi_check.py")
 decisions = _load("decisions_under_test", "experiments/cuda/decisions.py")
 with patch.dict(sys.modules, modal_wheel=modal_wheel):  # modal_stress imports it as a sibling script
     modal_stress = _load("modal_stress_under_test", "experiments/cuda/modal_stress.py")
@@ -277,6 +282,98 @@ class IsolationTests(unittest.TestCase):
         mapped = files + files + ["/lib/libnvrtc.so.debug", "/lib/libnvrtc_wrapper.so", "[heap]"]
         maps = "\n".join("1000-2000 r-xp 00000000 00:01 123 " + path for path in mapped)
         self.assertEqual(isolation.libraries(maps), sorted(files))
+
+
+class DispatchTests(unittest.TestCase):
+    def test_matrix_holds_the_shared_rows(self):
+        self.assertEqual(modal_wheel.REQUIRED_GPUS,
+                         ("T4", "A10", "A100-40GB", "L40S", "H200", "B200", "RTX-PRO-6000"))
+        self.assertEqual(modal_wheel.ADVISORY_GPUS, ("B300",))
+        cli = ["--wheel", "w.whl", "--sha256", "a" * 64, "--commit", "b" * 40, "--matrix"]
+        self.assertTrue(modal_wheel.parse_args(cli).matrix)
+        for extra in (["--gpu", "T4"], ["--image-profile", "cu130"], ["--diagnose-frozen"]):
+            with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                modal_wheel.parse_args(cli + extra)
+
+    def test_every_row_runs_and_only_a_required_failure_fails(self):
+        for broken, passes in ((None, True), ("T4", False), ("B300", True)):
+            attempted = []
+
+            def run(gpu):
+                attempted.append(gpu)
+                if gpu == broken:
+                    raise RuntimeError("planted")
+
+            output = io.StringIO()
+            with self.subTest(broken=broken), contextlib.redirect_stdout(output):
+                self.assertIs(modal_wheel.run_rows(("T4", "A10", "B300"), run, ("B300",)), passes)
+                self.assertEqual(attempted, ["T4", "A10", "B300"])
+                self.assertEqual(output.getvalue().count("result=FAIL"), int(broken is not None))
+
+
+class PyPICheckTests(unittest.TestCase):
+    def test_profiles_name_their_gpus(self):
+        self.assertEqual(pypi_check.PROFILES["post-publish"], ("T4", "L40S", "RTX-PRO-6000"))
+        self.assertEqual(pypi_check.PROFILES["weekly"], ("T4", "L4", "RTX-PRO-6000"))
+        for gpu in set(sum(pypi_check.PROFILES.values(), ())) - {"L4"}:
+            self.assertEqual(pypi_check.CC[gpu], modal_wheel.GPU_SPECS[gpu]["cc"])
+
+    def test_served_wheel_must_match_the_released_digest(self):
+        data = b"released wheel"
+        digest = hashlib.sha256(data).hexdigest()
+        row = dict(filename="torch2fmodel-0.9.6-py3-none-any.whl", yanked=False,
+                   digests=dict(sha256=digest), url="https://files.invalid/wheel")
+
+        def serve(rows, payload):
+            def urlopen(url, timeout):
+                return io.BytesIO(payload if url == row["url"] else json.dumps(dict(urls=rows)).encode())
+            return pypi_check.served_wheel("0.9.6", digest, urlopen)
+
+        self.assertEqual(serve([row], data), (row["filename"], data))
+        for reason, rows, payload in (
+            ("exactly one", [], data),
+            ("yanked", [dict(row, yanked=True)], data),
+            ("lists a different", [dict(row, digests=dict(sha256="0" * 64))], data),
+            ("Downloaded", [row], data + b"x"),
+        ):
+            with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
+                serve(rows, payload)
+
+    def test_staging_archives_every_file_the_worker_reads(self):
+        commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        version = tomllib.loads((ROOT / "pyproject.toml").read_text())["project"]["version"]
+        args = pypi_check.parse_args(["weekly", "--version", version, "--sha256", "a" * 64,
+                                      "--commit", commit, "--probe", commit])
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.object(pypi_check, "served_wheel", return_value=("w.whl", b"wheel")):
+            directory = Path(temporary)
+            self.assertEqual(pypi_check.stage(args, directory), "w.whl")
+            for name, paths in (("release", pypi_check.RELEASE_FILES), ("probe", pypi_check.PROBE_FILES)):
+                with tarfile.open(directory / f"{name}.tar.gz") as archive:
+                    self.assertLessEqual(set(paths), set(archive.getnames()))
+            args.version = "0.0.0"
+            with self.assertRaisesRegex(RuntimeError, "another version"):
+                pypi_check.stage(args, directory)
+
+    def test_skipped_missing_or_failing_tests_do_not_pass(self):
+        class Sample(unittest.TestCase):
+            def test_pass(self):
+                pass
+
+            def test_skip(self):
+                self.skipTest("no CUDA")
+
+            def test_fail(self):
+                self.fail("planted")
+
+        def outcome(*names):
+            suite = unittest.TestSuite(Sample(name) for name in names)
+            return unittest.TextTestRunner(stream=io.StringIO()).run(suite)
+
+        pypi_check.require_complete(outcome("test_pass"), 1)
+        for names, expected in ((("test_pass", "test_skip"), 2), (("test_fail",), 1), (("test_pass",), 2), ((), 0)):
+            with self.subTest(names=names), self.assertRaisesRegex(RuntimeError, "Incomplete CUDA tests"):
+                pypi_check.require_complete(outcome(*names), expected)
 
 
 if __name__ == "__main__":

@@ -27,7 +27,10 @@ explicit `--image-profile cu130` (pinned PyTorch 2.14.1+cu130). Blackwell GPUs (
 requested model name, model-specific GiB range, compute capability and pinned Torch/CUDA versions.
 We allow for driver reservations in the memory ranges in [check_wheel.py](check_wheel.py).
 An 80 GB A100 or A30 cannot stand in for the 40 GB A100, and an H200 cannot stand in for
-`H100!`. Use the launcher from the same revision as the worker for historical replays,
+`H100!`. `--matrix` replaces `--gpu` and attempts every release row once, as the
+[release runbook](../../docs/release.md#which-gpus-must-each-release-run-on) describes.
+[`pypi_check.py`](pypi_check.py) checks a
+[published package](../../docs/release.md#check-the-published-package-on-gpus). Use the launcher from the same revision as the worker for historical replays,
 since older workers lack the `--gpu` argument. We record the observed GPU name,
 VRAM, compute capability, SM count, driver version, `torch.__version__`, `torch.version.cuda`,
 and `torch.cuda.get_arch_list()` in its JSON header. Each invocation makes one

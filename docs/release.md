@@ -424,19 +424,22 @@ accepts no substitute device. The launcher also offers `H100!`, and the list
 tolerates an H100 or an 80 GB A100 with a warning, but neither completes a
 release record.
 
-We run one row at a time from the reviewed checkout, with the Modal SDK
-login set up. Each run rents one GPU for at most 300 seconds. Without `--run`
-the launcher only stages and checks the inputs. A nonzero exit is a result to
-record, so we keep the log and do not rerun until it passes.
+We run all eight rows from the reviewed checkout, with the Modal SDK login
+set up. The launcher attempts every row once, one sandbox of at most 300
+seconds each, and prints a `ROW` line for each. It exits nonzero if a required
+row fails. Without `--run` it only stages the inputs and names the rows. A
+failure is a result to record, so we keep the log and do not rerun until it
+passes. To repeat one row for a stated reason, we replace `--matrix` with
+`--gpu` and keep both logs.
 
 ```sh
-logs=${logs:-$(mktemp -d)}
-log=$logs/${sku:?GPU from the table}.log
+log=$(mktemp -d)/matrix.log
 status=0
 uv --no-config run --python 3.12 --script experiments/cuda/modal_wheel.py \
   --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
-  --gpu "$sku" --run > "$log" 2>&1 || status=$?
-printf '%s exit=%s log=%s\n' "$sku" "$status" "$log"
+  --matrix --run > "$log" 2>&1 || status=$?
+printf 'exit=%s log=%s\n' "$status" "$log"
+grep '^ROW' "$log"
 sha256sum "$log"
 ```
 
@@ -461,8 +464,10 @@ and we report each gap with the release.
   its result cannot fill that entry as it stands.
 - The `cu126` image holds PyTorch 2.13.0. No launcher here runs the wheel on
   the lowest PyTorch that the package allows.
-- No launcher here runs L40S ODAQ, the Hugging Face H200 check on driver 580,
-  a GPU install from PyPI after publication or periodic GPU monitoring.
+- No launcher here runs L40S ODAQ, rotating or otherwise, or any check on
+  Hugging Face, including H200 on driver 580.
+- The [GPU checks of the published package](#check-the-published-package-on-gpus)
+  run only when we start them. Nothing schedules them.
 
 ### Record the CUDA evidence for each device
 
@@ -600,3 +605,24 @@ sha256sum dist/*
 Inspect the served description, links and install example. Save both run IDs,
 attempts, URLs, source and publication targets, served filenames and SHA-256
 values and reinstall outcome on the release issue. Keep the [0.9.0 record](https://github.com/turian/torch2fmodel/issues/142) intact.
+
+## Check the published package on GPUs
+
+The hosted reinstall runs on CPU. After publication we also install the version
+from PyPI on `T4`, `L40S` and `RTX-PRO-6000`, with the newest dependencies that
+PyPI resolves. Each image build installs them anew. We require PyPI's wheel to
+have the approved SHA-256, the installed files to be that wheel's bytes and
+every test in the released `tests/test_cuda_metric.py` to run and pass, with
+none skipped. These tests compare CUDA with CPU on synthetic signals. They do
+not repeat the corpus qualification.
+
+```sh
+uv --no-config run --python 3.12 --script experiments/cuda/pypi_check.py post-publish \
+  --version "$version" --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
+  --probe "$(git rev-parse HEAD)" --run
+```
+
+Between releases we run the same command weekly with `weekly` in place of
+`post-publish`, naming the latest published version. It uses `T4`, `L4` and
+`RTX-PRO-6000`. Each profile rents three GPUs, one at a time, for at most
+300 seconds each. We keep the output, including every `ROW` and `LEDGER` line.
