@@ -18,7 +18,7 @@ The latest release is [0.9.6](https://github.com/turian/torch2fmodel/releases/ta
 with the public API of 0.9.5 and its own
 [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
 Some [published results of 0.9.6 are wrong](docs/support-matrix.md#which-published-results-are-wrong-in-096)
-in cases that `main` now corrects or refuses. This README
+and `main` corrects, refuses or only documents each case. This README
 follows `main`, which adds `require_score()`, `score_or_nan` and `profile` to
 the details result. No release has them yet. On 0.9.5 and 0.9.6, check
 `details.has_active_reference` before using `details.clipped`.

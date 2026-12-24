@@ -68,20 +68,35 @@ repeated it on 0.9.6.
 
 ## Which published results are wrong in 0.9.6?
 
-The comparisons above did not cover these cases. Since 0.9.6 we have corrected
-them on `main` or made them raise an error. No release has these changes yet.
+No release has the changes that we describe on `main`. We measured these cases
+on CPU, with two exceptions: the ranks whose `forward()` calls differ, on two
+GPUs, and the CUDA gradients.
+
+**Corrected or refused on `main`**
 
 - **Traced scorers.** `torch.jit.trace` records one input's frame selection.
   Such a scorer [returned 100 for a pair that scores 69.9](../README.md#waveform-gradients).
   `main` [refuses to trace](https://github.com/turian/torch2fmodel/pull/621).
-- **Running means.** With `sync_on_compute=False` and a manual `sync()`,
+- **Running means after a manual `sync()`.** With `sync_on_compute=False`,
   `TwoFModel` can [return a cached mean](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-returns-a-cached-mean-after-a-manual-sync).
-  With `dist_sync_on_step=True`, ranks whose `forward()` calls differ
-  [can average the wrong steps](https://github.com/turian/torch2fmodel/pull/626).
+  An `update()` before `unsync()` is lost without an error. An interrupted
+  `reset()` or `unsync()` can leave a sum and a count that do not belong together.
+- **Running means at every step.** With `dist_sync_on_step=True`, ranks whose
+  `forward()` calls differ [can average the wrong steps](https://github.com/turian/torch2fmodel/pull/626).
+  `main` raises an error when it finds this, which can be one step late.
 - **Second and third derivatives.** Several [nested, batched and later derivatives](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-gets-later-derivatives-wrong)
-  are wrong or `NaN`. In our checks, first derivatives of the score were right
-  except that [samples above 32767/32768 get an inward gradient](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-passes-a-gradient-through-a-flat-score-at-full-scale)
+  are wrong or `NaN`. `main` corrects these for the score. Some derivatives of
+  internal functions [remain wrong at extreme magnitudes](../README.md#waveform-gradients).
+- **Full-scale samples.** Prediction samples above 32767/32768
+  [get an inward gradient](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-passes-a-gradient-through-a-flat-score-at-full-scale)
   where the score is flat.
+
+**Still present on `main`**
+
+- **Compiled Jacobians before PyTorch 2.12.** A compiled `torch.func.jacrev` over the
+  score [can be all zeros without an error](../README.md#waveform-gradients).
+  The fault is in PyTorch, so we document it and cannot correct it.
+- **Gradients on CUDA.** All eight GPUs failed the [sustained gradient comparison](#cuda).
 
 ## What must the next release repeat?
 
