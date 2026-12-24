@@ -21,7 +21,7 @@ At this clip and chunk size, batching increased A100 throughput 7.6×, from 23.3
 > B200, measured on A100 40 GB above) accelerate batched scoring. Inference and
 > consumer GPUs have much lower theoretical FP64:FP32 throughput (1:32 on T4,
 > 1:64 on L4, L40S and consumer RTX 30xx/40xx/50xx GPUs). On the `MEASURED`
-> NVIDIA L4 (`1:64` FP64) below, unbatched `B = 1` (`17.0x–17.6x` RTF) trails
+> NVIDIA L4 (`1:64` FP64) below, unbatched `B = 1` in `0.9.3` (`17.0x–17.6x` RTF) trailed
 > `8`-thread CPU (`22.8x–23.9x` RTF), although this gap does not isolate FP64
 > throttling. Large batches (`B = 64 × 10 s`) reach `656.5x` RTF. T4, L40S and
 > consumer RTX throughput remain `UNMEASURED`.
