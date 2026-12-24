@@ -270,6 +270,13 @@ class BatchChunkInvariance(unittest.TestCase):
         self.assertAlmostEqual(scalar_above.raw.item() - scalar_below.raw.item(),
                                27.1451 * math.log10(2), delta=1e-7)
 
+        # Gradients on both sides of the threshold (https://github.com/turian/torch2fmodel/issues/323).
+        for sample in (below, above):
+            preds = sample.clone().requires_grad_()
+            grad, = torch.autograd.grad(waveform.features(pcm[None], preds).adb_b, preds)
+            self.assertTrue(torch.isfinite(grad).all())
+            self.assertTrue(grad.any())
+
         neighbor = base_test * 0.7
         for chunk in (1, 16):
             for order_name, tensors, expected_indices in (
