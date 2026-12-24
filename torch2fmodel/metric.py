@@ -535,6 +535,7 @@ class TwoFModel(Metric):
             )
 
     @_compiler_disable
+    @_isolated
     def unsync(self, should_unsync: bool = True) -> None:
         """Return to the local totals, or stay synced if interrupted."""
         with _cuda_device_guard(self.sum_score.device), self._restore_on_error():
