@@ -424,7 +424,7 @@ inside (0), exactly 100 (1) and above 100 (2). We leave these observations
 detached from the score gradient.
 
 Runnable recipes using the unified API:
-- [`examples/evaluate.py`](examples/evaluate.py) reports scores and coverage from one details call. It checks the optional metric separately on eligible pairs.
+- [`examples/evaluate.py`](examples/evaluate.py): scores and coverage from one details call, with a separate check of the optional metric on eligible pairs.
 - [`examples/train.py`](examples/train.py): experimental waveform optimization through `two_f_model_details(...).raw`.
 - [`examples/distributed_eval.py`](examples/distributed_eval.py): multi-rank `TwoFModel` evaluation with uneven shards and coverage filtering.
 - [`examples/score_batch.py`](examples/score_batch.py): 44.1 → 48 kHz resampling and coverage reporting across six edge cases (2/6 eligible, then 0/4 eligible with no mean).
