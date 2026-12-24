@@ -917,37 +917,54 @@ def evaluate_both_engines(
 
 
 def run_subnormal_probe() -> dict:
+    """Require subnormal and tiny normal float64 samples to score bit for bit like silence.
+
+    McGill reads PCM WAV files, which cannot hold these values. Their PCM16 form is silence,
+    and the adversarial suite compares silence with McGill.
+    """
     import torch
     import torch2fmodel
 
-    subnormals = [5e-324, 1e-310, 2.2250738585072014e-308, -5e-324, 1e-16]
+    # 2.2250738585072014e-308 is the smallest normal value; 1e-16 is far above it.
+    values = [5e-324, 1e-310, 2.2250738585072014e-308, -5e-324, 1e-16]
     rows = []
+
+    def score_like_silence(kind, test, ref, silent_test, silent_ref):
+        score, silent = (
+            torch2fmodel.two_f_model(x, y, fs=SAMPLE_RATE, channel_dim=-2).item()
+            for x, y in ((test, ref), (silent_test, silent_ref))
+        )
+        if not math.isfinite(score) or float64_to_hex(score) != float64_to_hex(silent):
+            raise AssertionError(f"{kind}: score {score!r} is not the finite silent-input score {silent!r}")
+        return score
+
     with torch.inference_mode():
-        for val in subnormals:
-            ref = torch.full((1, 4096), val, dtype=torch.float64)
-            test = torch.full((1, 4096), -val, dtype=torch.float64)
-            score = torch2fmodel.two_f_model(test, ref, fs=SAMPLE_RATE, channel_dim=-2).item()
-            if not math.isfinite(score):
-                raise AssertionError(f"Non-finite two_f_model output on subnormal {val}: {score}")
-            rows.append({"kind": "uniform_subnormal", "value": val, "score": score})
+        silence = torch.zeros((1, 4096), dtype=torch.float64)
+        for val in values:
+            kind = "uniform_subnormal" if abs(val) < sys.float_info.min else "uniform_tiny_normal"
+            ref = torch.full_like(silence, val)
+            score = score_like_silence(f"{kind} {val!r}", -ref, ref, silence, silence)
+            rows.append({"kind": kind, "value": val, "score": score})
 
         # Mixed subnormal channel 0 + full-scale active tone channel 1 (past 24-frame warmup).
         t = torch.arange(26624, dtype=torch.float64) / SAMPLE_RATE
         tone = 0.5 * torch.sin(2.0 * math.pi * 1000.0 * t)
-        ref_mix = torch.stack([torch.full_like(t, 5e-324), tone], dim=0)[None]
-        test_mix = torch.stack([torch.full_like(t, -1e-310), 0.25 * tone], dim=0)[None]
-        score_mix = torch2fmodel.two_f_model(test_mix, ref_mix, fs=SAMPLE_RATE, channel_dim=-2).item()
-        if not math.isfinite(score_mix):
-            raise AssertionError(f"Non-finite output on mixed subnormal/tone stereo: {score_mix}")
-        rows.append({"kind": "mixed_subnormal_stereo_26624", "score": score_mix})
+
+        def stereo(value, gain):
+            return torch.stack([torch.full_like(t, value), gain * tone], dim=0)[None]
+
+        score = score_like_silence(
+            "mixed_subnormal_stereo_26624",
+            stereo(-1e-310, 0.25), stereo(5e-324, 1.0), stereo(0.0, 0.25), stereo(0.0, 1.0),
+        )
+        rows.append({"kind": "mixed_subnormal_stereo_26624", "score": score})
 
         # Subnormal ref vs active test, and active ref vs subnormal test.
         ref_sub = torch.full((1, 1, 4096), 5e-324, dtype=torch.float64)
-        test_act = (0.5 * torch.sin(2.0 * math.pi * 1000.0 * t[:4096]))[None, None]
-        s1 = torch2fmodel.two_f_model(test_act, ref_sub, fs=SAMPLE_RATE, channel_dim=-2).item()
-        s2 = torch2fmodel.two_f_model(ref_sub, test_act, fs=SAMPLE_RATE, channel_dim=-2).item()
-        if not (math.isfinite(s1) and math.isfinite(s2)):
-            raise AssertionError(f"Non-finite asymmetric subnormal score: s1={s1}, s2={s2}")
+        quiet = torch.zeros_like(ref_sub)
+        test_act = tone[None, None, :4096]
+        s1 = score_like_silence("subnormal_ref_vs_active_test", test_act, ref_sub, test_act, quiet)
+        s2 = score_like_silence("active_ref_vs_subnormal_test", ref_sub, test_act, quiet, test_act)
         rows.append({"kind": "subnormal_ref_vs_active_test", "score": s1})
         rows.append({"kind": "active_ref_vs_subnormal_test", "score": s2})
 
