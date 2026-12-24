@@ -4,7 +4,7 @@ import math
 
 import torch
 
-from .reducers import _building_table, _CudaTableCache, _normalize_device
+from .reducers import _building_table, _exit_inference, _CudaTableCache, _normalize_device
 
 
 def _calibration_gain() -> float:
@@ -42,7 +42,7 @@ def mcgill_frame_power(frame: torch.Tensor) -> torch.Tensor:
 
 @lru_cache(maxsize=1)
 def _calibrated_window_cpu() -> torch.Tensor:
-    with _building_table():
+    with _exit_inference(), _building_table():
         return torch.hann_window(2048, periodic=False, dtype=torch.float64, device="cpu") * _calibration_gain()
 
 

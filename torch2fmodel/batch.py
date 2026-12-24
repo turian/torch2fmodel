@@ -16,6 +16,7 @@ from .reducers import (
     _SafeLog10Mean,
     _WeightedChannelMean,
     _building_table,
+    _exit_inference,
     _check_supported_device,
     _cuda_device_guard,
     _normalize_device,
@@ -28,7 +29,7 @@ from .waveform import WaveformFeatures
 
 @lru_cache(maxsize=1)
 def _noise_weight_cpu() -> torch.Tensor:
-    with _building_table():
+    with _exit_inference(), _building_table():
         return 100 * _excitation_constants("cpu").internal_noise.pow(0.3)
 
 

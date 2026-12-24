@@ -1,5 +1,6 @@
 """McGill Basic temporal reductions on ordered, retained frame precursors."""
 from contextlib import AbstractContextManager, contextmanager, nullcontext
+from functools import partial
 import math
 import threading
 from typing import Any, NamedTuple
@@ -152,11 +153,25 @@ def _outside_func_transforms() -> AbstractContextManager[Any]:
     return temporarily_clear_interpreter_stack()
 
 
+# Leaves inference mode for the duration of a ``with`` block. This is the C++ guard,
+# built by a C callable so no Python frame ever holds it: releasing it restores the
+# caller's modes, and an interrupt releases it as it unwinds. An interrupt inside a
+# Python wrapper such as torch.inference_mode leaves the guard referenced by the
+# traceback, which would switch the thread back into inference mode after the
+# caller's own block had ended. Outside inference mode it only puts back the grad
+# mode it found.
+_exit_inference = partial(torch._C._InferenceMode, False)
+
+
 @contextmanager
 def _building_table():
-    """Leave torch.func transforms, inference mode, autograd and CPU autocast."""
-    exit_inference = torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-    with _outside_func_transforms(), exit_inference, torch.no_grad():
+    """Leave torch.func transforms and CPU autocast.
+
+    Callers enter ``_exit_inference()`` first, in their own ``with`` statement: an
+    interrupted generator stays suspended in the traceback and would keep a guard
+    entered here alive.
+    """
+    with _outside_func_transforms():
         with torch.amp.autocast(device_type="cpu", enabled=False):
             yield
 
@@ -209,7 +224,7 @@ class _CudaTableCache:
                 self._hits += 1
                 return val
         cpu_args = args[:-1]
-        with _building_table(), torch.cuda.device(device):
+        with _exit_inference(), _building_table(), torch.cuda.device(device):
             cpu_val = self._cpu_fn(*cpu_args)
             with self._lock:
                 pinned = self._pinned.get(cpu_args)
