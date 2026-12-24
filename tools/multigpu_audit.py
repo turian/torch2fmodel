@@ -1008,9 +1008,13 @@ def _retarget_devices(value: Any, device: Any) -> Any:
     )
 
 
+_MEMORY_FORMAT = "memory_format:torch."
+
+
 def _replay_entries(aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]]) -> list[dict[str, Any]]:
     """List every call to replay: the recorded ones, then autograd's in-place writes."""
     import torch
+    from torch.utils._pytree import tree_map
 
     entries = [
         {"op": sig[0], "args": args, "kwargs": kwargs}
@@ -1025,23 +1029,17 @@ def _replay_entries(aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]]) -
     if torch.cuda.is_available():
         addends = [t.cuda() for t in addends]
     entries.append({"op": "aten.add_.Tensor", "args": tuple(addends), "kwargs": {}})
-    return entries
 
-
-_MEMORY_FORMAT = "memory_format:torch."
-
-
-def _save_entries(entries: list[dict[str, Any]], path: Path) -> None:
-    """Save recorded calls, naming each memory format, which PyTorch 2.14.1 cannot pickle."""
-    import torch
-    from torch.utils._pytree import tree_map
-
+    # torch.save of a memory format raised on the CUDA image (PyTorch 2.14.1+cu130), so name each one.
     def name(x: Any) -> Any:
         if isinstance(x, torch.memory_format):
             return _MEMORY_FORMAT + str(x).removeprefix("torch.")
         return x
 
-    torch.save(tree_map(name, entries), path)
+    return tree_map(name, entries)
+
+
+_MEMORY_FORMAT = "memory_format:torch."
 
 
 def _restore_storage(storage: Any, location: str, device: Any) -> Any:
@@ -1221,7 +1219,7 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
 
     entries = _replay_entries(aten_samples)
     ops_file = census_out.with_suffix(".pt")
-    _save_entries(entries, ops_file)
+    torch.save(entries, ops_file)
 
     payload = {
         "l1_count": len(l1_ops),

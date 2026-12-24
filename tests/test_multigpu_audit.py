@@ -480,34 +480,32 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         self.assertEqual(key(grid, 0, 3, op=select), key(grid, 0, 5, op=select))
         self.assertNotEqual(key(grid, 0, 3, op=select), key(grid, 1, 3, op=select))
 
-    @unittest.skipUnless((Path(__file__).parents[1] / ".git").exists(), "needs a Git checkout")
-    def test_staged_archive_holds_the_example_that_the_api_test_runs(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            archive = Path(tmp) / "source.tar.gz"
-            self.mod._stage_repo(Path(__file__).parents[1], archive, "HEAD")
-            with tarfile.open(archive) as staged:
-                self.assertIn("examples/score_wav.py", staged.getnames())
-
     def test_saved_calls_name_memory_formats_and_restore_them(self):
+        key = ("aten.clone.default",)
         kwargs = {"memory_format": torch.contiguous_format}
-        entries = [{"op": "aten.clone.default", "args": (torch.ones(2), torch.preserve_format), "kwargs": kwargs}]
+        entries = self.mod._replay_entries({key: (None, (torch.ones(2), torch.preserve_format), kwargs)})
+        # The CUDA image could not pickle a memory format, so none may reach torch.save.
+        self.assertIsInstance(entries[0]["args"][1], str)
+        self.assertIsInstance(entries[0]["kwargs"]["memory_format"], str)
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "ops.pt"
-            self.mod._save_entries(entries, path)
-            (raw,) = torch.load(path, weights_only=False)
-            (entry,) = self.mod._load_entries(path, "cpu")
-        # PyTorch 2.14.1 cannot pickle a memory format, so none may reach the file.
-        self.assertIsInstance(raw["args"][1], str)
-        self.assertIsInstance(raw["kwargs"]["memory_format"], str)
+            torch.save(entries, path)
+            entry = self.mod._load_entries(path, "cpu")[0]
         self.assertIs(entry["args"][1], torch.preserve_format)
         self.assertIs(entry["kwargs"]["memory_format"], torch.contiguous_format)
 
-    def test_saved_cuda_storage_moves_by_device_index(self):
+    def test_loading_moves_a_saved_cuda_storage_by_device_index(self):
         seen = []
-        storage = SimpleNamespace(cuda=seen.append)
-        self.mod._restore_storage(storage, "cuda:0", torch.device("cuda:1"))
+
+        def fake_load(path, map_location, **_):
+            map_location(SimpleNamespace(cuda=seen.append), "cuda:0")
+            return []
+
+        original = torch.load
+        torch.load = fake_load
+        self.addCleanup(setattr, torch, "load", original)
+        self.mod._load_entries(Path("unused"), "cuda:1")
         self.assertEqual([(type(i), i) for i in seen], [(int, 1)])
-        self.assertIs(self.mod._restore_storage(storage, "cpu", torch.device("cpu")), storage)
 
     def test_replay_that_dies_before_its_first_call_stops_the_cell(self):
         replays = []
@@ -652,7 +650,7 @@ class MultiGpuAuditCliAndCellSelectionTests(unittest.TestCase):
                 ).stdout.strip()
 
             git("init", "-q")
-            for name in ("torch2fmodel", "tests", "tools", "scripts"):
+            for name in ("torch2fmodel", "tests", "tools", "scripts", "examples"):
                 (root / name).mkdir()
                 (root / name / "probe").write_text("original")
             for name in ("pyproject.toml", "PACKAGE.md", "LICENSE", "THIRD_PARTY_NOTICES.md", "uv.lock", ".python-version"):
@@ -670,6 +668,7 @@ class MultiGpuAuditCliAndCellSelectionTests(unittest.TestCase):
             with tarfile.open(archive) as payload:
                 self.assertEqual(payload.extractfile("tools/probe").read(), b"original")
                 self.assertNotIn("tools/untracked", payload.getnames())
+                self.assertIn("examples/probe", payload.getnames())
             with self.assertRaises(subprocess.CalledProcessError):
                 self.mod._stage_repo(root, archive, "unknown-revision")
 
