@@ -38,6 +38,9 @@ checks the observations against its own expectations.
   differences.
 - `nested_forward_mode.py` emits the Hessian of the weighted mean behind
   `AvgModDiff1B` in all four orders of forward and reverse mode.
+- `metric_subclass_transforms.py` merges a `TwoFModel` subclass with its own
+  state, and runs metric methods inside `torch.func.grad` and `jvp`, then copies
+  and pickles the metric.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
