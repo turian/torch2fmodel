@@ -312,6 +312,21 @@ torch.func.grad(raw)(p)
                 self.assertAlmostEqual(mixed / want, 1, delta=1e-10)
                 self.assertAlmostEqual(swapped / want, 1, delta=1e-10)
 
+    def test_detection_second_derivatives_are_not_nan_from_1e_150(self):
+        # The README documents NaN only below about 1e-153.
+        def probability(reference, test):
+            return mcgill_detection(reference.expand(1, 109), test.expand(1, 109)).probability[0, 0]
+
+        tiny = torch.tensor(1e-150, dtype=torch.float64)
+        for partner in (1e-150, 1.04, 1e20, 1e300):
+            partner = torch.tensor(partner, dtype=torch.float64)
+            for pair in ((tiny, partner), (partner, tiny)):
+                for outer in (torch.func.jacfwd, torch.func.jacrev):
+                    for inner in (torch.func.jacfwd, torch.func.jacrev):
+                        hessian = outer(inner(probability, argnums=(0, 1)), argnums=(0, 1))(*pair)
+                        with self.subTest(pair=pair, outer=outer.__name__, inner=inner.__name__):
+                            self.assertFalse(torch.stack([x for row in hessian for x in row]).isnan().any())
+
 
 if __name__ == "__main__":
     unittest.main()

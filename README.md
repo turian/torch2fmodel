@@ -809,14 +809,20 @@ need. We measured on CPU.
 - **Weighted mean.** `jacrev(jacfwd(f))` can give NaN or infinity when values
   and weights differ in magnitude by about 2^1023. `torch.func.hessian` keeps
   the entries that `float64` can represent.
-- **Detection.** Second derivatives of `mcgill_detection` can overflow, or
-  underflow to zero, when an excitation is within about a factor of 100 of the
-  smallest normal `float64` number, is subnormal, or differs from the other by
-  hundreds of orders of magnitude. Scoring supplies at least about 1.04.
+- **Detection.** When an excitation is below about `1e-153`, a second
+  derivative of `mcgill_detection` can be NaN, infinite or zero where the true
+  value is finite. Which entries fail depends on the order of forward and
+  reverse mode. For reference `2.3e-308` and test `1e-20`, `autograd.grad` of
+  the reference gradient is NaN, while the other order of the mixed derivative
+  is right. We test that no order gives NaN at `1e-150` against ordinary
+  partners. Second derivatives can also overflow or underflow to zero when the
+  two excitations differ by hundreds of orders of magnitude. We saw no NaN in
+  first derivatives. Scoring supplies at least about 1.04.
 - **Checkpointing.** A vectorized Hessian of the score through a checkpoint
-  can raise PyTorch's `vmap: We do not yet support calling random operations
-  inside of vmap`. It returns no value. Compute the Hessian without
-  vectorizing.
+  has raised PyTorch's `vmap: We do not yet support calling random operations
+  inside of vmap`. It is an error, not a wrong value. We could not reproduce it
+  on Torch 2.13.0 with a non-reentrant checkpoint around the score. If you hit
+  it, compute the Hessian without vectorizing.
 
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
