@@ -1015,6 +1015,16 @@ class DistributedTwoFModel(unittest.TestCase):
             self.assertEqual(metric.total.item(), count)
             self.assertTrue(metric._should_unsync)
 
+    def test_each_setting_separates_metrics_with_equal_totals(self):
+        (preds, target), _ = _joint_stereo_batches()
+        for setting in ({"chunk_frames": 8}, {"sync_on_compute": False}, {"dist_sync_on_step": True}):
+            with self.subTest(**setting):
+                collection = torchmetrics.MetricCollection(
+                    {"plain": twof.TwoFModel(), "other": twof.TwoFModel(**setting)}
+                )
+                collection.update(preds, target)
+                self.assertEqual(len(collection.compute_groups), 2)
+
     def test_metrics_pickled_by_old_releases_stay_apart(self):
         (preds, target), _ = _joint_stereo_batches()
         old = {"mono": twof.TwoFModel(), "stereo": twof.TwoFModel(channel_dim=-2)}

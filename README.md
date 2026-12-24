@@ -487,7 +487,9 @@ outside DDP still decouples the metric lifecycle from model synchronization.
 One `MetricCollection` can hold `TwoFModel` instances with different settings,
 such as `channel_dim`. Since 0.9.5 they keep separate totals, even after
 a first `[B, 1, T]` batch that gives them equal ones. Instances with the same settings
-share updates, so `compute_groups=False` is not needed.
+share updates, so `compute_groups=False` is not needed. A collection that 0.9.4
+or earlier pickled after its first batch has already merged its metrics and stays
+merged after loading, so we build a new collection instead.
 
 ```python
 from torchmetrics import MetricCollection
