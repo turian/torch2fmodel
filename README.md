@@ -794,7 +794,7 @@ Under `torch.compile(..., fullgraph=True)`, TorchDynamo raises
 unroll frame loops or alter floating-point evaluation.
 
 We know of these limits on derivatives ([how we found them](https://github.com/turian/torch2fmodel/issues/600)).
-The last three concern magnitudes or calls that scoring does not produce or
+The last two concern magnitudes or calls that scoring does not produce or
 need. We measured on CPU.
 
 - **Compiled transforms of our internal functions.** Inside a
@@ -806,18 +806,18 @@ need. We measured on CPU.
   transforms of private functions. On Torch 2.8.0, compiling `jacrev` of one
   also made later, unrelated compiled `jacrev` calls in the same process
   return zero.
-- **Weighted mean.** `jacrev(jacfwd(f))` can give NaN or infinity when values
-  and weights differ in magnitude by about 2^1023. `torch.func.hessian` keeps
-  the entries that `float64` can represent.
-- **Detection.** When an excitation is below about `1e-153`, a second
-  derivative of `mcgill_detection` can be NaN, infinite or zero where the true
-  value is finite. Which entries fail depends on the order of forward and
-  reverse mode. For reference `2.3e-308` and test `1e-20`, `autograd.grad` of
-  the reference gradient is NaN, while the other order of the mixed derivative
-  is right. We test that no order gives NaN at `1e-150` against ordinary
-  partners. Second derivatives can also overflow or underflow to zero when the
-  two excitations differ by hundreds of orders of magnitude. We saw no NaN in
-  first derivatives. Scoring supplies at least about 1.04.
+- **Detection.** A second derivative of `mcgill_detection` can be NaN, infinite
+  or zero where the true value is finite in these cases. Scoring supplies at
+  least about 1.04, and we saw no NaN in first derivatives.
+  - Forward mode over forward mode, with an excitation below about `1e-154`,
+    because it forms the second derivative of the decibels,
+    `1 / excitation**2`. The other orders never form it.
+  - An excitation below about `2.5e-308`, where the derivative of the decibels
+    itself exceeds `float64`.
+  - Excitations that differ by hundreds of orders of magnitude, where an
+    intermediate factor can overflow or underflow.
+  - A compiled `torch.func` transform, which uses PyTorch's own rules and
+    keeps the old failures below about `1e-154`.
 - **Checkpointing.** A vectorized Hessian of the score through a checkpoint
   has raised PyTorch's `vmap: We do not yet support calling random operations
   inside of vmap`. It is an error, not a wrong value. We could not reproduce it
