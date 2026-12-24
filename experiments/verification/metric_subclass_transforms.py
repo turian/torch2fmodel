@@ -51,16 +51,37 @@ def observe_transform(recipe, transform, operation):
     source = TwoFModel()
     source.update(clip, clip)
     metric = TwoFModel()
+    metric.persistent(True)
     metric.update(clip, clip)
+    donor = TwoFModel()
+    donor.persistent(True)
+    donor.update(clip, clip)
+    donor.update(clip, clip)
+    checkpoint = donor.state_dict()
+    # A parent module loads through the metric's hook, not its load_state_dict.
+    parent = torch.nn.ModuleDict({"metric": metric})
+    nested = {f"metric.{name}": value for name, value in checkpoint.items()}
     made = []
+
+    def sync_unsync():
+        # One process stands in for two ranks that hold the same totals.
+        metric.sync(dist_sync_fn=lambda value, group=None: [value, value.clone()],
+                    distributed_available=lambda: True)
+        if not metric._is_synced:
+            raise AssertionError("sync did nothing")
+        metric.unsync()
+
     operations = {
         "construct": lambda: made.append(TwoFModel()),
         "update": lambda: metric.update(clip, clip),
         "forward": lambda: metric(clip, clip),
         "compute": lambda: metric.compute(),
-        "reset": lambda: (metric.reset(), metric.update(clip, clip)),
+        "reset": lambda: metric.reset(),
         "merge_state": lambda: metric.merge_state(source),
-        "to_float32": lambda: metric.to(torch.float32),
+        "to_cpu": lambda: metric.to("cpu"),
+        "load_state_dict": lambda: metric.load_state_dict(checkpoint),
+        "nested_load_state_dict": lambda: parent.load_state_dict(nested),
+        "sync_unsync": sync_unsync,
     }
     raised = []
 
@@ -87,6 +108,9 @@ def observe_transform(recipe, transform, operation):
     _, deepcopy_error = _attempt(lambda: copy.deepcopy(metric))
     _, pickle_error = _attempt(lambda: pickle.dumps(metric))
     total, _ = _attempt(lambda: metric.total.item())
+    if operation == "reset":
+        # An empty metric has no mean. Fill it again, after the state was observed.
+        _attempt(lambda: metric.update(clip, clip))
     mean, mean_error = _attempt(lambda: metric.compute().numpy().item())
     return {
         "transform": transform,
