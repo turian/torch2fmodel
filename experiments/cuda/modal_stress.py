@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import time
 from datetime import datetime, timezone
+import urllib.request
 
 from modal_wheel import IMAGE
 
@@ -29,6 +30,16 @@ def full_commit(revision):
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError(f"Cannot resolve {revision}; fetch it first, e.g. git fetch origin pull/N/head")
     return sha
+
+
+def require_public_commit(commit):
+    """Stop unless anyone can download the commit from GitHub."""
+    url = "https://codeload.github.com/turian/torch2fmodel/tar.gz/" + commit
+    try:
+        with urllib.request.urlopen(urllib.request.Request(url, method="HEAD"), timeout=30):
+            pass
+    except OSError as error:
+        raise SystemExit(f"{commit} is not downloadable from public GitHub ({error}); push it first")
 
 
 def stage(directory, commit, harness):
@@ -102,6 +113,9 @@ if __name__ == "__main__":
     parser.add_argument("tests", nargs="*", help="unittest targets, default tests/test_cuda_stress.py")
     args = parser.parse_args()
     args.commit, args.harness = full_commit(args.commit), full_commit(args.harness)
+    if args.run:
+        require_public_commit(args.commit)
+        require_public_commit(args.harness)
     with tempfile.TemporaryDirectory() as tmp:
         stage(Path(tmp), args.commit, args.harness)
         print(f"Staged scorer {args.commit} and harness {args.harness}", flush=True)
