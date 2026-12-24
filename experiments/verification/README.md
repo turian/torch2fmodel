@@ -66,6 +66,9 @@ checks the observations against its own expectations.
 - `draft_export_first.py` runs `torch.export.draft_export` as the first scoring
   call of its process, then reports the next eager score and a real total that
   took it in place.
+- `selective_checkpoint_first.py` wraps the first scoring call of its process in
+  a selective activation checkpoint that saves one operation, then reports that
+  gradient, a second one and one without a checkpoint.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
