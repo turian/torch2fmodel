@@ -12,10 +12,9 @@ from unittest.mock import patch
 
 import torch
 import torch2fmodel as product
-from torch2fmodel import batch as batch_mod
-from torch2fmodel import detection as detection_mod
-from torch2fmodel.modulation import _SafePow03, mcgill_modulation
-from torch2fmodel.reducers import _SafeLog10Mean, adb_b, avg_mod_diff_1b
+
+# We import names from inside the package in the case that uses them, so an older
+# build without one still reports every other case and says which name it lacks.
 
 
 def encode_f64(value: float) -> dict[str, object]:
@@ -34,11 +33,17 @@ def encode_tensor(tensor: torch.Tensor):
     return [encode_tensor(row) for row in tensor]
 
 
+def encode_raw(**tensors: torch.Tensor) -> dict[str, list]:
+    return {name: encode_tensor(tensor.detach().reshape(-1)) for name, tensor in tensors.items()}
+
+
 def encode_error(exc: BaseException) -> dict[str, str]:
     return {"type": type(exc).__name__, "message": str(exc)}
 
 
 def observe_detection_pow(case: dict[str, object]) -> dict[str, object]:
+    from torch2fmodel import detection as detection_mod
+
     mode = case["pow_mode"]
     if mode == "direct_pool_negative_one_ulp":
         tiny_neg = torch.full((1, 109), -math.ldexp(1.0, -52), dtype=torch.float64)
@@ -95,7 +100,7 @@ def observe_detection_pow(case: dict[str, object]) -> dict[str, object]:
                 return torch.where(exp == 0, torch.full_like(out, 1.0 + math.ldexp(1.0, -52)), out)
             return out
     elif mode == "grossly_negative":
-        gross_delta = float(case.get("gross_delta", 1e-6))
+        gross_delta = float(case["gross_delta"])
 
         def patched(base, exp):
             out = real_cpu_pow(base, exp)
@@ -161,6 +166,8 @@ def observe_detection_pow(case: dict[str, object]) -> dict[str, object]:
 
 
 def observe_safe_pow03(case: dict[str, object]) -> dict[str, object]:
+    from torch2fmodel.modulation import _SafePow03
+
     es_val = float(case["es"])
     tangent_val = float(case["tangent"])
     grad_out_val = float(case["grad_out"])
@@ -194,6 +201,8 @@ def observe_safe_pow03(case: dict[str, object]) -> dict[str, object]:
 
 
 def observe_modulation_hvp(case: dict[str, object]) -> dict[str, object]:
+    from torch2fmodel.modulation import mcgill_modulation
+
     mode = case["mode"]
     mod_fn = lambda z: mcgill_modulation(z).modulation.sum()
 
@@ -224,13 +233,8 @@ def observe_modulation_hvp(case: dict[str, object]) -> dict[str, object]:
             "jvp_grad_samples": None,
             "g_plus_samples": None,
             "g_minus_samples": None,
-            "all_finite": bool(
-                torch.isfinite(g1).all()
-                and torch.isfinite(h_rev).all()
-                and torch.isfinite(h_hvp).all()
-                and torch.isfinite(h_vhp).all()
-                and torch.isfinite(h_jvp_grad).all()
-            ),
+            "raw": encode_raw(g1=g1, rev_over_rev=h_rev, functional_hvp=h_hvp, functional_vhp=h_vhp,
+                              jvp_of_grad=h_jvp_grad),
         }
 
     if mode == "logspace_sweep":
@@ -272,19 +276,16 @@ def observe_modulation_hvp(case: dict[str, object]) -> dict[str, object]:
             "jvp_grad_samples": [encode_f64(jvp_flat[i].item()) for i in sample_indices],
             "g_plus_samples": [encode_f64(gp_flat[i].item()) for i in sample_indices],
             "g_minus_samples": [encode_f64(gm_flat[i].item()) for i in sample_indices],
-            "all_finite": bool(
-                torch.isfinite(h_hvp).all()
-                and torch.isfinite(h_vhp).all()
-                and torch.isfinite(h_jvp_grad).all()
-                and torch.isfinite(g_plus).all()
-                and torch.isfinite(g_minus).all()
-            ),
+            "raw": encode_raw(functional_hvp=h_hvp, functional_vhp=h_vhp, jvp_of_grad=h_jvp_grad,
+                              g_plus=g_plus, g_minus=g_minus),
         }
 
     raise ValueError(f"Unsupported modulation mode: {mode!r}")
 
 
 def observe_weighted_channel_mean(case: dict[str, object]) -> dict[str, object]:
+    from torch2fmodel.reducers import avg_mod_diff_1b
+
     m = torch.tensor(case["modulation"], dtype=torch.float64)
     w = torch.tensor(case["weights"], dtype=torch.float64)
     vm = torch.tensor(case["v_modulation"], dtype=torch.float64)
@@ -344,6 +345,8 @@ def observe_weighted_channel_mean(case: dict[str, object]) -> dict[str, object]:
 
 
 def observe_adb_b(case: dict[str, object]) -> dict[str, object]:
+    from torch2fmodel.reducers import adb_b
+
     prob = torch.tensor(case["probability"], dtype=torch.float64)
     steps = torch.tensor(case["steps"], dtype=torch.float64)
     grad_out = float(case["grad_out"])
@@ -369,17 +372,12 @@ def observe_adb_b(case: dict[str, object]) -> dict[str, object]:
     if case.get("include_hessian", False):
         hess = torch.func.hessian(scaled_fn)(steps)
         hess_obs = encode_tensor(hess)
-        detected_mask = prob > 0.5
-        det_count = int(detected_mask.sum().item())
-
-        def vmap_scaled_fn(s: torch.Tensor) -> torch.Tensor:
-            total = torch.where(detected_mask, s, 0.0).cumsum(0)[-1]
-            mean = total.detach() / det_count
-            return _SafeLog10Mean.apply(total, mean) * grad_out
-
-        steps_pair = torch.stack([steps, steps])
-        vmap_h = torch.func.vmap(torch.func.hessian(vmap_scaled_fn))(steps_pair)
-        vmap_hess_obs = encode_tensor(vmap_h)
+        # torch.func.vmap cannot batch the steps through adb_b, which branches on their
+        # values. It can batch the output gradient through adb_b's own second derivative.
+        grad_outs = torch.full((2,), grad_out, dtype=torch.float64)
+        vmap_hess_obs = encode_tensor(torch.func.vmap(
+            lambda g: torch.func.hessian(lambda s: adb_b(prob, s) * g)(steps)
+        )(grad_outs))
 
     batch_obs = None
     if case.get("include_batch", False):
@@ -429,6 +427,13 @@ def observe_adb_b(case: dict[str, object]) -> dict[str, object]:
 
 
 def observe_case(case: dict[str, object]) -> dict[str, object]:
+    try:
+        return _observe_kind(case)
+    except (ImportError, AttributeError) as exc:
+        return {"id": case["id"], "kind": case["kind"], "error": encode_error(exc)}
+
+
+def _observe_kind(case: dict[str, object]) -> dict[str, object]:
     kind = case["kind"]
     if kind == "detection_pow_perturbation":
         return observe_detection_pow(case)
@@ -448,7 +453,7 @@ def observe_recipe(raw_bytes: bytes) -> dict[str, object]:
     if recipe.get("schema") != "autograd-edges-recipe-v1":
         raise ValueError(f"Unsupported recipe schema: {recipe.get('schema')!r}")
     return {
-        "schema": "autograd-edges-observation-v1",
+        "schema": "autograd-edges-observation-v2",
         "recipe_sha256": sha256(raw_bytes).hexdigest(),
         "python": platform.python_version(),
         "torch": torch.__version__,
@@ -460,6 +465,7 @@ def observe_recipe(raw_bytes: bytes) -> dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, default=None)
+    parser.add_argument("--commit", help="source commit the caller built the wheel from, recorded as given")
     args = parser.parse_args()
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -469,6 +475,11 @@ def main() -> None:
     torch.set_num_threads(1)
     raw = sys.stdin.buffer.read()
     observation = observe_recipe(raw)
+    observation["observer_sha256"] = sha256(Path(__file__).read_bytes()).hexdigest()
+    if args.wheel is not None:
+        observation["wheel_sha256"] = sha256(args.wheel.read_bytes()).hexdigest()
+    if args.commit is not None:
+        observation["source_commit"] = args.commit
     print(json.dumps(observation, allow_nan=False))
 
 

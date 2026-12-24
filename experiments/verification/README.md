@@ -26,7 +26,8 @@ checks the observations against its own expectations.
 - `autograd_edges.py` evaluates verifier-supplied detection, modulation,
   weighted-channel-mean, and `adb_b` / `_adb_b_batch` derivative recipes across
   first- and second-order AD modes and emits raw binary64 values and bit
-  patterns without verdicts.
+  patterns without verdicts. It imports package internals case by case, so a
+  build that lacks one reports an error for that case and still observes the rest.
 - `waveform_gradient.py` evaluates verifier-supplied end-to-end `two_f_model`
   directional sweeps, feature-gradient decompositions (`AvgModDiff1B` and
   `ADBB`), chunk-boundary replays, and seeded batched/channel VJPs, emitting
@@ -51,6 +52,10 @@ checks the observations against its own expectations.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.
+
+`autograd_edges.py` and `metric_state.py` record the SHA-256 of the observer and
+of the wheel given by `--wheel`. A wheel does not say which commit built it, so
+the verifier can pass `--commit`, which we record as given in `source_commit`.
 - `compiled_jacobian.py` compiles `torch.func.jacrev` of a function of the score,
   and of `a**2` before and after it, to show PyTorch's silently zero Jacobians.
 - `waveform_invariants.py` scores verifier-supplied PCM16 waveforms through the

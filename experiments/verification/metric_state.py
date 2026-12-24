@@ -179,6 +179,7 @@ def observe_recipe(raw_bytes: bytes) -> dict[str, object]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--wheel", type=Path, default=None)
+    parser.add_argument("--commit", help="source commit the caller built the wheel from, recorded as given")
     args = parser.parse_args()
 
     sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -188,6 +189,11 @@ def main() -> None:
     torch.set_num_threads(1)
     raw = sys.stdin.buffer.read()
     observation = observe_recipe(raw)
+    observation["observer_sha256"] = sha256(Path(__file__).read_bytes()).hexdigest()
+    if args.wheel is not None:
+        observation["wheel_sha256"] = sha256(args.wheel.read_bytes()).hexdigest()
+    if args.commit is not None:
+        observation["source_commit"] = args.commit
     print(json.dumps(observation, allow_nan=False))
 
 
