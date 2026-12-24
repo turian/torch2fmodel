@@ -423,11 +423,13 @@ assert any(name.endswith(":backward") for name in compiled), "the count misses a
 """
 
 
-# The limit the README documents: before PyTorch 2.12 a compiled jacrev or vjp over our score
-# can return zeros. These are observations of PyTorch, pinned so that the README stays accurate.
-_COMPILED_JACOBIAN_LIMIT_SCRIPT = r"""
+# Before PyTorch 2.12 a compiled jacrev or vjp over our score could return zeros. We refuse
+# such a call there, and later releases must give the eager gradient.
+_COMPILED_JACOBIAN_SCRIPT = r"""
 import torch
+import torch._dynamo
 import torch2fmodel as twof
+from torch2fmodel import _compile as guard
 
 idx = torch.arange(5120, dtype=torch.float32)
 target = ((idx // 24) % 2 * 2 - 1) * 0.25
@@ -436,7 +438,12 @@ preds = (target * 0.8 + 0.02 * torch.sin(idx * 0.07)).clamp(-0.9, 0.9)
 def score(x):
     return twof.two_f_model(x, target)
 
-affected = torch.torch_version.TorchVersion(torch.__version__) < "2.12"
+def more(x):
+    # Arithmetic after the score is what exposed PyTorch's zeros.
+    return 3 - score(x) * 2 + x.square().mean()
+
+def model_then_score(x):
+    return score((x * 0.9).clamp(-0.875, 0.875))
 
 def vjp(f):
     def pullback(x):
@@ -444,75 +451,71 @@ def vjp(f):
         return pull(torch.ones_like(value))[0]
     return pullback
 
-def compiled(f):
-    return torch.compile(f, backend="aot_eager")
-
-def check(name, got, want, zero):
-    assert want.any(), f"{name}: eager result is zero"
-    if zero:
-        assert not got.any(), f"{name}: expected the documented zeros, got max {got.abs().max()}"
-    else:
-        assert torch.allclose(got, want, rtol=1e-6, atol=0), f"{name}: differs from eager"
-
-def later(name, zero):
-    # A function without our package, compiled afterwards, on an input of the same shape.
-    check(name, compiled(torch.func.jacrev(lambda a: a**2))(preds), torch.func.jacrev(lambda a: a**2)(preds), zero)
-
-def more(x):
-    return 3 - score(x) * 2 + x.square().mean()
-
-# Uncompiled transforms leave nothing behind.
-torch.func.jacrev(more)(preds)
-later("after an eager jacrev", zero=False)
-
-def model_then_score(x):
-    return score((x * 0.9).clamp(-0.875, 0.875))
-
-# The score alone, or after a model, is right on every call. Later compiled calls are not.
-for name, f in (("the score alone", score), ("a model then the score", model_then_score)):
-    torch._dynamo.reset()
-    eager = torch.func.jacrev(f)
-    fn = compiled(eager)
-    for call in ("first", "second"):
-        check(f"{call} jacrev of {name}", fn(preds), eager(preds), zero=False)
-    later(f"after jacrev of {name}", zero=affected)
-    torch._dynamo.reset()
-    later("after torch._dynamo.reset()", zero=False)
-
 def inside(f):
     jacobian = torch.func.jacrev(f)
     return lambda x: jacobian(x) + 0
 
-for name, transform, zero in (
-    ("jacrev", torch.func.jacrev, affected),
-    ("vjp", vjp, affected),
-    ("jacrev inside a compiled function", inside, affected),
-    ("grad", torch.func.grad, False),
-):
+def backward(f):
+    def step(x):
+        x = x.detach().requires_grad_()
+        f(x).backward()
+        return x.grad
+    return step
+
+def compiled(f):
     torch._dynamo.reset()
-    check(f"{name} with arithmetic after the score", compiled(transform(more))(preds), transform(more)(preds), zero)
+    return torch.compile(f, backend="aot_eager")
 
-# After such a call, a newly compiled jacrev of the score alone can return zeros too.
-torch._dynamo.reset()
-compiled(torch.func.jacrev(more))(preds)
-alone = torch.func.jacrev(score)
-check("jacrev of the score alone after damage", compiled(alone)(preds), alone(preds), zero=affected)
+def check(name, got, want):
+    assert want.any(), f"{name}: eager result is zero"
+    assert torch.allclose(got, want, rtol=1e-6, atol=0), f"{name}: differs from eager, max {got.abs().max()}"
 
-# The damage reaches any other compiled jacrev, also one compiled earlier and new ones on another
-# input shape. torch._dynamo.reset() clears it, until the next compiled jacrev over our score.
-longer = (torch.cat([preds, preds[:1024]]), torch.cat([target, target[:1024]]))
+def refused(f):
+    try:
+        compiled(f)(preds)
+    except RuntimeError as error:
+        assert "zero gradient" in str(error) and "torch2fmodel" in str(error), error
+        return True
+    return False
+
+affected = torch.torch_version.TorchVersion(torch.__version__) < "2.12"
+assert guard._LOSES_PULLBACK == affected
+lossy = [(f"{t.__name__} of {f.__name__}", t(f))
+         for t in (torch.func.jacrev, vjp, inside) for f in (score, model_then_score, more)]
+
+# 1. The right gradient, or an error. Never zeros.
+for name, eager in lossy:
+    want = eager(preds)
+    if affected:
+        assert refused(eager), f"{name}: expected an error on PyTorch {torch.__version__}"
+    else:
+        check(name, compiled(eager)(preds), want)
+
+# 2. After an error, torch._dynamo.reset() leaves a compiled jacrev without our score right.
+square = torch.func.jacrev(lambda a: a**2)
 seven = torch.linspace(0.5, 1.5, 7)
-for stage in ("in a fresh compiler", "after torch._dynamo.reset()"):
-    torch._dynamo.reset()
-    square = torch.func.jacrev(lambda a: a**2)
-    early = compiled(square)
-    check(f"{stage}: jacrev compiled before our score", early(preds), square(preds), zero=False)
-    for x, y in ((preds, target), longer):
-        eager = torch.func.jacrev(lambda a: twof.two_f_model(a, y))
-        check(f"{stage}: jacrev of the score on {x.numel()} samples", compiled(eager)(x), eager(x), zero=False)
-    check(f"{stage}: the same earlier jacrev", early(preds), square(preds), zero=affected)
-    new = torch.func.jacrev(lambda a: a**2)
-    check(f"{stage}: a new jacrev on 7 samples", compiled(new)(seven), new(seven), zero=affected)
+check("a later jacrev", compiled(square)(seven), square(seven))
+
+# 3. We refuse nothing else, even where the check is on. We turn it on for every release, so that
+#    this also tests how we recognize the call on the release that runs here.
+guard._LOSES_PULLBACK = True
+for name, eager in lossy:
+    eager(preds)
+    assert refused(eager), f"{name}: the check does not recognize a compiled call"
+for transform in (torch.func.grad, backward):
+    for f in (score, more):
+        check(f"{transform.__name__} of {f.__name__}", compiled(transform(f))(preds), transform(f)(preds))
+eager = torch.func.jacrev(more)
+uncompiled = torch.compiler.disable(eager)
+check("an uncompiled jacrev in a compiled function", compiled(lambda x: uncompiled(x) * 1)(preds), eager(preds))
+
+# 4. Planted mistake: without the check, an affected release returns zeros.
+guard._LOSES_PULLBACK = False
+got = compiled(eager)(preds)
+if affected:
+    assert not got.any(), "PyTorch no longer returns zeros here, so the check may be too broad"
+else:
+    check("jacrev without the check", got, eager(preds))
 """
 
 
@@ -648,8 +651,8 @@ class TestCompileContract(unittest.TestCase):
                     torch.jit.trace(fn, (silent, silent), check_trace=False)
 
     @unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on Python 3.15+")
-    def test_compiled_jacobian_limit_is_as_documented(self):
-        _run_compile_subprocess(_COMPILED_JACOBIAN_LIMIT_SCRIPT)
+    def test_compiled_jacobian_is_right_or_refused(self):
+        _run_compile_subprocess(_COMPILED_JACOBIAN_SCRIPT)
 
     def test_public_entries_carry_compiler_disable_marker(self):
         import torch2fmodel as twof
