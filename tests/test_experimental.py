@@ -234,6 +234,27 @@ class StraightThrough(unittest.TestCase):
         product, = torch.autograd.grad((slope * direction).sum(), x)
         self.assertClose(product, _curvature(surrogate, self.target, self.preds, direction, channel_dim=1))
 
+    def test_full_scale_samples_get_zero_gradient_unlike_in_the_experiment(self):
+        # The experiment ran when samples above 32767/32768 took the slope at 32767/32768.
+        cap = 32767 / 32768
+        target = _noise(SAMPLES, 5, 0.3)
+        preds = (2 * target).clamp(-1, 1)
+        at_cap = preds.clamp(max=cap)
+        top = preds > cap
+        self.assertGreater(top.sum().item(), 100)
+        for name, a, b in zip(twof.TwoFModelDetails._fields, surrogate(reference=target, degraded=preds),
+                              surrogate(reference=target, degraded=at_cap), strict=True):
+            self.assertTrue(same_bits(a, b), name)
+        got, old_rule = _gradient(surrogate, target, preds), _gradient(experiment, target, at_cap)
+        self.assertEqual(got[top].count_nonzero().item(), 0)
+        self.assertTrue(same_bits(got[~top], old_rule[~top]))
+        self.assertTrue((old_rule[top] != 0).any())
+        self.assertFar(got, _gradient(released, target, preds))
+        direction = _noise(SAMPLES, 6)
+        curvature = _curvature(surrogate, target, preds, direction)
+        self.assertEqual(curvature[top].count_nonzero().item(), 0)
+        self.assertGreater(curvature[~top].count_nonzero().item(), 0)
+
     def test_torch_func_matches_backward_and_unsupported_vmap_raises(self):
         target, preds = self.target[0, 0], self.preds[0, 0]
 
@@ -250,11 +271,18 @@ class StraightThrough(unittest.TestCase):
         self.assertClose(mapped, weights[:, None] * gradient)
         with torch.no_grad():
             self.assertTrue(same_bits(torch.func.vmap(lambda w: w * raw(x))(weights), weights * raw(x)))
-        # PyTorch cannot carry the gradient of x out of vmap. It must raise, in forward or
-        # backward depending on its version, and never return a wrong gradient.
-        for score in (raw, lambda x: checkpoint(raw, x, use_reentrant=False, determinism_check="none")):
-            with self.assertRaises((RuntimeError, AssertionError)):
-                torch.autograd.grad(torch.func.vmap(lambda w: w * score(x))(weights).sum(), x)
+        # x is differentiated outside vmap.
+        want = weights.sum() * gradient
+        self.assertClose(torch.autograd.grad(torch.func.vmap(lambda w: w * raw(x))(weights).sum(), x)[0], want)
+        # PyTorch may refuse this with a checkpoint, but it must never return a wrong gradient.
+        # Under python -O, Torch 2.8.0 skips its own assertion and raises TypeError.
+        try:
+            mapped = torch.func.vmap(
+                lambda w: w * checkpoint(raw, x, use_reentrant=False, determinism_check="none"))(weights)
+            got = torch.autograd.grad(mapped.sum(), x)[0]
+        except (RuntimeError, AssertionError, TypeError):
+            return
+        self.assertClose(got, want)
 
     def test_a_released_call_during_a_surrogate_call_keeps_its_own_gradient(self):
         args = self.target[0], self.preds[0]

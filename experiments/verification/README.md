@@ -40,6 +40,9 @@ checks the observations against its own expectations.
   `AvgModDiff1B` in all four orders of forward and reverse mode.
 - `huge_modulation.py` emits the raw score and its derivatives by a huge
   `AvgModDiff1B`.
+- `metric_subclass_transforms.py` merges a `TwoFModel` subclass with its own
+  state, and runs metric methods, checkpoint loads and a manual sync inside `torch.func.grad` and `jvp`, then copies
+  and pickles the metric.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.

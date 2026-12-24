@@ -189,7 +189,7 @@ any audio was compared).
   batched scoring. Inference and consumer GPUs have much lower theoretical
   FP64:FP32 throughput (1:32 on T4, 1:64 on L4, L40S and consumer RTX
   30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64` FP64), unbatched
-  `B = 1` scoring (`17.0x–17.6x` RTF) trails `8`-thread CPU (`22.8x–23.9x` RTF),
+  `B = 1` scoring in `0.9.3` (`17.0x–17.6x` RTF) trailed `8`-thread CPU (`22.8x–23.9x` RTF),
   although this gap does not isolate FP64 throttling. Large batches
   (`B = 64 × 10 s`) still reach `656.5x` RTF
   ([docs/performance.md](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave)).
@@ -329,14 +329,15 @@ this check has three scope limits.
 
 We multiply both signals by 32,768 in float64, round the target to
 nearest-even PCM16 and cap both signals at 32,767 counts. Predictions keep
-fractional counts and local gradients through the selected branches. On
-`(32767/32768, 1]`, the forward map `min(32768 * x, 32767)` is constant, so its
-actual local inward derivative at `x = 1.0` and its interior derivative on
-`(32767/32768, 1)` are `0`. We clamp forward values to 32,767 counts and pass a
-straight-through surrogate with the `32767/32768` boundary slope (`32,768`
-counts per unit input).
+fractional counts and local gradients through the selected branches. The score
+is flat for a prediction sample in `(32767/32768, 1]`, so that sample receives
+zero gradient. If your optimizer projects onto the valid range, use
+`preds.clamp_(-1, 32767 / 32768)`. The scores are identical to those from
+`clamp_(-1, 1)`, and samples at that upper bound keep their inward gradient.
+Releases 0.9.2 through 0.9.6 passed an inward gradient here. If you project to
+1 and optimize 2f alone, samples that reach 1 stay there.
 [`tests/test_gradient_direction.py`](tests/test_gradient_direction.py) checks
-that slope against local finite differences.
+both against finite differences.
 
 Spectral power is calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale
 sine level
@@ -451,6 +452,32 @@ distributed sync is active, every `compute()` call is a collective, so call it
 on all ranks every time. In that mode `compute()` bypasses local `_computed`
 caching, so every rank enters the collective even after uneven per-rank updates
 without `reset()`. Single-process `compute()` caching remains intact.
+
+With `dist_sync_on_step=True`, every `forward()` call synchronizes too, so every
+rank must make the same `forward()` and `compute()` calls in the same order. If one
+rank rejects a batch, catches the error and carries on, its next synchronization
+pairs with a different step on the other ranks. Later step means, and even
+`compute()`, can then be wrong without an error, or a rank can wait for the others
+until the process group times out. We therefore check inputs before
+`forward()` and agree across ranks to skip a step, or let the error stop the whole
+run. During evaluation with the default `dist_sync_on_step=False`, a rank may skip
+a batch: only `compute()` synchronizes, and it averages the examples that were
+accumulated.
+
+In DDP training outside `join()`, every rank must run backward at every step in
+either mode. If one rank skips a step, DDP combines gradients from different steps,
+and no error appears until a rank runs out of matching steps. A rank without clips
+can run backward on `model(x[:0]).sum()` when the model accepts an empty batch. That
+adds zero to the average.
+
+The value that `forward()` returns with `dist_sync_on_step=True` is the mean over
+all ranks, but its gradient covers only this rank's examples. DDP then averages
+those gradients, so using the value as the loss gives `1 / world_size` of the
+full-batch gradient. Multiplying it by `world_size` restores the full-batch
+gradient, for equal and unequal shards alike. This differs from the weight for a
+local batch mean, `world_size * local_count / global_count`. Every rank needs at
+least one clip for the step-synchronized loss, because `two_f_model()` rejects an empty
+batch.
 
 We also support explicit `metric.sync()` / `metric.unsync()` and
 `metric.merge_state(...)`. `merge_state()` enforces the same scalar,
@@ -588,7 +615,7 @@ We plan reads on CPU and run float64 scoring on the input device.
 > batched scoring. Inference and consumer GPUs have much lower theoretical
 > FP64:FP32 throughput (1:32 on T4, 1:64 on L4, L40S and consumer RTX
 > 30xx/40xx/50xx GPUs). On a `MEASURED` NVIDIA L4 (`1:64` FP64), unbatched
-> `B = 1` (`17.0x–17.6x` RTF) trails `8`-thread CPU (`22.8x–23.9x` RTF),
+> `B = 1` in `0.9.3` (`17.0x–17.6x` RTF) trailed `8`-thread CPU (`22.8x–23.9x` RTF),
 > although this gap does not isolate FP64 throttling. Large batches
 > (`B = 64 × 10 s`) reach `656.5x` RTF
 > ([speed and memory frontier](#speed-and-memory-frontier)). T4, L40S and
@@ -665,8 +692,10 @@ even at -72 dBFS.
 **The batch and single-clip gradients can differ.** With identical stereo
 channels, the maximum over channels has a kink, and both gradients are valid
 there. The derivative along one direction differed by at most 0.2% in our clips.
-Rounding also separates the two scorers on some mono clips, by 2.5% on
-[one nearly equal clip](experiments/precision-search/README.md) (seed 201516).
+Rounding also separates the two scorers on one mono clip, by 2.5%
+([seed 201516](experiments/precision-search/README.md), nearly equal to its
+reference). Both derivatives there are more than three times too large, because
+the exact value is close to zero.
 
 **The gradient can change direction after a tiny step on clean tones.**
 One cause is an estimate that repeats every 1,024 samples.
@@ -723,8 +752,8 @@ cover level and Zimtohrli.
 **We offer that substitute as an explicit option.**
 [`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
 returns the same scores as `two_f_model_details` with a surrogate gradient that
-passes through the truncation. It is not the derivative of the score, and the
-default gradient does not change. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+passes through the truncation. It is not the derivative of the score. Calling it
+does not affect the gradient of the other functions. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
 in excerpts of 15 held-out ODAQ originals, with ODAQ damage (coding artifacts and dialogue
 separation) and three synthetic kinds:
 
@@ -738,6 +767,8 @@ separation) and three synthetic kinds:
 - Averaged over all damage, it did not improve on a plain multi-resolution STFT
   loss, alone or combined with it. We would start with that loss.
 - In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
+- The experiment gave samples above 32767/32768 an inward gradient. The option
+  now gives them zero, and we have not repeated the experiment.
 
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not
@@ -808,14 +839,15 @@ Each cell gives latency, then RTF and, for CUDA, GPU memory.
   At `B = 64 × 10 s` it scores `640` audio-seconds in `974.8 ms` with
   `1,566.6 MiB` GPU memory. No tested `B ≤ 64, D ≤ 10 s` cell hit a
   batch-extent rejection.
-- **8-thread CPU beats L4 at `B = 1`.** `8`-thread CPU (`22.8x–23.9x` RTF) is
-  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF). L4 latency grows
+- **8-thread CPU beat L4 at `B = 1` in `0.9.3`.** `8`-thread CPU (`22.8x–23.9x` RTF) was
+  faster than unbatched L4 CUDA (`17.0x–17.6x` RTF). [Later CUDA code](docs/performance.md#modal-l4-and-cpu-frontier-vs-mcgill-octave)
+  scores one clip in about a third of the time. In `0.9.3`, L4 latency grew
   sublinearly from `B = 1` to `B = 64` (`569.7 ms` → `974.8 ms` at `10 s`),
-  which suggests that unbatched L4 is bound by latency more than by FP64
+  which suggested that unbatched L4 was bound by latency more than by FP64
   throughput. We have not isolated the cause. Batched, the 8-thread CPU reaches
   `76.5x–91.6x` RTF (`~626×–730×` faster than persistent Octave across
-  `B = 8..64`). Single-thread CPU (`13.0x–14.1x` RTF) trails L4 CUDA by
-  `1.22×–1.31×` at `B = 1` and still runs `103×–116×` faster than persistent
+  `B = 8..64`). Single-thread CPU (`13.0x–14.1x` RTF) trailed L4 CUDA by
+  `1.22×–1.31×` at `B = 1` and still ran `103×–116×` faster than persistent
   Octave (`0.12x–0.13x` RTF).
 - **Differentiable forward+backward on L4 CUDA (`MEASURED`).** `B = 1 × 5 s`
   takes `631.2 ms` (`7.92x` RTF, `120.6 MiB` GPU memory) and `B = 8 × 5 s`

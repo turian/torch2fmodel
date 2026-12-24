@@ -25,30 +25,19 @@ except ModuleNotFoundError as exc:
 
 from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
-from .reducers import _autocast_disabled, _check_supported_device, _cuda_device_guard, _is_functorch_wrapped
+from .reducers import (
+    _autocast_disabled,
+    _check_supported_device,
+    _cuda_device_guard,
+    _is_functorch_wrapped,
+    _outside_func_transforms,
+)
 from .score import _compiler_disable
 
 
 def _exit_inference() -> AbstractContextManager[None]:
     """Leave inference mode only when active so non-inference calls avoid the C++ guard."""
     return torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
-
-
-def _outside_func_transforms() -> AbstractContextManager[Any]:
-    """Suspend active ``torch.func`` transforms while persistent state changes.
-
-    A transform wraps every tensor created inside it, even from unrelated inputs.
-    Stored in metric state, such a wrapper outlives the transform and later breaks
-    pickling, ``deepcopy`` and ``.numpy()``. Wrapped inputs are still refused.
-    """
-    peek = getattr(torch._C._functorch, "peek_interpreter_stack", None)
-    if peek is None or peek() is None:
-        return nullcontext()
-    try:
-        from torch._functorch.pyfunctorch import temporarily_clear_interpreter_stack
-    except ImportError:
-        return nullcontext()
-    return temporarily_clear_interpreter_stack()
 
 
 def _isolated(method: Callable) -> Callable:
@@ -739,7 +728,8 @@ class TwoFModel(Metric):
             )
 
         normalized: dict[str, Any] = dict(raw_state)
-        for key in self._defaults:
+        # A subclass's own states keep their dtypes for TorchMetrics to reduce.
+        for key in ("sum_score", "total"):
             normalized[key] = self._canonicalize_state_tensor(
                 key,
                 raw_state[key],
