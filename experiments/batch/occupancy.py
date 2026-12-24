@@ -15,6 +15,9 @@ import torch2fmodel as twof
 from torch2fmodel.batch import score_batch
 from torch2fmodel.read_plan import mcgill_read_plan
 
+# Python and Torch from .python-version and uv.lock. Saved-byte counts depend on the build.
+REFERENCE_RUNTIME = ("3.12.12", "2.13.0+cpu")
+
 
 def inputs(stops):
     t = torch.arange(128 * 1024)
@@ -79,6 +82,9 @@ def main():
     torch.set_num_interop_threads(1)
     print(f"python={platform.python_version()} torch={torch.__version__} "
           f"torch2fmodel={version('torch2fmodel')} cpu threads=1 chunk_frames=16")
+    reference = (platform.python_version(), torch.__version__) == REFERENCE_RUNTIME
+    print(f"reference_runtime=python-{REFERENCE_RUNTIME[0]} torch-{REFERENCE_RUNTIME[1]} "
+          f"this_run_uses_it={reference}; compare saved_bytes only between runs that do")
 
     # Raw scores printed to eight significant digits in the 0.9.1 probe.
     for label, stops, grouped_windows, raw in (
