@@ -1,7 +1,6 @@
 """Stateful 2f quality metric built on TorchMetrics."""
 
 from collections.abc import Callable, KeysView, Mapping
-from contextlib import AbstractContextManager, nullcontext
 import copy
 from functools import wraps
 import math
@@ -14,6 +13,7 @@ import torch.distributed as dist
 try:
     from torchmetrics import Metric
     from torchmetrics.utilities.distributed import gather_all_tensors
+    from torchmetrics.utilities.exceptions import TorchMetricsUserError
 except ModuleNotFoundError as exc:
     if exc.name == "torchmetrics" or (exc.name or "").startswith("torchmetrics."):
         raise ModuleNotFoundError(
@@ -24,13 +24,24 @@ except ModuleNotFoundError as exc:
 
 from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
-from .reducers import _autocast_disabled, _check_supported_device, _cuda_device_guard, _is_functorch_wrapped
+from .reducers import (
+    _autocast_disabled,
+    _check_supported_device,
+    _cuda_device_guard,
+    _exit_inference,
+    _is_functorch_wrapped,
+    _outside_func_transforms,
+)
 from .score import _compiler_disable
 
 
-def _exit_inference() -> AbstractContextManager[None]:
-    """Leave inference mode only when active so non-inference calls avoid the C++ guard."""
-    return torch.inference_mode(False) if torch.is_inference_mode_enabled() else nullcontext()
+def _isolated(method: Callable) -> Callable:
+    @wraps(method)
+    def isolated(*args: Any, **kwargs: Any) -> Any:
+        with _outside_func_transforms():
+            return method(*args, **kwargs)
+
+    return isolated
 
 
 def _in_autograd_backward() -> bool:
@@ -223,11 +234,15 @@ class _RestoreOnError:
 
 
 @_compiler_disable
+@_isolated
 def _run_wrapped_compute(
     metric: "TwoFModel", synced: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Tensor:
     with _cuda_device_guard(metric.sum_score.device):
-        dist_sync = _distributed_sync_active(metric)
+        # After a manual sync() the totals are global. The cached local mean must not
+        # answer for them, and the global mean must not be cached for the local totals.
+        manual_sync = metric._is_synced
+        dist_sync = manual_sync or _distributed_sync_active(metric)
         if not dist_sync and (metric._computed is not None or not metric._to_sync):
             return synced(*args, **kwargs)
         # When distributed synchronization is active, bypass and do not retain
@@ -236,18 +251,37 @@ def _run_wrapped_compute(
         with metric._restore_on_error():
             if dist_sync:
                 metric._computed = None
-            result = synced(*args, **kwargs)
+            should_unsync = metric._should_unsync
+            try:
+                if manual_sync:
+                    # TorchMetrics would unsync as compute() returns, so a second
+                    # compute() would silently give the local mean.
+                    metric._should_unsync = False
+                result = synced(*args, **kwargs)
+            finally:
+                metric._should_unsync = should_unsync
             if dist_sync:
                 metric._computed = None
             return result
 
 
+def _refuse_while_synced(metric: "TwoFModel", call: str) -> None:
+    # unsync() restores the earlier local totals, so it would silently drop this change.
+    if metric._is_synced:
+        raise TorchMetricsUserError(
+            f"The Metric shouldn't be synced when performing ``{call}``. "
+            "HINT: Did you forget to call ``unsync``?"
+        )
+
+
 @_compiler_disable
+@_isolated
 def _run_wrapped_update(
     metric: "TwoFModel", counted: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> None:
     if not metric._enable_grad and _in_autograd_backward():
         return
+    _refuse_while_synced(metric, "update")
     with _cuda_device_guard(metric.sum_score.device), metric._restore_on_error():
         counted(*args, **kwargs)
 
@@ -293,6 +327,7 @@ class TwoFModel(Metric):
     sum_score: Tensor
     total: Tensor
 
+    @_isolated
     def __init__(
         self,
         fs: int = 48_000,
@@ -314,21 +349,12 @@ class TwoFModel(Metric):
         with _exit_inference():
             self.add_state("sum_score", default=torch.tensor(0.0, dtype=torch.float64), dist_reduce_fx="sum")
             self.add_state("total", default=torch.tensor(0, dtype=torch.long), dist_reduce_fx="sum")
-        self._defaults = _ScopedDefaults(
-            (
-                type(self),
-                self.fs,
-                self.channel_dim,
-                self.chunk_frames,
-                self.sync_on_compute,
-                self.dist_sync_on_step,
-            ),
-            self._defaults,
-        )
+        self._scope_defaults()
         self._dtype = torch.float64
         self._device = self.sum_score.device
         self._recomputing_forward = False
 
+    @_isolated
     def _apply(self, fn: Callable, *args: Any, **kwargs: Any) -> Any:
         # Preserve float64 sum_score and int64 total across direct, parent,
         # .to(dtype=...), .type(...) and set_dtype(...) casts while honoring
@@ -369,6 +395,17 @@ class TwoFModel(Metric):
                 )
         return out
 
+    def _scope_defaults(self) -> None:
+        # Metrics pickled by old releases can lack some of these settings.
+        settings = ("fs", "channel_dim", "chunk_frames", "sync_on_compute", "dist_sync_on_step")
+        scope = (type(self), *(getattr(self, name, None) for name in settings))
+        self._defaults = _ScopedDefaults(scope, self._defaults)
+
+    def __setstate__(self, state: dict[str, Any]) -> None:
+        super().__setstate__(state)
+        # Metrics pickled by 0.9.4 or earlier have plain defaults.
+        self._scope_defaults()
+
     def _copy_state_dict(self) -> dict[str, Any]:
         with _exit_inference(), _cuda_device_guard(self.sum_score.device):
             return super()._copy_state_dict()
@@ -379,8 +416,10 @@ class TwoFModel(Metric):
             self.sum_score = primal_sum.detach().clone()
             self.total = self.total.detach().clone()
 
+    @_isolated
     def reset(self) -> None:
-        with _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        # An interrupted reset must not leave a zero sum beside the old count.
+        with _exit_inference(), _cuda_device_guard(self.sum_score.device), self._restore_on_error():
             super().reset()
 
     def _check_call_inputs(self, preds: Tensor, target: Tensor) -> None:
@@ -402,6 +441,7 @@ class TwoFModel(Metric):
             )
 
     @_compiler_disable
+    @_isolated
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """Return the differentiable current batch mean and accumulate each example once."""
         self._check_call_inputs(preds, target)
@@ -423,6 +463,7 @@ class TwoFModel(Metric):
                 self._detach_state()
             return value
 
+    @_isolated
     def sync(
         self,
         dist_sync_fn: Callable | None = None,
@@ -454,6 +495,11 @@ class TwoFModel(Metric):
                 raise OverflowError("Accumulated 'total' overflows int64 during sync")
             if not math.isfinite(_scalar_float(self.sum_score)):
                 raise OverflowError("Accumulated 'sum_score' overflows float64 during sync")
+
+    def unsync(self, should_unsync: bool = True) -> None:
+        """Return to the local totals, or stay synced if interrupted."""
+        with _cuda_device_guard(self.sum_score.device), self._restore_on_error():
+            super().unsync(should_unsync)
 
     def _restore_on_error(self) -> _RestoreOnError:
         return _RestoreOnError(self)
@@ -562,6 +608,7 @@ class TwoFModel(Metric):
             assign=assign,
         )
 
+    @_isolated
     def load_state_dict(
         self,
         state_dict: Mapping[str, Any],
@@ -582,6 +629,7 @@ class TwoFModel(Metric):
     # TorchMetrics 1.9 replaces state attributes directly with checkpoint tensors
     # without preserving float64/int64 dtypes, device placement, or invalidating
     # compute(). Nested modules also load through this hook.
+    @_isolated
     def _load_from_state_dict(
         self,
         state_dict: dict[str, Any],
@@ -606,6 +654,7 @@ class TwoFModel(Metric):
                 )
 
         if canonical:
+            _refuse_while_synced(self, "load_state_dict")
             next_sum = canonical.get(sum_name, self.sum_score)
             next_total = canonical.get(total_name, self.total)
             if next_sum.device != next_total.device:
@@ -674,7 +723,8 @@ class TwoFModel(Metric):
             )
 
         normalized: dict[str, Any] = dict(raw_state)
-        for key in self._defaults:
+        # A subclass's own states keep their dtypes for TorchMetrics to reduce.
+        for key in ("sum_score", "total"):
             normalized[key] = self._canonicalize_state_tensor(
                 key,
                 raw_state[key],
@@ -716,8 +766,10 @@ class TwoFModel(Metric):
         )
         super()._reduce_states(incoming_state)
 
+    @_isolated
     def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
         """Merge incoming running totals onto this metric's device without mutating the source."""
+        _refuse_while_synced(self, "merge_state")
         # Validate and copy incoming canonical scalar totals onto the receiver's
         # device inside _restore_on_error so invalid inputs, overflow, missing
         # keys, cross-meta errors, or interrupts roll back atomically.
@@ -779,10 +831,6 @@ class TwoFModel(Metric):
             else:
                 # Strip reverse/forward AD and inference mode from persistent state.
                 # Compute both replacements before changing either running total.
-                # Enter inference_mode(False) only when inference mode is active:
-                # inside TorchMetrics' set_grad_enabled(False) wrapper, an orphaned
-                # _InferenceMode guard's destructor would otherwise restore grad=False
-                # after _RestoreOnError restores the caller's grad=True.
                 with _exit_inference():
                     primal_batch = torch.autograd.forward_ad.unpack_dual(batch_sum).primal.detach()
                     new_sum = (self.sum_score.detach() + primal_batch).to(self.sum_score).clone()

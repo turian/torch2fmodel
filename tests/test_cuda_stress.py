@@ -17,9 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import torch
+from torch.func import grad, jvp, vmap
+from torch.utils.checkpoint import checkpoint
 
 import torch2fmodel as twof
 from torch2fmodel import batch, detection, excitation, modulation, power, temporal, waveform
+from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.read_plan import mcgill_read_plan
 from torch2fmodel.score import score_from_features
 
@@ -237,11 +240,10 @@ class DefaultDeviceOnCPU(unittest.TestCase):
     def test_default_device_leaves_cpu_scores_unchanged(self):
         preds, target = (x[:2, :, :8192] for x in families()["random"])
         expected = scores_and_gradient(preds, target)
-        for device in ("meta", "cpu"):
-            with default_device(device):
-                result = outcome(lambda: scores_and_gradient(preds, target), expected)
-            report("default device on CPU inputs", setting=device, outcome=result)
-            self.assertEqual(result, "same", device)
+        with default_device("meta"):  # a "cpu" default could not differ from none
+            result = outcome(lambda: scores_and_gradient(preds, target), expected)
+        report("default device on CPU inputs", setting="meta", outcome=result)
+        self.assertEqual(result, "same")
         # Control: a window built on the default device, as a missing device=
         # argument would build it, is caught by the same probe.
         with patch.object(batch, "_calibrated_window", lambda device: power._calibrated_window(None)), \
@@ -278,18 +280,24 @@ class CudaStress(unittest.TestCase):
             }
             counts = {k: int((v & cell).sum()) for k, v in changed.items()}
             exponent = changed["exponent"] & cell
-            consequential = exponent & ((cpu_cells[3] != 0) | (cells[3] != 0) | (cpu_cells[4] != 0) | (cells[4] != 0))
             detected = ((cpu_pc > 0.5) != (pc > 0.5)) & retained
+            active = (cpu_cells[3] != 0) | (cells[3] != 0) | (cpu_cells[4] != 0) | (cells[4] != 0)
+            consequential = exponent & active
             batch_vs_scalar = worst(values_of(features, scores), expected)
             single_vs_scalar = worst(single, expected)
             clipping = [(r > 100, r < 0) for r in (scores.raw.cpu(), expected["raw"])]
             report("decisions and values", family=name, rows=len(reference), retained_frames=int(retained.sum()),
                    retained_cells=int(cell.sum()), changed=counts, consequential_exponent=int(consequential.sum()),
+                   sign_changes_with_probability_or_steps=int((changed["sign"] & cell & active).sum()),
                    sign_changes_per_row=(changed["sign"] & cell).flatten(1).sum(1).tolist(),
                    max_abs_signed_db_at_exponent_change=float(cells[0][exponent].abs().max()) if exponent.any() else 0.0,
                    detected_frames_changed=int(detected.sum()), batch_vs_scalar=batch_vs_scalar,
                    single_vs_scalar=single_vs_scalar,
                    cpu_batch_vs_scalar_raw=(cpu_scores.raw - expected["raw"]).abs().max().item())
+            # Sign and exponent changes are reported, not asserted: at near ties rounding
+            # alone sets the sign of signed_db, and kernels round differently
+            # (https://github.com/turian/torch2fmodel/issues/256). A changed exponent
+            # matters only where a probability or step is nonzero, which we do assert.
             with self.subTest(name):
                 self.assertEqual((counts["trunc"], counts["level"], int(detected.sum())), (0, 0, 0))
                 self.assertEqual(int(consequential.sum()), 0)
@@ -311,18 +319,18 @@ class CudaStress(unittest.TestCase):
             report("gradient against CPU", family=name, samples=cpu.numel(), outside_budget=int(miss.sum()),
                    outside_budget_per_row=per_row, max_abs=(dev - cpu).abs().max().item(),
                    scale=cpu.abs().max().item())
-            if name == "random":
+            if name != "hop-periodic":  # a characterization: https://github.com/turian/torch2fmodel/issues/335
                 with self.subTest(name):
                     self.assertEqual(int(miss.sum()), 0)
-        # #336: normalized +1 clamps forward to 32767 counts while passing the gradient at 32767/32768.
+        # Normalized +1 scores as 32767/32768 but sits on a plateau, so only the latter has a gradient.
         ep_preds, ep_target = (x.to(DEVICE) for x in self.families["endpoints"])
         at_one_scores, at_one_grad = scores_and_gradient(ep_preds, ep_target)
         at_cap_preds = ep_preds.clone()
         at_cap_preds[0, 0, 4000] = 32767 / 32768
         at_cap_scores, at_cap_grad = scores_and_gradient(at_cap_preds, ep_target)
         self.assertTrue(bitwise(at_one_scores, at_cap_scores))
-        self.assertNotEqual(at_one_grad[0, 0, 4000].item(), 0.0)
-        self.assertEqual(at_one_grad[0, 0, 4000].item(), at_cap_grad[0, 0, 4000].item())
+        self.assertEqual(at_one_grad[0, 0, 4000].item(), 0.0)
+        self.assertNotEqual(at_cap_grad[0, 0, 4000].item(), 0.0)
         self.assertNotEqual(at_one_grad[0, 0, 4100].item(), 0.0)
 
     def test_gradcheck_stages(self):
@@ -436,19 +444,44 @@ class CudaStress(unittest.TestCase):
 
     def test_chunk_frames(self):
         preds, target = self.small_device
-        chunks = {}
-        for chunk in (1, 3, 7, 64):
+        # As in test_gradient_paths.py, the bound is relative to each row's largest derivative.
+        bound = 1e-9 * self.expected[1].abs().amax((1, 2), keepdim=True)
+        self.assertTrue((bound > 0).any())  # a clipped row has a zero gradient and must keep it
+
+        def compare(chunk):
             scores, gradient = scores_and_gradient(preds, target, chunk_frames=chunk)
-            chunks[chunk] = dict(scores=bitwise(scores, self.expected[0]), gradient=bitwise(gradient, self.expected[1]),
-                                 max_score=(scores - self.expected[0]).abs().max().item(),
-                                 max_gradient=(gradient - self.expected[1]).abs().max().item(),
-                                 gradient_in_budget=bool(torch.isclose(gradient, self.expected[1], atol=GRAD_ATOL,
-                                                                       rtol=GRAD_RTOL).all()))
+            difference = (gradient - self.expected[1]).abs()
+            return dict(scores=bitwise(scores, self.expected[0]), gradient=bitwise(gradient, self.expected[1]),
+                        max_score=(scores - self.expected[0]).abs().max().item(),
+                        max_gradient=difference.max().item(), gradient_in_budget=bool((difference <= bound).all()))
+
+        chunks = {chunk: compare(chunk) for chunk in (1, 3, 7, 64)}
         report("chunk_frames against 16", chunks=chunks)
         # CPU chunk changes already move ordinary scores by ulps (#306), so we
-        # hold the device to the preregistered score and gradient budgets.
+        # hold the device to the preregistered score budget and the gradient bound.
         self.assertTrue(all(c["max_score"] <= BUDGET["clipped"] and c["gradient_in_budget"] for c in chunks.values()),
                         chunks)
+
+        # Control: dropping the test stream's temporal history at each chunk
+        # boundary leaves scores in budget, and the gradient bound must catch it.
+        boundary = False
+
+        def spread(current, filtered, retention, original=batch._temporal_spread):
+            nonlocal boundary
+            if boundary and torch.is_grad_enabled():  # the reference stream runs without grad
+                filtered, boundary = filtered.detach(), False
+            return original(current, filtered, retention)
+
+        def detect(*args, original=batch._detection, **kwargs):
+            nonlocal boundary
+            boundary = True
+            return original(*args, **kwargs)
+
+        with patch.object(batch, "_temporal_spread", spread), patch.object(batch, "_detection", detect):
+            mutant = compare(3)
+        report("chunk_frames detach control", mutant=mutant)
+        self.assertLessEqual(mutant["max_score"], BUDGET["clipped"])
+        self.assertFalse(mutant["gradient_in_budget"], mutant)
 
     @unittest.skipUnless(CUDA, "CUDA memory statistics")
     def test_peak_memory(self):
@@ -650,6 +683,182 @@ class CudaStress(unittest.TestCase):
         report("threads and streams", threads=2, jobs=8, bitwise=same, side_stream=stream)
         self.assertTrue(all(same))
         self.assertIn(stream, (None, True))
+
+
+def derivative_inputs():
+    """Normalized [B, C, T] (reference, degraded) without periodic ties, by name."""
+    g = torch.Generator().manual_seed(442)
+
+    def noise(*shape):
+        return torch.randn(shape, generator=g, dtype=torch.float64)
+
+    def pair(*shape):
+        reference = on_grid((0.1 * noise(*shape)).clamp(-1, 1))
+        return reference, (0.6 * reference + 0.01 * noise(*shape)).clamp(-1, 1)
+
+    n = 27 * 1024  # long enough for the modulation feature
+    mono, stereo = pair(2, 1, n), pair(2, 2, n)
+    silent_row = tuple(x.clone() for x in pair(2, 1, n))
+    silent_row[0][1] = 0
+    loud = on_grid((0.5 * noise(2, 1, n)).clamp(-1, 1))
+    return {
+        "mono": mono,
+        "stereo": stereo,
+        "silent reference in one row": silent_row,
+        "silent estimate": (mono[0][:1], torch.zeros(1, 1, n, dtype=torch.float64)),
+        "full scale": (loud, (1.6 * loud + 0.01 * noise(2, 1, n)).clamp(-1, 1)),
+        "4,096 samples": pair(2, 1, 4096),
+        "one sample": pair(1, 1, 1),
+    }
+
+
+def derivatives(reference, degraded, extra=lambda x: 0):
+    """Raw-score derivatives of every order and mode that we support, on the inputs' device.
+
+    extra(x) is added to the score of each row, to plant a mistake.
+    """
+    rows = len(reference)
+    g = torch.Generator().manual_seed(7)
+    u, v = (0.01 * torch.randn(degraded.shape, generator=g, dtype=torch.float64).to(degraded) for _ in range(2))
+    weight = torch.linspace(1, 2, rows, dtype=torch.float64).to(degraded)
+
+    def raw_scores(x):
+        return twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw + extra(x)
+
+    def score(x):
+        return raw_scores(x) @ weight
+
+    def push(f, direction):
+        return lambda x: jvp(f, (x,), (direction,))[1]
+
+    x = degraded.clone().requires_grad_()
+    raw = raw_scores(x)
+    out = {"score": raw.detach()}
+    if not raw.requires_grad:
+        return out
+    first, = torch.autograd.grad(raw @ weight, x, create_graph=True)
+    out["first"] = first.detach()
+    if first.requires_grad:
+        second, = torch.autograd.grad((first * v).sum(), x, create_graph=True)
+        out["Hessian-vector"] = second.detach()
+        out["third"] = torch.autograd.grad((second * u).sum(), x)[0] if second.requires_grad else second.detach()
+    # One batched call per order, as torch.autograd.functional.jacobian(vectorize=True) makes.
+    cotangents = torch.eye(rows, dtype=torch.float64).to(degraded)
+    x = degraded.clone().requires_grad_()
+    raw = raw_scores(x)
+    each, = torch.autograd.grad(raw, x, cotangents, is_grads_batched=True, create_graph=True)
+    out["batched first"] = each.detach()
+    if each.requires_grad:
+        out["second after batched first"], = torch.autograd.grad((each * v).sum(), x)
+    for reentrant in (False, True):
+        x = degraded.clone().requires_grad_()
+        checkpoint(score, x, use_reentrant=reentrant).backward()
+        out[f"checkpoint, reentrant={reentrant}"] = x.grad
+    out["forward"] = push(score, v)(degraded)
+    out["forward over forward"] = push(push(score, v), u)(degraded)
+    out["forward over reverse"] = push(grad(score), v)(degraded)
+    return out
+
+
+# Largest CPU-versus-CUDA difference relative to the largest entry of the whole tensor.
+# The second-order limit is the one of tools/cuda_audit.py for float64.
+DERIVATIVE_RTOL = {"first": 1e-6, "second": 1e-5, "third": 1e-4}
+ORDER = {"Hessian-vector": "second", "second after batched first": "second", "forward over forward": "second",
+         "forward over reverse": "second", "third": "third"}
+
+
+def derivative_gaps(actual, expected):
+    """Return {name: (relative gap, limit)}, comparing finite patterns and zeros exactly."""
+    gaps = {}
+    assert actual.keys() == expected.keys(), (actual.keys(), expected.keys())
+    for name, want in expected.items():
+        got = actual[name].cpu()
+        if not (got.isfinite().all() and want.isfinite().all()):
+            gap = math.inf
+        elif not want.any():
+            gap = 0.0 if not got.any() else math.inf
+        elif name == "score":
+            gap = (got - want).abs().max().item() / BUDGET["raw"] * DERIVATIVE_RTOL["first"]
+        else:
+            gap = ((got - want).abs().max() / want.abs().max()).item()
+        gaps[name] = gap, DERIVATIVE_RTOL[ORDER.get(name, "first")]
+    return gaps
+
+
+@unittest.skipUnless(DEVICE, "CUDA is unavailable and TORCH2FMODEL_STRESS_DEVICE is unset")
+class CudaDerivatives(unittest.TestCase):
+    """Higher derivatives, forward mode, batched derivatives and checkpoints on the device."""
+
+    ORDERS = 3
+
+    def outside(self, inputs, expected, **planted):
+        gaps = derivative_gaps(derivatives(*(x.to(DEVICE) for x in inputs), **planted), expected)
+        return gaps, [k for k, (gap, limit) in gaps.items() if not gap <= limit]
+
+    def test_every_order_and_mode_against_cpu(self):
+        for name, inputs in derivative_inputs().items():
+            with self.subTest(name):
+                expected = derivatives(*inputs)
+                gaps, outside = self.outside(inputs, expected)
+                report("derivatives against CPU", inputs=name, gaps={k: g for k, (g, _) in gaps.items()},
+                       scale={k: v.abs().max().item() for k, v in expected.items()})
+                self.assertEqual(outside, [], gaps)
+                if "Hessian-vector" in expected:
+                    # Forward mode must agree with reverse mode: both devices could share a forward-mode mistake.
+                    want = expected["Hessian-vector"]
+                    gap = (expected["forward over reverse"] - want).abs().max()
+                    self.assertLessEqual(gap, DERIVATIVE_RTOL["second"] * want.abs().max())
+                if name == "mono":
+                    self.assertTrue(all(v.any() for v in expected.values()))
+                    # Control: this term is zero here, and so are its first and third derivatives.
+                    here = inputs[1].to(DEVICE)
+                    planted = self.outside(inputs, expected, extra=lambda x: (x - here).square().sum((1, 2)))[1]
+                    self.assertEqual(set(planted), {k for k, order in ORDER.items() if order == "second"})
+
+    def test_each_order_against_differences_of_the_one_before(self):
+        g = torch.Generator().manual_seed(4)
+        reference, noise, v = (torch.randn(1, 1, 27 * 1024, generator=g, dtype=torch.float64).to(DEVICE)
+                               for _ in range(3))
+        reference, v = 0.1 * reference.clamp(-10, 10), 0.01 * v
+        degraded = 0.6 * reference + 0.01 * noise
+
+        def along(t, skew=0.0):
+            """The score and its derivatives at degraded + t * v, along v."""
+            t = torch.tensor(t, dtype=torch.float64, device=DEVICE, requires_grad=True)
+            x = degraded + t * v
+            x = x + skew * (x - x.detach())
+            out = [twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw.sum()]
+            for _ in range(self.ORDERS):
+                out.append(torch.autograd.grad(out[-1], t, create_graph=True)[0])
+            return torch.stack(out).detach().cpu()
+
+        def gaps(skew=0.0):
+            h = 1e-5
+            want = (along(h, skew) - along(-h, skew))[:-1] / (2 * h)
+            self.assertTrue((want.abs() > 1e-5).all(), want)
+            return ((along(0.0, skew)[1:] - want) / want).abs().tolist()
+
+        ordinary, planted = gaps(), gaps(1e-3)
+        report("derivatives against differences", gaps=ordinary, planted=planted)
+        self.assertLess(max(ordinary), 1e-5)
+        self.assertGreater(min(planted), 5e-4)
+
+    def test_vmap_refuses_under_other_transforms(self):
+        reference, degraded = (x.to(DEVICE) for x in derivative_inputs()["4,096 samples"])
+        for scorer in (twof.two_f_model_details, two_f_model_details_straight_through):
+            def score(x, r):
+                return scorer(reference=r, degraded=x, channel_dim=0).raw
+
+            for name, call in {
+                "vmap": lambda: vmap(score)(degraded, reference),
+                "vmap of grad": lambda: vmap(grad(score))(degraded, reference),
+                "grad of vmap": lambda: grad(lambda x: vmap(score)(x, reference).sum())(degraded),
+                "vmap of jvp": lambda: vmap(lambda x, r: jvp(lambda y: score(y, r), (x,), (x,))[1])(degraded, reference),
+                "vmap of the reference": lambda: vmap(score, in_dims=(None, 0))(degraded[0], reference),
+            }.items():
+                with self.subTest(name, scorer=scorer.__name__), self.assertRaisesRegex(
+                        RuntimeError, r"does not support torch\.func\.vmap"):
+                    call()
 
 
 if __name__ == "__main__":

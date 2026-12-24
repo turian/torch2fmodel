@@ -111,6 +111,39 @@ def prefix_slope(gradient, waveform):
     return finite("prefix derivative", finite("prefix products", gradient[0, :1024] * waveform[0, :1024]).sum()).item()
 
 
+def ordinary_raw(reference, test, active, observed_raw, observed_gradient):
+    """Compare one ordinary batch call, with no stage replaced, with the observed one."""
+    leaf = test.detach().requires_grad_()
+    score = batch.score_batch(reference, leaf)
+    grad, = torch.autograd.grad(score.raw[active], leaf)
+    finite("ordinary raw gradient", grad)
+    if grad[:active].count_nonzero() or grad[active + 1:].count_nonzero():
+        raise ValueError("Ordinary raw gradient leaked into neighboring example")
+    return dict(score_equal=score.raw[active].item() == observed_raw,
+                gradient=compare_component("raw", observed_gradient, grad[active].cpu()))
+
+
+def ordinary_gate(result):
+    if not result["score_equal"]:
+        raise ValueError("Ordinary batch call and observed batch call give different scores")
+    if result["gradient"]["failed"]:
+        raise ValueError(f"Ordinary batch gradient differs from the observed one: {result['gradient']}")
+
+
+def detached_carry_control(*args):
+    """Cut the state that CUDA carries between tiles. Only the gradient may change."""
+    original = batch._advance_stream
+
+    def detached(es, filtered, state, *retentions):
+        return original(es, filtered.detach(), type(state)(*(x.detach() for x in state)), *retentions)
+
+    with patch.object(batch, "_advance_stream", detached):
+        result = ordinary_raw(*args)
+    if not result["score_equal"] or not result["gradient"]["failed"]:
+        raise ValueError(f"Detached tile state was not rejected by its gradient alone: {result}")
+    return result["gradient"]["failed"]
+
+
 def compare(label, reference, test, active):
     single, sb, sg = observed(reference, test, batched=False, active=active, backward=True)
     multi, mb, mg = observed(reference, test, batched=True, active=active, backward=True)
@@ -121,8 +154,15 @@ def compare(label, reference, test, active):
     if not (0 < single["raw"] < 100 and 0 < multi["raw"] < 100):
         raise ValueError("Expected both observations to have an interior score")
     metrics = {k: compare_component(k, sg[k], mg[k]) for k in sg}
+    # Observing replaces stages, and CUDA then leaves the tiles that ordinary calls use.
+    arguments = reference, test, active, multi["raw"], mg["raw"]
+    ordinary = ordinary_raw(*arguments)
+    if test.is_cuda and label == "asymmetric":
+        ordinary["detached_carry_failures"] = detached_carry_control(*arguments)
     emit(fixture=label, active=active, device=str(test.device), scalar=single, batch=multi,
-         branch_changes=changes, gradients=metrics, full_gradient_trial="FAIL" if metrics["raw"]["failed"] else "PASS")
+         branch_changes=changes, gradients=metrics, full_gradient_trial="FAIL" if metrics["raw"]["failed"] else "PASS",
+         ordinary_call=ordinary)
+    ordinary_gate(ordinary)
     if label == "asymmetric":
         if changes or any(m["failed"] for m in metrics.values()):
             raise ValueError("Asymmetric fixture failed its fixed-branch vector comparison")

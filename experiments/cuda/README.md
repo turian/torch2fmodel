@@ -96,13 +96,18 @@ are present. The qualification command above still fails a branch mismatch.
 ## Rerunning the CUDA stress tests
 
 `tests/test_cuda_stress.py` holds the CUDA stress battery of
-[the CUDA catalog](https://github.com/turian/torch2fmodel/issues/347). CPU CI skips
-it, apart from one default-device check. `modal_stress.py` runs it on one
+[the CUDA catalog](https://github.com/turian/torch2fmodel/issues/347). One CPU CI job
+runs it against the installed wheel with `TORCH2FMODEL_STRESS_DEVICE=cpu`. That
+exercises the harness and its controls, skips the two CUDA memory tests and says
+nothing about CUDA kernels. A rented-GPU run tests source at a commit, not the
+release wheel, and is not CUDA qualification. `modal_stress.py` runs it on one
 A100-40GB with the same image, two CPU cores, 16 GiB and 300-second limit as the
 wheel launcher. It stages `torch2fmodel/` from `--commit` and the tests from
 `--harness`, which defaults to `HEAD`. A pull request head can therefore be
 checked against these tests before it contains them. Fetch a head first with
-`git fetch origin pull/N/head`. Run from this directory with the Modal SDK:
+`git fetch origin pull/N/head:refs/remotes/origin/pr/N`. The launcher refuses a
+scorer or harness commit that no remote-tracking ref contains; `--allow-unpushed`
+admits a local mutant on the Modal route. Run from this directory with the Modal SDK:
 
 ~~~sh
 python modal_stress.py --commit "$scorer_commit" --run
@@ -112,7 +117,9 @@ python modal_stress.py --commit "$scorer_commit" --platform hf --run  # one T4 o
 
 Optional trailing arguments select unittest targets, such as
 `tests.test_cuda_stress.CudaStress.test_ambient_state`. The Hugging Face route
-downloads both commits from GitHub, so they must be pushed. Each test prints
+downloads both commits from GitHub, so they must be pushed. It always rents a T4
+and refuses `--gpu`. It has never completed a run: our token lacked the
+`job.write` permission and the request failed with HTTP 403. Each test prints
 `STRESS` lines with its measurements before it asserts. The worker prints the
 device, driver, CUDA runtime, Torch build and precision and determinism flags
 first and a `STRESS_RESULT` summary last. The launcher prints a `LEDGER` line

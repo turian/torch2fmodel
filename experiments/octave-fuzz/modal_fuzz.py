@@ -44,6 +44,20 @@ PIP_COMMAND = (
 DEFAULT_CPU = 8
 DEFAULT_MEMORY_MIB = 16384
 DEFAULT_TIMEOUT_SECONDS = 900
+# The most one run may request from the metered sandbox.
+MAX_CPU = DEFAULT_CPU
+MAX_MEMORY_MIB = DEFAULT_MEMORY_MIB
+MAX_TIMEOUT_SECONDS = 3600
+
+
+def bounded(maximum: int):
+    def parse(text: str) -> int:
+        value = int(text)
+        if not 1 <= value <= maximum:
+            raise argparse.ArgumentTypeError(f"must be between 1 and {maximum}, got {value}")
+        return value
+
+    return parse
 
 
 def resolve_commit(revision: str, repo_root: Path = ROOT) -> str:
@@ -186,9 +200,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     parser.add_argument("--examples", type=int, default=200)
     parser.add_argument("--seed", type=int, default=20260417)
     parser.add_argument("--no-shrink", action="store_true")
-    parser.add_argument("--cpu", type=int, default=DEFAULT_CPU)
-    parser.add_argument("--memory", type=int, default=DEFAULT_MEMORY_MIB)
-    parser.add_argument("--timeout", type=int, default=DEFAULT_TIMEOUT_SECONDS)
+    parser.add_argument("--cpu", type=bounded(MAX_CPU), default=DEFAULT_CPU)
+    parser.add_argument("--memory", type=bounded(MAX_MEMORY_MIB), default=DEFAULT_MEMORY_MIB)
+    parser.add_argument("--timeout", type=bounded(MAX_TIMEOUT_SECONDS), default=DEFAULT_TIMEOUT_SECONDS)
     parser.add_argument("--run", action="store_true",
                         help="Allocate the metered Modal CPU sandbox after staging")
     return parser.parse_args(argv)

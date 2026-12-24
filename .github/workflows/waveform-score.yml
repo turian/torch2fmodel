@@ -208,6 +208,17 @@ jobs:
             --python "$EXPECTED_PYTHON" --torch "$EXPECTED_TORCH"
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
           python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
+      - name: Run the CUDA stress battery on CPU
+        if: matrix.python == '3.12.12'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        env:
+          TORCH2FMODEL_STRESS_DEVICE: cpu
+        run: |
+          set -o pipefail
+          python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p test_cuda_stress.py -v 2>&1 | tee stress.log
+          # Only the two CUDA memory tests may skip.
+          grep -qx 'OK (skipped=2)' stress.log
       - name: Replay the pinned frame observer against the installed wheel
         if: matrix.python == '3.12.12'
         uses: ./.github/actions/observer-control
