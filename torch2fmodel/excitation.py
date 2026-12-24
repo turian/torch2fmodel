@@ -7,7 +7,7 @@ import torch
 from torch.nn.functional import pad
 
 from ._basic_bands import BANDS_HZ
-from .reducers import _CudaTableCache, _normalize_device
+from .reducers import _CudaTableCache, _is_functorch_wrapped, _normalize_device
 
 
 class Excitation(NamedTuple):
@@ -251,7 +251,7 @@ def _spread(pitch, center, *, _upper_base=None):
             center.device.type == "cuda"
             and not center.requires_grad
             and torch.autograd.forward_ad.unpack_dual(center).tangent is None
-            and not torch._C._functorch.is_functorch_wrapped_tensor(center)
+            and not _is_functorch_wrapped(center)
         ):
             if center is _excitation_constants(center.device).center:
                 _upper_base = _basic_upper_base(center.device)

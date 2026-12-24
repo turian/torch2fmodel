@@ -58,6 +58,30 @@ def _check_supported_device(device: torch.device, *, cpu_only: bool = False) -> 
         )
 
 
+# Private PyTorch helpers. If a release drops one, ordinary scoring must still run.
+# The data-dependent checks in scoring then make PyTorch itself refuse vmap.
+_wrapped_by_functorch = getattr(torch._C._functorch, "is_functorch_wrapped_tensor", lambda _: False)
+_is_batched = getattr(torch._C._functorch, "is_batchedtensor", lambda _: False)
+_get_unwrapped = getattr(torch._C._functorch, "get_unwrapped", lambda _: None)
+
+
+def _is_functorch_wrapped(value: Any) -> bool:
+    return isinstance(value, torch.Tensor) and _wrapped_by_functorch(value)
+
+
+def _reject_vmap(*values: Any) -> None:
+    """Refuse waveforms mapped by torch.func.vmap, including under other transforms."""
+    for value in values:
+        while _is_functorch_wrapped(value):
+            if _is_batched(value):
+                raise RuntimeError(
+                    "torch2fmodel does not support torch.func.vmap because scoring uses "
+                    "data-dependent frame selection and detection thresholds; pass batched "
+                    "waveforms directly to two_f_model or two_f_model_details instead"
+                )
+            value = _get_unwrapped(value)
+
+
 class _CudaCacheInfo(NamedTuple):
     hits: int
     misses: int

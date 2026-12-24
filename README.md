@@ -712,9 +712,10 @@ separation) and three synthetic kinds:
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not
 support `torch.func.vmap`, because scoring uses data-dependent frame selection
-and detection thresholds. Both functions reject `vmap` inputs with a
-`RuntimeError`. For per-example gradients, pass a batch directly to
-`two_f_model` or `two_f_model_details` and differentiate `.sum()`. The batch
+and detection thresholds. These functions, `score`, `score_batch`, `features` and
+`features_batch` reject `vmap` inputs with a `RuntimeError`. For per-example
+gradients, pass a batch directly to `two_f_model` or `two_f_model_details` and
+differentiate `.sum()`. The batch
 Jacobian is block diagonal, so this yields each example's gradient. The
 stateful `TwoFModel` module updates running buffers in place, so it is not a
 `torch.func` transform target. Use `two_f_model` or `two_f_model_details` under
