@@ -441,6 +441,10 @@ class Frozen(torch.autograd.Function):
         return x.detach().log10()
 
     @staticmethod
+    def setup_context(ctx, inputs, output):
+        pass
+
+    @staticmethod
     def jvp(ctx, dx):
         return dx
 
