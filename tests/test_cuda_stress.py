@@ -17,9 +17,12 @@ from concurrent.futures import ThreadPoolExecutor
 from unittest.mock import patch
 
 import torch
+from torch.func import grad, jvp, vmap
+from torch.utils.checkpoint import checkpoint
 
 import torch2fmodel as twof
-from torch2fmodel import batch, detection, excitation, modulation, power, temporal, waveform
+from torch2fmodel import batch, detection, excitation, modulation, power, reducers, temporal, waveform
+from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.read_plan import mcgill_read_plan
 from torch2fmodel.score import score_from_features
 
@@ -650,6 +653,174 @@ class CudaStress(unittest.TestCase):
         report("threads and streams", threads=2, jobs=8, bitwise=same, side_stream=stream)
         self.assertTrue(all(same))
         self.assertIn(stream, (None, True))
+
+
+def derivative_inputs():
+    """Normalized [B, C, T] (reference, degraded) without periodic ties, by name."""
+    g = torch.Generator().manual_seed(442)
+
+    def noise(*shape):
+        return torch.randn(shape, generator=g, dtype=torch.float64)
+
+    def pair(*shape):
+        reference = on_grid((0.1 * noise(*shape)).clamp(-1, 1))
+        return reference, (0.6 * reference + 0.01 * noise(*shape)).clamp(-1, 1)
+
+    n = 27 * 1024  # long enough for the modulation feature
+    mono, stereo = pair(3, 1, n), pair(2, 2, n)
+    silent_row = tuple(x.clone() for x in pair(2, 1, n))
+    silent_row[0][1] = 0
+    loud = on_grid((0.5 * noise(2, 1, n)).clamp(-1, 1))
+    return {
+        "mono": mono,
+        "stereo": stereo,
+        "silent reference in one row": silent_row,
+        "silent estimate": (mono[0][:1], torch.zeros(1, 1, n, dtype=torch.float64)),
+        "full scale": (loud, (1.6 * loud + 0.01 * noise(2, 1, n)).clamp(-1, 1)),
+        "4,096 samples": pair(2, 1, 4096),
+        "2,049 samples": pair(2, 2, 2049),
+        "one sample": pair(1, 1, 1),
+    }
+
+
+def derivatives(reference, degraded):
+    """Raw-score derivatives of every order and mode that we support, on the inputs' device."""
+    rows = len(reference)
+    g = torch.Generator().manual_seed(7)
+    u, v = (0.01 * torch.randn(degraded.shape, generator=g, dtype=torch.float64).to(degraded) for _ in range(2))
+    weight = torch.linspace(1, 2, rows, dtype=torch.float64).to(degraded)
+
+    def score(x):
+        return twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw @ weight
+
+    def push(f, direction):
+        return lambda x: jvp(f, (x,), (direction,))[1]
+
+    x = degraded.clone().requires_grad_()
+    raw = twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw
+    out = {"score": raw.detach()}
+    if not raw.requires_grad:
+        return out
+    first, = torch.autograd.grad(raw @ weight, x, create_graph=True)
+    out["first"] = first.detach()
+    if first.requires_grad:
+        second, = torch.autograd.grad((first * v).sum(), x, create_graph=True)
+        out["Hessian-vector"] = second.detach()
+        out["third"] = torch.autograd.grad((second * u).sum(), x)[0] if second.requires_grad else second.detach()
+    # One batched call per order, as torch.autograd.functional.jacobian(vectorize=True) makes.
+    cotangents = torch.eye(rows, dtype=torch.float64).to(degraded)
+    x = degraded.clone().requires_grad_()
+    raw = twof.two_f_model_details(reference=reference, degraded=x, channel_dim=1).raw
+    each, = torch.autograd.grad(raw, x, cotangents, is_grads_batched=True, create_graph=True)
+    out["batched first"] = each.detach()
+    if each.requires_grad:
+        out["second after batched first"], = torch.autograd.grad((each * v).sum(), x)
+    for reentrant in (False, True):
+        x = degraded.clone().requires_grad_()
+        checkpoint(score, x, use_reentrant=reentrant).backward()
+        out[f"checkpoint, reentrant={reentrant}"] = x.grad
+    out["forward"] = push(score, v)(degraded)
+    out["forward over forward"] = push(push(score, v), u)(degraded)
+    out["forward over reverse"] = push(grad(score), v)(degraded)
+    return out
+
+
+# Largest CPU-versus-CUDA difference relative to the row's largest entry. First derivatives also keep
+# GRAD_RTOL per sample. The second-order limit is the one of tools/cuda_audit.py for float64.
+DERIVATIVE_RTOL = {"first": 1e-6, "second": 1e-5, "third": 1e-4}
+ORDER = {"Hessian-vector": "second", "second after batched first": "second", "forward over forward": "second",
+         "forward over reverse": "second", "third": "third"}
+
+
+def derivative_gaps(actual, expected):
+    """Return {name: (relative gap, limit)}, comparing finite patterns and zeros exactly."""
+    gaps = {}
+    assert actual.keys() == expected.keys(), (actual.keys(), expected.keys())
+    for name, want in expected.items():
+        got = actual[name].cpu()
+        if not (got.isfinite().all() and want.isfinite().all()):
+            gap = math.inf
+        elif not want.any():
+            gap = 0.0 if not got.any() else math.inf
+        elif name == "score":
+            gap = (got - want).abs().max().item() / BUDGET["raw"] * DERIVATIVE_RTOL["first"]
+        else:
+            gap = ((got - want).abs().max() / want.abs().max()).item()
+        gaps[name] = gap, DERIVATIVE_RTOL[ORDER.get(name, "first")]
+    return gaps
+
+
+@unittest.skipUnless(DEVICE, "CUDA is unavailable and TORCH2FMODEL_STRESS_DEVICE is unset")
+class CudaDerivatives(unittest.TestCase):
+    """Higher derivatives, forward mode, batched derivatives and checkpoints on the device."""
+
+    def outside(self, inputs, expected):
+        gaps = derivative_gaps(derivatives(*(x.to(DEVICE) for x in inputs)), expected)
+        return gaps, [k for k, (gap, limit) in gaps.items() if not gap <= limit]
+
+    def test_every_order_and_mode_against_cpu(self):
+        for name, inputs in derivative_inputs().items():
+            with self.subTest(name):
+                expected = derivatives(*inputs)
+                gaps, outside = self.outside(inputs, expected)
+                report("derivatives against CPU", inputs=name, gaps={k: g for k, (g, _) in gaps.items()},
+                       scale={k: v.abs().max().item() for k, v in expected.items()})
+                self.assertEqual(outside, [], gaps)
+                if name == "mono":
+                    self.assertTrue(all(v.any() for v in expected.values()))
+                    # Control: _SafePow03 with a derivative that is right only to first order.
+                    with patch.object(modulation, "_apply", torch.no_grad()(reducers._apply)):
+                        self.assertIn("Hessian-vector", self.outside(inputs, expected)[1])
+
+    def test_the_cpu_derivative_tests_on_the_device(self):
+        try:
+            import test_batched_second_derivative as batched
+            import test_nested_forward_mode as nested
+        except ModuleNotFoundError:
+            from tests import test_batched_second_derivative as batched, test_nested_forward_mode as nested
+
+        def run(module, case, methods):
+            on_cpu = module._noise
+
+            def noise(shape, seed):
+                with torch.device("cpu"):
+                    return on_cpu(shape, seed).to(DEVICE)
+
+            moved = {k: v.to(DEVICE) for k, v in vars(case).items() if isinstance(v, torch.Tensor)}
+            result = unittest.TestResult()
+            with patch.object(module, "_noise", noise), default_device(DEVICE):
+                unittest.TestSuite(map(type(case.__name__, (case,), moved), methods)).run(result)
+            self.assertEqual(result.testsRun, len(methods))
+            return [f"{test}: {trace[-600:]}" for test, trace in result.failures + result.errors]
+
+        # test_score holds each derivative to finite differences of the one before it, on this device.
+        self.assertEqual(run(nested, nested.NestedForwardMode, (
+            "test_each_function", "test_zero_terms", "test_score", "test_pytorch_still_needs_our_workaround")), [])
+        self.assertEqual(run(batched, batched.BatchedDerivatives, (
+            "test_each_function", "test_a_zero_weight", "test_nested_batches", "test_score",
+            "test_a_backward_after_a_batched_forward_mode_jacobian", "test_pytorch_still_needs_our_workaround")), [])
+        # Control: without each workaround, the same tests fail on this device.
+        with patch.object(reducers.forward_ad, "_set_fwd_grad_enabled", lambda _: contextlib.nullcontext()):
+            self.assertNotEqual(run(nested, nested.NestedForwardMode, ("test_score",)), [])
+        with patch.object(reducers, "_is_legacy_batched", lambda _: False):
+            self.assertNotEqual(run(batched, batched.BatchedDerivatives, ("test_score",)), [])
+
+    def test_vmap_refuses_under_other_transforms(self):
+        reference, degraded = (x.to(DEVICE) for x in derivative_inputs()["4,096 samples"])
+        for scorer in (twof.two_f_model_details, two_f_model_details_straight_through):
+            def score(x, r):
+                return scorer(reference=r, degraded=x, channel_dim=0).raw
+
+            for name, call in {
+                "vmap": lambda: vmap(score)(degraded, reference),
+                "vmap of grad": lambda: vmap(grad(score))(degraded, reference),
+                "grad of vmap": lambda: grad(lambda x: vmap(score)(x, reference).sum())(degraded),
+                "vmap of jvp": lambda: vmap(lambda x, r: jvp(lambda y: score(y, r), (x,), (x,))[1])(degraded, reference),
+                "vmap of the reference": lambda: vmap(score, in_dims=(None, 0))(degraded[0], reference),
+            }.items():
+                with self.subTest(name, scorer=scorer.__name__), self.assertRaisesRegex(
+                        RuntimeError, r"does not support torch\.func\.vmap"):
+                    call()
 
 
 if __name__ == "__main__":
