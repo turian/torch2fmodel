@@ -1,7 +1,9 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
+import copy
 import importlib.util
 import inspect
 import os
+import pickle
 import platform
 import re
 import shutil
@@ -32,6 +34,51 @@ class AudioMetric(unittest.TestCase):
         return test.float() / 32768, ref.float() / 32768
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_state_written_inside_func_transforms_holds_no_wrappers(self):
+        ref, test = self.signals()
+        ref, test = ref.double() / 32768, test.double() / 32768
+        expected = two_f_model(test, ref).mean()
+        source = twof.TwoFModel()
+        source.update(test, ref)
+        operations = {
+            "construct": lambda _: twof.TwoFModel(),
+            "update": lambda m: m.update(test, ref),
+            "forward": lambda m: m(test, ref),
+            "compute": lambda m: m.compute(),
+            "reset": lambda m: (m.reset(), m.update(test, ref)),
+            "merge": lambda m: m.merge_state(source),
+            "cast": lambda m: m.to(torch.float32),
+        }
+        zero = torch.tensor(0.0, dtype=torch.float64)
+        transforms = {
+            "grad": lambda f: torch.func.grad(f)(zero),
+            "jvp": lambda f: torch.func.jvp(f, (zero,), (zero,)),
+        }
+        is_wrapped = torch._C._functorch.is_functorch_wrapped_tensor
+        for transform_name, transform in transforms.items():
+            for name, operation in operations.items():
+                with self.subTest(transform=transform_name, operation=name):
+                    metric = twof.TwoFModel()
+                    metric.update(test, ref)
+                    made = []
+
+                    def body(value):
+                        made.append(operation(metric))
+                        return value * 2
+
+                    transform(body)
+                    if name == "construct":
+                        metric = made[0]
+                        metric.update(test, ref)
+                    states = [metric.sum_score, metric.total, *metric._defaults.values(),
+                              metric._computed, metric._forward_cache]
+                    for state in states:
+                        if isinstance(state, torch.Tensor):
+                            self.assertFalse(is_wrapped(state))
+                    copy.deepcopy(metric)
+                    pickle.dumps(metric)
+                    self.assertAlmostEqual(metric.compute().numpy().item(), expected.item())
+
     def test_joint_channels_argument_order_and_backward(self):
         preds, target = self.signals()
         preds.requires_grad_()
