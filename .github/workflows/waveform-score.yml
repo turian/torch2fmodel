@@ -208,6 +208,12 @@ jobs:
             --python "$EXPECTED_PYTHON" --torch "$EXPECTED_TORCH"
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
           python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
+      - name: Score inside torch.compile with its default compiler
+        if: matrix.python == '3.11.14'
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_TEST_INDUCTOR: "1"
+        run: python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p test_compile_contract.py -k inductor -v
       - name: Replay the pinned frame observer against the installed wheel
         if: matrix.python == '3.12.12'
         uses: ./.github/actions/observer-control
