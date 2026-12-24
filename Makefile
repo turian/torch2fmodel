@@ -79,7 +79,7 @@ clean-tones:
 help: precision-search-help
 .PHONY: precision-search-help
 precision-search-help:
-	@echo "make precision-search compares scores and derivatives with high-precision values on a warm Python devbox, in about 7 minutes."
+	@echo "make precision-search compares scores and derivatives with high-precision values on a warm Python devbox, in about 5 minutes."
 
 # Seconds for the state walks, clips and each stage sweep, and the first seed.
 # Set REPLAY to comma-separated clip seeds to diagnose those clips as well.
