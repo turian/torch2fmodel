@@ -326,6 +326,11 @@ class TwoFModel(Metric):
     is_differentiable = True
     sum_score: Tensor
     total: Tensor
+    # forward() calls that ranks must share under dist_sync_on_step=True. TorchMetrics
+    # calls reset() inside forward(), so reset() must leave these alone. They are class
+    # defaults so that metrics pickled by earlier releases have them.
+    _forward_calls = 0
+    _out_of_step = False
 
     @_isolated
     def __init__(
@@ -444,6 +449,9 @@ class TwoFModel(Metric):
     @_isolated
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """Return the differentiable current batch mean and accumulate each example once."""
+        # Count before any check can reject the batch, outside what an error restores.
+        if self.dist_sync_on_step and dist.is_available() and dist.is_initialized():
+            self._forward_calls += 1
         self._check_call_inputs(preds, target)
         recomputing = _in_autograd_backward()
         guard = _RestoreOnError(self, always_restore=True) if recomputing else self._restore_on_error()
@@ -475,8 +483,14 @@ class TwoFModel(Metric):
         gather = gather_all_tensors if dist_sync_fn is None else dist_sync_fn
         counts = None
 
+        # A custom dist_sync_fn brings its own transport, which we cannot use.
+        unchecked = self.dist_sync_on_step and gather is gather_all_tensors
+
         def collect(value: Tensor, group: Any = None) -> list[Tensor]:
-            nonlocal counts
+            nonlocal counts, unchecked
+            if unchecked:  # TorchMetrics is about to synchronize the first state.
+                unchecked = False
+                self._check_ranks_in_step(value.device, group)
             gathered = gather(value, group=group)
             if value.dtype == torch.int64:
                 counts = gathered
@@ -495,6 +509,20 @@ class TwoFModel(Metric):
                 raise OverflowError("Accumulated 'total' overflows int64 during sync")
             if not math.isfinite(_scalar_float(self.sum_score)):
                 raise OverflowError("Accumulated 'sum_score' overflows float64 during sync")
+
+    def _check_ranks_in_step(self, device: torch.device, group: Any) -> None:
+        """Raise on every rank once their forward() calls differ. This is a collective."""
+        extremes = torch.tensor([self._forward_calls, -self._forward_calls], device=device)
+        dist.all_reduce(extremes, op=dist.ReduceOp.MAX, group=group)
+        highest, lowest = extremes[0].item(), -extremes[1].item()
+        # Counts can agree again while the calls stay paired wrongly, so we keep refusing.
+        self._out_of_step = self._out_of_step or highest != lowest
+        if self._out_of_step:
+            raise RuntimeError(
+                "Ranks are out of step: with dist_sync_on_step=True they have made different "
+                f"numbers of forward() calls (now {lowest} to {highest}). A rank probably rejected "
+                "or skipped a batch, so we refuse to synchronize this metric again. Stop the run"
+            )
 
     def unsync(self, should_unsync: bool = True) -> None:
         """Return to the local totals, or stay synced if interrupted."""
