@@ -98,7 +98,7 @@ import torch
 import torch2fmodel as twof
 from torch2fmodel import batch, score as score_mod, waveform
 from torch2fmodel.experimental import two_f_model_details_straight_through
-from torch2fmodel.reducers import _COMPILE_DISABLE_REASON
+from torch2fmodel._compile import _COMPILE_DISABLE_REASON
 
 assert "torch._dynamo" not in sys.modules, "torch._dynamo loaded before torch.compile"
 
@@ -429,7 +429,7 @@ class TestCompileContract(unittest.TestCase):
     def test_public_entries_carry_compiler_disable_marker(self):
         import torch2fmodel as twof
         from torch2fmodel import batch, experimental, score as score_mod, waveform
-        from torch2fmodel.reducers import _COMPILE_DISABLE_REASON
+        from torch2fmodel._compile import _COMPILE_DISABLE_REASON
 
         entries = [
             twof.two_f_model,

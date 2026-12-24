@@ -4,8 +4,9 @@ from typing import NamedTuple
 import torch
 
 from ._basic_bands import BANDS_HZ
+from ._compile import _compiler_disable
 from .excitation import _cpu_pow, _internal_noise
-from .reducers import _apply, _compiler_disable, _cuda_device_guard, _scale_pow2, _scale_pow2_safe
+from .reducers import _apply, _cuda_device_guard, _scale_pow2, _scale_pow2_safe
 from .temporal import mcgill_retention
 
 

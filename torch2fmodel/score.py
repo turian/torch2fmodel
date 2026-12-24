@@ -4,7 +4,8 @@ from typing import NamedTuple
 
 import torch
 
-from .reducers import _check_supported_device, _compiler_disable, _cuda_device_guard
+from ._compile import _compiler_disable
+from .reducers import _check_supported_device, _cuda_device_guard
 
 
 class FeatureScore(NamedTuple):
