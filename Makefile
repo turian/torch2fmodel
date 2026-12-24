@@ -60,3 +60,27 @@ audit:
 .PHONY: lock
 lock: check-uv
 	@uv lock
+
+# Run the lowest-floor job of platform-smoke.yml against the published 0.9.6 wheel.
+# Evidence only; this branch is not for merging.
+FLOOR_WHEEL = torch2fmodel-0.9.6-py3-none-any.whl
+FLOOR_URL = https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/$(FLOOR_WHEEL)
+FLOOR_SHA = 7fea34e7aa0f0e4c7074a2c9ff05ed06b271ae646525ae1cc4cdcc6f9e5ac12f
+FLOOR_PIP = uv --no-config pip install --python "$$py" --index-url https://download.pytorch.org/whl/cpu --extra-index-url https://pypi.org/simple --index-strategy unsafe-best-match
+
+.PHONY: floor-test
+floor-test:
+	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make floor-test runs on a Linux devbox" >&2; exit 2; }
+	@set -eu; work=$$(mktemp -d); py="$$work/venv/bin/python"; root="$$PWD"; \
+	curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "$$work/$(FLOOR_WHEEL)" "$(FLOOR_URL)"; \
+	echo "$(FLOOR_SHA)  $$work/$(FLOOR_WHEEL)" | sha256sum --strict --check; \
+	uv venv --python 3.11.14 "$$work/venv"; \
+	$(FLOOR_PIP) "torch==2.8.0+cpu"; \
+	uv --no-config pip install --python "$$py" --no-index --no-deps "$$work/$(FLOOR_WHEEL)"; \
+	cd "$$work"; export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1; \
+	"$$py" -I -c "import importlib.util, platform, torch, torch2fmodel; assert importlib.util.find_spec('torchmetrics') is None; assert (platform.python_version(), torch.__version__) == ('3.11.14', '2.8.0+cpu'); assert torch2fmodel.__file__.startswith('$$work'); print('base floor', torch2fmodel.__version__, torch2fmodel.__file__)"; \
+	for p in test_api.py test_compat_safety.py test_compile_contract.py; do "$$py" -I -m unittest discover -s "$$root/tests" -p "$$p"; done; \
+	$(FLOOR_PIP) "torch==2.8.0+cpu" "torchmetrics==1.7.0"; \
+	uv --no-config pip check --python "$$py"; \
+	status=0; "$$py" -I -m unittest discover -s "$$root/tests" || status=$$?; \
+	echo "floor full suite exit $$status"; exit $$status
