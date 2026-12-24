@@ -39,6 +39,7 @@ on:
       - 'scripts/qualify_candidate.py'
       - 'scripts/test_qualify_candidate.py'
       - 'scripts/release_evidence.py'
+      - 'experiments/cuda/**'
       - 'experiments/mono/**'
       - 'experiments/octave-fuzz/**'
       - 'experiments/odaq/**'

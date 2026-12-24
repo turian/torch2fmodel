@@ -451,7 +451,8 @@ file hashes. Recheck protection, publisher, exact tag, main, unused PyPI
 version and unexpired receipt. Use the qualification ID and **ZIP** digest.
 For `public` mode with off-GitHub ODAQ, pass `-f odaq_receipt_ref="$odaq_receipt_ref"`
 (and `-f prior_fresh_odaq_version="$prior_fresh_odaq_version"` when
-`mcgill.provenance == "reused"`). `publish.yml` `preflight` then checks out pinned
+`mcgill.provenance == "reused"`). That commit must already be on verify2fmodel
+`main`. `publish.yml` `preflight` then checks out pinned
 `verify2fmodel@b94d743c3895a2790ea007cdc9e10a8bfbc13f9b`, builds `replay_odaq`,
 runs `replay_odaq --verify-receipt` and verifies all release bindings in
 `scripts/publish_candidate.py`. When `odaq_receipt_ref` is omitted in `public`

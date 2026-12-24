@@ -2,10 +2,12 @@ name: Promote a qualified distribution
 on:
   pull_request:
     paths:
+      - '.github/actions/locked-python/**'
       - '.github/actions/observer-control/**'
       - 'pyproject.toml'
       - '.github/workflows/publish.yml'
       - '.github/workflows/release-qualification.yml'
+      - 'scripts/check_dist.py'
       - 'scripts/publish_candidate.py'
       - 'scripts/test_publish_candidate.py'
       - 'scripts/release.py'
