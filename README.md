@@ -793,6 +793,31 @@ Under `torch.compile(..., fullgraph=True)`, TorchDynamo raises
 `torch._dynamo.exc.Unsupported` naming the disabled boundary. It does not
 unroll frame loops or alter floating-point evaluation.
 
+We know of these limits on derivatives ([how we found them](https://github.com/turian/torch2fmodel/issues/600)).
+The last three concern magnitudes or calls that scoring does not produce or
+need. We measured on CPU.
+
+- **Compiled transforms of our internal functions.** Inside a
+  `torch.compile`d `torch.func` transform, PyTorch ignores the `jvp` and
+  `backward` of a custom `autograd.Function` and differentiates its `forward`.
+  Our internal logarithm then returns a derivative of zero without an error.
+  Data-dependent checks keep our functions out of the compiled graph, and we
+  test that two stage functions agree with eager mode. Do not compile
+  transforms of private functions. On Torch 2.8.0, compiling `jacrev` of one
+  also made later, unrelated compiled `jacrev` calls in the same process
+  return zero.
+- **Weighted mean.** `jacrev(jacfwd(f))` can give NaN or infinity when values
+  and weights differ in magnitude by about 2^1023. `torch.func.hessian` keeps
+  the entries that `float64` can represent.
+- **Detection.** Second derivatives of `mcgill_detection` can overflow, or
+  underflow to zero, when an excitation is within about a factor of 100 of the
+  smallest normal `float64` number, is subnormal, or differs from the other by
+  hundreds of orders of magnitude. Scoring supplies at least about 1.04.
+- **Checkpointing.** A vectorized Hessian of the score through a checkpoint
+  can raise PyTorch's `vmap: We do not yet support calling random operations
+  inside of vmap`. It returns no value. Compute the Hessian without
+  vectorizing.
+
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
 
