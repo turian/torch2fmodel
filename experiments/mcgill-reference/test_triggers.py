@@ -8,7 +8,8 @@ ROOT = Path(__file__).resolve().parents[2]
 TRACE, WHEEL, PILOT = "mcgill-trace", "waveform-score", "frame-pilot"
 # Directories that the experiment scripts put on sys.path.
 IMPORT_DIRS = tuple(ROOT / "experiments" / name for name in
-                    ("six-pairs", "first-slice/mcgill", "upstream-paper", "frozen-challenge"))
+                    ("six-pairs", "first-slice/mcgill", "upstream-paper", "frozen-challenge", "batch",
+                     "first-slice/waveform"))
 
 
 def workflow(name):
