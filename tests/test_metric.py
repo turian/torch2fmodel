@@ -1030,6 +1030,28 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
                 self.assertEqual(m_alias.sum_score.item(), 80.0)
                 self.assertEqual(m_alias.total.item(), 2)
 
+    def test_merge_state_leaves_subclass_states_to_torchmetrics(self):
+        class WithWorst(twof.TwoFModel):
+            def __init__(self):
+                super().__init__()
+                self.add_state("worst", default=torch.tensor(100.0, dtype=torch.float64),
+                               dist_reduce_fx="min")
+
+        silent = torch.zeros(2048)
+        receiver, source = WithWorst(), WithWorst()
+        receiver.update(silent, silent)
+        source.update(silent, silent)
+        source.worst.fill_(12.5)
+        receiver.merge_state(source)
+        self.assertEqual(receiver.worst.item(), 12.5)
+        self.assertEqual(receiver.total.item(), 2)
+        self.assertEqual(receiver.sum_score.item(), 200.0)
+        # The package's own states stay checked on a subclass.
+        source.total = source.total.double()
+        with self.assertRaisesRegex(TypeError, "incoming 'total'"):
+            receiver.merge_state(source)
+        self.assertEqual(receiver.total.item(), 2)
+
     def test_merge_state_unified_validation_and_negative_control(self):
         silent = torch.zeros(4096, dtype=torch.float64)
         receiver = twof.TwoFModel()
