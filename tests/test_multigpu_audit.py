@@ -580,6 +580,18 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
             self.assertNotEqual(kept, recorded, op)
             self.assertIn(f"aten::{op}", self.mod._unrecorded_profiler_ops(events, kept))
 
+        # Recording what unfold_backward calls must not cover its own kernel.
+        inner = {
+            e.name
+            for e in events
+            if e.cpu_parent is not None and e.cpu_parent.name == "aten::unfold_backward"
+        }
+        self.assertIn("aten::as_strided", inner)
+        self.assertTrue(inner - self.mod._IDLE_PROFILER_OPS, inner)
+        kept = {r for r in recorded if not r.startswith("aten.unfold_backward.")}
+        kept |= {f"aten.{name.removeprefix('aten::')}.default" for name in inner}
+        self.assertIn("aten::unfold_backward", self.mod._unrecorded_profiler_ops(events, kept), inner)
+
         # CUDA gather and scatter kernels call as_strided, which the workload records.
         self.assertIn("aten.as_strided.default", recorded)
         for op in ("gather", "scatter_add"):
