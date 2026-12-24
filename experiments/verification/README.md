@@ -51,6 +51,9 @@ checks the observations against its own expectations.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.
+- `metric_dist_sync.py` starts two `gloo` ranks and reports what `forward()` and
+  `compute()` return under `dist_sync_on_step=True` after one rank rejects a
+  batch and carries on, beside each pair's own score.
 - `compiled_jacobian.py` compiles `torch.func.jacrev` of a function of the score,
   and of `a**2` before and after it, to show PyTorch's silently zero Jacobians.
 - `waveform_invariants.py` scores verifier-supplied PCM16 waveforms through the
