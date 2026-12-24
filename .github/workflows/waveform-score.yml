@@ -38,6 +38,7 @@ on:
       - 'scripts/check_*.py'
       - 'scripts/test_check_dist.py'
       - 'scripts/test_check_installed.py'
+      - 'scripts/publish_candidate.py'
       - 'scripts/qualify_candidate.py'
       - 'scripts/test_qualify_candidate.py'
       - 'scripts/release_evidence.py'

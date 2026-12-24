@@ -19,6 +19,7 @@ on:
       - 'experiments/six-pairs/*.m'
       - 'experiments/six-pairs/alternatives.py'
       - 'experiments/six-pairs/boundary.py'
+      - 'experiments/six-pairs/clipping.py'
       - 'experiments/six-pairs/compare.py'
       - 'experiments/six-pairs/stage.py'
       - 'experiments/six-pairs/results/native-retry-ef65456.jsonl'
