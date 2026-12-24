@@ -37,6 +37,12 @@ _PEP723_START_RE = re.compile(r"(?m)^" + r"# /// script$")
 _PEP723_BLOCK_RE = re.compile(r"(?ms)^" + r"# /// script\n(.*?)^# ///$")
 _LAUNCHER_PACKAGE_NAMES = frozenset({"PACKAGES", "PIP_PACKAGES"})
 _PACKAGE_VAR_RE = re.compile(r"^[A-Z0-9_]*PACKAGES$")
+# The GPU check of the published package lets PyPI resolve the newest dependencies on
+# purpose. We accept exactly this call, once, in this file.
+_FRESH_INSTALLS = {
+    "experiments/cuda/pypi_check.py":
+        'pip_install(f"torch2fmodel[metrics]=={args.version}", force_build=True)',
+}
 # Installers also ship as pip3, pip3.12 and pip-3.12.
 _PIP = r"pip(?:-?\d+(?:\.\d+)*)?"
 _INLINE_PIP_INSTALL_RE = re.compile(rf"\b{_PIP}\s+install\b")
@@ -327,6 +333,10 @@ def extract_script_packages(text, filename, *, check_inline_pip=False):
                 )
 
     imports_modal = False
+    fresh = None
+    if filename in _FRESH_INSTALLS:
+        call = ast.parse(_FRESH_INSTALLS[filename], mode="eval").body
+        fresh = [ast.dump(part) for part in (*call.args, *call.keywords)]
     for node in ast.walk(tree):
         if isinstance(node, ast.Name) and node.id in _LAUNCHER_PACKAGE_NAMES:
             require(node in declarations or isinstance(node.ctx, ast.Load), f"Rebound {node.id} in {filename}")
@@ -348,6 +358,10 @@ def extract_script_packages(text, filename, *, check_inline_pip=False):
             and isinstance(node.func, ast.Attribute)
             and node.func.attr in ("pip_install", "uv_pip_install")
         ):
+            if node.func.attr == "pip_install" and fresh == [
+                    ast.dump(part) for part in (*node.args, *node.keywords)]:
+                fresh = None  # A second copy is refused.
+                continue
             require(
                 (not node.keywords or (
                     len(node.keywords) == 1 and node.keywords[0].arg == "extra_options"
@@ -368,7 +382,8 @@ def extract_script_packages(text, filename, *, check_inline_pip=False):
             f"Modal launcher {filename} must pin modal in its PEP 723 script header",
         )
         require(
-            bool(declared_vars) or filename in {"experiments/cuda/modal_stress.py", "experiments/cuda/modal_wheel.py"},
+            bool(declared_vars) or filename in {"experiments/cuda/modal_stress.py", "experiments/cuda/modal_wheel.py",
+                                                *_FRESH_INSTALLS},
             f"Modal launcher {filename} must declare a static PACKAGES or PIP_PACKAGES list",
         )
 

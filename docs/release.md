@@ -426,21 +426,22 @@ release record.
 
 We run all eight rows from the reviewed checkout, with the Modal SDK login
 set up. The launcher attempts every row once, one sandbox of at most 300
-seconds each, and prints a `ROW` line for each. It exits nonzero if a required
-row fails. Without `--run` it only stages the inputs and names the rows. A
-failure is a result to record, so we keep the log and do not rerun until it
-passes. To repeat one row for a stated reason, we replace `--matrix` with
-`--gpu` and keep both logs.
+seconds each. It saves each row's output to `<GPU>.log` in the `--logs`
+directory, prints a `LOG` line with that file's path, SHA-256 and exit status
+and a `ROW` line with the result, and exits nonzero if a required row fails.
+Without `--run` it only stages the inputs and names the rows. A failure is a
+result to record, so we keep the log and do not rerun until it passes. To
+repeat one row for a stated reason, we replace `--matrix --logs "$logs"` with
+`--gpu`, save the output to a new file and keep both logs.
 
 ```sh
-log=$(mktemp -d)/matrix.log
+logs=$(mktemp -d)
 status=0
 uv --no-config run --python 3.12 --script experiments/cuda/modal_wheel.py \
   --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
-  --matrix --run > "$log" 2>&1 || status=$?
-printf 'exit=%s log=%s\n' "$status" "$log"
-grep '^ROW' "$log"
-sha256sum "$log"
+  --matrix --logs "$logs" --run > "$logs/summary.txt" 2>&1 || status=$?
+printf 'exit=%s logs=%s\n' "$status" "$logs"
+cat "$logs/summary.txt"
 ```
 
 We also require [device isolation on two L40S](../experiments/cuda/README.md#checking-the-installed-wheel-on-two-l40s-devices).
@@ -456,12 +457,11 @@ uv --no-config run --python 3.12 --script experiments/cuda/modal_isolation.py \
 These commands do not complete the [shared release matrix](https://github.com/turian/verify2fmodel/issues/239),
 and we report each gap with the release.
 
-- The `cuda.json` reader accepts only the 0.9.5 and 0.9.6 archives and version
-  1.0.0. A record for any other version fails `--cuda-check` until
-  verify2fmodel admits it.
-- Its two-device entry expects 16 passing tests, on two L40S for 0.9.6 and
-  two L4 for 1.0.0. The isolation probe above runs more tests on two L40S, so
-  its result cannot fill that entry as it stands.
+- The `cuda.json` reader on verify2fmodel's `main` accepts the 0.9.5 and 0.9.6
+  archives and any later `X.Y.Z` release. For a later release its two-device
+  entry takes the isolation probe's result from two L40S, with at least 18
+  passing tests, and pins that runtime, including driver 620.70.10. A run on
+  another driver does not fill the entry.
 - The `cu126` image holds PyTorch 2.13.0. No launcher here runs the wheel on
   the lowest PyTorch that the package allows.
 - No launcher here runs L40S ODAQ, rotating or otherwise, or any check on

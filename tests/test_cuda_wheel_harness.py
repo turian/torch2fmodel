@@ -311,6 +311,31 @@ class DispatchTests(unittest.TestCase):
                 self.assertEqual(output.getvalue().count("result=FAIL"), int(broken is not None))
 
 
+    def test_matrix_gives_each_row_its_own_gpu_and_log(self):
+        args = modal_wheel.parse_args(["--wheel", "w.whl", "--sha256", "a" * 64, "--commit", "b" * 40,
+                                       "--matrix", "--run"])
+
+        def launch(command, stdout, stderr):
+            gpu = command[command.index("--gpu") + 1]
+            self.assertNotIn("--matrix", command)
+            stdout.write(f"report from {gpu}\n".encode())
+            return subprocess.CompletedProcess(command, int(gpu == "A10"))
+
+        output = io.StringIO()
+        with tempfile.TemporaryDirectory() as temporary, patch.object(modal_wheel.subprocess, "run", launch), \
+                contextlib.redirect_stdout(output):
+            logs = Path(temporary)
+            self.assertFalse(modal_wheel.run_matrix(args, logs))
+            for gpu in modal_wheel.REQUIRED_GPUS + modal_wheel.ADVISORY_GPUS:
+                text = f"report from {gpu}\n".encode()
+                self.assertEqual((logs / f"{gpu}.log").read_bytes(), text)
+                self.assertIn(f"LOG gpu={gpu} exit={int(gpu == 'A10')} "
+                              f"sha256={hashlib.sha256(text).hexdigest()}", output.getvalue())
+            # A second run into the same directory keeps the first logs.
+            self.assertFalse(modal_wheel.run_matrix(args, logs))
+            self.assertEqual((logs / "T4.log").read_bytes(), b"report from T4\n")
+
+
 class PyPICheckTests(unittest.TestCase):
     def test_profiles_name_their_gpus(self):
         self.assertEqual(pypi_check.PROFILES["post-publish"], ("T4", "L40S", "RTX-PRO-6000"))
