@@ -40,6 +40,9 @@ checks the observations against its own expectations.
   `AvgModDiff1B` in all four orders of forward and reverse mode.
 - `huge_modulation.py` emits the raw score and its derivatives by a huge
   `AvgModDiff1B`.
+- `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
+  manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
+  what `update()`, `merge_state()` and `load_state_dict()` do while synced.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,

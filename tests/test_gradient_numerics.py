@@ -107,6 +107,11 @@ class StageDerivatives(unittest.TestCase):
                      5 * torch.rand(40, generator=g, dtype=torch.float64)),
             "raw score": (lambda x: score_module.score_from_features(x, x / 20).raw,
                           40 * torch.rand(5, generator=g, dtype=torch.float64)),
+            # Draw-sensitive: the first-order difference is 4.8e-9 at this
+            # label's seed, but a rare other direction exceeds the 1e-6 tolerance
+            # (3.1e-6 in one of 300 redraws; none, at most 5.1e-7, in another
+            # 300). Check this before reading a failure after a label or seed
+            # change as a regression.
             "modulation detached": (
                 lambda x: modulation._modulation_detached(ref_es, x, ref_state, test_state, m_retention, noise)[0],
                 test_es,
@@ -167,6 +172,9 @@ class StageDerivatives(unittest.TestCase):
         # Structural: .detach() executes identical float64 forward operations.
         torch.testing.assert_close(_detached_slope(x, constants.center), original, rtol=0, atol=0)
         _, difference = self._check(lambda p: _detached_slope(p, constants.center), x, "first:spreading")
+        # The 1e-3 margin, 1000 times the 1e-6 tolerance, holds at this label's
+        # draw (7.1e-3) but not at every draw: two sets of 300 redrawn directions
+        # had 47 and 36 below it. All stayed above 1e-6 (minimum 7.9e-6).
         self.assertGreater(difference, 1e-3)
 
     def test_second_order_stage_checks(self):
@@ -306,12 +314,13 @@ class GradientContract(unittest.TestCase):
         self.assertTrue(torch.equal(leaf.grad, 3 * self.gradient))
 
     def test_bitwise_repeatable_across_calls_and_threads(self):
-        # OBSERVED: bitwise equality across CPU thread counts (1 vs 4) holds by
-        # observation on the current kernels rather than structural guarantee
-        # (same-thread repeats execute identical operands and graph).
+        # OBSERVED: bitwise equality across CPU thread counts holds by observation
+        # on the current kernels rather than structural guarantee (same-thread
+        # repeats execute identical operands and graph). It once failed at eight
+        # threads: https://github.com/turian/torch2fmodel/issues/373
         threads = torch.get_num_threads()
         try:
-            for count in (1, 4):
+            for count in (1, 4, 8):
                 torch.set_num_threads(count)
                 for _ in range(2):
                     x = self.preds.clone().requires_grad_()

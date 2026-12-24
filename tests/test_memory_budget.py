@@ -159,6 +159,11 @@ class SavedBackwardStorageBudget(unittest.TestCase):
         ref_pcm = (self.target * 32768).round().clamp_max(32767).short()
         plans = [mcgill_read_plan(r) for r in ref_pcm]
         retained_frames = [len(p.retained) for p in plans]
+        # The stacked-reference control runs every lane from frame 0 to one
+        # shared stop, so it measures a fair second stream only if every lane
+        # retains that same span.
+        spans = [(p.retained.start, p.retained.stop) for p in plans]
+        self.assertEqual(spans, [(0, spans[0][1])] * len(spans), "Lanes must retain equal spans from frame 0")
         self.assertTrue(
             all(n > 4 * CHUNK_FRAMES for n in retained_frames),
             f"Fixture must exercise multiple chunk_frames={CHUNK_FRAMES} chunks; got {retained_frames}",
@@ -233,6 +238,10 @@ class SavedBackwardStorageBudget(unittest.TestCase):
             f"Stacked-reference negative control ({control_mib_per_ch_s:.2f} MiB/ch-s) "
             f"did not exceed {MAX_SAVED_MIB_PER_CHANNEL_SECOND:.2f} MiB/ch-s budget",
         )
+        # The ceiling alone sits only about 1.2x above the live baseline, so a
+        # control could cross it without keeping the reference stream. 1.5x
+        # (31.3 MiB/ch-s at the baseline above, against 1.978x measured) requires
+        # a substantial second stream.
         self.assertGreater(
             control_mib_per_ch_s,
             1.5 * live_mib_per_ch_s,
