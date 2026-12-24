@@ -856,6 +856,11 @@ need. We measured on CPU.
   on Torch 2.13.0 with a non-reentrant checkpoint around the score. If you hit
   it, compute the Hessian without vectorizing.
 
+We refuse `torch.jit.trace`. A trace records the example's frame selection as
+constants. Traced on a silent reference, the scorer returned 100 for an active
+pair that scores 69.9. Scoring now raises `RuntimeError` while tracing.
+0.9.6 and earlier releases have no such check.
+
 **Known limit: before PyTorch 2.12, a compiled Jacobian can be silently zero.**
 On these versions, do not apply `torch.compile` to a `torch.func.jacrev` or
 `torch.func.vjp` call that reaches our score. Use PyTorch 2.12 or later, leave
