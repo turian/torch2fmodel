@@ -65,7 +65,7 @@ def _advance_stream(es, filtered, state, temporal_retention, modulation_retentio
 
     Each frame of _temporal_spread and _modulation_stream launches about twenty
     small kernels. Only three recurrences need the previous frame's result, so
-    we step those together and evaluate the rest once per tile. Every element
+    we step those together and evaluate the other elementwise work once per tile. Every element
     goes through the same operations in the same order.
     """
     update = 1 - modulation_retention
@@ -85,6 +85,16 @@ def _advance_stream(es, filtered, state, temporal_retention, modulation_retentio
     pattern = torch.maximum(spread, es)
     return (pattern, change / (1 + average / 0.3), average, spread[:, -1],
             ModulationState(compressed[:, -1], change[:, -1], average[:, -1]))
+
+
+def _sum_bands(values):
+    """Sum the bands of [clip, frame, channel, band] values into [clip, channel, frame].
+
+    One cumsum per frame keeps the shape that _modulation uses. A single cumsum
+    over the tile gave stereo CUDA scores that differed in their last bits.
+    """
+    frames = values.transpose(0, 1).contiguous().unbind(0)
+    return torch.stack([frame.cumsum(-1)[..., -1] for frame in frames], -1)
 
 
 def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, straight_through=False):
@@ -186,12 +196,11 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, st
                 with torch.no_grad():
                     ref_pattern, ref_change, average, ref_filtered, ref_state = _advance_stream(
                         ref_es, ref_filtered, ref_state, temporal_retention, modulation_retention)
-                    weight_tile = (average / (average + noise_weight)).cumsum(-1)[..., -1].transpose(1, 2)
+                    weight_tile = _sum_bands(average / (average + noise_weight))
                 tst_pattern, tst_change, _, tst_filtered, tst_state = _advance_stream(
                     tst_es, tst_filtered, tst_state, temporal_retention, modulation_retention)
                 patterns = ref_pattern, tst_pattern
-                relative = (tst_change - ref_change).abs() / (1 + ref_change)
-                mod_tile = ((100 / 109) * relative.cumsum(-1)[..., -1]).transpose(1, 2)
+                mod_tile = (100 / 109) * _sum_bands((tst_change - ref_change).abs() / (1 + ref_change))
             else:
                 ref_patterns, tst_patterns, chunk_mod, chunk_weight = [], [], [], []
                 for ref_instant, tst_instant in zip(ref_es.unbind(1), tst_es.unbind(1), strict=True):

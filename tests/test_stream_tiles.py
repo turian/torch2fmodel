@@ -77,6 +77,11 @@ class StreamTileTests(unittest.TestCase):
                     for a, e in zip(actual, expected, strict=True):
                         torch.testing.assert_close(a, e, rtol=1e-13, atol=0)
                     torch.testing.assert_close(gradient(actual, y), wanted, rtol=1e-12, atol=1e-12)
+                    # Compare band sums with the per-frame reduction in _modulation.
+                    sums = batch._sum_bands(actual[1][:, :size])
+                    per_frame = [f.cumsum(-1)[..., -1] for f in expected[1][:, :size].unbind(1)]
+                    if device == "cuda":
+                        self.assertTrue(torch.equal(sums, torch.stack(per_frame, -1)))
             # Dropping the state carried between tiles must be noticed.
             broken = _by_tile(ref_es, source, temporal, modulation, 16, carry=0)
             self.assertFalse(torch.allclose(broken[1], expected[1], rtol=1e-6, atol=0))
