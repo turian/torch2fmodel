@@ -218,6 +218,17 @@ class ArchiveTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
             check_dist(ROOT, self.dist, self.mode)
 
+    def test_typing_marker_must_ship_in_both_archives(self):
+        path = "torch2fmodel/py.typed"
+        check_dist(ROOT, self.dist, self.mode)
+        self.change_wheel(lambda name, data: None if name == path else data)
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
+            check_dist(ROOT, self.dist, self.mode)
+        shutil.copyfile(ROOT / "dist" / self.wheel.name, self.wheel)
+        self.change_sdist(path, lambda data: None)
+        with self.assertRaisesRegex(ValueError, "Unexpected archive contents"):
+            check_dist(ROOT, self.dist, self.mode)
+
     def test_observer_excluded_from_both_archives(self):
         observer = "experiments/verification/observe.py"
         with zipfile.ZipFile(self.wheel, "a") as wheel:
