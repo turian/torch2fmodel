@@ -40,6 +40,11 @@ class MissingRowGradientTests(unittest.TestCase):
                 self.assert_bad_row(bad)
                 total, = torch.autograd.grad(score.sum(), x, retain_graph=True)
                 self.assertTrue(total[1].isnan().all())
+                # The control: a constant NaN fill, as the property used to be, reads as a zero gradient.
+                filled = details.clipped.masked_fill(~details.has_active_reference, float("nan"))
+                silent, = torch.autograd.grad(filled[1], x, retain_graph=True)
+                self.assertTrue(filled[1].isnan())
+                self.assertEqual(silent.count_nonzero().item(), 0)
                 expected, = torch.autograd.grad(details.clipped[0], x, retain_graph=True)
                 self.assertGreater(expected[0].abs().max().item(), 0)
                 self.assertEqual(expected[1].count_nonzero().item(), 0)
