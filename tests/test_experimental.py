@@ -262,8 +262,7 @@ class StraightThrough(unittest.TestCase):
             return surrogate(reference=target, degraded=x).raw
 
         self.assertTrue(same_bits(torch.func.grad(raw)(preds), _gradient(surrogate, target, preds)))
-        # Torch 2.8.0 raises TypeError here under python -O.
-        with self.assertRaisesRegex((RuntimeError, TypeError), "vmap"):
+        with self.assertRaisesRegex(RuntimeError, "vmap"):
             torch.func.vmap(raw)(preds.expand(2, -1))
         # Below, vmap runs over a weight and the scorer sees one unbatched waveform.
         weights, x = torch.tensor([1.0, -2.0], dtype=torch.float64), preds.clone().requires_grad_()
@@ -274,8 +273,9 @@ class StraightThrough(unittest.TestCase):
             self.assertTrue(same_bits(torch.func.vmap(lambda w: w * raw(x))(weights), weights * raw(x)))
         # PyTorch cannot carry the gradient of x out of vmap. It must raise, in forward or
         # backward depending on its version, and never return a wrong gradient.
+        # Under python -O, Torch 2.8.0 skips its own assertion and raises TypeError.
         for score in (raw, lambda x: checkpoint(raw, x, use_reentrant=False, determinism_check="none")):
-            with self.assertRaises((RuntimeError, AssertionError)):
+            with self.assertRaises((RuntimeError, AssertionError, TypeError)):
                 torch.autograd.grad(torch.func.vmap(lambda w: w * score(x))(weights).sum(), x)
 
     def test_a_released_call_during_a_surrogate_call_keeps_its_own_gradient(self):
