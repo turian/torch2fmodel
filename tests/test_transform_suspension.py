@@ -8,6 +8,7 @@ import sys
 import unittest
 
 SCRIPT = """
+import sys
 import torch
 from torch._functorch import pyfunctorch
 import torch2fmodel
@@ -50,15 +51,21 @@ TABLES = {
 def read(table):
     value = table()
     for tensor in value if isinstance(value, tuple) else (value,):
+        assert not torch._C._functorch.is_functorch_wrapped_tensor(tensor), "cached a transform wrapper"
         tensor.numpy()
 
+CACHES = (excitation._excitation_constants_cpu, excitation._spread_lower_cpu, excitation._basic_upper_base_cpu,
+          power._calibrated_window_cpu, temporal._basic_retention_cpu, batch._noise_weight_cpu)
+print("cached at import:", [c.cache_info().currsize for c in CACHES], file=sys.stderr)
+
 for name, table in TABLES.items():
+    for cache in CACHES:
+        cache.cache_clear()
     attempt(name + " under grad:", lambda: torch.func.grad(lambda x: (table(), x.sum())[1])(degraded))
     attempt(name + " after:", lambda: read(table))
 attempt("metric:", lambda: torch.func.grad(build)(degraded))
-for table in (excitation._excitation_constants_cpu, excitation._spread_lower_cpu, excitation._basic_upper_base_cpu,
-              power._calibrated_window_cpu, temporal._basic_retention_cpu, batch._noise_weight_cpu):
-    table.cache_clear()
+for cache in CACHES:
+    cache.cache_clear()
 attempt("cold score:", same_gradient)
 attempt("warm score:", same_gradient)
 """
@@ -69,7 +76,7 @@ class TransformSuspension(unittest.TestCase):
         run = subprocess.run([sys.executable, "-I", "-W", "ignore", "-c", SCRIPT], capture_output=True, text=True)
         self.assertEqual(run.returncode, 0, run.stderr)
         lines = run.stdout.splitlines()
-        print(run.stdout, file=sys.stderr)
+        print(run.stdout, run.stderr, file=sys.stderr)
         tables = ("excitation", "spread", "upper", "window", "retention", "noise")
         for name, refused, after in zip(tables, lines[0:12:2], lines[1:12:2]):
             self.assertRegex(refused, f"^{name} under grad: RuntimeError .*outside torch.func transforms")
