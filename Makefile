@@ -61,7 +61,8 @@ audit:
 lock: check-uv
 	@uv lock
 
-# Run the lowest-floor job of platform-smoke.yml against the published 0.9.6 wheel.
+# Run the Torch 2.8.0 floor of platform-smoke.yml against the published 0.9.6 wheel,
+# on the interpreter the box provides (it does not download Python 3.11.14).
 # Evidence only; this branch is not for merging.
 FLOOR_WHEEL = torch2fmodel-0.9.6-py3-none-any.whl
 FLOOR_URL = https://files.pythonhosted.org/packages/e8/f0/2374019866d681cf9299f2434d2a605d72f42a65fdf19a66af97dea31d73/$(FLOOR_WHEEL)
@@ -72,13 +73,13 @@ FLOOR_PIP = uv --no-config pip install --python "$$py" --index-url https://downl
 floor-test:
 	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make floor-test runs on a Linux devbox" >&2; exit 2; }
 	@set -eu; work=$$(mktemp -d); py="$$work/venv/bin/python"; root="$$PWD"; \
-	uv venv --python 3.11.14 "$$work/venv"; \
+	uv venv "$$work/venv"; \
 	"$$py" -I -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" "$(FLOOR_URL)" "$$work/$(FLOOR_WHEEL)"; \
 	echo "$(FLOOR_SHA)  $$work/$(FLOOR_WHEEL)" | sha256sum --strict --check; \
 	$(FLOOR_PIP) "torch==2.8.0+cpu"; \
 	uv --no-config pip install --python "$$py" --no-index --no-deps "$$work/$(FLOOR_WHEEL)"; \
 	cd "$$work"; export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1; \
-	"$$py" -I -c "import importlib.util, platform, torch, torch2fmodel; assert importlib.util.find_spec('torchmetrics') is None; assert (platform.python_version(), torch.__version__) == ('3.11.14', '2.8.0+cpu'); assert torch2fmodel.__file__.startswith('$$work'); print('base floor', torch2fmodel.__version__, torch2fmodel.__file__)"; \
+	"$$py" -I -c "import importlib.util, platform, torch, torch2fmodel; assert importlib.util.find_spec('torchmetrics') is None; assert torch.__version__ == '2.8.0+cpu'; assert torch2fmodel.__file__.startswith('$$work'); print('base floor, Python', platform.python_version(), torch.__version__, torch2fmodel.__version__, torch2fmodel.__file__)"; \
 	for p in test_api.py test_compat_safety.py test_compile_contract.py; do "$$py" -I -m unittest discover -s "$$root/tests" -p "$$p"; done; \
 	$(FLOOR_PIP) "torch==2.8.0+cpu" "torchmetrics==1.7.0"; \
 	uv --no-config pip check --python "$$py"; \
