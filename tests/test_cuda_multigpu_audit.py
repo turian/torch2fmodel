@@ -239,8 +239,9 @@ def lint_raw_set_device_or_stream(source: str, filename: str = "<memory>") -> li
 def _device_params(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> set[str]:
     found: set[str] = set()
     for arg in (*fn.args.posonlyargs, *fn.args.args, *fn.args.kwonlyargs):
-        annotation = _dotted_name(arg.annotation) if arg.annotation is not None else None
-        if "device" in arg.arg or (annotation is not None and "device" in annotation.lower()):
+        # Unparsed, so that unions, Optional[...] and string annotations count too.
+        annotation = ast.unparse(arg.annotation) if arg.annotation is not None else ""
+        if "device" in arg.arg or "device" in annotation.lower():
             found.add(arg.arg)
     return found
 
@@ -310,11 +311,9 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
     tree = _parse(source, filename)
     violations: list[str] = []
 
-    fn_defs = {
-        node.name: node
-        for node in ast.walk(tree)
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    }
+    # Every definition, since methods and functions often share a name.
+    fns = [n for n in ast.walk(tree) if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))]
+    cached_nodes: set[ast.AST] = set()
     cached_device_fns: dict[str, int] = {}  # name -> position of the device argument
     cuda_table_caches: set[str] = set()
 
@@ -325,13 +324,16 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
         params = _device_params(fn)
         return next((i for i, a in enumerate(fn.args.args) if a.arg in params), len(fn.args.args))
 
-    for name, fn in fn_defs.items():
+    for fn in fns:
+        name = fn.name
         if _device_params(fn) and any(_is_cache_decorator(d) for d in fn.decorator_list):
+            cached_nodes.add(fn)
             cached_device_fns[name] = device_index(fn)
             if not name.startswith("_"):
                 report(fn.lineno, f"public cached function {name!r} takes raw device")
         lineno = _raw_device_key_line(fn)
         if lineno is not None:
+            cached_nodes.add(fn)
             cached_device_fns[name] = device_index(fn)
             if not name.startswith("_"):
                 report(lineno, f"{name!r} keys a dict cache by an un-normalized torch.device")
@@ -352,17 +354,18 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
             if not name.startswith("_"):
                 report(node.lineno, f"public _CudaTableCache {name!r}")
         wrapped = _unwrap_cache_call(node)
-        if wrapped not in fn_defs or not _device_params(fn_defs[wrapped]):
+        takes_device = [f for f in fns if f.name == wrapped and _device_params(f)]
+        if not takes_device:
             continue
         if name.startswith("_"):
-            cached_device_fns[name] = device_index(fn_defs[wrapped])
+            cached_device_fns[name] = device_index(takes_device[0])
         else:
             report(node.lineno, f"public or unnamed cache wraps device-taking {wrapped!r}")
 
     # Every call site to a device-keyed cache helper in the module must pass
     # a variable produced by _normalize_device(...) in the enclosing function.
-    for node in fn_defs.values():
-        if node.name in cached_device_fns:  # its callers must normalize instead
+    for node in fns:
+        if node in cached_nodes:  # its callers must normalize instead
             continue
         normalized_vars: set[str] = set()
         for inner in ast.walk(node):
@@ -450,6 +453,23 @@ _WIDENED_CONTROLS = (
                    "class A:\n    def __init__(self):\n"
                    "        self._cached = functools.cache(_probe)\n"
                    "    def f(self, device):\n        return self._cached(device)\n"),
+        # Annotations that are not a plain dotted name.
+        *(
+            ([_CACHE], "from functools import lru_cache\n@lru_cache\n"
+                       f"def table(target: {annotation}):\n    return target\n")
+            for annotation in ("torch.device | None", "Optional[torch.device]", "'torch.device'")
+        ),
+        # A later definition of the same name must not hide an earlier one.
+        ([_CACHE], "from functools import lru_cache\n@lru_cache\ndef _table(device):\n"
+                   "    return device\ndef use(device):\n    return _table(device)\n"
+                   "class A:\n    def use(self):\n        return 1\n"),
+        ([_CACHE], "from functools import lru_cache\n@lru_cache\ndef table(device):\n"
+                   "    return device\nclass A:\n    def table(self):\n        return 1\n"),
+        ([_CACHE], "_cache = {}\ndef probe(device):\n    _cache[device] = 1\n"
+                   "class A:\n    def probe(self):\n        return 1\n"),
+        ([_CACHE], "import functools\ndef _probe(device):\n    return device\n"
+                   "public = functools.cache(_probe)\n"
+                   "class A:\n    def _probe(self):\n        return 1\n"),
         ([_CACHE], "_cache = {}\ndef probe(device):\n    _cache[device] = 1\n"),
         ([_CACHE], "_cache = {}\ndef probe(device, walk):\n    key = (device, walk)\n"
                    "    return _cache.get(key)\n"),

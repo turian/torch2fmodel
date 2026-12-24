@@ -530,6 +530,20 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
             self.assertNotEqual(kept, recorded, op)
             self.assertIn(f"aten::{op}", self.mod._unrecorded_profiler_ops(events, kept))
 
+        # CUDA gather and scatter kernels call as_strided, which the workload records.
+        self.assertIn("aten.as_strided.default", recorded)
+        for op in ("gather", "scatter_add"):
+            names = {f"aten::{op}", f"aten::{op}_"}
+            viewed = [
+                SimpleNamespace(name="aten::as_strided", cpu_parent=e)
+                for e in events
+                if e.name in names
+            ]
+            self.assertTrue(viewed, op)
+            kept = {r for r in recorded if r.split(".")[1] not in (op, f"{op}_")}
+            missed = self.mod._unrecorded_profiler_ops([*events, *viewed], kept)
+            self.assertLessEqual({e.cpu_parent.name for e in viewed}, set(missed), op)
+
         # The census replays autograd's in-place backward writes on their twins' operands.
         replayed = set()
         for op_name, func, args, kwargs in self.mod._backward_in_place_replays(samples):
