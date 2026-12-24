@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import torch
@@ -510,6 +511,19 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         events, recorded, samples = self._census(workload)
         self.assertEqual(self.mod._unrecorded_profiler_ops(events, recorded), [])
 
+        # A CUDA kernel can call ops inside an in-place write that the CPU profile lacks.
+        writes = {f"aten::{name}" for name, _ in self.mod._BACKWARD_IN_PLACE.values()}
+        writes.add("aten::add_")
+        inside = [
+            SimpleNamespace(name="aten::kernel_inner", cpu_parent=e)
+            for e in events
+            if e.name in writes
+        ]
+        self.assertGreaterEqual(
+            {e.cpu_parent.name for e in inside}, {"aten::scatter_add_", "aten::add_"}
+        )
+        self.assertEqual(self.mod._unrecorded_profiler_ops([*events, *inside], recorded), [])
+
         # gather, clamp, le and where each call an idle op such as aten::to inside.
         for op in ("gather", "clamp", "le", "where"):
             kept = {r for r in recorded if not r.startswith(f"aten.{op}.")}
@@ -520,7 +534,8 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         replayed = set()
         for op_name, func, args, kwargs in self.mod._backward_in_place_replays(samples):
             _, name, _ = op_name.split(".")
-            kept = {r for r in recorded if not r.startswith(f"aten.{name[:-1]}.")}
+            # Torch 2.13 also records some in-place forms directly, so drop both.
+            kept = {r for r in recorded if r.split(".")[1] not in (name, name[:-1])}
             self.assertIn(f"aten::{name}", self.mod._unrecorded_profiler_ops(events, kept))
             func(*self.mod._clone_call(args, kwargs)[0], **kwargs)
             replayed.add(op_name)
