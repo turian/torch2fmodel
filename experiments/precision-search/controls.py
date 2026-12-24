@@ -6,6 +6,7 @@ import torch
 
 import clips
 import explain
+import stages
 from torch2fmodel import batch, excitation, reducers, waveform
 
 SEEDS = (1007, 1000)  # The first has no detected frames. The second has some.
@@ -92,6 +93,17 @@ def caught(name):
     return found
 
 
+def stage_caught(name, stage):
+    """Return whether one second of a stage comparison in the physical range fails."""
+    *_, flags, errs = stages.work((stage, False, 0, 1.0))
+    print(f"{name} | {stage} stage | {sorted(flags)} {len(errs)} errors", flush=True)
+    return bool(flags or errs)
+
+
+def rejected(*args, **kwargs):
+    raise ValueError("planted rejection")
+
+
 def cause(name, r, expected, reason=""):
     found = explain.verdict(r)
     good = found[0] == expected and reason in found[1]
@@ -103,6 +115,16 @@ ok = not any(caught("clean"))
 for name, patches in PLANTS.items():
     ok &= any(planted(patches, caught, name))
 ok &= not any(caught("restored"))
+
+# A stage that returns the wrong value, or refuses every input, must not pass for lack of comparisons.
+detect = stages.mcgill_detection
+for name, stage, patches in (
+    ("swapped detector inputs", "detection", [(stages, "mcgill_detection", lambda r, t: detect(t, r))]),
+    ("excitation that rejects every input", "excite", [(stages, "mcgill_excitation", rejected)]),
+    ("score that rejects every input", "scoring", [(stages, "score_from_features", rejected)]),
+):
+    ok &= not stage_caught("clean", stage)
+    ok &= planted(patches, stage_caught, name, stage)
 
 # The replay may excuse rounding at a kink. It must not excuse a defect, on the same clip.
 rounded = explain.explain(ROUNDED)
