@@ -381,6 +381,7 @@ def observe_adb_b(case: dict[str, object]) -> dict[str, object]:
 
     batch_obs = None
     if case.get("include_batch", False):
+        from torch2fmodel import batch as batch_mod
         retained = torch.ones((1, prob.numel()), dtype=torch.bool)
         p_b = prob.unsqueeze(0)
         s_b = steps.unsqueeze(0)

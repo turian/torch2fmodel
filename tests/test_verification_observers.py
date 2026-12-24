@@ -422,7 +422,7 @@ class ObserverFollowUpTest(unittest.TestCase):
         with patch.object(reducers, "adb_b", lambda probability, steps: 2 * real(probability, steps)):
             doubled = _load_observer("autograd_edges").observe_case(_ADB_CASE)
         values = lambda obs: [[[e["value"] for e in row] for row in h] for h in obs["vmap_hessian"]]
-        self.assertNotEqual(values(plain)[0][0][0], 0.0)
+        self.assertNotEqual(values(plain)[0][1][1], 0.0)
         self.assertEqual(values(doubled), [[[2 * v for v in row] for row in h] for h in values(plain)])
         self.assertEqual(values(plain), [[[e["value"] for e in row] for row in plain["hessian"]]] * 2)
 
