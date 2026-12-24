@@ -1,7 +1,7 @@
 % Zero-logic persistent GNU Octave worker for pinned McGill PQevalAudio Basic v1r0.
 %
 % IPC contract (line-oriented tab-delimited text over stdin/stdout):
-%   Startup: READY\t<octave_version>
+%   Startup: READY\t<octave_version>\t<fftw_threads>\t<fftw_planner>
 %   Request: PING\t<req_id>
 %   Reply:   PONG\t<req_id>
 %   Request: EVAL\t<req_id>\t<ref_wav>\t<test_wav>
@@ -20,8 +20,9 @@
 page_screen_output(0);
 more off;
 % Pin FFTW threads and planner explicitly so direct invocations match single-thread
-% OMP_NUM_THREADS=1 runs at 0 ULP (GNU Octave 8.4.0 otherwise defaults fftw('threads')
-% to 3, shifting 2048-point FFT rounding; see verify2fmodel#268).
+% OMP_NUM_THREADS=1 runs at 0 ULP. GNU Octave 8.4.0 otherwise defaults fftw('threads')
+% to the smaller of 3 and OMP_NUM_THREADS (or the available processors when unset), and
+% the thread count shifts 2048-point FFT rounding; see verify2fmodel#268.
 fftw('threads', 1);
 fftw('planner', 'estimate');
 % Append McGill subdirectories behind --path <shims> so shims take precedence.
@@ -64,7 +65,7 @@ function [adb_hex, mod_hex] = eval_mcgill_pair(ref_wav, test_wav)
          'worker:hex-format', 'Expected 16-char IEEE-754 binary64 hex words');
 endfunction
 
-printf('READY\t%s\n', OCTAVE_VERSION);
+printf('READY\t%s\t%d\t%s\n', OCTAVE_VERSION, fftw('threads'), fftw('planner'));
 fflush(stdout);
 
 while true

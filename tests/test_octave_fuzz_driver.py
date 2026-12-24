@@ -14,10 +14,12 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 import wave
 
 import torch
 
+import torch2fmodel
 from torch2fmodel import waveform
 
 
@@ -356,6 +358,31 @@ class StateLeakageSuiteAndMutantTests(unittest.TestCase):
             self.assertTrue((mod_shims / "wavread.m").is_file())
             self.assertTrue((mod_shims / "PQModPatt.m").is_symlink())
             self.assertTrue((mod_shims / "PQSpreadCB.m").is_symlink())
+
+
+class SubnormalProbeTests(unittest.TestCase):
+    def test_probe_labels_normal_values_and_rejects_a_finite_score_unlike_silence(self):
+        rows = fuzz_driver.run_subnormal_probe()["rows"]
+        self.assertEqual(
+            {row["value"]: row["kind"] for row in rows if "value" in row},
+            {
+                5e-324: "uniform_subnormal",
+                1e-310: "uniform_subnormal",
+                -5e-324: "uniform_subnormal",
+                2.2250738585072014e-308: "uniform_tiny_normal",
+                1e-16: "uniform_tiny_normal",
+            },
+        )
+        real = torch2fmodel.two_f_model
+
+        def shifted(test, ref, **kwargs):
+            # A planted mistake: any nonzero tiny sample changes a still-finite score.
+            tiny = any(((x != 0) & (x.abs() < 1e-15)).any() for x in (test, ref))
+            return real(test, ref, **kwargs) - float(tiny)
+
+        with patch.object(torch2fmodel, "two_f_model", shifted):
+            with self.assertRaisesRegex(AssertionError, "silent-input score"):
+                fuzz_driver.run_subnormal_probe()
 
 
 if __name__ == "__main__":
