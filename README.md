@@ -704,9 +704,9 @@ repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
 10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
 vibrato tones, after random noise smaller than one 16-bit step. Broadband
-noise did not. For four plain sine tones, [sign flips in two absolute values](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones)
-and a steep power law explain part of this. We do not know the cause for
-harmonic and vibrato tones. Avoid relying on
+noise did not. On six sine, harmonic and vibrato signals, we traced this to
+[sign flips in two absolute values and, at larger noise, the squaring of the spectrum](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones).
+Avoid relying on
 individual gradient samples for such signals. For exact repeats, we
 [kept PyTorch's gradient](https://github.com/turian/torch2fmodel/issues/335).
 One alternative took about 2.5 times as long in our instrumented run and still
