@@ -26,6 +26,8 @@ from torch2fmodel.reducers import (
     _WeightedChannelMeanBackward,
     _scale_pow2,
     _scale_pow2_safe,
+    _scaled_log10_d1,
+    _scaled_log10_d2,
 )
 from torch2fmodel.temporal import mcgill_retention
 
@@ -1390,6 +1392,24 @@ class ScoreFromFeaturesEdges(unittest.TestCase):
             g2, = torch.autograd.grad(g1, mod)
             self.assertTrue(torch.isfinite(g1).item())
             self.assertTrue(torch.isfinite(g2).item())
+
+
+class ScaledLog10Derivatives(unittest.TestCase):
+    def test_ln10_is_the_literal_of_torch_log10_backward(self):
+        # One ulp below math.log(10). Only this literal reproduces the bits of
+        # torch.log10's gradient, so normal first derivatives stay native.
+        self.assertEqual(reducers_mod._LN10.hex(), "0x1.26bb1bbb55515p+1")
+        t = torch.linspace(0.01, 30, 2000, dtype=torch.float64, requires_grad=True)
+        native, = torch.autograd.grad(torch.log10(t).sum(), t)
+        one = torch.ones_like(native)
+        self.assertTrue(torch.equal(_scaled_log10_d1(one, t.detach()), native))
+
+    def test_zero_second_derivative_is_positive_zero(self):
+        zero, one = torch.zeros(1, dtype=torch.float64), torch.ones(1, dtype=torch.float64)
+        for a, b in ((zero, one), (one, zero)):
+            value = _scaled_log10_d2(a, b, one)
+            self.assertEqual(value.item(), 0.0)
+            self.assertFalse(torch.signbit(value).item())
 
 
 class DetectionAutogradEdges(unittest.TestCase):
