@@ -76,13 +76,13 @@ any canonical `X.Y.Z` release pin supplied by the verifier's reviewed release
 or control metadata (exercised across version pins in
 [`test_installation.py`](test_installation.py)). We use **0.9.6** for the
 candidate and **0.9.0** for the compatibility controls in
-[`verify-candidate.yml`](https://github.com/turian/verify2fmodel/blob/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b/.github/workflows/verify-candidate.yml)
-and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b/.github/workflows/odaq.yml).
-Both workflows use the [same observer revision](https://github.com/turian/torch2fmodel/tree/1be924f9123d69a8c0b8a310e7c750f53eb7ef38/experiments/verification).
+[`verify-candidate.yml`](https://github.com/turian/verify2fmodel/blob/2e134f93e18a657367e1cd7b7f078485c3bd4525/.github/workflows/verify-candidate.yml)
+and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/2e134f93e18a657367e1cd7b7f078485c3bd4525/.github/workflows/odaq.yml).
+Both workflows use the [same observer revision](https://github.com/turian/torch2fmodel/tree/cae2e47f2cf86f2ba6ce803bd29005da8e00b45e/experiments/verification).
 The independent [metric and autograd observers](https://github.com/turian/torch2fmodel/tree/d44b8c686d53fb2654c2122bed6b43bf0580b41f/experiments/verification)
 run on the 0.9.6 candidate or the published 0.9.5 control in verifier CI.
 We also replay published PyPI **0.9.4** and **0.9.5** wheels in
-[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b/.github/workflows/pinned-claims.yml).
+[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/2e134f93e18a657367e1cd7b7f078485c3bd4525/.github/workflows/pinned-claims.yml).
 The installed distribution and any supplied wheel name must both match the
 expected version. In the Torch workflow we omit the variable and use the
 [project version](../../pyproject.toml) from the checkout that built the wheel.

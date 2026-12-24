@@ -1,5 +1,5 @@
 name: Check the qualification observer
-description: Exercise quiet and active PCM through the separately pinned observer and installed wheel.
+description: Exercise quiet and active PCM through the separately pinned observer and installed wheel, then require it to refuse a changed scorer.
 runs:
   using: composite
   steps:
@@ -38,3 +38,18 @@ runs:
             length == 2 and .[0].revision == $wheel and
             .[1] == {"stage":"boundary","start":0,"end":1023,"retained":[0],
                      "input_sha256":"301f6f551ee43615bc7863298ed02d4b31413d55111283d4b128f15a26e2326b"}'
+        # Change the last byte of the installed scorer, a newline. The observer must refuse it.
+        score=$(python -I -c 'import pathlib, torch2fmodel.score as s; print(pathlib.Path(s.__file__).resolve())')
+        # uv may link the installed file to its cache, so we replace it instead of writing to it.
+        cp -p "$score" score.installed
+        cp "$score" score.changed
+        printf '#' | dd of=score.changed bs=1 seek=$(($(stat -c %s score.changed) - 1)) conv=notrunc status=none
+        [ "$(cmp -l score.installed score.changed | wc -l)" = 1 ]
+        mv score.changed "$score"
+        if python -I "$observer" "$wheel" < /dev/null > /dev/null 2> changed.log; then
+          echo "The pinned observer accepted a changed score.py" >&2
+          exit 1
+        fi
+        grep -F "Installed $score does not match" changed.log
+        mv score.installed "$score"
+        python -I "$observer" "$wheel" < /dev/null | jq -e '.rows == []'
