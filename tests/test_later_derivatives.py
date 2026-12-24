@@ -1,4 +1,6 @@
 """Third derivatives, and second derivatives that go through a double backward."""
+from fractions import Fraction
+import math
 import os
 import subprocess
 import sys
@@ -312,20 +314,102 @@ torch.func.grad(raw)(p)
                 self.assertAlmostEqual(mixed / want, 1, delta=1e-10)
                 self.assertAlmostEqual(swapped / want, 1, delta=1e-10)
 
-    def test_detection_second_derivatives_are_not_nan_from_1e_150(self):
-        # The README documents NaN only below about 1e-153.
+    def test_detection_second_derivatives_are_not_nan_at_tiny_excitations(self):
         def probability(reference, test):
             return mcgill_detection(reference.expand(1, 109), test.expand(1, 109)).probability[0, 0]
 
-        tiny = torch.tensor(1e-150, dtype=torch.float64)
-        for partner in (1e-150, 1.04, 1e20, 1e300):
-            partner = torch.tensor(partner, dtype=torch.float64)
-            for pair in ((tiny, partner), (partner, tiny)):
-                for outer in (torch.func.jacfwd, torch.func.jacrev):
-                    for inner in (torch.func.jacfwd, torch.func.jacrev):
+        # Forward over forward also forms the second derivative of the decibels, 1 / excitation**2,
+        # which float64 cannot hold below about 1e-154. The other orders never form it.
+        reverse = [(outer, inner) for outer in (torch.func.jacfwd, torch.func.jacrev)
+                   for inner in (torch.func.jacfwd, torch.func.jacrev)
+                   if torch.func.jacrev in (outer, inner)]
+        forward = [(torch.func.jacfwd, torch.func.jacfwd)]
+        for tiny, orders in ((1e-150, reverse + forward), (1e-300, reverse), (2.3e-308, reverse)):
+            for partner in (tiny, 1.04, 1e20, 1e300):
+                values = [torch.tensor(v, dtype=torch.float64) for v in (tiny, partner)]
+                for pair in (values, values[::-1]):
+                    for outer, inner in orders:
                         hessian = outer(inner(probability, argnums=(0, 1)), argnums=(0, 1))(*pair)
                         with self.subTest(pair=pair, outer=outer.__name__, inner=inner.__name__):
                             self.assertFalse(torch.stack([x for row in hessian for x in row]).isnan().any())
+
+    def test_detection_second_derivatives_at_tiny_excitations_are_exact(self):
+        def probability(reference, test):
+            return mcgill_detection(reference.expand(1, 109), test.expand(1, 109)).probability[0, 0]
+
+        def double_backward(ref, test):
+            x = [v.detach().requires_grad_() for v in (ref, test)]
+            first = torch.autograd.grad(probability(*x), x, create_graph=True)
+            return [torch.autograd.grad(g, x, retain_graph=True) for g in first]
+
+        def of(outer, inner):
+            return outer(inner(probability, argnums=(0, 1)), argnums=(0, 1))
+
+        orders = (("double backward", double_backward),
+                  ("reverse over reverse", of(torch.func.jacrev, torch.func.jacrev)),
+                  ("forward over reverse", of(torch.func.jacfwd, torch.func.jacrev)),
+                  ("reverse over forward", of(torch.func.jacrev, torch.func.jacfwd)))
+        log2, log10 = math.log(2), math.log(10)
+        # Both levels are below 0 dB, so the probability is c * log(ref / test)**n, with n = 4 or 6.
+        for ref, test, n in ((1e-160, 1e-161, 4), (1e-200, 1e-201, 4), (1e-201, 1e-200, 6), (1e-20, 1e-161, 4),
+                             (1e-161, 1e-20, 6), (2.3e-308, 1e-20, 6), (1e-20, 2.3e-308, 4)):
+            c = log2 * (10 / log10 / 1e30) ** n
+            ratio = math.log(ref) - math.log(test)
+            common = c * n * ratio ** (n - 2)
+            mixed = -common * (n - 1) / ref / test
+            want = torch.tensor([[common * (n - 1 - ratio) / ref / ref, mixed],
+                                 [mixed, common * (n - 1 + ratio) / test / test]], dtype=torch.float64)
+            for name, order in orders:
+                rows = order(*(torch.tensor(v, dtype=torch.float64) for v in (ref, test)))
+                got = torch.stack([torch.stack(list(row)) for row in rows])
+                with self.subTest(ref=ref, test=test, order=name):
+                    torch.testing.assert_close(got, want, rtol=1e-9, atol=0)
+
+    def test_detection_first_derivatives_keep_the_bits_of_log10(self):
+        from torch2fmodel.reducers import _Log10
+
+        x = 10.0 ** torch.linspace(-307.6, 308.2, 4001, dtype=torch.float64)
+        x = torch.cat((x, torch.tensor([5e-324, 1e-310, 1.04, 1.7e308], dtype=torch.float64)))
+        for cotangent in (1.0, -3.7e-5, 1e-30, 2.5e300):
+            g = torch.full_like(x, cotangent)
+            for name, derivative in (
+                ("reverse", lambda f: torch.func.vjp(f, x)[1](g)[0]),
+                ("forward", lambda f: torch.func.jvp(f, (x,), (g,))[1]),
+            ):
+                with self.subTest(cotangent=cotangent, mode=name):
+                    self.assertTrue(torch.equal(derivative(_Log10.apply), derivative(torch.log10)))
+                    self.assertTrue(torch.equal(_Log10.apply(x), torch.log10(x)))
+
+    def test_weighted_mean_reverse_over_forward_at_distant_magnitudes(self):
+        def rounded(value):
+            try:
+                return float(value)
+            except OverflowError:
+                return math.inf if value > 0 else -math.inf
+
+        def exact(x, w):
+            """The Hessian of sum(x * w) / sum(w) by (x, w), in rational arithmetic."""
+            x, w = [Fraction(v) for v in x], [Fraction(v) for v in w]
+            total = sum(w)
+            mean = sum(a * b for a, b in zip(x, w)) / total
+            n = len(x)
+            xw = [[rounded((int(i == j) * total - w[i]) / total**2) for j in range(n)] for i in range(n)]
+            ww = [[rounded(-(x[i] + x[j] - 2 * mean) / total**2) for j in range(n)] for i in range(n)]
+            xx = torch.zeros((n, n), dtype=torch.float64)
+            xw, ww = (torch.tensor(t, dtype=torch.float64) for t in (xw, ww))
+            return ((xx, xw), (xw.T, ww))
+
+        values, weights = (1.0, 0.7, 0.3), (0.5, 1.0, 0.25)
+        for scale, weight_scale in ((1.0, 1.0), (1e240, 1e-91), (1e300, 1e-20), (1e-20, 1e-300), (1e-300, 1e300)):
+            x = [scale * v for v in values]
+            w = [weight_scale * v for v in weights]
+            want = exact(x, w)
+            got = torch.func.jacrev(torch.func.jacfwd(_WeightedChannelMean.apply, argnums=(0, 1)), argnums=(0, 1))(
+                torch.tensor(x, dtype=torch.float64), torch.tensor(w, dtype=torch.float64))
+            for i, row in enumerate(want):
+                for j, block in enumerate(row):
+                    with self.subTest(scale=scale, weight_scale=weight_scale, block=(i, j)):
+                        torch.testing.assert_close(got[i][j], block, rtol=1e-9, atol=1e-300)
 
 
 if __name__ == "__main__":
