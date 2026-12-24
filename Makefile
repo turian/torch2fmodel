@@ -84,5 +84,6 @@ floor-test:
 	for p in test_api.py test_compat_safety.py test_compile_contract.py; do "$$py" -I -m unittest discover -s "$$root/tests" -p "$$p"; done; \
 	$(FLOOR_PIP) --require-hashes -r "$$root/floor-metrics.txt"; \
 	uv --no-config pip check --python "$$py"; \
+	command -v addr2line || echo "addr2line: missing"; \
 	status=0; "$$py" -I -m unittest discover -s "$$root/tests" || status=$$?; \
 	echo "floor full suite exit $$status"; exit $$status
