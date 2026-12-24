@@ -60,9 +60,11 @@ def run():
     sys.path.insert(0, str(here / "frozen-challenge"))
     from diagnose_detection import diagnose
     from diagnose_tied_gradients import run_diagnostic
+    from sustained_references import main as compare_references
     from verify import mixed_fixture
 
     controls()
+    compare_references(["--device", "cuda"])
     rows = diagnose()
     if tuple(rows) != tuple("ABCDE"):
         raise ValueError("Missing or reordered frozen cases")
