@@ -760,7 +760,7 @@ and its backward pass always run eagerly, so their values match an eager call.
 
 ```python
 model = torch.compile(model)
-loss = 100 - two_f_model_details(model(noisy), clean, fs=48_000).raw.mean()
+loss = 100 - twof.two_f_model_details(model(noisy), clean, fs=48_000).raw.mean()
 loss.backward()
 ```
 
