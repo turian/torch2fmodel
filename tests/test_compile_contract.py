@@ -354,10 +354,11 @@ idx = torch.arange(8192, dtype=torch.float32)
 target = ((idx // 24) % 2 * 2 - 1) * 0.25
 preds = (target * 0.8 + 0.02 * torch.sin(idx * 0.07)).clamp(-0.9, 0.9)
 
-# Count the package's own functions that TorchDynamo compiles. There must be none.
+# Count the package's own functions that TorchDynamo compiles. There must be none, except
+# "wrapper" and "checked", which only pass their arguments on to a function that stays eager.
 compiled = []
 def record(code, _new):
-    if Path(code.co_filename).parent == ROOT and code.co_name != "wrapper":
+    if Path(code.co_filename).parent == ROOT and code.co_name not in ("wrapper", "checked"):
         compiled.append(f"{Path(code.co_filename).name}:{code.co_name}")
 torch._dynamo.convert_frame.register_bytecode_hook(record)
 
@@ -462,10 +463,10 @@ class TestCompileContract(unittest.TestCase):
             self.assertTrue(getattr(fn, "_torchdynamo_disable_recursive", False))
             # torch.compile(fn) would follow this attribute and trace the scorer.
             self.assertFalse(hasattr(fn, "_torchdynamo_orig_callable"))
-        # observe_gate verifies inspect.getfile(score_from_features) stays inside torch2fmodel/score.py.
+        # observe_gate reads the installed source of the function behind the decorator.
         score_module = sys.modules["torch2fmodel.score"]
         self.assertEqual(
-            Path(inspect.getfile(score_mod.score_from_features)).resolve(),
+            Path(inspect.getfile(inspect.unwrap(score_mod.score_from_features))).resolve(),
             Path(score_module.__file__).resolve(),
         )
 
