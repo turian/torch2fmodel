@@ -529,6 +529,41 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
             self.mod.run_p0_2_orchestrated(Path(tmp))
         self.assertEqual(replays, ["P0.2_replay_batch"])
 
+    def test_replay_that_exits_cleanly_without_a_row_for_every_op_fails_the_cell(self):
+        ops = ["aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor"]
+        saved = list(ops)
+
+        def fake_run(command, **_):
+            cell = command[command.index("_cell") + 1]
+            if cell == "P0.2_census":
+                census = dict.fromkeys(
+                    ["l1_count", "l2_signature_count", "profiler_aten_count", "regimes_seen",
+                     "planted_backward_canary"], 0)
+                census.update(replay_ops=ops, l2_unique_ops=ops, unrecorded_profiler_ops=[])
+                Path(command[-1]).write_text(json.dumps(census))
+                out = ""
+            elif cell.startswith("P0.2_ctrl_"):
+                out = "CTRL_RESULT " + json.dumps({"caught": True, "passed": True})
+            else:
+                out = "".join(
+                    f"TRY_IDX {i} {op}\nREPLAY_ROW " + json.dumps({"op": op, "status": "OK"}) + "\n"
+                    for i, op in enumerate(saved[int(command[-1]):])
+                )
+            return subprocess.CompletedProcess(command, 0, out, "")
+
+        original = self.mod.subprocess
+        self.mod.subprocess = SimpleNamespace(run=fake_run)
+        self.addCleanup(setattr, self.mod, "subprocess", original)
+
+        def run():
+            with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stdout(io.StringIO()):
+                return self.mod.run_p0_2_orchestrated(Path(tmp))
+
+        self.assertEqual(run()["replay_non_ldexp"]["passed"], 3)
+        del saved[1]  # the child never sees one op, yet exits 0
+        with self.assertRaisesRegex(AssertionError, "2 replay rows for 3 recorded ops"):
+            run()
+
     def test_saved_operands_keep_values_layout_and_shared_storage(self):
         base = torch.arange(32, dtype=torch.int64)
         view = base[3:19].reshape(4, 4).t()
