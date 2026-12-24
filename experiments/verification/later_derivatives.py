@@ -16,6 +16,7 @@ import torch
 from torch.func import grad, hessian, jacfwd, jacrev, jvp
 from torch2fmodel import two_f_model_details
 from torch2fmodel.detection import mcgill_detection
+from torch2fmodel.modulation import _SafePow03
 from torch2fmodel.reducers import avg_mod_diff_1b
 
 
@@ -130,6 +131,19 @@ def _weighted_mean(spec):
     }
 
 
+def _power(spec):
+    x = _vector(spec["values"])
+
+    def at_minimum():
+        leaf = x.clone().requires_grad_()
+        target = _SafePow03.apply(x)  # The same pow, so the residual is exactly zero.
+        product = torch.autograd.functional.hvp(
+            lambda p: (_SafePow03.apply(p) - target).square().sum(), leaf, torch.ones_like(x), create_graph=True)[1]
+        return torch.autograd.grad(product.sum(), leaf)
+
+    return {"power loss at its minimum": at_minimum}
+
+
 def _detection(spec):
     p = _vector(spec["point"])
 
@@ -204,6 +218,7 @@ def main():
                     **_observe(_score(recipe["score"])),
                     **_observe(_full_scale(recipe["full_scale"])),
                     **_observe(_weighted_mean(recipe["weighted_mean"])),
+                    **_observe(_power(recipe["power"])),
                     **_observe(_detection(recipe["detection"]))},
     }, allow_nan=False))
 
