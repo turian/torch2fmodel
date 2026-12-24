@@ -107,8 +107,8 @@ def main(argv=None):
     parser.add_argument("--harness", default="HEAD", help="Revision that supplies tests/ (default HEAD)")
     parser.add_argument("--allow-unpushed", action="store_true",
                         help="Accept a --commit or --harness that no remote ref contains, such as a local mutant")
-    parser.add_argument("--gpu", choices=["A100-40GB", "none"],
-                        help="Modal GPU (default A100-40GB); none runs the battery on CPU as a dry run")
+    parser.add_argument("--gpu", choices=["T4", "A100-40GB", "none"],
+                        help="Modal GPU (default A100-40GB; T4 suits a single test class); none runs the battery on CPU as a dry run")
     parser.add_argument("--platform", choices=["modal", "hf"], default="modal")
     parser.add_argument("--run", action="store_true", help="Allocate the metered sandbox or job after staging")
     parser.add_argument("tests", nargs="*", help="unittest targets, default tests/test_cuda_stress.py")

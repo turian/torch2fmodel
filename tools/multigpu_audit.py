@@ -844,62 +844,213 @@ def run_p0_1() -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 
 
-def _serialize_arg(x: Any) -> Any:
+# Views whose position arguments launch no kernel. The signature keeps only their sign, so
+# a loop over indices does not add one replay per index.
+_VIEW_POSITIONS = {"aten.select.int": (2,), "aten.slice.Tensor": (2, 3)}
+
+# Allocation, conversion and view helpers. One is accepted unrecorded, and a call to one,
+# even a recorded one, never shows that its caller only wraps other ops.
+_IDLE_PROFILER_OPS = frozenset(
+    {
+        "aten::as_strided",  # recorded on the CPU, and called by CUDA gather and scatter
+        "aten::empty",
+        "aten::to",
+        "aten::detach_",
+        "aten::reshape",
+        "aten::_reshape_alias",
+        "aten::resolve_conj",  # a no-op unless its input is conjugated, when it calls ops
+    }
+)
+
+# Backward formulas write these in place. Under TorchDispatchMode autograd runs the
+# out-of-place twin, so the census records that and replays the in-place form on its operands.
+_BACKWARD_IN_PLACE = {
+    "aten.scatter.src": ("scatter_", "src"),
+    "aten.scatter_add.default": ("scatter_add_", "default"),
+    "aten.masked_fill.Scalar": ("masked_fill_", "Scalar"),  # MaximumBackward from Torch 2.14
+}
+
+
+def _signature(op_name: str, args: Any, kwargs: Any) -> tuple[Any, ...]:
+    """Key one recorded call by everything that can change its CUDA path.
+
+    Tensors keep dtype, shape, strides, byte alignment of the storage offset and which
+    arguments share storage. Scalars keep their values.
+    """
     import torch
 
-    if isinstance(x, torch.Tensor):
-        return {
-            "__tensor__": True,
-            "shape": list(x.shape),
-            "dtype": str(x.dtype),
-            "device_type": x.device.type,
-            "is_complex": x.is_complex(),
-            "is_floating": x.is_floating_point(),
-            "is_bool": x.dtype == torch.bool,
-        }
-    if isinstance(x, (int, float, bool, str, type(None))):
-        return x
-    if isinstance(x, torch.dtype):
-        return {"__dtype__": str(x)}
-    if isinstance(x, torch.device):
-        return {"__device__": x.type}
-    if isinstance(x, (list, tuple)):
-        return [ _serialize_arg(v) for v in x ]
-    return {"__other__": type(x).__name__}
+    storages: dict[tuple[str, int], int] = {}
+
+    def item(x: Any) -> Any:
+        if isinstance(x, torch.Tensor):
+            if x._is_zerotensor():  # an undefined gradient in double backward; no storage
+                return ("Z", str(x.dtype), x.device.type, tuple(x.shape))
+            storage = x.untyped_storage()
+            key = (str(x.device), storage.data_ptr() if storage.nbytes() else -id(x))
+            return (
+                "T",
+                str(x.dtype),
+                x.device.type,
+                tuple(x.shape),
+                x.stride(),
+                (x.storage_offset() * x.element_size()) % 64,
+                storages.setdefault(key, len(storages)),
+            )
+        if isinstance(x, (list, tuple)):
+            return (type(x).__name__, tuple(item(i) for i in x))
+        if isinstance(x, torch.device):
+            return ("D", x.type)
+        if isinstance(
+            x, (bool, int, float, str, type(None), torch.dtype, torch.layout, torch.memory_format)
+        ):
+            return (type(x).__name__, repr(x))
+        return (type(x).__name__,)
+
+    positions = _VIEW_POSITIONS.get(op_name, ())
+    return (
+        op_name,
+        tuple(
+            ("position", (a > 0) - (a < 0)) if i in positions and isinstance(a, int) else item(a)
+            for i, a in enumerate(args)
+        ),
+        tuple((k, item(v)) for k, v in sorted(kwargs.items())),
+    )
 
 
-def _reconstruct_arg(spec: Any, dev, rng):
+def _clone_call(args: Any, kwargs: Any) -> tuple[Any, Any]:
+    """Copy a call's tensors, keeping strides, storage offsets and shared storage."""
+    import torch
+    from torch.utils._pytree import tree_map
+
+    copies: dict[tuple[str, int], Any] = {}
+
+    def clone(x: Any) -> Any:
+        if not isinstance(x, torch.Tensor):
+            return x
+        if x._is_zerotensor():
+            return torch.zeros(x.shape, dtype=x.dtype, device=x.device)
+        if x.layout != torch.strided or not x.untyped_storage().nbytes():
+            return x.detach().clone()
+        storage = x.untyped_storage()
+        key = (str(x.device), storage.data_ptr())
+        if key not in copies:
+            copies[key] = storage.clone()
+        empty = torch.empty(0, dtype=x.dtype, device=x.device)
+        return empty.set_(copies[key], x.storage_offset(), x.shape, x.stride())
+
+    return tree_map(clone, args), tree_map(clone, kwargs)
+
+
+def _unrecorded_profiler_ops(events: Any, recorded: set[str]) -> list[str]:
+    """Return the profiler's ATen ops that the dispatch census did not record.
+
+    A profiler event is covered when it, or an ATen call around it, was recorded, or when
+    it calls ops outside ``_IDLE_PROFILER_OPS`` and all of those are covered. An inner
+    helper such as ``aten::to`` says nothing about the work of the op around it. The rest
+    must be in ``_IDLE_PROFILER_OPS``, or be a
+    write that autograd does in place and the census replays separately: the engine's
+    gradient accumulation (``aten::add_``) and, inside a backward node, the in-place form
+    of a recorded ``_BACKWARD_IN_PLACE`` op.
+    """
+    seen = {"aten::" + op.split(".")[1] for op in recorded if op.startswith("aten.")}
+    in_place = {
+        "aten::" + name for twin, (name, _) in _BACKWARD_IN_PLACE.items() if twin in recorded
+    }
+    events = list(events)
+    children: dict[int, list[Any]] = {}
+    for event in events:
+        if event.cpu_parent is not None and event.name.startswith("aten::"):
+            children.setdefault(id(event.cpu_parent), []).append(event)
+
+    def ancestors(event: Any) -> Any:
+        while event.cpu_parent is not None:
+            event = event.cpu_parent
+            yield event
+
+    def accepted(event: Any) -> bool:
+        if event.name == "aten::add_":
+            parent = next(ancestors(event), None)
+            return parent is not None and parent.name.startswith("autograd::engine::")
+        return event.name in in_place and any(
+            e.name.startswith("autograd::engine::") for e in ancestors(event)
+        )
+
+    def covered(event: Any) -> bool:
+        # An accepted write covers what its kernel calls, such as CUDA scatter's as_strided.
+        if any(e.name in seen or accepted(e) for e in (event, *ancestors(event))):
+            return True
+        inner = [c for c in children.get(id(event), []) if c.name not in _IDLE_PROFILER_OPS]
+        if inner:
+            return all(map(covered, inner))
+        return event.name in _IDLE_PROFILER_OPS
+
+    return sorted({e.name for e in events if e.name.startswith("aten::") and not covered(e)})
+
+
+def _backward_in_place_replays(aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]]) -> Any:
+    """Yield the in-place form of every recorded ``_BACKWARD_IN_PLACE`` call."""
     import torch
 
-    if isinstance(spec, dict):
-        if spec.get("__tensor__"):
-            dtype_name = spec["dtype"].replace("torch.", "")
-            dtype = getattr(torch, dtype_name)
-            shape = tuple(spec["shape"])
-            # Bound large dimensions to keep oracle fast while preserving rank & non-trivial sizes.
-            shape = tuple(min(s, 64) if i == 0 and s > 64 else min(s, 2048) for i, s in enumerate(shape))
-            tdev = dev if spec["device_type"] == "cuda" else torch.device("cpu")
-            if spec["is_bool"]:
-                t = torch.randint(0, 2, shape, generator=rng, dtype=torch.int64).to(dtype=torch.bool, device=tdev)
-            elif spec["is_complex"]:
-                re = torch.randn(shape, generator=rng, dtype=torch.float64)
-                im = torch.randn(shape, generator=rng, dtype=torch.float64)
-                t = torch.complex(re, im).to(dtype=dtype, device=tdev)
-            elif spec["is_floating"]:
-                # Synthetic positive inputs keep log, pow and div in domain.
-                t = (torch.rand(shape, generator=rng, dtype=torch.float64) * 2.0 + 0.5).to(dtype=dtype, device=tdev)
-            else:
-                # Exercise more than binary values without widening bool inputs.
-                t = torch.randint(0, 8, shape, generator=rng, dtype=torch.int64).to(dtype=dtype, device=tdev)
-            return t
-        if "__dtype__" in spec:
-            return getattr(torch, spec["__dtype__"].replace("torch.", ""))
-        if "__device__" in spec:
-            return dev if spec["__device__"] == "cuda" else torch.device("cpu")
-        return None
-    if isinstance(spec, list):
-        return [_reconstruct_arg(v, dev, rng) for v in spec]
-    return spec
+    for sig, (_, args, kwargs) in aten_samples.items():
+        if sig[0] in _BACKWARD_IN_PLACE:
+            name, overload = _BACKWARD_IN_PLACE[sig[0]]
+            func = getattr(getattr(torch.ops.aten, name), overload)
+            yield f"aten.{name}.{overload}", func, args, kwargs
+
+
+def _retarget_devices(value: Any, device: Any) -> Any:
+    """Point every recorded CUDA ``torch.device`` argument at the replay device."""
+    import torch
+    from torch.utils._pytree import tree_map
+
+    return tree_map(
+        lambda x: device if isinstance(x, torch.device) and x.type == "cuda" else x, value
+    )
+
+
+def _replay_entries(aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]]) -> list[dict[str, Any]]:
+    """List every call to replay: the recorded ones, then autograd's in-place writes."""
+    import torch
+
+    entries = [
+        {"op": sig[0], "args": args, "kwargs": kwargs}
+        for sig, (_, args, kwargs) in aten_samples.items()
+    ]
+    entries += [
+        {"op": op_name, "args": args, "kwargs": kwargs}
+        for op_name, _, args, kwargs in _backward_in_place_replays(aten_samples)
+    ]
+    # The engine accumulates gradients in place, which the census mode never sees.
+    addends = [torch.linspace(0.1, 1.0, 64, dtype=torch.float64) for _ in range(2)]
+    if torch.cuda.is_available():
+        addends = [t.cuda() for t in addends]
+    entries.append({"op": "aten.add_.Tensor", "args": tuple(addends), "kwargs": {}})
+    return entries
+
+
+def _load_entries(path: Path, device: Any) -> list[dict[str, Any]]:
+    """Load recorded operands, moving CUDA storages to ``device`` with their layouts."""
+    import torch
+
+    device = torch.device(device)
+    entries = torch.load(
+        path,
+        map_location=lambda storage, location: (
+            storage.cuda(device) if location.startswith("cuda") else storage
+        ),
+        weights_only=False,  # written by our own census subprocess
+    )
+    for entry in entries:
+        entry["args"] = _retarget_devices(entry["args"], device)
+        entry["kwargs"] = _retarget_devices(entry["kwargs"], device)
+    return entries
+
+
+def _check_p0_2_verdict(unrecorded: list[str], failed: list[dict[str, Any]]) -> None:
+    if unrecorded:
+        raise AssertionError(f"P0.2 FAILED: profiler ATen ops the census did not record: {unrecorded}")
+    if failed:
+        raise AssertionError(f"P0.2 FAILED: non-ldexp ops failed device-shift replay: {failed}")
 
 
 def run_p0_2_census(census_out: Path) -> dict[str, Any]:
@@ -929,27 +1080,23 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
     _ = _twof_batch.score_batch(ref, tst_base, chunk_frames=7)
     torch.cuda.synchronize(0)
 
-    l1_ops: dict[str, dict[str, Any]] = {}
-    l2_ops: dict[str, dict[str, Any]] = {}
+    from torch.utils._pytree import tree_flatten
+
+    l1_ops: set[str] = set()
+    aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]] = {}
+    aten_op_names: set[str] = set()
     regimes_seen: dict[str, set[str]] = {"l1": set(), "l2": set()}
     current_regime = ["init"]
 
     class _L1Mode(TorchFunctionMode):
         def __torch_function__(self, func, types, args=(), kwargs=None):
             kwargs = kwargs or {}
-            name = f"{getattr(func, '__module__', '')}.{getattr(func, '__qualname__', getattr(func, '__name__', str(func)))}"
-            has_cuda = any(
+            if any(
                 isinstance(a, torch.Tensor) and a.device.type == "cuda"
                 for a in (*args, *kwargs.values())
-            )
-            if has_cuda and name not in l1_ops:
-                l1_ops[name] = {
-                    "name": name,
-                    "regime": current_regime[0],
-                    "args": [_serialize_arg(a) for a in args],
-                    "kwargs": {k: _serialize_arg(v) for k, v in kwargs.items()},
-                }
-            if has_cuda:
+            ):
+                name = getattr(func, "__qualname__", getattr(func, "__name__", str(func)))
+                l1_ops.add(f"{getattr(func, '__module__', '')}.{name}")
                 regimes_seen["l1"].add(current_regime[0])
             return func(*args, **kwargs)
 
@@ -957,20 +1104,19 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
         def __torch_dispatch__(self, func, types, args=(), kwargs=None):
             kwargs = kwargs or {}
             op_name = str(func)
+            aten_op_names.add(op_name)
+            flat, _ = tree_flatten((args, kwargs))
             has_cuda = any(
-                isinstance(a, torch.Tensor) and a.device.type == "cuda"
-                for a in (*args, *kwargs.values())
+                (isinstance(a, torch.Tensor) and a.is_cuda)
+                or (isinstance(a, torch.device) and a.type == "cuda")
+                for a in flat
             )
-            sig = f"{op_name}|{tuple(str(a.dtype) for a in args if isinstance(a, torch.Tensor))}"
-            if has_cuda and sig not in l2_ops:
-                l2_ops[sig] = {
-                    "op": op_name,
-                    "regime": current_regime[0],
-                    "args": [_serialize_arg(a) for a in args],
-                    "kwargs": {k: _serialize_arg(v) for k, v in kwargs.items()},
-                }
             if has_cuda:
                 regimes_seen["l2"].add(current_regime[0])
+                sig = _signature(op_name, args, kwargs)
+                if sig not in aten_samples:
+                    # Copy the inputs before executing, which in-place ops overwrite.
+                    aten_samples[sig] = (func, *_clone_call(args, kwargs))
             return func(*args, **kwargs)
 
     def _run_workloads():
@@ -1003,12 +1149,12 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
         _run_workloads()
 
     # Cross-check with torch.profiler (captures C++ autograd backward worker threads too!).
-    profiler_aten: set[str] = set()
-    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA], record_shapes=True) as prof:
+    with profile(activities=[ProfilerActivity.CPU, ProfilerActivity.CUDA]) as prof:
         _run_workloads()
-    for evt in prof.key_averages():
-        if evt.key.startswith("aten::"):
-            profiler_aten.add(evt.key)
+    events = list(prof.events())
+    profiler_aten = {e.name for e in events if e.name.startswith("aten::")}
+    if not profiler_aten:
+        raise AssertionError("torch.profiler recorded no ATen op")
 
     # Planted backward violation control: custom autograd.Function executing a canary op
     # (torch.erfc, unused in torch2fmodel) inside backward().
@@ -1048,98 +1194,38 @@ def run_p0_2_census(census_out: Path) -> dict[str, Any]:
     if not canary_in_prof:
         raise AssertionError("Planted backward canary op was NOT seen by torch.profiler!")
 
-    profiler_short = {k.removeprefix("aten::") for k in profiler_aten}
-    # Normalize profiler names (ignore internal helpers like _local_scalar_dense / to / empty_strided).
-    l2_short = {entry["op"].removeprefix("aten.").split(".")[0] for entry in l2_ops.values()}
-    profiler_only = sorted(profiler_short - l2_short)
+    entries = _replay_entries(aten_samples)
+    ops_file = census_out.with_suffix(".pt")
+    torch.save(entries, ops_file)
 
     payload = {
         "l1_count": len(l1_ops),
-        "l2_signature_count": len(l2_ops),
-        "l2_unique_ops": sorted({v["op"] for v in l2_ops.values()}),
+        "l2_signature_count": len(aten_samples),
+        "l2_unique_ops": sorted(aten_op_names),
         "profiler_aten_count": len(profiler_aten),
-        "profiler_only_ops": profiler_only,
+        "unrecorded_profiler_ops": _unrecorded_profiler_ops(events, aten_op_names),
         "regimes_seen": {k: sorted(v) for k, v in regimes_seen.items()},
         "planted_backward_canary": {
             "seen_by_dispatch_mode": canary_in_l2,
             "seen_by_profiler": canary_in_prof,
         },
-        "l2_entries": list(l2_ops.values()),
-        "l1_names": sorted(l1_ops.keys()),
+        "replay_ops": [entry["op"] for entry in entries],
+        "l1_names": sorted(l1_ops),
     }
     census_out.write_text(json.dumps(payload, indent=2), encoding="utf-8")
-    summary = {k: v for k, v in payload.items() if k not in ("l2_entries", "l1_names")}
+    summary = {k: v for k, v in payload.items() if k not in ("replay_ops", "l1_names")}
     print("P0_2_CENSUS " + json.dumps(summary, sort_keys=True), flush=True)
     return payload
 
 
-def run_p0_2_replay_single(op_entry_json: str) -> dict[str, Any]:
-    """Replay a single ATen op signature on cuda:1 with current_device==0 under CUDA_LAUNCH_BLOCKING=1."""
+def run_p0_2_replay_single(entry: dict[str, Any]) -> dict[str, Any]:
+    """Replay one recorded ATen call on cuda:1 with current_device==0 under CUDA_LAUNCH_BLOCKING=1."""
     import torch
 
-    entry = json.loads(op_entry_json)
     op_str = entry["op"]
-    parts = op_str.split(".")
-    if len(parts) < 2:
-        return {"op": op_str, "status": "skipped", "reason": "unparseable"}
-    ns_name, op_name = parts[0], parts[1]
-    overload = parts[2] if len(parts) > 2 else "default"
-    ns = getattr(torch.ops, ns_name)
-    packet = getattr(ns, op_name)
-    op = getattr(packet, overload) if hasattr(packet, overload) else packet
+    ns_name, op_name, overload = op_str.split(".")
+    op = getattr(getattr(getattr(torch.ops, ns_name), op_name), overload)
 
-    # Skip pure factory / view / transfer / side-effect / non-deterministic ops whose
-    # replay requires matched tensor metadata rather than random operands.
-    skip_prefixes = (
-        "aten._local_scalar_dense",
-        "aten.to.",
-        "aten._to_copy",
-        "aten.copy_",
-        "aten.empty",
-        "aten.new_empty",
-        "aten.new_zeros",
-        "aten.zeros",
-        "aten.ones",
-        "aten.full",
-        "aten.arange",
-        "aten.tensor",
-        "aten.lift_fresh",
-        "aten.detach",
-        "aten.alias",
-        "aten.view",
-        "aten._unsafe_view",
-        "aten.as_strided",
-        "aten.slice",
-        "aten.select",
-        "aten.unsqueeze",
-        "aten.squeeze",
-        "aten.expand",
-        "aten.transpose",
-        "aten.permute",
-        "aten.t.",
-        "aten.reshape",
-        "aten.clone",
-        "aten.contiguous",
-        "aten.unbind",
-        "aten.split",
-        "aten.index_select",
-        "aten.index_copy",
-        "aten.gather",
-        "aten.cat",
-        "aten.stack",
-        "aten.unfold",
-        "aten.constant_pad_nd",
-        "aten.slice_backward",
-        "aten.select_backward",
-        "aten.index_add",
-        "aten.scatter_add",
-        "aten.fill_",
-        "aten.zero_",
-    )
-    if any(op_str.startswith(p) for p in skip_prefixes):
-        return {"op": op_str, "status": "skipped_structural"}
-
-    dev1 = torch.device("cuda", 1)
     # Warm contexts on both GPUs.
     with torch.cuda.device(0):
         _ = torch.ones(1, device="cuda:0")
@@ -1148,12 +1234,8 @@ def run_p0_2_replay_single(op_entry_json: str) -> dict[str, Any]:
     torch.cuda.synchronize(0)
     torch.cuda.synchronize(1)
 
-    rng1 = torch.Generator().manual_seed(44200)
-    args_a = tuple(_reconstruct_arg(a, dev1, rng1) for a in entry["args"])
-    kwargs_a = {k: _reconstruct_arg(v, dev1, rng1) for k, v in entry["kwargs"].items()}
-    rng2 = torch.Generator().manual_seed(44200)
-    args_b = tuple(_reconstruct_arg(a, dev1, rng2) for a in entry["args"])
-    kwargs_b = {k: _reconstruct_arg(v, dev1, rng2) for k, v in entry["kwargs"].items()}
+    args_a, kwargs_a = _clone_call(entry["args"], entry["kwargs"])
+    args_b, kwargs_b = _clone_call(entry["args"], entry["kwargs"])
 
     # Aligned oracle on cuda:1.
     try:
@@ -1161,7 +1243,7 @@ def run_p0_2_replay_single(op_entry_json: str) -> dict[str, Any]:
             oracle = op(*args_a, **kwargs_a)
             torch.cuda.synchronize(1)
     except Exception as exc:
-        return {"op": op_str, "status": "skipped_reconstruct", "reason": f"{type(exc).__name__}: {exc}"}
+        return {"op": op_str, "status": "FAILED_ALIGNED", "error": f"{type(exc).__name__}: {exc}"}
 
     # Shifted run: current_device == 0, operands on cuda:1.
     torch.cuda.set_device(0)
@@ -1194,9 +1276,12 @@ def run_p0_2_replay_single(op_entry_json: str) -> dict[str, Any]:
     s_list = _flatten(shifted)
     if len(o_list) != len(s_list):
         return {"op": op_str, "status": "FAILED_ARITY"}
+    uninitialized = "empty" in op_name
     for idx, (ot, st) in enumerate(zip(o_list, s_list, strict=True)):
         if st.device != ot.device:
             return {"op": op_str, "status": "FAILED_OUT_DEVICE", "got": str(st.device), "expected": str(ot.device)}
+        if uninitialized or ot.is_meta or ot._is_zerotensor():  # no values to compare
+            continue
         try:
             _assert_bitwise_equal(ot, st, f"{op_str}[{idx}]", require_finite=False)
         except AssertionError as exc:
@@ -1291,15 +1376,14 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
 
     # 3. Replay all non-ldexp ops in crash-resumable batches: stop on first CUDA exception
     #    or process crash and resume from idx + 1 in a fresh subprocess (avoids O(N) spawns).
-    entries = census["l2_entries"]
-    ldexp_entries = [e for e in entries if "ldexp" in e["op"]]
-    non_ldexp_entries = [e for e in entries if "ldexp" not in e["op"]]
+    ops = census["replay_ops"]
+    ops_file = census_file.with_suffix(".pt")
+    ldexp_indices = [i for i, op in enumerate(ops) if "ldexp" in op]
+    non_ldexp_ops = [op for op in ops if "ldexp" not in op]
 
     replay_results: list[dict[str, Any]] = []
     offset = 0
-    while offset < len(non_ldexp_entries):
-        batch_in = workdir / f"p0_2_batch_in_{offset}.json"
-        batch_in.write_text(json.dumps(non_ldexp_entries[offset:]), encoding="utf-8")
+    while offset < len(non_ldexp_ops):
         bp = subprocess.run(
             [
                 sys.executable,
@@ -1308,7 +1392,9 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
                 "_cell",
                 "P0.2_replay_batch",
                 "--in",
-                str(batch_in),
+                str(ops_file),
+                "--index",
+                str(offset),
             ],
             capture_output=True,
             text=True,
@@ -1323,17 +1409,17 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
             elif line.startswith("REPLAY_ROW "):
                 got_rows.append(json.loads(line.removeprefix("REPLAY_ROW ")))
         replay_results.extend(got_rows)
-        if len(got_rows) == len(non_ldexp_entries) - offset and bp.returncode == 0:
+        if len(got_rows) == len(non_ldexp_ops) - offset and bp.returncode == 0:
             break
         # Either an exception stopped the batch early (already recorded in got_rows) or the process crashed on last_try.
         advanced = len(got_rows)
-        if advanced < len(non_ldexp_entries) - offset and (bp.returncode != 0 or last_try >= advanced):
+        if advanced < len(non_ldexp_ops) - offset and (bp.returncode != 0 or last_try >= advanced):
             # If the process crashed mid-op without printing REPLAY_ROW, record that op as FAILED_CRASH.
             if not got_rows or got_rows[-1].get("status") != "FAILED_EXCEPTION":
                 crash_idx = offset + advanced
                 replay_results.append(
                     {
-                        "op": non_ldexp_entries[crash_idx]["op"],
+                        "op": non_ldexp_ops[crash_idx],
                         "status": "FAILED_CRASH",
                         "rc": bp.returncode,
                         "stderr": bp.stderr[-300:],
@@ -1344,7 +1430,7 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
 
     # Also replay recorded ldexp entries individually to verify they reproduce #435 unguarded.
     ldexp_replays = []
-    for entry in ldexp_entries:
+    for index in ldexp_indices:
         sp = subprocess.run(
             [
                 sys.executable,
@@ -1352,8 +1438,10 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
                 str(Path(__file__).resolve()),
                 "_cell",
                 "P0.2_replay_one",
-                "--json",
-                json.dumps(entry),
+                "--in",
+                str(ops_file),
+                "--index",
+                str(index),
             ],
             capture_output=True,
             text=True,
@@ -1365,12 +1453,11 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
             if line.startswith("REPLAY_ONE "):
                 parsed = json.loads(line.removeprefix("REPLAY_ONE "))
         if parsed is None:
-            parsed = {"op": entry["op"], "status": "FAILED_CRASH", "rc": sp.returncode}
+            parsed = {"op": ops[index], "status": "FAILED_CRASH", "rc": sp.returncode}
         ldexp_replays.append(parsed)
 
     passed = [r for r in replay_results if r["status"] == "OK"]
-    skipped = [r for r in replay_results if r["status"].startswith("skipped")]
-    failed = [r for r in replay_results if not (r["status"] == "OK" or r["status"].startswith("skipped"))]
+    failed = [r for r in replay_results if r["status"] != "OK"]
 
     summary = {
         "cell": "P0.2",
@@ -1378,21 +1465,19 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
         "l2_signature_count": census["l2_signature_count"],
         "l2_unique_op_count": len(census["l2_unique_ops"]),
         "profiler_aten_count": census["profiler_aten_count"],
-        "profiler_only_ops": census["profiler_only_ops"],
+        "unrecorded_profiler_ops": census["unrecorded_profiler_ops"],
         "regimes_seen": census["regimes_seen"],
         "planted_backward_canary": census["planted_backward_canary"],
         "controls": {"ldexp_unguarded": ctrl_ldexp, "aten_add": ctrl_add},
         "replay_non_ldexp": {
             "passed": len(passed),
-            "skipped": len(skipped),
             "failed": len(failed),
             "failed_details": failed,
         },
         "replay_ldexp_unguarded": ldexp_replays,
     }
     print("CELL_RESULT " + json.dumps(summary, sort_keys=True), flush=True)
-    if failed:
-        raise AssertionError(f"P0.2 FAILED: non-ldexp ops failed device-shift replay: {failed}")
+    _check_p0_2_verdict(census["unrecorded_profiler_ops"], failed)
     return summary
 
 
@@ -3013,7 +3098,7 @@ def main(argv: list[str] | None = None) -> int:
     p_cell.add_argument("name")
     p_cell.add_argument("--out", type=Path, default=None)
     p_cell.add_argument("--in", dest="in_path", type=Path, default=None)
-    p_cell.add_argument("--json", dest="json_arg", default=None)
+    p_cell.add_argument("--index", type=int, default=0)
 
     args = parser.parse_args(argv)
     if args.cmd == "run":
@@ -3048,17 +3133,18 @@ def main(argv: list[str] | None = None) -> int:
             print("CTRL_RESULT " + json.dumps(run_p0_2_control("add"), sort_keys=True), flush=True)
             return 0
         if args.name == "P0.2_replay_batch":
-            entries = json.loads(args.in_path.read_text(encoding="utf-8"))
-            for idx, e in enumerate(entries):
+            entries = [e for e in _load_entries(args.in_path, "cuda:1") if "ldexp" not in e["op"]]
+            for idx, e in enumerate(entries[args.index:]):
                 print(f"TRY_IDX {idx} {e['op']}", flush=True)
-                res = run_p0_2_replay_single(json.dumps(e))
+                res = run_p0_2_replay_single(e)
                 print("REPLAY_ROW " + json.dumps(res, sort_keys=True), flush=True)
                 if res.get("status") == "FAILED_EXCEPTION":
                     # Stop immediately so any CUDA context poisoning does not cascade.
                     return 2
             return 0
         if args.name == "P0.2_replay_one":
-            print("REPLAY_ONE " + json.dumps(run_p0_2_replay_single(args.json_arg), sort_keys=True), flush=True)
+            entry = _load_entries(args.in_path, "cuda:1")[args.index]
+            print("REPLAY_ONE " + json.dumps(run_p0_2_replay_single(entry), sort_keys=True), flush=True)
             return 0
         if args.name == "P0.3":
             run_p0_3()

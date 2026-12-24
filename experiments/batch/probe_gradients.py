@@ -9,6 +9,7 @@ import torch
 import torch2fmodel as twof
 from torch2fmodel import batch
 from torch2fmodel.read_plan import mcgill_read_plan
+from torch2fmodel.score import score_from_features
 from gradient_observations import branch_changes, finite, observed
 from verify import mixed_fixture
 
@@ -31,16 +32,16 @@ def asymmetric():
     return ref, ref.double() * gains + disturbance
 
 
-def compare_component(name, expected, actual):
+def compare_component(name, expected, actual, atol=1e-10):
     if actual.shape != expected.shape:
         raise ValueError(f"{name} gradient shapes differ")
     finite(name, expected)
     finite(name, actual)
     error = finite(f"{name} difference", expected - actual).abs()
     coord = tuple(torch.unravel_index(error.argmax(), error.shape))
-    failed = ~torch.isclose(actual, expected, atol=1e-10, rtol=1e-6)
+    failed = ~torch.isclose(actual, expected, atol=atol, rtol=1e-6)
     # The largest absolute error need not be the coordinate that fails isclose.
-    excess = error - (1e-10 + 1e-6 * expected.abs())
+    excess = error - (atol + 1e-6 * expected.abs())
     worst = tuple(torch.unravel_index(excess.argmax(), error.shape))
     return dict(failed=failed.sum().item(), max_abs=error[coord].item(), index=[i.item() for i in coord],
                 peak_scalar=expected.abs().max().item(), peak_batch=actual.abs().max().item(),
@@ -111,37 +112,53 @@ def prefix_slope(gradient, waveform):
     return finite("prefix derivative", finite("prefix products", gradient[0, :1024] * waveform[0, :1024]).sum()).item()
 
 
-def ordinary_raw(reference, test, active, observed_raw, observed_gradient):
+def tiled(x):
+    """CUDA advances the streams a tile at a time unless a per-frame stage is replaced."""
+    return x.is_cuda
+
+
+def ordinary_call(reference, test, active, observed_raw, observed_gradients):
     """Compare one ordinary batch call, with no stage replaced, with the observed one."""
     leaf = test.detach().requires_grad_()
-    score = batch.score_batch(reference, leaf)
-    grad, = torch.autograd.grad(score.raw[active], leaf)
-    finite("ordinary raw gradient", grad)
-    if grad[:active].count_nonzero() or grad[active + 1:].count_nonzero():
-        raise ValueError("Ordinary raw gradient leaked into neighboring example")
-    return dict(score_equal=score.raw[active].item() == observed_raw,
-                gradient=compare_component("raw", observed_gradient, grad[active].cpu()))
+    modulation, adb = batch.features_batch(reference, leaf)
+    score = score_from_features(modulation, adb)
+    metrics = {}
+    for name, value in (("AvgModDiff1B", modulation), ("ADBB", adb), ("raw", score.raw)):
+        grad, = torch.autograd.grad(value[active], leaf, retain_graph=name != "raw")
+        finite(f"ordinary {name} gradient", grad)
+        if grad[:active].count_nonzero() or grad[active + 1:].count_nonzero():
+            raise ValueError(f"Ordinary {name} gradient leaked into neighboring example")
+        expected = observed_gradients[name]
+        # Feature gradients can be small (ADBB is near 3e-9 per PCM count), so the
+        # absolute allowance also shrinks with the largest observed entry.
+        atol = 1e-10 if name == "raw" else min(1e-10, 1e-6 * expected.abs().max().item())
+        metrics[name] = compare_component(name, expected, grad[active].cpu(), atol)
+    return dict(score_equal=score.raw[active].item() == observed_raw, gradient=metrics.pop("raw"),
+                feature_gradients=metrics)
 
 
 def ordinary_gate(result):
     if not result["score_equal"]:
         raise ValueError("Ordinary batch call and observed batch call give different scores")
-    if result["gradient"]["failed"]:
-        raise ValueError(f"Ordinary batch gradient differs from the observed one: {result['gradient']}")
+    for name, metric in (("raw", result["gradient"]), *result["feature_gradients"].items()):
+        if metric["failed"]:
+            raise ValueError(f"Ordinary batch {name} gradient differs from the observed one: {metric}")
 
 
 def detached_carry_control(*args):
-    """Cut the state that CUDA carries between tiles. Only the gradient may change."""
+    """Cut the state that CUDA carries between tiles. Only the gradients may change."""
     original = batch._advance_stream
 
     def detached(es, filtered, state, *retentions):
         return original(es, filtered.detach(), type(state)(*(x.detach() for x in state)), *retentions)
 
     with patch.object(batch, "_advance_stream", detached):
-        result = ordinary_raw(*args)
-    if not result["score_equal"] or not result["gradient"]["failed"]:
-        raise ValueError(f"Detached tile state was not rejected by its gradient alone: {result}")
-    return result["gradient"]["failed"]
+        result = ordinary_call(*args)
+    failures = {name: metric["failed"] for name, metric in
+                (("raw", result["gradient"]), *result["feature_gradients"].items())}
+    if not result["score_equal"] or not all(failures.values()):
+        raise ValueError(f"Detached tile state was not rejected by its gradients alone: {result}")
+    return failures
 
 
 def compare(label, reference, test, active):
@@ -155,10 +172,12 @@ def compare(label, reference, test, active):
         raise ValueError("Expected both observations to have an interior score")
     metrics = {k: compare_component(k, sg[k], mg[k]) for k in sg}
     # Observing replaces stages, and CUDA then leaves the tiles that ordinary calls use.
-    arguments = reference, test, active, multi["raw"], mg["raw"]
-    ordinary = ordinary_raw(*arguments)
-    if test.is_cuda and label == "asymmetric":
-        ordinary["detached_carry_failures"] = detached_carry_control(*arguments)
+    arguments = reference, test, active, multi["raw"], mg
+    ordinary = ordinary_call(*arguments)
+    if tiled(test) and label == "asymmetric":
+        failures = detached_carry_control(*arguments)
+        ordinary["detached_carry_failures"] = failures.pop("raw")
+        ordinary["detached_carry_feature_failures"] = failures
     emit(fixture=label, active=active, device=str(test.device), scalar=single, batch=multi,
          branch_changes=changes, gradients=metrics, full_gradient_trial="FAIL" if metrics["raw"]["failed"] else "PASS",
          ordinary_call=ordinary)
@@ -189,9 +208,10 @@ def sweep(reference, test, active, baseline, ad):
     for h in STEPS:
         sides, changes = [], {}
         for label, sign in (("minus", -1), ("plus", 1)):
-            scores, branches, _ = observed(reference, test + (sign * h) * direction, batched=True,
-                                          active=active, backward=False)
-            sides.append(scores["raw"])
+            shifted = test + (sign * h) * direction
+            sides.append(batch.score_batch(reference, shifted).raw[active].item())
+            # Replacing stages turns CUDA tiles off, so this second call supplies decisions only.
+            _, branches, _ = observed(reference, shifted, batched=True, active=active, backward=False)
             changes[label] = branch_changes(baseline, branches)
         centered = (sides[1] - sides[0]) / (2 * h)
         if not math.isfinite(centered):
@@ -204,7 +224,10 @@ def sweep(reference, test, active, baseline, ad):
 
 
 def cross_chunk(reference, test):
-    original = batch._temporal_spread
+    # Cut the carried filter state in the stage that scores this device, so CUDA keeps its tiles.
+    stage = "_advance_stream" if tiled(test) else "_temporal_spread"
+    original = getattr(batch, stage)
+    band_63 = (0, 0, 0, 63) if tiled(test) else (0, 0, 63)
     expected = 46338071.166
     rows = []
     if 1 not in mcgill_read_plan(reference[0].cpu()).retained:
@@ -214,19 +237,19 @@ def cross_chunk(reference, test):
         calls = 0
         later = []
 
-        def observe(es, prev, retention):
+        def observe(es, filtered, *rest):
             nonlocal calls
             if not torch.is_grad_enabled():
-                return original(es, prev, retention)
+                return original(es, filtered, *rest)
             if calls == 1 and mode == "detached":
-                prev = prev.detach()
-            out = original(es, prev, retention)
+                filtered = filtered.detach()
+            out = original(es, filtered, *rest)
             if calls == 1:
-                later.append(out.pattern[0, 0, 63] if out.pattern.ndim == 3 else out.pattern[1, 0, 0, 63])
+                later.append(out[0][band_63])  # Both stages return the pattern first.
             calls += 1
             return out
 
-        with patch.object(batch, "_temporal_spread", observe):
+        with patch.object(batch, stage, observe):
             score = batch.score_batch(reference, leaf, chunk_frames=1)
         band, = later
         grad, = torch.autograd.grad(band, leaf)

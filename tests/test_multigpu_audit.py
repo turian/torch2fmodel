@@ -15,11 +15,15 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+from types import SimpleNamespace
 import unittest
 
 import torch
+from torch.profiler import ProfilerActivity, profile
+from torch.utils._python_dispatch import TorchDispatchMode
 
 from torch2fmodel import reducers
+from torch2fmodel.batch import score_batch
 
 
 def _load_multigpu_audit():
@@ -425,22 +429,149 @@ class MultiGpuAuditMutantVerificationTests(unittest.TestCase):
                     self.mod._verify_unsync_cache_mutant_result(rc, out, err)
 
 
+class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
+    """CPU checks of the operator census and replay operands (the replay needs two GPUs)."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.mod = _load_multigpu_audit()
+
+    def _census(self, workload):
+        """Run ``workload`` under the dispatch census and then under the profiler."""
+        mod = self.mod
+        recorded: set[str] = set()
+        samples: dict = {}
+
+        class _Census(TorchDispatchMode):
+            def __torch_dispatch__(self, func, types, args=(), kwargs=None):
+                kwargs = kwargs or {}
+                recorded.add(str(func))
+                signature = mod._signature(str(func), args, kwargs)
+                if str(func) in mod._BACKWARD_IN_PLACE and signature not in samples:
+                    samples[signature] = (func, *mod._clone_call(args, kwargs))
+                return func(*args, **kwargs)
+
+        with _Census():
+            workload()
+        with profile(activities=[ProfilerActivity.CPU]) as prof:
+            workload()
+        return prof.events(), recorded, samples
+
+    def test_replay_signature_separates_layouts_aliases_and_scalars(self):
+        def key(*args, op="aten.add.Tensor"):
+            return self.mod._signature(op, args, {})
+
+        base = torch.arange(64, dtype=torch.float32)
+        grid = base.reshape(8, 8)
+        calls = [
+            key(grid, grid.clone()),
+            key(grid, grid),  # shared storage
+            key(grid.t(), grid.clone()),  # strides
+            key(base[:4], base[:4].clone()),  # shape
+            key(base[1:5], base[:4].clone()),  # storage offset alignment
+            key(grid, 1.0),
+            key(grid, 2.0),  # scalar value
+            key(grid, [1, 2, 3, 4, 5]),
+            key(grid, [1, 2, 3, 4, 6]),
+        ]
+        self.assertEqual(len(set(calls)), len(calls))
+
+        select = "aten.select.int"
+        self.assertEqual(key(grid, 0, 3, op=select), key(grid, 0, 5, op=select))
+        self.assertNotEqual(key(grid, 0, 3, op=select), key(grid, 1, 3, op=select))
+
+    def test_saved_operands_keep_values_layout_and_shared_storage(self):
+        base = torch.arange(32, dtype=torch.int64)
+        view = base[3:19].reshape(4, 4).t()
+        args, kwargs = self.mod._clone_call((view, base), {"device": torch.device("cpu")})
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "ops.pt"
+            torch.save([{"op": "aten.add.Tensor", "args": args, "kwargs": kwargs}], path)
+            (entry,) = self.mod._load_entries(path, "cpu")
+        (a, b), _ = self.mod._clone_call(entry["args"], entry["kwargs"])
+        self.assertTrue(torch.equal(a, view) and torch.equal(b, base))
+        self.assertEqual((a.stride(), a.storage_offset()), (view.stride(), view.storage_offset()))
+        self.assertEqual(a.untyped_storage().data_ptr(), b.untyped_storage().data_ptr())
+        self.assertEqual(entry["kwargs"], {"device": torch.device("cpu")})
+        cuda0, cuda1 = torch.device("cuda", 0), torch.device("cuda", 1)
+        self.assertEqual(self.mod._retarget_devices({"device": cuda0}, cuda1), {"device": cuda1})
+
+    def test_census_diff_reports_unrecorded_profiler_ops(self):
+        reference, test = self.mod._make_non_saturated_pcm_batch(length=12_288)
+        reference, test = reference[:1], test[:1]
+        generator = torch.Generator().manual_seed(7)
+        tangent = torch.rand(test.shape, dtype=torch.float64, generator=generator)
+
+        def workload():
+            leaf = test.clone().requires_grad_(True)
+            score = score_batch(reference, leaf, chunk_frames=3)
+            (gradient,) = torch.autograd.grad(score.raw.sum(), leaf, create_graph=True)
+            torch.autograd.grad((gradient * tangent).sum(), leaf)
+
+        events, recorded, samples = self._census(workload)
+        self.assertEqual(self.mod._unrecorded_profiler_ops(events, recorded), [])
+
+        # A CUDA kernel can call ops inside an in-place write that the CPU profile lacks.
+        writes = {f"aten::{name}" for name, _ in self.mod._BACKWARD_IN_PLACE.values()}
+        writes.add("aten::add_")
+        inside = [
+            SimpleNamespace(name="aten::kernel_inner", cpu_parent=e)
+            for e in events
+            if e.name in writes
+        ]
+        self.assertGreaterEqual(
+            {e.cpu_parent.name for e in inside}, {"aten::scatter_add_", "aten::add_"}
+        )
+        self.assertEqual(self.mod._unrecorded_profiler_ops([*events, *inside], recorded), [])
+
+        # gather, clamp, le and where each call an idle op such as aten::to inside.
+        for op in ("gather", "clamp", "le", "where"):
+            kept = {r for r in recorded if not r.startswith(f"aten.{op}.")}
+            self.assertNotEqual(kept, recorded, op)
+            self.assertIn(f"aten::{op}", self.mod._unrecorded_profiler_ops(events, kept))
+
+        # CUDA gather and scatter kernels call as_strided, which the workload records.
+        self.assertIn("aten.as_strided.default", recorded)
+        for op in ("gather", "scatter_add"):
+            names = {f"aten::{op}", f"aten::{op}_"}
+            viewed = [
+                SimpleNamespace(name="aten::as_strided", cpu_parent=e)
+                for e in events
+                if e.name in names
+            ]
+            self.assertTrue(viewed, op)
+            kept = {r for r in recorded if r.split(".")[1] not in (op, f"{op}_")}
+            missed = self.mod._unrecorded_profiler_ops([*events, *viewed], kept)
+            self.assertLessEqual({e.cpu_parent.name for e in viewed}, set(missed), op)
+
+        # The census replays autograd's in-place backward writes on their twins' operands.
+        replayed = set()
+        for op_name, func, args, kwargs in self.mod._backward_in_place_replays(samples):
+            _, name, _ = op_name.split(".")
+            # Torch 2.13 also records some in-place forms directly, so drop both.
+            kept = {r for r in recorded if r.split(".")[1] not in (name, name[:-1])}
+            self.assertIn(f"aten::{name}", self.mod._unrecorded_profiler_ops(events, kept))
+            func(*self.mod._clone_call(args, kwargs)[0], **kwargs)
+            replayed.add(op_name)
+        self.assertIn("aten.scatter_add_.default", replayed)
+
+        entries = {entry["op"] for entry in self.mod._replay_entries(samples)}
+        self.assertLessEqual(replayed | {"aten.add_.Tensor"}, entries)
+
+    def test_census_verdict_fails_on_unrecorded_ops_and_replay_failures(self):
+        self.mod._check_p0_2_verdict([], [])
+        with self.assertRaisesRegex(AssertionError, "did not record"):
+            self.mod._check_p0_2_verdict(["aten::gather"], [])
+        with self.assertRaisesRegex(AssertionError, "device-shift replay"):
+            self.mod._check_p0_2_verdict([], [{"op": "aten.add.Tensor"}])
+
+
 class MultiGpuAuditCliAndCellSelectionTests(unittest.TestCase):
     """Verify empty or invalid --cells / --versions can never exit 0 vacuously."""
 
     @classmethod
     def setUpClass(cls):
         cls.mod = _load_multigpu_audit()
-
-    def test_integer_replay_is_not_binary(self):
-        source = torch.arange(64, dtype=torch.int64)
-        spec = self.mod._serialize_arg(source)
-        self.assertNotIn("min", spec)
-        self.assertNotIn("max", spec)
-        rebuilt = self.mod._reconstruct_arg(spec, source.device, torch.Generator().manual_seed(44200))
-        self.assertEqual(rebuilt.dtype, source.dtype)
-        self.assertGreater(rebuilt.max().item(), 1)
-        self.assertLess(rebuilt.max().item(), 8)
 
     def test_parse_cells_arg_accepts_valid_and_rejects_empty_or_invalid(self):
         self.assertEqual(self.mod._parse_cells_arg("all"), list(self.mod.ALL_CELLS))

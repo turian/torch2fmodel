@@ -261,6 +261,63 @@ def _basic_upper_base(device) -> torch.Tensor:
     return _basic_upper_base_cpu().to(device=target)
 
 
+# Untracked single-thread CPU spreading works on 16 rows at a time, so large
+# batches stay in cache, and raises only the powers that _spread keeps. Both
+# preserve bits: 16 * 109 elements per row is a multiple of the SIMD step, so
+# every element keeps its vector or scalar tail lane, and so does every entry of
+# the 16-column transfer blocks (the last block holds the remaining 13 targets).
+_SPREAD_TILE_ROWS = 16
+
+
+def _use_spread_tiles(pitch, center) -> bool:
+    return (
+        pitch.device.type == "cpu"
+        and pitch.dtype == center.dtype == torch.float64
+        and pitch.ndim > 1
+        # A permuted layout would move the scalar tail when reshaped into rows.
+        and pitch.is_contiguous()
+        and pitch.numel() >= _SPREAD_TILE_ROWS * center.numel()
+        and torch.get_num_threads() == 1
+        and not (torch.is_grad_enabled() and (pitch.requires_grad or center.requires_grad))
+        and not any(
+            _is_functorch_wrapped(t)
+            or torch.autograd.forward_ad.unpack_dual(t).tangent is not None
+            for t in (pitch, center)
+        )
+    )
+
+
+def _upper_transfer(upper, tables):
+    """Equal torch.where(pos_mask, upper ** distance, lower_transfer) with fewer powers."""
+    n = upper.size(-1)
+    transfer = upper.new_empty((*upper.shape, n))
+    last = n // _SPREAD_TILE_ROWS * _SPREAD_TILE_ROWS
+    for start in range(0, n, _SPREAD_TILE_ROWS):
+        stop = start + _SPREAD_TILE_ROWS if start < last else n
+        cols = slice(start, stop)
+        # Only sources below a target take a power; later rows are constants.
+        rows = slice(None, min(stop, n))
+        power = upper[..., rows].unsqueeze(-1).pow(tables.pos_distance[rows, cols])
+        transfer[..., rows, cols] = torch.where(
+            tables.pos_mask[rows, cols], power, tables.lower_transfer[rows, cols]
+        )
+        transfer[..., stop:, cols] = tables.lower_transfer[stop:, cols]
+    return transfer
+
+
+def _spread_tiled(pitch, tables, upper_base):
+    """_spread for untracked float64 CPU input on one thread, with the same bits."""
+    tiles = []
+    for tile in pitch.reshape(-1, pitch.size(-1)).split(_SPREAD_TILE_ROWS):
+        upper = upper_base * tile.pow(0.2 / 4)
+        upper_sum = (1 - upper.pow(tables.remaining)) / (1 - upper)
+        normalized = tile / (tables.lower_sum + upper_sum - 1)
+        transfer = _upper_transfer(upper, tables)
+        spread = (normalized.unsqueeze(-1) * transfer).pow(0.4).cumsum(dim=-2)[..., -1, :]
+        tiles.append(spread.pow(1 / 0.4))
+    return torch.cat(tiles).reshape(pitch.shape)
+
+
 def _ascending_sum(x: torch.Tensor, dim: int) -> torch.Tensor:
     # One unused trailing slot keeps each row apart in memory, as in a cumsum
     # view. A contiguous result would move elements between pow's SIMD and
@@ -325,6 +382,8 @@ def _spread(pitch, center, *, _upper_base=None):
                     _upper_base = (10 ** ((-2.4 - 23 / center.detach().cpu()) / 4)).to(device=center.device)
         else:
             _upper_base = 10 ** ((-2.4 - 23 / center) / 4)
+    if _use_spread_tiles(pitch, center):
+        return _spread_tiled(pitch, tables, _upper_base)
     upper = _upper_base * _cpu_pow(pitch, 0.2 / 4)
 
     lower_sum = tables.lower_sum if center.dtype == torch.float64 else tables.lower_sum.to(center.dtype)
