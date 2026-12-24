@@ -927,6 +927,46 @@ class MetricStateDictDtypeHardening(unittest.TestCase):
                     self.assertTrue(torch.equal(metric.total, before_total))
                     self.assertIs(metric._computed, before_computed)
 
+    def test_saved_state_above_100_per_example_is_rejected(self):
+        # Clipped scores never exceed 100, so no sequence of updates reaches these sums.
+        metric = twof.TwoFModel()
+        for dtype, value, total in ((torch.float64, 200.000001, 2), (torch.float32, 201.0, 2),
+                                    (torch.float64, 1.0e308, 1)):
+            state = {"sum_score": torch.tensor(value, dtype=dtype), "total": torch.tensor(total)}
+            with self.subTest(call="load", value=value):
+                with self.assertRaisesRegex(RuntimeError, "at most 100"):
+                    metric.load_state_dict(state)
+            with self.subTest(call="merge", value=value):
+                with self.assertRaisesRegex(ValueError, "at most 100"):
+                    metric.merge_state({"sum_score": state["sum_score"].double(), "total": state["total"]})
+            self.assertEqual((metric.sum_score.item(), metric.total.item()), (0.0, 0))
+        # A narrow saved dtype rounds 100 * total: float16 stores 65500 as 65504.
+        for dtype, total in ((torch.float16, 655), (torch.bfloat16, 3), (torch.float32, 3)):
+            with self.subTest(rounded=dtype):
+                saved = torch.tensor(100.0 * total, dtype=dtype)
+                metric.load_state_dict({"sum_score": saved, "total": torch.tensor(total)})
+                self.assertEqual((metric.sum_score.item(), metric.total.item()), (saved.item(), total))
+
+    def test_rejected_saved_state_is_reported_like_pytorch_load_errors(self):
+        parent = torch.nn.ModuleDict({"metric": twof.TwoFModel(), "linear": torch.nn.Linear(1, 1)})
+        parent["metric"].persistent(True)
+        good = parent.state_dict()
+        cases = (
+            ("value", torch.tensor(float("nan"), dtype=torch.float64), "finite non-negative"),
+            ("type", torch.tensor(1, dtype=torch.int64), "floating-point dtype"),
+        )
+        for label, bad, message in cases:
+            for strict in (False, True):
+                with self.subTest(case=label, strict=strict):
+                    with torch.no_grad():
+                        parent["linear"].weight.fill_(0.0)
+                    state = dict(good, **{"metric.sum_score": bad, "linear.weight": torch.ones(1, 1)})
+                    with self.assertRaisesRegex(RuntimeError, message):
+                        parent.load_state_dict(state, strict=strict)
+                    # The sibling loaded, and the metric kept its own totals.
+                    self.assertEqual(parent["linear"].weight.item(), 1.0)
+                    self.assertEqual(parent["metric"].sum_score.item(), 0.0)
+
     def test_load_state_dict_strict_atomicity_partial_loads_and_invariants(self):
         silent = torch.zeros(4096, dtype=torch.float64)
         metric = twof.TwoFModel()
