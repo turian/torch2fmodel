@@ -53,6 +53,12 @@ MODAL_PROFILE=turian /opt/homebrew/Cellar/modal/1.7.0/libexec/bin/python \
   --scorer-commit HEAD --mode all --examples 200 --seed 20260417 --run
 ```
 
+## Active sweep
+
+`--profile active` replaces the 200-example sweep's inputs with those in [`active_cases.py`](active_cases.py). In the broad sweep about one case in ten reaches the modulation average, which starts at frame 24. The active sweep places the reference around start, stop and warmup boundaries, delays the second channel, adds five-sample bursts that sum to 200 or 201, and uses quiet, clipped and nearly one-decibel changes. The run fails if fewer than half of its cases have nonzero values for both features. Its report counts distinct pairs, each unusual branch reached, and the generated input with the largest difference for each feature.
+
+[The weekly workflow](../../.github/workflows/weekly.yml) runs the broad sweep at seed `20260417` and the active sweep at a seed taken from the run ID.
+
 ## Limitations
 
 - Differential agreement on 200 generated waveforms and 32 edge cases does not establish exhaustive equivalence over all possible PCM16 waveforms, nor does it establish claims about listener preferences or training utility.

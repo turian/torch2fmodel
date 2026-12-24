@@ -226,6 +226,11 @@ class FuzzDriverFailClosedTests(unittest.TestCase):
         }
         self.assertEqual(fuzz_driver.compute_exit_code(bad_incomplete), 1)
 
+        # An active sweep must reach both features in at least half of its cases.
+        for active, code in ((5, 0), (4, 1)):
+            hunt = {**clean_report["hunt"], "profile": "active", "active_both_examples": active}
+            self.assertEqual(fuzz_driver.compute_exit_code({**clean_report, "hunt": hunt}), code)
+
         # Missing modulation coverage (< 2 distinct nonzero AvgModDiff1B) must exit 1.
         bad_mod_cov = {
             **clean_report,
