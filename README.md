@@ -265,6 +265,11 @@ lack `profile`, `score_or_nan` and `require_score()`, so this example needs `mai
 >>> match = twof.two_f_model_details(reference=wave, degraded=wave)
 >>> match.require_score().item()
 100.0
+>>> details.require_score()  # One pair of the mixed batch retained no frames.
+Traceback (most recent call last):
+  ...
+ValueError: No retained reference frames for at least one example. Inspect score_or_nan and has_active_reference before aggregating.
+>>> # Releases through 0.9.6 lack require_score(), so there we test coverage ourselves.
 >>> mean = details.clipped.mean() if details.has_active_reference.all() else None
 >>> print(mean)
 None
