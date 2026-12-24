@@ -1,5 +1,8 @@
 """Verify immutable GitHub Actions pins and setup-uv SHA-256 checksum enforcement."""
+from email.message import Message
+import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -7,12 +10,87 @@ import tempfile
 import types
 import unittest
 from unittest.mock import patch
+from urllib.request import HTTPSHandler, build_opener
+from urllib.response import addinfourl
 
 import dependencies
 from dependencies import inventory, remote_ref, require_setup_uv_checksum
 
 
+def fake_github(pages):
+    """Return urllib's real opener over canned responses, and the headers it sent to each URL."""
+    sent = []
+
+    class Canned(HTTPSHandler):
+        def https_open(self, request):
+            status, headers, body = pages[request.full_url]
+            sent.append((request.full_url, dict(request.header_items())))
+            message = Message()
+            for name, value in headers:
+                message[name] = value
+            response = addinfourl(io.BytesIO(body), message, request.full_url, status)
+            response.msg = "canned"
+            return response
+
+    return build_opener(Canned).open, sent
+
+
 class DependencyRefs(unittest.TestCase):
+    def test_redirected_requests_do_not_carry_the_token(self):
+        first = "https://api.github.com/repos/org/action/tags?per_page=100"
+        for target in ("https://api.github.com/repositories/1/tags", "https://elsewhere.invalid/tags"):
+            opener, sent = fake_github({first: (302, [("Location", target)], b""), target: (200, [], b"[]")})
+            with self.subTest(target=target), patch.dict(os.environ, {"GH_TOKEN": "placeholder"}), \
+                    patch.object(dependencies, "urlopen", opener):
+                self.assertEqual(dependencies.github_tags("org/action"), [])
+                self.assertEqual([url for url, _ in sent], [first, target])
+                self.assertEqual(sent[0][1]["Authorization"], "Bearer placeholder")
+                self.assertNotIn("Authorization", sent[1][1])
+
+    def test_tag_pages_are_followed_only_within_the_github_api(self):
+        first = "https://api.github.com/repos/org/action/tags?per_page=100"
+        second = "https://api.github.com/repositories/1/tags?per_page=100&page=2"
+
+        def page(name, link=None):
+            links = [("Link", f'<{link}>; rel="next"')] if link else []
+            return 200, links, json.dumps([{"name": name}]).encode()
+
+        opener, sent = fake_github({first: page("v2", second), second: page("v1")})
+        with patch.dict(os.environ, {"GH_TOKEN": "placeholder"}), patch.object(dependencies, "urlopen", opener):
+            self.assertEqual(dependencies.github_tags("org/action"), [{"name": "v2"}, {"name": "v1"}])
+        self.assertEqual([(url, headers["Authorization"]) for url, headers in sent],
+                         [(first, "Bearer placeholder"), (second, "Bearer placeholder")])
+        for link, message in (("https://elsewhere.invalid/tags", "Unexpected pagination URL"),
+                              (first, "Pagination loop")):
+            opener, sent = fake_github({first: page("v2", link)})
+            with self.subTest(link=link), patch.object(dependencies, "urlopen", opener):
+                with self.assertRaisesRegex(SystemExit, message):
+                    dependencies.github_tags("org/action")
+                self.assertEqual([url for url, _ in sent], [first])
+
+    def test_versioned_and_concatenated_pip_commands_fail(self):
+        header = '# /// script\n# dependencies = ["modal==1.7.0"]\n# ///\nimport modal\nPACKAGES = ("tool==1",)\n'
+
+        def check(command):
+            dependencies.extract_script_packages(header + command, "launcher.py")
+
+        check("""cmd = "pip3.12 --version; " + "pip-3.12 install " + " ".join(PACKAGES) + "; echo " + state""")
+        check("""cmd = ["/usr/bin/pip3.12"] + ["--version"]""")
+        for command, message in (
+            ('cmd = "pip3.12 install extra==2"', "inline pip-install package"),
+            ('cmd = "/usr/bin/pip-3.12 install extra==2"', "inline pip-install package"),
+            ('cmd = ["/usr/bin/pip3.12", "install", extra]', "pip-install argv"),
+            ('cmd = ["python", "-m", "pip"] + ["install", extra]', "pip-install argv"),
+            ('cmd = [sys.executable, "-m", "pip"] + verb + ["install", extra]', "pip-install argv"),
+            ('cmd = "pip " + "install extra==2"', "inline pip-install package"),
+            ('cmd = "set -e; " + "pip install " + extra', "inline pip-install package"),
+            ('cmd = f"pip install " + extra', "inline pip-install package"),
+            ('cmd = "pip install " + " ".join(PACKAGES) + " extra"', "inline pip-install package"),
+            ('cmd = "pip install " + " ".join(PACKAGES) + extra', "inline pip-install package"),
+        ):
+            with self.subTest(command=command), self.assertRaisesRegex(SystemExit, message):
+                check(command)
+
     def test_link_checker_uses_the_exact_commit_in_osv(self):
         repo, sha = "turian/verify2fmodel", "ab" * 20
         rows, queries = dependencies.audit_queries(set(), {(repo, sha)})
@@ -257,29 +335,32 @@ class DependencyRefs(unittest.TestCase):
     def test_setup_uv_checksum_rejects_missing_and_malformed_controls(self):
         valid = "0123456789abcdef" * 4
         bad_cases = [
-            ("missing-checksum", {"with": {"version": "0.13.10"}}, {}),
-            ("missing-with", {}, {}),
-            ("empty-checksum", {"with": {"version": "0.13.10", "checksum": ""}}, {}),
-            ("whitespace-checksum", {"with": {"version": "0.13.10", "checksum": "   "}}, {}),
-            ("padded-hex", {"with": {"version": "0.13.10", "checksum": f" {valid} "}}, {}),
-            ("uppercase-hex", {"with": {"version": "0.13.10", "checksum": valid.upper()}}, {}),
-            ("short-hex", {"with": {"version": "0.13.10", "checksum": valid[:-1]}}, {}),
-            ("long-hex", {"with": {"version": "0.13.10", "checksum": valid + "0"}}, {}),
-            ("non-hex", {"with": {"version": "0.13.10", "checksum": "g" * 64}}, {}),
-            ("non-matrix-expr", {"with": {"version": "0.13.10", "checksum": "${{ vars.UV_CHECKSUM }}"}}, {}),
-            ("matrix-missing-strategy", {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}}, {}),
+            ("missing-checksum", "Missing setup-uv checksum", {"with": {"version": "0.13.10"}}, {}),
+            ("missing-with", "Missing with mapping", {}, {}),
+            ("empty-checksum", "Missing setup-uv checksum", {"with": {"version": "0.13.10", "checksum": ""}}, {}),
+            ("whitespace-checksum", "Expected 64-lowercase-hex setup-uv checksum", {"with": {"version": "0.13.10", "checksum": "   "}}, {}),
+            ("padded-hex", "Expected 64-lowercase-hex setup-uv checksum", {"with": {"version": "0.13.10", "checksum": f" {valid} "}}, {}),
+            ("uppercase-hex", "Expected 64-lowercase-hex setup-uv checksum", {"with": {"version": "0.13.10", "checksum": valid.upper()}}, {}),
+            ("short-hex", "Expected 64-lowercase-hex setup-uv checksum", {"with": {"version": "0.13.10", "checksum": valid[:-1]}}, {}),
+            ("long-hex", "Expected 64-lowercase-hex setup-uv checksum", {"with": {"version": "0.13.10", "checksum": valid + "0"}}, {}),
+            ("non-hex", "Expected 64-lowercase-hex setup-uv checksum", {"with": {"version": "0.13.10", "checksum": "g" * 64}}, {}),
+            ("non-matrix-expr", "Expected 64-lowercase-hex setup-uv checksum", {"with": {"version": "0.13.10", "checksum": "${{ vars.UV_CHECKSUM }}"}}, {}),
+            ("matrix-missing-strategy", "Expected a strategy matrix", {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}}, {}),
             (
                 "matrix-dynamic-expression",
+                "Expected a static matrix mapping",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {"strategy": {"matrix": "${{ fromJSON(vars.MATRIX) }}"}},
             ),
             (
                 "matrix-include-missing-entry",
+                "value for every matrix row",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {"strategy": {"matrix": {"include": [{"os": "macos-latest", "uv_checksum": valid}, {"os": "windows-latest"}]}}},
             ),
             (
                 "matrix-axis-partial-include-uncovered-job",
+                "value for every matrix row",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {
                     "strategy": {
@@ -292,6 +373,7 @@ class DependencyRefs(unittest.TestCase):
             ),
             (
                 "matrix-top-level-plus-new-include-missing-checksum",
+                "value for every matrix row",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {
                     "strategy": {
@@ -305,6 +387,7 @@ class DependencyRefs(unittest.TestCase):
             ),
             (
                 "matrix-all-excluded-empty",
+                "Empty strategy matrix",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {
                     "strategy": {
@@ -318,6 +401,7 @@ class DependencyRefs(unittest.TestCase):
             ),
             (
                 "matrix-all-excluded-plus-uncovered-include",
+                "value for every matrix row",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {
                     "strategy": {
@@ -332,6 +416,7 @@ class DependencyRefs(unittest.TestCase):
             ),
             (
                 "matrix-empty-exclude-item",
+                "non-empty mappings in matrix.exclude",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {
                     "strategy": {
@@ -345,6 +430,7 @@ class DependencyRefs(unittest.TestCase):
             ),
             (
                 "matrix-non-list-axis",
+                "non-empty list for matrix.os",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {
                     "strategy": {
@@ -357,11 +443,13 @@ class DependencyRefs(unittest.TestCase):
             ),
             (
                 "matrix-include-bad-hex",
+                "value in matrix.include",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {"strategy": {"matrix": {"include": [{"os": "macos-latest", "uv_checksum": valid.upper()}]}}},
             ),
             (
                 "matrix-include-masked-bad-hex",
+                "value in matrix.include",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {
                     "strategy": {
@@ -377,12 +465,13 @@ class DependencyRefs(unittest.TestCase):
             ),
             (
                 "matrix-empty-include",
+                "Empty strategy matrix",
                 {"with": {"version": "0.13.10", "checksum": "${{ matrix.uv_checksum }}"}},
                 {"strategy": {"matrix": {"include": []}}},
             ),
         ]
-        for label, step, job in bad_cases:
-            with self.subTest(control=label), self.assertRaises(SystemExit):
+        for label, message, step, job in bad_cases:
+            with self.subTest(control=label), self.assertRaisesRegex(SystemExit, message):
                 require_setup_uv_checksum(step, job, "planted.yml")
 
     def test_inventory_enforces_setup_uv_checksum_case_insensitively(self):

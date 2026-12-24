@@ -96,7 +96,9 @@ clipping and backward behavior separately. The [Torch 2.15 compatibility
 test](https://github.com/turian/torch2fmodel/issues/261#issuecomment-7734955810)
 shows why matching a displayed score alone is insufficient.
 
-Run `make audit` in a trusted checkout with uv and the GitHub CLI. We look
+Run `make audit` in a trusted checkout with uv. We send `GH_TOKEN` or
+`GITHUB_TOKEN` to GitHub when either is set and otherwise query without
+authentication. We withhold the token from redirected requests. We look
 up release tags for action commits and send package names, ecosystems and
 versions to [OSV](https://osv.dev/). We query external reusable workflows by their pinned Git commit. The [audit script](../scripts/dependencies.py)
 checks registry entries in uv and Cargo locks, pinned experiment requirements,
