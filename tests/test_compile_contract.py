@@ -490,6 +490,39 @@ assert same_bits(score, twof.two_f_model(degraded, reference))
 """
 
 
+_DRAFT_EXPORT_GRADIENT_SCRIPT = r"""
+import torch
+import torch2fmodel as twof
+from torch.func import grad, jvp
+
+generator = torch.Generator().manual_seed(0)
+reference = (torch.rand(8192, generator=generator, dtype=torch.float64) - 0.5) * 0.5
+degraded = reference + (torch.rand(8192, generator=generator, dtype=torch.float64) - 0.5) * 0.4
+direction = torch.rand(8192, generator=generator, dtype=torch.float64) - 0.5
+
+class Score(torch.nn.Module):
+    def forward(self, preds):
+        return twof.two_f_model_details(reference=reference, degraded=preds).raw
+
+# The ADB term must contribute, or losing its derivative would not show.
+assert twof.two_f_model_details(reference=reference, degraded=degraded).adb_b > 0
+exported = torch.export.draft_export(Score(), (degraded,)).module()
+
+def backward(fn):
+    preds = degraded.clone().requires_grad_()
+    return torch.autograd.grad(fn(preds), preds)[0]
+
+def forward(fn):
+    return jvp(fn, (degraded,), (direction,))[1]
+
+assert same_bits(exported(degraded), Score()(degraded))
+for derivative in (backward, lambda fn: grad(fn)(degraded), forward):
+    want, got = derivative(Score()), derivative(exported)
+    # A captured graph differentiates the forward operations, so only rounding may differ.
+    assert want.any() and (got - want).norm() <= 1e-10 * want.norm(), ((got - want).norm() / want.norm())
+"""
+
+
 _CHECKPOINT_FIRST_SCRIPT = r"""
 from functools import partial
 import torch
@@ -528,6 +561,9 @@ class TestCompileContract(unittest.TestCase):
 
     def test_draft_export_before_first_score_leaves_real_tables(self):
         _run_compile_subprocess(_DRAFT_EXPORT_FIRST_SCRIPT)
+
+    def test_draft_export_keeps_the_gradient(self):
+        _run_compile_subprocess(_DRAFT_EXPORT_GRADIENT_SCRIPT)
 
     def test_selective_checkpoint_around_the_first_score_keeps_the_gradient(self):
         _run_compile_subprocess(_CHECKPOINT_FIRST_SCRIPT)
