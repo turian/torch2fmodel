@@ -44,6 +44,12 @@ checks the observations against its own expectations.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.
+- `exact_models.py` runs metric totals, the weighted mean and its first derivatives by
+  weight, the score formula, retained frames and bin weights on small inputs. The
+  verifier evaluates its Lean definitions on the same inputs.
+- `later_derivatives.py` emits second and third derivatives of the score, the
+  weighted mean and the detection step, the results of a first scoring call inside
+  `torch.func.hessian`, and gradients at full-scale samples.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
