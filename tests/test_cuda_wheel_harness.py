@@ -1,7 +1,13 @@
 """Unit tests for multi-architecture CUDA wheel harness parameterization without calling Modal or CUDA."""
+import contextlib
 import importlib.util
+import io
 from pathlib import Path
+import subprocess
+import sys
+import tempfile
 import unittest
+from unittest.mock import patch
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,9 +24,46 @@ modal_wheel = _load("modal_wheel_under_test", "experiments/cuda/modal_wheel.py")
 check_wheel = _load("check_wheel_under_test", "experiments/cuda/check_wheel.py")
 isolation = _load("isolation_under_test", "experiments/cuda/modal_isolation.py")
 decisions = _load("decisions_under_test", "experiments/cuda/decisions.py")
+with patch.dict(sys.modules, modal_wheel=modal_wheel):  # modal_stress imports it as a sibling script
+    modal_stress = _load("modal_stress_under_test", "experiments/cuda/modal_stress.py")
 
 CU126_IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
 CU130_IMAGE = "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44"
+
+
+class ModalStressLauncherTests(unittest.TestCase):
+    def test_hugging_face_route_refuses_a_gpu_choice(self):
+        for gpu in ("none", "A100-40GB"):
+            with self.subTest(gpu=gpu), patch.object(modal_stress, "run_hf") as job, \
+                    patch.object(modal_stress, "full_commit") as resolve, \
+                    contextlib.redirect_stderr(io.StringIO()), self.assertRaises(SystemExit):
+                modal_stress.main(["--commit", "HEAD", "--platform", "hf", "--gpu", gpu, "--run"])
+            job.assert_not_called()
+            resolve.assert_not_called()
+
+    def test_unpushed_commit_or_harness_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(modal_stress, "ROOT", Path(tmp)), \
+                patch.object(modal_stress, "stage") as stage, contextlib.redirect_stdout(io.StringIO()):
+            def git(*args):
+                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
+                                       "-c", "commit.gpgsign=false", *args],
+                                      cwd=tmp, check=True, capture_output=True, text=True).stdout.strip()
+
+            def commit():
+                git("commit", "-q", "--allow-empty", "-m", "c")
+                return git("rev-parse", "HEAD")
+
+            git("init", "-q")
+            pushed = commit()
+            git("update-ref", "refs/remotes/origin/main", pushed)
+            local = commit()
+            self.assertEqual(modal_stress.main(["--commit", pushed, "--harness", pushed]), 0)
+            stage.reset_mock()
+            for scorer, harness in ((local, pushed), (pushed, local)):
+                with self.subTest(scorer=scorer == local), self.assertRaisesRegex(ValueError, "No remote ref"):
+                    modal_stress.main(["--commit", scorer, "--harness", harness])
+            stage.assert_not_called()
+            self.assertEqual(modal_stress.main(["--commit", local, "--harness", local, "--allow-unpushed"]), 0)
 
 
 class ModalWheelHarnessTests(unittest.TestCase):

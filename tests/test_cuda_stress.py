@@ -237,11 +237,10 @@ class DefaultDeviceOnCPU(unittest.TestCase):
     def test_default_device_leaves_cpu_scores_unchanged(self):
         preds, target = (x[:2, :, :8192] for x in families()["random"])
         expected = scores_and_gradient(preds, target)
-        for device in ("meta", "cpu"):
-            with default_device(device):
-                result = outcome(lambda: scores_and_gradient(preds, target), expected)
-            report("default device on CPU inputs", setting=device, outcome=result)
-            self.assertEqual(result, "same", device)
+        with default_device("meta"):  # a "cpu" default could not differ from none
+            result = outcome(lambda: scores_and_gradient(preds, target), expected)
+        report("default device on CPU inputs", setting="meta", outcome=result)
+        self.assertEqual(result, "same")
         # Control: a window built on the default device, as a missing device=
         # argument would build it, is caught by the same probe.
         with patch.object(batch, "_calibrated_window", lambda device: power._calibrated_window(None)), \
@@ -278,18 +277,24 @@ class CudaStress(unittest.TestCase):
             }
             counts = {k: int((v & cell).sum()) for k, v in changed.items()}
             exponent = changed["exponent"] & cell
-            consequential = exponent & ((cpu_cells[3] != 0) | (cells[3] != 0) | (cpu_cells[4] != 0) | (cells[4] != 0))
             detected = ((cpu_pc > 0.5) != (pc > 0.5)) & retained
+            active = (cpu_cells[3] != 0) | (cells[3] != 0) | (cpu_cells[4] != 0) | (cells[4] != 0)
+            consequential = exponent & active
             batch_vs_scalar = worst(values_of(features, scores), expected)
             single_vs_scalar = worst(single, expected)
             clipping = [(r > 100, r < 0) for r in (scores.raw.cpu(), expected["raw"])]
             report("decisions and values", family=name, rows=len(reference), retained_frames=int(retained.sum()),
                    retained_cells=int(cell.sum()), changed=counts, consequential_exponent=int(consequential.sum()),
+                   sign_changes_with_probability_or_steps=int((changed["sign"] & cell & active).sum()),
                    sign_changes_per_row=(changed["sign"] & cell).flatten(1).sum(1).tolist(),
                    max_abs_signed_db_at_exponent_change=float(cells[0][exponent].abs().max()) if exponent.any() else 0.0,
                    detected_frames_changed=int(detected.sum()), batch_vs_scalar=batch_vs_scalar,
                    single_vs_scalar=single_vs_scalar,
                    cpu_batch_vs_scalar_raw=(cpu_scores.raw - expected["raw"]).abs().max().item())
+            # Sign and exponent changes are reported, not asserted: at near ties rounding
+            # alone sets the sign of signed_db, and kernels round differently
+            # (https://github.com/turian/torch2fmodel/issues/256). A changed exponent
+            # matters only where a probability or step is nonzero, which we do assert.
             with self.subTest(name):
                 self.assertEqual((counts["trunc"], counts["level"], int(detected.sum())), (0, 0, 0))
                 self.assertEqual(int(consequential.sum()), 0)
@@ -311,7 +316,7 @@ class CudaStress(unittest.TestCase):
             report("gradient against CPU", family=name, samples=cpu.numel(), outside_budget=int(miss.sum()),
                    outside_budget_per_row=per_row, max_abs=(dev - cpu).abs().max().item(),
                    scale=cpu.abs().max().item())
-            if name == "random":
+            if name != "hop-periodic":  # a characterization: https://github.com/turian/torch2fmodel/issues/335
                 with self.subTest(name):
                     self.assertEqual(int(miss.sum()), 0)
         # #336: normalized +1 clamps forward to 32767 counts while passing the gradient at 32767/32768.
@@ -436,19 +441,44 @@ class CudaStress(unittest.TestCase):
 
     def test_chunk_frames(self):
         preds, target = self.small_device
-        chunks = {}
-        for chunk in (1, 3, 7, 64):
+        # As in test_gradient_paths.py, the bound is relative to each row's largest derivative.
+        bound = 1e-9 * self.expected[1].abs().amax((1, 2), keepdim=True)
+        self.assertTrue((bound > 0).any())  # a clipped row has a zero gradient and must keep it
+
+        def compare(chunk):
             scores, gradient = scores_and_gradient(preds, target, chunk_frames=chunk)
-            chunks[chunk] = dict(scores=bitwise(scores, self.expected[0]), gradient=bitwise(gradient, self.expected[1]),
-                                 max_score=(scores - self.expected[0]).abs().max().item(),
-                                 max_gradient=(gradient - self.expected[1]).abs().max().item(),
-                                 gradient_in_budget=bool(torch.isclose(gradient, self.expected[1], atol=GRAD_ATOL,
-                                                                       rtol=GRAD_RTOL).all()))
+            difference = (gradient - self.expected[1]).abs()
+            return dict(scores=bitwise(scores, self.expected[0]), gradient=bitwise(gradient, self.expected[1]),
+                        max_score=(scores - self.expected[0]).abs().max().item(),
+                        max_gradient=difference.max().item(), gradient_in_budget=bool((difference <= bound).all()))
+
+        chunks = {chunk: compare(chunk) for chunk in (1, 3, 7, 64)}
         report("chunk_frames against 16", chunks=chunks)
         # CPU chunk changes already move ordinary scores by ulps (#306), so we
-        # hold the device to the preregistered score and gradient budgets.
+        # hold the device to the preregistered score budget and the gradient bound.
         self.assertTrue(all(c["max_score"] <= BUDGET["clipped"] and c["gradient_in_budget"] for c in chunks.values()),
                         chunks)
+
+        # Control: dropping the test stream's temporal history at each chunk
+        # boundary leaves scores in budget, and the gradient bound must catch it.
+        boundary = False
+
+        def spread(current, filtered, retention, original=batch._temporal_spread):
+            nonlocal boundary
+            if boundary and torch.is_grad_enabled():  # the reference stream runs without grad
+                filtered, boundary = filtered.detach(), False
+            return original(current, filtered, retention)
+
+        def detect(*args, original=batch._detection, **kwargs):
+            nonlocal boundary
+            boundary = True
+            return original(*args, **kwargs)
+
+        with patch.object(batch, "_temporal_spread", spread), patch.object(batch, "_detection", detect):
+            mutant = compare(3)
+        report("chunk_frames detach control", mutant=mutant)
+        self.assertLessEqual(mutant["max_score"], BUDGET["clipped"])
+        self.assertFalse(mutant["gradient_in_budget"], mutant)
 
     @unittest.skipUnless(CUDA, "CUDA memory statistics")
     def test_peak_memory(self):

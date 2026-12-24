@@ -31,6 +31,16 @@ def full_commit(revision):
     return sha
 
 
+def require_pushed(sha):
+    """Refuse a commit that no remote-tracking ref of this checkout contains."""
+    refs = subprocess.run(["git", "for-each-ref", "--count=1", f"--contains={sha}", "refs/remotes"], cwd=ROOT,
+                          check=True, capture_output=True, text=True).stdout
+    if not refs:
+        raise ValueError(f"No remote ref contains {sha}. Fetch it into one, e.g. "
+                         "git fetch origin pull/N/head:refs/remotes/origin/pr/N, "
+                         "or pass --allow-unpushed to run a local mutant")
+
+
 def stage(directory, commit, harness):
     for name, sha, paths in (("scorer", commit, ["torch2fmodel"]), ("harness", harness, ["tests", "experiments/cuda"])):
         (directory / name).mkdir()
@@ -91,19 +101,33 @@ def run_hf(args):
     return status
 
 
-if __name__ == "__main__":
+def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--commit", required=True, help="Scorer revision (any commit in this checkout)")
+    parser.add_argument("--commit", required=True, help="Scorer revision (in a remote ref of this checkout)")
     parser.add_argument("--harness", default="HEAD", help="Revision that supplies tests/ (default HEAD)")
-    parser.add_argument("--gpu", choices=["A100-40GB", "none"], default="A100-40GB",
-                        help="Modal GPU; none runs the battery on CPU as a dry run")
+    parser.add_argument("--allow-unpushed", action="store_true",
+                        help="Accept a --commit or --harness that no remote ref contains, such as a local mutant")
+    parser.add_argument("--gpu", choices=["A100-40GB", "none"],
+                        help="Modal GPU (default A100-40GB); none runs the battery on CPU as a dry run")
     parser.add_argument("--platform", choices=["modal", "hf"], default="modal")
     parser.add_argument("--run", action="store_true", help="Allocate the metered sandbox or job after staging")
     parser.add_argument("tests", nargs="*", help="unittest targets, default tests/test_cuda_stress.py")
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
+    if args.platform == "hf" and args.gpu is not None:
+        parser.error("--platform hf always rents one t4-small GPU and takes no --gpu; "
+                     "use --platform modal --gpu none for a CPU dry run")
+    args.gpu = args.gpu or "A100-40GB"
     args.commit, args.harness = full_commit(args.commit), full_commit(args.harness)
+    if not args.allow_unpushed:
+        require_pushed(args.commit)
+        require_pushed(args.harness)
     with tempfile.TemporaryDirectory() as tmp:
         stage(Path(tmp), args.commit, args.harness)
         print(f"Staged scorer {args.commit} and harness {args.harness}", flush=True)
         if args.run:
-            raise SystemExit(run_hf(args) if args.platform == "hf" else run_modal(args, Path(tmp)))
+            return run_hf(args) if args.platform == "hf" else run_modal(args, Path(tmp))
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
