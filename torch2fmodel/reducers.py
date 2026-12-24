@@ -1177,9 +1177,9 @@ class _SafeLog10Mean(torch.autograd.Function):
     def forward(total: torch.Tensor, mean: torch.Tensor) -> torch.Tensor:
         with _cuda_device_guard(mean.device):
             # The added term is zero. torch.export.draft_export keeps these operations and
-            # drops our backward, so they must carry d/dtotal = 1 / (total * ln(10)) themselves.
+            # drops our backward, so they must carry the derivatives by total themselves.
             frozen = total.detach()
-            return torch.log10(mean) + (total - frozen) / (frozen * _LN10)
+            return torch.log10(mean + (total - frozen) * (mean / frozen))
 
     @staticmethod
     def setup_context(ctx, inputs, output):
