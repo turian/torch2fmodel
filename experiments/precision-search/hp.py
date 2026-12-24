@@ -222,20 +222,26 @@ class Ref:
             self.ch.append(rows)
 
 
-def score(refs, test, stats=None):
-    """test: per channel list of mp samples."""
+def score(refs, test, stats=None, trace=None):
+    """Score per-channel lists of samples. Append each signed gap behind |.| and max to trace."""
     mods, pats = [], []
     for c, x in enumerate(test):
         x = x + [ZERO] * 4096
         f = [ZERO] * NB
         st = [(ZERO,) * 3] * NB
         mm, pp = [], []
+        if trace is not None:
+            trace.append(dict(change=[], pattern=[], carry=[]))
         for i in range(refs.stop):
             es = excitation(power(x[i * 1024 : i * 1024 + N]), stats)
             pt, f = temporal(es, f, stats)
             old = st
             pat, st = modstep(es, st)
             rp = refs.ch[c][i][1]
+            if trace is not None:
+                trace[-1]["change"].append([float(b[0] - a[0]) for a, b in zip(old, st)])
+                trace[-1]["pattern"].append([float(a - b) for a, b in zip(pat, rp)])
+                trace[-1]["carry"].append([float(a - b) for a, b in zip(f, es)])
             if stats is not None:
                 for a, b in zip(pat, rp):
                     stats["mod_tie" if a == b else "mod_test>" if a > b else "mod_ref>"] += 1

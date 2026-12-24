@@ -1,6 +1,7 @@
 """Compare the scorer and its first two directional derivatives with the high-precision version."""
 
-import collections, json, os, random, sys, time, traceback
+import collections, json, math, os, random, sys, time, traceback
+from types import SimpleNamespace as Clip
 import torch
 import hp
 from hp import M
@@ -68,98 +69,159 @@ def make(rng, g, fam):
 
 
 H = M(2) ** -80
+# Absolute limit for the raw score, and relative limits for the first and second derivatives.
+VALUE, FIRST, SECOND = 1e-8, 1e-8, 1e-6
 
 
-def run(seed, symmetric=False, bump=0.0):
-    """Compare one clip. For controls, give both channels one direction, or scale the second by 1 + bump."""
+def load(seed):
+    """Generate the clip, its batch layout and the ingredients of its direction."""
     rng = random.Random(seed)
     g = torch.Generator().manual_seed(seed)
     fam = FAM[seed % len(FAM)]
     ref, t = make(rng, g, fam)
-    x = t.clone().requires_grad_()
-    # Half the clips share a batch with a neighbour at a very different scale.
     pair = rng.random() < 0.5
-    other = (t.flip(-1) * 1e-6).clamp(-32768, 32767)
-    order = (lambda a, b: torch.stack((a, b))) if pair else (lambda a, b: a[None])
-    s, f, rows = _score_details_batch(
-        order(ref, ref.roll(5000, -1)), order(x, other), chunk_frames=rng.choice((1, 7, 16))
-    )
-    raw = s.raw[0]
-    plan = rows.plans[0]
-    if not plan.retained:
-        return dict(seed=seed, fam=fam, skip="empty")
-    (grad,) = torch.autograd.grad(raw, x, create_graph=True)
-    y = t.clone().requires_grad_()
-    r2 = scalar_score(ref, y).raw
-    (g2,) = torch.autograd.grad(r2, y)
-    v = torch.randn(t.shape, generator=g, dtype=torch.float64)
+    chunk = rng.choice((1, 7, 16))
+    noise = torch.randn(t.shape, generator=g, dtype=torch.float64)
     kind = rng.choice(("randn", "grad", "local", "self"))
-    gd = grad.detach()
-    if kind == "grad" and gd.norm() > 0:
-        v = gd / gd.abs().max()
-    if kind == "local":
-        a = rng.randint(0, 20) * 1024
-        m = torch.zeros_like(v)
-        m[:, a : a + 1024] = 1
-        v = v * m
-    if kind == "self" and t.abs().max() > 0:
-        v = t / t.abs().max()
-    if symmetric:
-        v = v.clone()
-        v[1] = v[0]
-    if bump:
-        v = v.clone()
-        v[1] = v[1] * (1 + bump)
-    gv = (gd * v).sum().item()
-    gv2 = (g2 * v).sum().item()
-    hv = torch.autograd.grad((grad * v).sum(), x, allow_unused=True)[0] if grad.requires_grad else None
-    vhv = (hv * v).sum().item() if hv is not None else 0.0
-    st = collections.Counter()
-    R = hp.Ref(ref.tolist(), plan.retained.start, plan.retained.stop)
-    T = [[M(a) for a in c] for c in t.tolist()]
-    V = [[M(a) for a in c] for c in v.tolist()]
-    f0, m0, b0 = hp.score(R, T, st)
-    # The tangent of tiny inputs needs a step below their magnitude.
-    h = H * M(max(t.abs().max().item(), 1e-9)) / M(max(v.abs().max().item(), 1e-30))
-    fp = hp.score(R, [[a + h * b for a, b in zip(p, q)] for p, q in zip(T, V)])[0]
-    fm = hp.score(R, [[a - h * b for a, b in zip(p, q)] for p, q in zip(T, V)])[0]
-    dr, dl, d2 = float((fp - f0) / h), float((f0 - fm) / h), float((fp - 2 * f0 + fm) / h / h)
-    scale = max((gd * v).abs().sum().item(), abs(dr), abs(dl))
-    sc2 = max((hv * v).abs().sum().item() if hv is not None else 0, 0)
-    kink = abs(dr - dl) > 1e-15 * scale
-    lo, hi = min(dr, dl), max(dr, dl)
-    out = lambda z: max(lo - z, z - hi, 0) / scale if scale else 0.0
-    fin = all(map(lambda q: torch.isfinite(q).all().item(), (gd, g2) + ((hv,) if hv is not None else ())))
+    start = rng.randint(0, 20) * 1024 if kind == "local" else 0
     same = t.shape[0] == 2 and torch.equal(t[0], t[1]) and torch.equal(ref[0], ref[1])
-    apart = (v[0] - v[1]).abs().max().item() if same else None
+    return Clip(
+        seed=seed, fam=fam, ref=ref, t=t, pair=pair, chunk=chunk, noise=noise, kind=kind, start=start, same=same
+    )
+
+
+def direction(c, grad):
+    if c.kind == "grad" and grad.norm() > 0:
+        return grad / grad.abs().max()
+    if c.kind == "local":
+        m = torch.zeros_like(c.noise)
+        m[:, c.start : c.start + 1024] = 1
+        return c.noise * m
+    if c.kind == "self" and c.t.abs().max() > 0:
+        return c.t / c.t.abs().max()
+    return c.noise
+
+
+def batch_side(c, v=None):
+    """Differentiate the batch scorer once and twice along v."""
+    x = c.t.clone().requires_grad_()
+    # Half the clips share a batch with a neighbour at a very different scale.
+    other = (c.t.flip(-1) * 1e-6).clamp(-32768, 32767)
+    order = (lambda a, b: torch.stack((a, b))) if c.pair else (lambda a, b: a[None])
+    s, f, rows = _score_details_batch(order(c.ref, c.ref.roll(5000, -1)), order(x, other), chunk_frames=c.chunk)
+    (grad,) = torch.autograd.grad(s.raw[0], x, create_graph=True)
+    first = grad.detach()
+    v = direction(c, first) if v is None else v
+    hv = torch.zeros_like(first)
+    if grad.requires_grad:
+        (curve,) = torch.autograd.grad((grad * v).sum(), x, allow_unused=True)
+        hv = hv if curve is None else curve
+    return Clip(
+        raw=s.raw[0].item(),
+        clip=s.clipped[0].item(),
+        mod=f.avg_mod_diff_1b[0].item(),
+        adb=f.adb_b[0].item(),
+        plan=rows.plans[0],
+        v=v,
+        first=(first * v).sum().item(),
+        first_size=(first * v).abs().sum().item(),
+        second=(hv * v).sum().item(),
+        second_size=(hv * v).abs().sum().item(),
+        finite=bool(torch.isfinite(first).all() and torch.isfinite(hv).all()),
+    )
+
+
+def scalar_side(c, v):
+    y = c.t.clone().requires_grad_()
+    raw = scalar_score(c.ref, y).raw
+    (g,) = torch.autograd.grad(raw, y)
+    size = (g * v).abs().sum().item()
+    return Clip(raw=raw.item(), first=(g * v).sum().item(), first_size=size, finite=bool(torch.isfinite(g).all()))
+
+
+def exact_side(c, v, plan, stats=None, trace=None):
+    """Difference the high-precision score on both sides."""
+    refs = hp.Ref(c.ref.tolist(), plan.retained.start, plan.retained.stop)
+    T = [[M(a) for a in row] for row in c.t.tolist()]
+    V = [[M(a) for a in row] for row in v.tolist()]
+    f0, m0, b0 = hp.score(refs, T, stats, trace)
+    # The tangent of tiny inputs needs a step below their magnitude.
+    h = H * M(max(c.t.abs().max().item(), 1e-9)) / M(max(v.abs().max().item(), 1e-30))
+    fp = hp.score(refs, [[a + h * b for a, b in zip(p, q)] for p, q in zip(T, V)])[0]
+    fm = hp.score(refs, [[a - h * b for a, b in zip(p, q)] for p, q in zip(T, V)])[0]
+    d2 = float((fp - 2 * f0 + fm) / h / h)
+    return Clip(raw=f0, mod=m0, adb=b0, right=float((fp - f0) / h), left=float((f0 - fm) / h), second=d2)
+
+
+def compare(b, s, e):
+    """Return the relative errors of the batch (b) and scalar (s) results against the exact ones (e)."""
+    scale = max(b.first_size, s.first_size, abs(e.right), abs(e.left)) or 1.0
+    lo, hi = min(e.right, e.left), max(e.right, e.left)
+    kink = hi - lo > 1e-15 * scale
+    outside = lambda z: max(lo - z, z - hi, 0.0) / scale if math.isfinite(z) else math.inf
+    second = abs(b.second - e.second) / max(b.second_size, abs(e.second), 1e-300)
+    return dict(
+        eval=abs(float(M(b.raw) - e.raw)),
+        evals=abs(float(M(s.raw) - e.raw)),
+        emod=abs(float(M(b.mod) - e.mod)),
+        eadb=abs(float(M(b.adb) - e.adb)),
+        e1=outside(b.first),
+        e1s=outside(s.first),
+        split=abs(b.first - s.first) / scale,  # Batch against scalar.
+        e2=None if kink else second,
+        kink=kink,
+        finite=b.finite and s.finite,
+        dr=e.right,
+        dl=e.left,
+        got=b.first,
+        got_scalar=s.first,
+        scale=scale,
+        d2=e.second,
+        got2=b.second,
+        sc2=b.second_size,
+    )
+
+
+def within(error, limit):
+    """Reject NaN as well as a large error. None marks a check we did not make."""
+    return error is None or error <= limit
+
+
+def wrong(r):
+    """Return why no replay can excuse this clip, or None."""
+    if not r["finite"]:
+        return "nonfinite derivative"
+    if not (within(r["eval"], VALUE) and within(r["evals"], VALUE)):
+        return "wrong score"
+    if not within(r["split"], FIRST):
+        return "batch and scalar derivatives differ"
+    return None
+
+
+def agrees(r):
+    return within(r["e1"], FIRST) and within(r["e1s"], FIRST) and within(r["e2"], SECOND)
+
+
+def run(seed, symmetric=False, bump=0.0):
+    """Compare one clip. For controls, give both channels one direction, or scale the second by 1 + bump."""
+    c = load(seed)
+    b = batch_side(c)
+    if symmetric or bump:
+        v = b.v.clone()
+        v[1] = (v[0] if symmetric else v[1]) * (1 + bump)
+        b = batch_side(c, v)
+    stats = collections.Counter()
+    result = compare(b, scalar_side(c, b.v), exact_side(c, b.v, b.plan, stats))
     return dict(
         seed=seed,
-        fam=fam,
-        same_channels=same,
-        direction_apart=apart,
-        pair=pair,
-        kind=kind,
-        ch=t.shape[0],
-        raw=raw.item(),
-        clip=s.clipped[0].item(),
-        eval=abs(float(M(raw.item()) - f0)),
-        evals=abs(float(M(r2.item()) - f0)),
-        emod=abs(float(M(f.avg_mod_diff_1b[0].item()) - m0)),
-        eadb=abs(float(M(f.adb_b[0].item()) - b0)),
-        dr=dr,
-        dl=dl,
-        got=gv,
-        got_scalar=gv2,
-        scale=scale,
-        e1=out(gv),
-        e1s=out(gv2),
-        kink=kink,
-        d2=d2,
-        got2=vhv,
-        sc2=sc2,
-        e2=None if kink else abs(vhv - d2) / max(sc2, abs(d2), 1e-300),
-        finite=fin,
-        stats=dict(st),
+        fam=c.fam,
+        same_channels=c.same,
+        pair=c.pair,
+        kind=c.kind,
+        ch=c.t.shape[0],
+        raw=b.raw,
+        **result,
+        stats=dict(stats),
     )
 
 
@@ -200,12 +262,7 @@ if __name__ == "__main__":
         fams[r.get("fam", "error")] += 1
         if "error" in r:
             print("ERR", r["seed"], r["error"], flush=True)
-        elif "skip" not in r and (
-            not r["finite"]
-            or max(r["eval"], r["evals"]) > 1e-8
-            or max(r["e1"], r["e1s"]) > 1e-8
-            or (r["e2"] or 0) > 1e-6
-        ):
+        elif wrong(r) or not agrees(r):
             q = dict(r)
             q.pop("stats")
             print("FLAG", json.dumps(q), flush=True)
@@ -213,29 +270,6 @@ if __name__ == "__main__":
             break
     if n > 1:
         pool.terminate()
-    flagged = [r["seed"] for r in rows if "eval" in r and (max(r["e1"], r["e1s"]) > 1e-8 or (r["e2"] or 0) > 1e-6)]
-    import explain
-
-    with mp.Pool(n) as pool:
-        ex = pool.map(explain.explain, flagged, chunksize=1)
-    left = [e for e in ex if e["after"] > 1e-8 or e["after2"] > 1e-6]
-    # Identical channels tie in the maximum over channels. Giving both the same direction removes that kink.
-    ties = [e for e in left if e["same_channels"] and e["symmetric"] is not None and e["symmetric"] < 1e-6]
-    for e in ties:
-        print("CHANNEL TIE", json.dumps(e))
-    left = [e for e in left if e not in ties]
-    print(
-        "REPLAY flagged",
-        len(flagged),
-        "agree once decisions match",
-        len(ex) - len(left) - len(ties),
-        "of which first derivative only",
-        sum(e["kink"] for e in ex if e not in left and e not in ties),
-        "agree once channel directions match",
-        len(ties),
-        "left",
-        json.dumps(left),
-    )
     ok = [r for r in rows if "eval" in r]
     print(
         "CLIPS",
@@ -260,10 +294,15 @@ if __name__ == "__main__":
     )
     print("BRANCH events", dict(tot))
     print("BRANCH clips", dict(reach))
-    for k in ("eval", "evals", "emod", "eadb", "e1", "e1s", "e2"):
+    for k in ("eval", "evals", "emod", "eadb", "e1", "e1s", "split", "e2"):
         z = sorted(r[k] for r in ok if r[k] is not None)
         print(k, "median", z[len(z) // 2], "p99", z[int(len(z) * 0.99)], "max", z[-1])
     errors = sum("error" in r for r in rows)
-    bad = [r["seed"] for r in ok if not r["finite"] or max(r["eval"], r["evals"]) > 1e-8]
-    print("RESULT errors", errors, "wrong or nonfinite", bad, "unexplained", len(left))
-    sys.exit(bool(errors or bad or left or not ok))
+    bad = {r["seed"]: wrong(r) for r in ok if wrong(r)}
+    flagged = [r["seed"] for r in ok if not wrong(r) and not agrees(r)]
+    import explain
+
+    with mp.Pool(n) as pool:
+        unexplained = explain.report(pool.map(explain.explain, flagged, chunksize=1))
+    print("RESULT errors", errors, "wrong", bad, "unexplained", unexplained)
+    sys.exit(bool(errors or bad or unexplained or not ok))

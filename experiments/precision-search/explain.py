@@ -1,140 +1,182 @@
-"""Force Torch's |.| and max decisions to the high-precision ones, and see whether the derivative then agrees."""
+"""Decide whether rounding at a kink explains a clip whose derivatives differ from the exact ones.
 
-import sys, torch, clips, hp
-from torch2fmodel import batch as B
+We replay the clip twice. The first replay keeps Torch's own choices in each
+|.| and max, and must return the package's derivatives. The second makes the
+high-precision choices, and must return the exact derivatives.
+"""
+
+import json
+import sys
+
+import torch
+
+import clips
+import rounding
+from clips import FIRST, SECOND, agrees, within, wrong
+from torch2fmodel import batch
 from torch2fmodel.modulation import ModulationState, _SafePow03
 
-sgn = lambda q: (q > 0) - (q < 0)
+FAITHFUL = 1e-12  # The replay repeats the package's operations, so only accumulated rounding may differ.
+APART = 4 * 2.0**-52  # Two directions, each a gradient divided by its maximum, may differ by a few units.
+KINDS = ("change", "pattern", "carry")
+
+
+def verdict(r):
+    """Return a clip's cause, or why it stays unexplained."""
+    if wrong(r):
+        return "unexplained", wrong(r)
+    if agrees(r):
+        return "agrees", ""
+    if not (within(r["replay_first"], FAITHFUL) and within(r["replay_second"], FAITHFUL)):
+        return "unexplained", "the replay with Torch's own choices does not return the package's derivatives"
+    tie = r["symmetric"]
+    if tie and within(r["e1"], FIRST) and within(r["e1s"], FIRST) and 0 < r["apart"] <= APART:
+        if not wrong(tie) and agrees(tie):
+            return "identical channels", ""
+    if not r["flips"]:
+        return "unexplained", "no comparison went the other way"
+    if not r["worst"] <= 1:
+        return "unexplained", "a compared gap is further from the exact one than rounding allows"
+    if not (within(r["after_first"], FIRST) and within(r["after_second"], SECOND)):
+        return "unexplained", "the exact choices do not restore agreement"
+    return "rounding at a kink", ""
+
+
+def replay(c, v, stop, exact=None, limit=None):
+    """Differentiate again with the package's choices, or with the exact ones, and measure each flip."""
+    package_modulation, package_temporal = batch._modulation, batch._temporal_spread
+    calls = {"modulation": 0, "temporal": 0}
+    flips = dict.fromkeys(KINDS, 0)
+    notes = {}
+    error = [0.0]
+
+    def choose(kind, frame, gap, size):
+        """Return the sign to use for the first clip of the batch, given Torch's signed gap."""
+        own = torch.sign(gap)
+        if exact is None:
+            return own
+        true = exact[kind][:, frame]
+        allowed = limit[kind][:, frame]
+        missed = ((gap - true).abs() / allowed).max().item()  # Over every comparison, flipped or not.
+        if not missed <= error[0]:
+            error[0] = missed
+        flipped = own != torch.sign(true)
+        if flipped.any():
+            flips[kind] += int(flipped.sum())
+            total = gap.abs() + true.abs()  # Together no more than the error of the two compared values.
+            for name, measure in (("closest to its limit", total / allowed), ("widest relative gap", total / size)):
+                measure = torch.where(flipped, measure, 0.0)
+                at = int(measure.argmax())
+                if name not in notes or not measure.max().item() <= notes[name]["measure"]:
+                    row = dict(gap=gap, exact_gap=true, limit=allowed, value=size)
+                    row = {k: x.flatten()[at].item() for k, x in row.items()}
+                    notes[name] = dict(measure=measure.max().item(), kind=kind, frame=frame, band=at % 109, **row)
+        return torch.sign(true)
+
+    def modulation(ref_es, es, ref_state, state, retention, noise_weight):
+        frame = calls["modulation"]
+        calls["modulation"] += 1
+        with torch.no_grad():
+            _, weight, ref_pattern, own_pattern, next_ref, own = package_modulation(
+                ref_es, es, ref_state, state, retention, noise_weight
+            )
+            rise = torch.sign(own.compressed - state.compressed)
+            above = torch.sign(own_pattern - ref_pattern)
+            if frame < stop:
+                rise[0] = choose("change", frame, (own.compressed - state.compressed)[0], own.compressed[0])
+                above[0] = choose("pattern", frame, (own_pattern - ref_pattern)[0], own_pattern[0])
+        update = 1 - retention
+        compressed = _SafePow03.apply(es)
+        change = retention * state.change + (update * (48000 / 1024)) * (rise * (compressed - state.compressed))
+        average = retention * state.average + update * compressed
+        pattern = change / (1 + average / 0.3)
+        gap = above * (pattern - ref_pattern) / (1 + ref_pattern)
+        value = (100 / 109) * gap.cumsum(-1)[..., -1]
+        return value, weight, ref_pattern, pattern, next_ref, ModulationState(compressed, change, average)
+
+    def temporal(es, previous, retention):
+        out = package_temporal(es, previous, retention)
+        if not torch.is_grad_enabled():
+            return out
+        frame = calls["temporal"]
+        calls["temporal"] += 1
+        if exact is None or frame >= stop:
+            return out
+        with torch.no_grad():
+            gap = (out.filtered - es)[0]
+            side = choose("carry", frame, gap, es[0])
+            same = side == torch.sign(gap)
+        chosen = torch.where(side > 0, out.filtered[0], torch.where(side < 0, es[0], (out.filtered[0] + es[0]) / 2))
+        pattern = torch.where(same, out.pattern[0], chosen)
+        return type(out)(torch.cat((pattern[None], out.pattern[1:])), out.filtered)
+
+    batch._modulation, batch._temporal_spread = modulation, temporal
+    try:
+        return clips.batch_side(c, v), flips, notes, error[0]
+    finally:
+        batch._modulation, batch._temporal_spread = package_modulation, package_temporal
 
 
 def explain(seed):
-    log = {"change": [], "pattern": [], "carry": []}
-    rec = []
-    ms, tp, sc = hp.modstep, hp.temporal, hp.score
-
-    # Record decisions only in the first test-stream pass (stats given).
-    def score(refs, test, stats=None):
-        if stats is None:
-            return sc(refs, test)
-        chans = []
-
-        def modstep(es, st):
-            pat, out = ms(es, st)
-            chans[-1]["change"].append([sgn(o[0] - s[0]) for o, s in zip(out, st)])
-            i = len(chans[-1]["pattern"])
-            rp = refs.ch[len(chans) - 1][i][1]
-            chans[-1]["pattern"].append([sgn(a - b) for a, b in zip(pat, rp)])
-            return pat, out
-
-        def temporal(es, prev, stats=None):
-            if not any(prev):
-                chans.append(dict(change=[], pattern=[], carry=[]))
-            o = tp(es, prev, stats)
-            chans[-1]["carry"].append([sgn(a - e) for a, e in zip(o[1], es)])
-            return o
-
-        hp.modstep, hp.temporal = modstep, temporal
-        try:
-            return sc(refs, test, stats)
-        finally:
-            hp.modstep, hp.temporal = ms, tp
-            rec.extend(chans)
-
-    hp.score = score
-    try:
-        r = clips.run(seed)
-    finally:
-        hp.score = sc
-    D = {k: torch.tensor([c[k] for c in rec], dtype=torch.float64) for k in log}  # [channel, frame, band]
-    flips = {k: [0, 0.0] for k in log}
-    pos = [0, 0]
-
-    def note(k, x, a, b, s):
-        d = torch.sign(x) != s
-        if d.any():
-            flips[k][0] += int(d.sum())
-            flips[k][1] = max(flips[k][1], ((x.abs() / torch.maximum(a.abs(), b.abs()))[d]).max().item())
-
-    om, ot = B._modulation, B._temporal_spread
-
-    def mod(re, te, rs, ts, ret, nw):
-        i = pos[0]
-        pos[0] += 1
-        m, w, rp, tpat, nr, nt = om(re, te, rs, ts, ret, nw)
-        s, q = (torch.zeros_like(te) + 1 for _ in range(2))
-        if i < D["change"].shape[1]:
-            s[0], q[0] = D["change"][:, i], D["pattern"][:, i]
-        c = _SafePow03.apply(te)
-        d = c - ts.compressed
-        if i < D["change"].shape[1]:
-            note("change", d[0], c[0], ts.compressed[0], s[0])
-        ch = ret * ts.change + ((1 - ret) * hp_fps) * (s * d)
-        av = ret * ts.average + (1 - ret) * c
-        p = ch / (1 + av / 0.3)
-        e = p - rp
-        if i < D["change"].shape[1]:
-            note("pattern", e[0], p[0], rp[0], q[0])
-        return (100 / 109) * (q * e / (1 + rp)).cumsum(-1)[..., -1], w, rp, p, nr, ModulationState(c, ch, av)
-
-    hp_fps = 46.875
-
-    def tem(e, p, r):
-        o = ot(e, p, r)
-        if not torch.is_grad_enabled():
-            return o
-        i = pos[1]
-        pos[1] += 1
-        if i >= D["carry"].shape[1]:
-            return o
-        s = D["carry"][:, i]
-        x = (o.filtered - e)[0]
-        note("carry", x, o.filtered[0], e[0], s)
-        pick = torch.where(s > 0, o.filtered[0], torch.where(s < 0, e[0], o.pattern[0]))
-        return type(o)(torch.cat((pick[None], o.pattern[1:])), o.filtered)
-
-    B._modulation, B._temporal_spread = mod, tem
-    try:
-        q = clips.run(seed)
-    finally:
-        B._modulation, B._temporal_spread = om, ot
-    print(
-        seed,
-        r["fam"],
-        "e1 %.1e -> %.1e   e2 %.1e -> %.1e" % (r["e1"], q["e1"], r["e2"] or 0, q["e2"] or 0),
-        "kink",
-        r["kink"],
-        {k: (n, "%.1e" % v) for k, (n, v) in flips.items() if n},
-        flush=True,
-    )
-    sym = clips.run(seed, symmetric=True)["e2"] if r["same_channels"] else None
-    return dict(
+    c = clips.load(seed)
+    b = clips.batch_side(c)
+    s = clips.scalar_side(c, b.v)
+    trace = []
+    e = clips.exact_side(c, b.v, b.plan, trace=trace)
+    r = clips.compare(b, s, e)
+    stop = b.plan.retained.stop
+    exact = {k: torch.tensor([row[k] for row in trace], dtype=torch.float64) for k in KINDS}
+    own, *_ = replay(c, b.v, stop)
+    forced, flips, notes, error = replay(c, b.v, stop, exact, rounding.limits(c.ref, c.t, stop))
+    after = clips.compare(forced, s, e)
+    r.update(
         seed=seed,
-        fam=r["fam"],
-        kink=r["kink"],
-        same_channels=r["same_channels"],
-        direction_apart=r["direction_apart"],
-        symmetric=sym,
-        before=r["e1"],
-        after=q["e1"],
-        after2=q["e2"] or 0,
-        d2=q["d2"],
-        dj=q["dr"] - q["dl"],
-        maxflip=max((v for n, v in flips.values()), default=0),
+        fam=c.fam,
+        replay_first=abs(own.first - b.first) / r["scale"],
+        replay_second=abs(own.second - b.second) / (b.second_size or 1.0),
+        flips=sum(flips.values()),
+        by_kind=flips,
+        worst=error,
+        notes=notes,
+        after_first=after["e1"],
+        after_second=after["e2"],
+        symmetric=None,
+        apart=None,
     )
+    if c.same:
+        v = b.v.clone()
+        v[1] = v[0]
+        r["apart"] = (b.v[0] - b.v[1]).abs().max().item()
+        r["symmetric"] = clips.compare(clips.batch_side(c, v), clips.scalar_side(c, v), clips.exact_side(c, v, b.plan))
+    r["cause"], r["reason"] = verdict(r)
+    return r
+
+
+def report(results):
+    """Print each clip and return the seeds that stay unexplained."""
+    count = dict.fromkeys(("agrees", "rounding at a kink", "identical channels", "unexplained"), 0)
+    show = lambda x: "none" if x is None else f"{x:.1e}"
+    for r in results:
+        count[r["cause"]] += 1
+        print(
+            f"CAUSE {r['seed']} {r['fam']} | {r['cause']} {r['reason']}"
+            f"| first {show(r['e1'])} scalar {show(r['e1s'])} second {show(r['e2'])}"
+            f"| own choices {show(r['replay_first'])} {show(r['replay_second'])}"
+            f"| exact choices {show(r['after_first'])} {show(r['after_second'])}"
+            f"| flips {r['flips']} largest gap error {r['worst']:.2g} of limit",
+            f"| directions {r['apart']:.1e} apart" if r["symmetric"] else "",
+        )
+        if r["cause"] == "unexplained":
+            print("UNEXPLAINED", json.dumps(r))
+        elif r["flips"]:
+            for name, note in r["notes"].items():
+                print("   ", name, json.dumps(note))
+    print("CAUSES", len(results), json.dumps(count))
+    return [r["seed"] for r in results if r["cause"] == "unexplained"]
 
 
 if __name__ == "__main__":
     import multiprocessing as mp
 
     with mp.Pool() as pool:
-        rows = pool.map(explain, map(int, sys.argv[1].split(",")), chunksize=1)
-    matched = [r for r in rows if r["after"] <= 1e-8 and r["after2"] <= 1e-6]
-    ties = [r for r in rows if r not in matched and r["same_channels"] and r["symmetric"] < 1e-6]
-    for r in ties:
-        print(
-            f"CHANNEL TIE {r['seed']} directions {r['direction_apart']:.1e} apart, "
-            f"second {r['after2']:.1e} -> {r['symmetric']:.1e} once equal"
-        )
-    left = [r["seed"] for r in rows if r not in matched and r not in ties]
-    print("REPLAY", len(rows), "agree once decisions match", len(matched), "channel ties", len(ties), "left", left)
-    sys.exit(bool(left))
+        sys.exit(bool(report(pool.map(explain, map(int, sys.argv[1].split(",")), chunksize=1))))
