@@ -312,16 +312,17 @@ inside a non-reentrant one. We detect the active backward
 graph task with `torch._C._current_graph_task_id() != -1`. During that task,
 `forward` runs unchanged, which preserves the exact autograd graph and saved
 tensors, and then restores persistent state (`sum_score`, `total`,
-`update_count`, cached outputs and flags). A direct `update` scores again and
-is rolled back the same way. Selective checkpointing needs this: it hands saved
-results to operations by their order, so a skipped call would silently change the
-gradient. PyTorch exposes no public checkpoint-recomputation predicate, so
+`update_count`, cached outputs and flags). Direct `update` calls return without
+accumulating. Selective checkpointing hands saved results to operations by their
+order, so a direct `update`, and `compute()` outside `forward`, run outside torch
+dispatch modes. Neither selective checkpointing nor your own dispatch mode sees
+their operations. PyTorch exposes no public checkpoint-recomputation predicate, so
 this check has three scope limits.
 
 - Calls inside a tensor or module backward hook, or inside a custom
   `torch.autograd.Function.backward`, also see an active graph task. `forward`
   still returns the batch mean, but persistent state updates are skipped and
-  `update` leaves the metric unchanged.
+  `update` is a no-op.
 - A `compute()` inside a checkpointed region reads the totals again on
   recomputation. Do not change the metric between the forward and backward pass
   if the gradient depends on that value.

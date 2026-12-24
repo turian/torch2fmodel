@@ -1,7 +1,7 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
 import copy
-import importlib.util
 from functools import partial
+import importlib.util
 import inspect
 import os
 import pickle
@@ -554,14 +554,20 @@ class MetricCheckpointRecomputation(unittest.TestCase):
             self.assertTrue(torch.equal(metric.sum_score, ref_metric.sum_score))
             self.assertTrue(torch.equal(y.grad, y_ref.grad))
 
-    def test_selective_checkpoint_around_the_metric_keeps_the_gradient(self):
+    def test_selective_checkpoint_around_the_metric_keeps_gradient_and_totals(self):
         # Selective checkpointing hands saved results to operations by their order. A
-        # recomputation that runs fewer operations than the forward pass gives the
-        # later ones another operation's result, and the gradient changes silently.
+        # recomputation that runs fewer operations than the forward pass gives later
+        # ones another operation's result, and a saved clone of the running totals
+        # would roll them back to before the batch.
         preds, target = self._pairs()
 
-        def policy(context, op, *args, **kwargs):
+        def save_all(context, op, *args, **kwargs):
             return CheckpointPolicy.MUST_SAVE
+
+        def save_divisions(context, op, *args, **kwargs):
+            if str(op) == "aten.div.Tensor":
+                return CheckpointPolicy.MUST_SAVE
+            return CheckpointPolicy.PREFER_RECOMPUTE
 
         def later(x):
             y = x * x
@@ -579,7 +585,13 @@ class MetricCheckpointRecomputation(unittest.TestCase):
         def compute(metric, x):
             return metric.compute().to(x.dtype) * later(x)
 
-        for region in (update, forward, compute):
+        def compute_then_divide(metric, x):
+            mean = metric.compute()
+            quotient = x.double().square().sum() / x.numel()
+            return quotient.square() * mean
+
+        for region, policy in ((update, save_all), (forward, save_all), (compute, save_all),
+                               (compute_then_divide, save_divisions)):
             with self.subTest(region=region.__name__):
                 results = []
                 for checkpointed in (False, True):
@@ -593,9 +605,15 @@ class MetricCheckpointRecomputation(unittest.TestCase):
                     else:
                         out = region(metric, x)
                     out.backward()
-                    results.append((out.detach(), x.grad, metric.sum_score, metric.total))
-                for plain, got in zip(*results):
-                    self.assertTrue(torch.equal(plain, got), (plain, got))
+                    results.append({
+                        "score": out.detach(), "gradient": x.grad,
+                        "sum_score": metric.sum_score, "total": metric.total,
+                        "update_count": torch.tensor(metric.update_count),
+                        "compute": metric.compute(),
+                    })
+                plain, got = results
+                self.assertEqual(
+                    [name for name in plain if not torch.equal(plain[name], got[name])], [])
 
     def test_checkpoint_merge_state_after_backward(self):
         preds, target = self._pairs()
