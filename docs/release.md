@@ -407,7 +407,8 @@ on any failed or missing required gate. After approval of the targets, notes
 and hashes, recheck the live qualification and push the Torch tag first. On
 interruption, verify existing targets and resume only missing steps. Never
 replace a tag. Write the approved tag message to a file first, including any
-notable release and verification timings.
+notable release and verification timings. We pass `--cleanup=whitespace` because
+Git otherwise drops message lines that start with `#`.
 
 ```sh
 test "$mode" = public
@@ -415,7 +416,7 @@ test "$tag" = "v$version"
 test -s "${notes:?approved Torch notes}"
 test -s "${tag_message:?approved tag message file}"
 test "$commit" = "$(gh api "repos/$repo/commits/main" --jq .sha)"
-TZ=UTC git tag -a "$tag" "$commit" -F "$tag_message"
+TZ=UTC git tag -a "$tag" "$commit" --cleanup=whitespace -F "$tag_message"
 git push "https://github.com/$repo.git" "refs/tags/$tag"
 test "$commit" = "$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha)"
 ```

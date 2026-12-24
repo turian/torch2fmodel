@@ -34,6 +34,7 @@ on:
       - 'THIRD_PARTY_NOTICES.md'
       - 'README.md'
       - 'PACKAGE.md'
+      - 'docs/release.md'
       - 'scripts/check_*.py'
       - 'scripts/test_check_dist.py'
       - 'scripts/test_check_installed.py'
