@@ -24,8 +24,9 @@ def two_f_model_details_straight_through(
     derivative. Here the difference passes through as if it were not truncated.
     The result is the derivative of the score with every truncation error held
     fixed, for first and second derivatives. It is **not** the derivative of the
-    score, so finite differences disagree with it. The released functions keep
-    the true derivative. Differentiate ``raw``, because ``clipped`` is flat
+    score, so finite differences disagree with it. The released functions do not
+    change. Samples above 32767/32768 get the same boundary slope from both.
+    Differentiate ``raw``, because ``clipped`` is flat
     outside ``[0, 100]``. Where a band differs by less than 1 dB, the truncated
     level is zero and nothing passes through.
 
@@ -49,17 +50,8 @@ def two_f_model_details_straight_through(
     https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md
 
     Arguments, ``torch.func`` and ``torch.compile`` support match
-    ``two_f_model_details``. A waveform that collects gradients from outside a
-    ``torch.func`` transform raises ``RuntimeError`` inside one.
+    ``two_f_model_details``.
     """
-    details = _details(
+    return _details(
         reference, degraded, fs=fs, channel_dim=channel_dim, chunk_frames=chunk_frames, straight_through=True,
     )
-    # PyTorch would fail later, in backward, with an unrelated assertion.
-    # A checkpoint that recomputes during a mapped backward pass is safe.
-    functorch = torch._C._functorch
-    if (functorch.maybe_current_level() is not None and details.raw.requires_grad
-            and torch._C._current_graph_task_id() == -1
-            and not functorch.is_functorch_wrapped_tensor(details.raw)):
-        raise RuntimeError("Pass degraded as an argument of the torch.func transform, or score outside it")
-    return details

@@ -233,7 +233,8 @@ complementary losses instead of optimizing torch2fmodel standalone.
 
 `torch2fmodel.experimental.two_f_model_details_straight_through` offers that
 estimator as an explicit option. It returns the same scores with a surrogate
-gradient, which is not the derivative of the score. On 15 held-out ODAQ originals,
+gradient, which is not the derivative of the score. No release through 0.9.6 has
+it. On 15 held-out ODAQ originals,
 [it raised waveform SNR by 0.40 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
 (95% interval 0.20 to 0.57). That advantage showed only on synthetic damage. On
 ODAQ damage (coding artifacts and dialogue separation) it was inconclusive.

@@ -688,7 +688,7 @@ cover level and Zimtohrli.
 [`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
 returns the same scores as `two_f_model_details` with a surrogate gradient that
 passes through the truncation. It is not the derivative of the score, and the
-default gradient does not change. We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+default gradient does not change. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
 in excerpts of 15 held-out ODAQ originals, with ODAQ damage (coding artifacts and dialogue
 separation) and three synthetic kinds:
 

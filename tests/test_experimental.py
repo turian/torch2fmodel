@@ -234,7 +234,7 @@ class StraightThrough(unittest.TestCase):
         product, = torch.autograd.grad((slope * direction).sum(), x)
         self.assertClose(product, _curvature(surrogate, self.target, self.preds, direction, channel_dim=1))
 
-    def test_torch_func_matches_backward_and_vmap_is_refused(self):
+    def test_torch_func_matches_backward_and_unsupported_vmap_raises(self):
         target, preds = self.target[0, 0], self.preds[0, 0]
 
         def raw(x):
@@ -250,11 +250,11 @@ class StraightThrough(unittest.TestCase):
         self.assertClose(mapped, weights[:, None] * gradient)
         with torch.no_grad():
             self.assertTrue(same_bits(torch.func.vmap(lambda w: w * raw(x))(weights), weights * raw(x)))
-        with self.assertRaisesRegex(RuntimeError, "or score outside it"):
-            torch.func.vmap(lambda w: w * raw(x))(weights)
-        # Torch 2.8 raises its own error for the checkpoint before our refusal runs.
-        with self.assertRaises(RuntimeError):
-            torch.func.vmap(lambda w: w * checkpoint(raw, x, use_reentrant=False, determinism_check="none"))(weights)
+        # PyTorch cannot carry the gradient of x out of vmap. It must raise, in forward or
+        # backward depending on its version, and never return a wrong gradient.
+        for score in (raw, lambda x: checkpoint(raw, x, use_reentrant=False, determinism_check="none")):
+            with self.assertRaises((RuntimeError, AssertionError)):
+                torch.autograd.grad(torch.func.vmap(lambda w: w * score(x))(weights).sum(), x)
 
     def test_a_released_call_during_a_surrogate_call_keeps_its_own_gradient(self):
         args = self.target[0], self.preds[0]
