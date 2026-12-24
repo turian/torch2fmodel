@@ -977,8 +977,12 @@ def avg_mod_diff_1b(modulation: torch.Tensor, weights: torch.Tensor, *,
     warmup_frames is McGill's Nwup argument, measured in 1024-sample hops at
     48 kHz. Frame zero here is the first retained frame. An empty eligible
     interval gives zero; a channel with eligible frames but zero total weight
-    yields NaN, as in the historical routine. Products, accumulated totals
-    and the resulting channel average must fit in float64.
+    yields NaN, as in the historical routine.
+
+    Each eligible product, each channel's sums in chronological order and the
+    sum of the two channel means, taken before the arithmetic mean halves it,
+    must fit in float64. A ValueError for overflow in either channel takes
+    precedence over the NaN of a zero-weight channel.
     """
     _check(modulation, "modulation", 2)
     _check(weights, "weights", 2)
@@ -1195,7 +1199,8 @@ def adb_b(probability: torch.Tensor, steps: torch.Tensor) -> torch.Tensor:
     ADB uses its own strict probability threshold and no modulation delay.
     On a fixed detected mask the positive-mean branch differentiates through
     its steps. The discrete predicate supplies no gradient to probability.
-    A positive total and its mean must be representable in float64.
+    The chronological sum of the detected steps must fit in float64, and the
+    mean of a positive sum must not round to zero.
     """
     _check(probability, "probability", 1)
     _check(steps, "steps", 1)
