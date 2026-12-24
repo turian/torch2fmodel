@@ -77,21 +77,31 @@ class DependencyRefs(unittest.TestCase):
             dependencies.check_build_backend(root, files)
 
     def test_release_build_without_the_hash_check_fails(self):
-        def workflow(run, extra=None, **conditions):
-            jobs = {dependencies.RELEASE_JOB: {**conditions, "steps": [{"uses": "x"}, {"run": run}]}}
+        local = "./.github/actions/locked-python"
+        setup = "astral-sh/setup-uv@" + "a" * 40
+        action = {"runs": {"steps": [{"uses": setup, "with": {"enable-cache": "${{ inputs.cache }}"}}]}}
+        off = {"uses": local, "with": {"cache": "false"}}
+
+        def workflow(run, extra=None, before=(off,), **conditions):
+            jobs = {dependencies.RELEASE_JOB: {**conditions, "steps": [*before, {"run": run}]}}
             return {"jobs": jobs | (extra or {})}
 
         sdist, wheel = dependencies.RELEASE_COMMANDS
         good = f"uv lock --check  # comment\n{sdist}\n{wheel}\necho done"
         options = f" --build-constraints {dependencies.BUILD_CONSTRAINTS} --require-hashes"
         plain = good.replace(options, "")
-        dependencies.check_release_build(workflow(good))
-        dependencies.check_release_build(workflow(good.replace(" --no-sources", " \\\n  --no-sources")))
+        dependencies.check_release_build(workflow(good), action)
+        dependencies.check_release_build(workflow(good.replace(" --no-sources", " \\\n  --no-sources")), action)
+        # The word build is an argument here, not a uv command.
+        dependencies.check_release_build(workflow(good + "\nuv sync --only-group build"), action)
+        dependencies.check_release_build(workflow(good, before=[{"uses": local, "with": {"cache": False}}]), action)
         for case, bad in {
             "options removed": workflow(plain),
             "options in a comment": workflow(plain.replace("--out-dir dist", f"--out-dir dist  #{options}")),
             "commands in a comment": workflow(f"# {sdist}\n# {wheel}\npython -m build"),
             "another build with a global option": workflow(good + "\nuv --no-config build"),
+            "build with a separate option value": workflow(good + "\nuv --directory . build"),
+            "build with a quoted option value": workflow(good + '\nuv --quiet --project "$PWD/a b" build'),
             "right commands only in an unused job": workflow(
                 "python -m build", {"unused": {"if": False, "steps": [{"run": good}]}}),
             "skipped job": workflow(good, **{"if": False}),
@@ -99,7 +109,20 @@ class DependencyRefs(unittest.TestCase):
             "unhashed build in another job": workflow(good, {"other": {"steps": [{"run": plain}]}}),
         }.items():
             with self.subTest(case), self.assertRaisesRegex(SystemExit, "hash-checked"):
-                dependencies.check_release_build(bad)
+                dependencies.check_release_build(bad, action)
+        for case, before in {
+            "cache on": [{"uses": local, "with": {"cache": "true"}}],
+            "cache input removed": [{"uses": local, "with": {"group": "dev"}}],
+            "no inputs": [{"uses": local}],
+            "no setup step": [],
+            "second setup with its default cache": [off, {"uses": setup, "with": {"version": "0.13.10"}}],
+        }.items():
+            with self.subTest(case), self.assertRaisesRegex(SystemExit, "cache to stay off"):
+                dependencies.check_release_build(workflow(good, before=before), action)
+        for ignored in ({"enable-cache": True}, {}):
+            broken = {"runs": {"steps": [{"uses": setup, "with": ignored}]}}
+            with self.subTest(ignored), self.assertRaisesRegex(SystemExit, "pass its cache input"):
+                dependencies.check_release_build(workflow(good), broken)
 
     def test_untracked_install_requests_fail(self):
         header = '# /// script\n# dependencies = ["modal==1.7.0"]\n# ///\n'

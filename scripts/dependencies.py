@@ -20,13 +20,16 @@ ROOT = Path(__file__).resolve().parents[1]
 BUILD_CONSTRAINTS = ".github/build-constraints.txt"
 RELEASE_BUILD = ".github/workflows/waveform-score.yml"
 RELEASE_JOB = "build"
+LOCKED_PYTHON = ".github/actions/locked-python/action.yml"
 RELEASE_COMMANDS = [
     f"uv build --build-constraints {BUILD_CONSTRAINTS} --require-hashes "
     f"--no-sources --no-create-gitignore {output}"
     for output in ("--sdist --out-dir dist", "--wheel --out-dir dist dist/*.tar.gz")
 ]
 _COMMENT_RE = re.compile(r"(?m)(?:^|(?<=\s))#.*$")
-_UV_BUILD_RE = re.compile(r"\buv(?:\s+-\S+)*\s+build\b")
+# A word can hold quoted spaces. A global option can take the next word as its value.
+_WORD = r"""(?:"[^"]*"|'[^']*'|[^\s"';&|])+"""
+_UV_BUILD_RE = re.compile(rf"\buv(?:\s+-{_WORD}(?:\s+(?!-){_WORD})?)*\s+build\b")
 
 
 _PINNED_SPEC_RE = re.compile(r"^([A-Za-z0-9][A-Za-z0-9._-]*)==([A-Za-z0-9][A-Za-z0-9._+-]*)$")
@@ -398,7 +401,12 @@ def _commands(steps):
     return [" ".join(line.split()) for line in lines if line.strip()]
 
 
-def check_release_build(workflow):
+def _cache_is_off(value):
+    # GitHub passes an unquoted false to an action as the string "false".
+    return str(value).lower() == "false"
+
+
+def check_release_build(workflow, action):
     """Require the exact hash-checked commands in steps that always run, and no other uv build."""
     jobs, job = workflow["jobs"], workflow["jobs"].get(RELEASE_JOB, {})
     steps = [step for step in job.get("steps", []) if "if" not in step and "if" not in job]
@@ -408,6 +416,17 @@ def check_release_build(workflow):
     every = _commands([step for job in jobs.values() for step in job.get("steps", [])])
     require(sum(len(_UV_BUILD_RE.findall(line)) for line in every) == 2,
             f"Expected only the two hash-checked uv build commands in {RELEASE_BUILD}")
+    # uv does not recheck a backend that is already unpacked in a restored cache.
+    # The job turns the cache off through an input that the local action hands to setup-uv.
+    local = "./" + LOCKED_PYTHON.removesuffix("/action.yml")
+    caches = [(step.get("with") or {}).get("cache" if step["uses"] == local else "enable-cache")
+              for step in job["steps"]
+              if step.get("uses") == local or step.get("uses", "").lower().startswith("astral-sh/setup-uv@")]
+    require(caches and all(map(_cache_is_off, caches)),
+            f"Expected the uv cache to stay off in the {RELEASE_JOB} job of {RELEASE_BUILD}")
+    passed = [(step.get("with") or {}).get("enable-cache") for step in action["runs"]["steps"]
+              if step.get("uses", "").lower().startswith("astral-sh/setup-uv@")]
+    require(passed == ["${{ inputs.cache }}"], f"Expected {LOCKED_PYTHON} to pass its cache input to setup-uv")
 
 
 def inventory(root):
@@ -484,7 +503,7 @@ def inventory(root):
             "Align uv-build across pyproject.toml, uv.lock and the launchers")
     if (root / "pyproject.toml").exists():
         check_build_backend(root, files)
-        check_release_build(yaml.safe_load((root / RELEASE_BUILD).read_text()))
+        check_release_build(*(yaml.safe_load((root / name).read_text()) for name in (RELEASE_BUILD, LOCKED_PYTHON)))
     updates = config["updates"]
     actual = {(entry["package-ecosystem"], entry["directory"]) for entry in updates}
     require(actual == expected and len(actual) == len(updates), f"Expected update coverage {sorted(expected)}")
