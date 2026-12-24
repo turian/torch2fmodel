@@ -2,7 +2,7 @@
 
 We compared the shipped CPU scorer, its first two derivatives and its metric
 state with high-precision or exact arithmetic. We found no defect in these
-synthetic CPU clips. One stage function, called directly with inputs the scorer
+synthetic CPU clips. One clip stays unexplained. One stage function, called directly with inputs the scorer
 never supplies, returns NaN second derivatives.
 
 ## Run it
@@ -20,14 +20,15 @@ locked environment and a hash-pinned gmpy2 wheel for CPython 3.13 on Linux.
 | `STATE_SECONDS` | 30 | Time for the state walks |
 | `CLIP_SECONDS` | 120 | Time for whole clips |
 | `STAGE_SECONDS` | 20 | Time for each stage and input range |
-| `REPLAY` | none | Clip seeds to diagnose as well: `flagged.txt`, or a comma-separated list |
+| `REPLAY` | none | Clip seeds or files to diagnose as well, separated by commas, such as `flagged.txt,50006` |
 
 The command fails if:
 
 - a planted mistake passes, or ends as explained;
 - a state walk mismatches;
 - a raw score differs by more than 1e-8, or a derivative is nonfinite;
-- the batch and scalar first derivatives differ by more than 1e-8;
+- the batch and scalar first derivatives differ by more than 1e-8, except at the
+  tie described below;
 - a clip difference stays unexplained; or
 - a stage differs in the physical input range.
 
@@ -72,6 +73,20 @@ over channels is then an exact tie. We accept a tie only if the first derivative
 agrees, the two channels' directions differ by at most four rounding units, and
 the clip agrees fully when both channels share one direction.
 
+At that same tie, the batch and scalar scorers may send the gradient to different
+channels. We accept a difference between them only if the code finds all of these
+on that clip:
+
+1. The two channels are bitwise identical in both signals.
+2. Both derivatives lie between the exact slopes on the two sides. The only
+   allowance is the rounding of our own dot product, 7e-12 of scale, from its
+   operation count.
+3. In a shared direction the two scorers agree to 1e-8, and the clip matches the
+   exact derivatives or is itself explained by rounding at a kink.
+
+Every other difference between the scorers fails. The output counts these ties
+separately, beside the number of clips with identical channels.
+
 ## Results
 
 All runs used Torch 2.13.0, TorchMetrics 1.9.0 and gmpy2 2.3.2 on 8 x86-64 CPUs.
@@ -84,12 +99,14 @@ the rules above, a tie test and a floor for subnormal errors.
 | First | `53b69067fd8d` | 1000 | excluded, see below | 10,520 |
 | Earlier large run | `496b151a0042` | 50000 | 963 | 18,833 |
 | Final large run | `846d0a906093` | 200000 | 1,454 | none |
-| Rerun with the rules above | `c90f853` | 200000 | 1,368, repeating the final run's first seeds | not counted |
-| Committed form | `08470cb` | 200000 | 239, repeating them again | 10,851 |
+| Committed form, 900 seconds of clips | `9ea6446` | 200000 | 1,982, repeating and passing the final run's seeds | 12,401 |
+| Committed form, default settings | `9ea6446` | 200000 | 261, repeating them again | 12,147 |
 
 We exclude the first run's clips because the high-precision code rounded to the
 nearest integer where it should truncate. In the earlier large run another 951
-clips stopped on a reporting error in our script. They are not counted.
+clips stopped on a reporting error in our script. They are not counted. We
+stopped the 900-second run after its clips, once it had found the unexplained
+clip below. The default run passed.
 
 ### Whole clips
 
@@ -138,16 +155,24 @@ more than 1e-6. We then replayed all 82 under the rules above:
   clips, the largest relative gap error was 3e-13.
 
 **The batch and scalar scorers can differ when both channels are identical.** The
-rerun failed on 9 of 1,368 clips for this reason alone, first at seed 200419. The
-rule is strict, so a longer run fails there too. A tenth clip is seed 50006.
+900-second run found 14 such ties in 1,982 clips, 232 of them with identical channels. The first
+is seed 200419. Seed 50006 is another.
 
 - **Cause.** The batch scorer keeps the two channels exactly equal, and the
   gradient at the tie is split between them. The scalar scorer rounds one to ten
-  values per clip up to 4e-15 apart, and gives that gradient to one channel.
-- **Size.** The derivatives differ by at most 3.1e-6 of their scale. All of them
-  lie between the exact slopes on the two sides, so each is a valid choice at the
-  tie. When both channels share one direction, the scorers agree within 2e-17.
+  values per clip up to 4e-15 apart, and gives that gradient to one channel. We
+  measured this with a one-off script on ten of these clips.
+- **Size.** The derivatives differ by at most 3.1e-6 of their scale. Both lie
+  between the exact slopes, so each is a valid choice at the tie.
 - We do not count this as a defect.
+
+**One clip is unexplained: seed 201516.** It is a mono, nearly equal clip, first
+reached by the 900-second run. The batch and scalar derivatives differ by 1.7e-4 of
+scale, and each is about 0.5% from the exact one. Replaying the batch scorer with
+the exact choices restores agreement to 2e-17, so rounding at a kink explains the
+batch side. The scalar scorer probably rounded some comparisons the other way, but
+we do not replay it, so we have not shown that. A run long enough to reach this
+seed fails. The default two minutes on 8 CPUs do not reach it.
 
 ### Single stages
 
@@ -167,8 +192,10 @@ In the physical range the committed form reports no difference. The large runs
 flagged only subnormal derivatives and exact whole-decibel ties, which the
 committed form handles. We reran the earlier run's first seed (50000) with the
 committed checks for 100 seconds per stage, without a flag. That reached 83 of its
-607 physical-range detection batches, so we did not recheck every earlier flag. At extreme magnitudes the remaining differences are loss
-of precision near the limits of binary64, plus the NaN below.
+607 physical-range detection batches, so we did not recheck every earlier flag.
+
+At extreme magnitudes the remaining differences are loss of precision near the
+limits of binary64, plus the NaN below.
 
 `mcgill_detection` accepts any positive excitation, but near 1e-300 its second
 derivative can be NaN where the true value is finite. The scorer supplies at
@@ -193,13 +220,24 @@ rounding at a kink. We scaled the modulation derivative by 1.001 on that clip:
 | Planted in | Result |
 | --- | --- |
 | Both scorers | Unexplained: the replay does not return the package's derivatives |
-| The batch scorer only | Fails: batch and scalar differ |
-| The scalar scorer only | Fails: batch and scalar differ |
+| The batch scorer only | Unexplained: batch and scalar differ |
+| The scalar scorer only | Unexplained: batch and scalar differ |
 
 The controls also edit the clip's record to remove its flips, exceed a rounding
 bound, still disagree after the exact choices, or hold a NaN. Each ends as
 unexplained. So do an identical-channel record with a wrong first derivative and
 one with distant directions.
+
+**Planted mistakes at the tie between identical channels,** on clip 200419 and in
+the scalar scorer only:
+
+| Planted mistake | Result |
+| --- | --- |
+| Eight times the mean channel gradient moved to one channel | Unexplained: outside the exact slopes |
+| Modulation derivative scaled by 1.001 | Unexplained: differs even in a shared direction |
+| 0.1% of the mean channel gradient moved to one channel | **Accepted** |
+
+The last row is a known limit, described below.
 
 **Historical failures, in the stage sweep.** On the code before
 [the detection and HVP fix](https://github.com/turian/torch2fmodel/pull/408), it
@@ -221,6 +259,10 @@ Use `61ae8a5^1` for the second. We have not planted a mistake in the state walks
   a wrong start or stop frame.
 - **The exact-choice replay covers the batch scorer.** The scalar scorer is held to
   it by the 1e-8 limit on their difference, for first derivatives only.
+- **A small enough defect can hide at a channel tie.** If it only moves gradient
+  between identical channels, and stays between the exact slopes, we accept it as a
+  tie. The controls plant one to show this. A sudden rise in the tie count would be
+  the warning.
 - **The rounding bounds are loose,** by a factor of 25 or more on these clips. They
   bound what rounding could do, and do not estimate what it did.
 - **The clips are synthetic and short,** 26 to 30 hops, on CPU only.
