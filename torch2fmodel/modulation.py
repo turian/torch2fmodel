@@ -5,7 +5,14 @@ import torch
 
 from ._basic_bands import BANDS_HZ
 from .excitation import _cpu_pow, _internal_noise
-from .reducers import _apply, _cuda_device_guard, _scale_pow2, _scale_pow2_safe
+from .reducers import (
+    _apply,
+    _cuda_device_guard,
+    _keep_outer_forward_mode,
+    _primals,
+    _scale_pow2,
+    _scale_pow2_safe,
+)
 from .temporal import mcgill_retention
 
 
@@ -102,9 +109,7 @@ def _safe_pow03_d2_term(
 
 
 def _with_graph(es: torch.Tensor, out: torch.Tensor) -> torch.Tensor:
-    """Return out = es^0.3 unchanged, but differentiable by es when a further derivative may follow."""
-    if not torch.is_grad_enabled() and torch.autograd.forward_ad.unpack_dual(es).tangent is None:
-        return out
+    """Return out = es^0.3 unchanged, but differentiable by es."""
     fresh = _apply(_SafePow03, es)
     return out + (fresh - fresh.detach())
 
@@ -143,7 +148,8 @@ class _SafePow03Backward(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dscale, des, dout):
         scale, es, out = ctx.saved_for_forward
-        with _cuda_device_guard(es.device):
+        with _cuda_device_guard(es.device), _keep_outer_forward_mode():
+            scale, es, out = _primals(scale, es, out)
             out = _with_graph(es, out)
             positive = es > 0
             safe_es = torch.where(positive, es, 1.0)
@@ -159,7 +165,8 @@ class _SafePow03Backward(torch.autograd.Function):
     def backward(ctx, grad_out: torch.Tensor):
         scale, es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
-            out = _with_graph(es, out)
+            if torch.is_grad_enabled() or torch.autograd.forward_ad.unpack_dual(es).tangent is not None:
+                out = _with_graph(es, out)  # A further derivative may follow.
             positive = es > 0
             safe_es = torch.where(positive, es, 1.0)
             grad_scale = (

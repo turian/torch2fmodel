@@ -60,6 +60,12 @@ class LaterDerivatives(unittest.TestCase):
             nested = torch.func.grad(lambda p: torch.func.grad(lambda p: torch.func.grad(function)(p) @ V)(p) @ u)
             close(nested(self.p), got)
 
+            def push(function, direction):
+                return lambda p: torch.func.jvp(function, (p,), (direction,))[1]
+
+            close(push(push(torch.func.grad(function), V), u)(self.p), got)
+            close(push(push(push(function, V), u), V)(self.p), got @ V)
+
     def test_each_function(self):
         x, w, c = _noise((2, 6), 1).abs() + 0.3, _noise((2, 6), 2).abs() + 0.3, _noise((2, 6), 3)
         dx, dw = 0.2 * _noise((3, 2, 6), 4), 0.2 * _noise((3, 2, 6), 5)

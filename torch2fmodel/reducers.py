@@ -485,6 +485,20 @@ def _weighted_mean_jvp_dw(
     return (dot_u / w_total_u) / w_total_u, eff_shift + e_dot
 
 
+def _keep_outer_forward_mode():
+    """Turn forward mode back on inside a custom jvp.
+
+    PyTorch turns it off while it calls the method. The operations inside would then
+    silently lose the tangents of an enclosing torch.func.jvp or jacfwd. Pass the saved
+    tensors through _primals too: we get their tangents of the current level as arguments.
+    """
+    return forward_ad._set_fwd_grad_enabled(True)
+
+
+def _primals(*tensors: torch.Tensor) -> tuple[torch.Tensor, ...]:
+    return tuple(forward_ad.unpack_dual(t).primal for t in tensors)
+
+
 class _WeightedChannelMean(torch.autograd.Function):
     """Weighted mean over the last dimension for finite nonnegative weights ``w >= 0``.
 
@@ -537,11 +551,8 @@ class _WeightedChannelMean(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dx, dw):
         x, w, means, shift_w = ctx.saved_for_forward
-        # PyTorch turns forward mode off while it calls this method. The operations below would
-        # then silently lose the tangents of an enclosing torch.func.jvp or jacfwd. We turn it on
-        # and drop only the tangents that we get here as dx and dw.
-        with _cuda_device_guard(x.device), forward_ad._set_fwd_grad_enabled(True):
-            x, w = (forward_ad.unpack_dual(t).primal for t in (x, w))
+        with _cuda_device_guard(x.device), _keep_outer_forward_mode():
+            x, w = _primals(x, w)
             w_s = _scale_pow2(w, shift_w)
             w_total_s = w_s.cumsum(-1)[..., -1:]
             tangent = None
@@ -852,7 +863,8 @@ class _WeightedChannelMeanBackward(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dg, dx, dw, dshift, dneed_x):
         grad_out, x, w, shift_w = ctx.saved_for_forward
-        with _cuda_device_guard(x.device):
+        with _cuda_device_guard(x.device), _keep_outer_forward_mode():
+            grad_out, x, w = _primals(grad_out, x, w)
             return _weighted_mean_bwd_jvp(
                 grad_out, x, w, shift_w, dg, dx, dw, need_x=ctx.need_x
             )
@@ -1043,7 +1055,8 @@ class _SafeLog10MeanBackward(torch.autograd.Function):
     @staticmethod
     def jvp(ctx, dg, dt):
         grad_out, total = ctx.saved_for_forward
-        with _cuda_device_guard(total.device):
+        with _cuda_device_guard(total.device), _keep_outer_forward_mode():
+            grad_out, total = _primals(grad_out, total)
             tangent = None
             if dg is not None:
                 tangent = _scaled_log10_d1(dg, total)
