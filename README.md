@@ -632,6 +632,12 @@ Above the floor the slope can be tiny, and it can favor silence. The clipped
 score has its own plateau. One example stayed at 0 with zero clipped gradient
 even at -72 dBFS.
 
+**The batch and single-clip gradients can differ.** With identical stereo
+channels, the maximum over channels has a kink, and both gradients are valid
+there. The derivative along one direction differed by at most 0.2% in our clips.
+Rounding also separates the two scorers on some mono clips, by 2.5% on
+[one nearly equal clip](experiments/precision-search/README.md) (seed 201516).
+
 **The gradient can change direction after a tiny step on clean tones.**
 One cause is an estimate that repeats every 1,024 samples.
 The score takes the absolute value of the change between frames, and an exact
