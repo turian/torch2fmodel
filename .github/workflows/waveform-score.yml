@@ -219,6 +219,12 @@ jobs:
           python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p test_cuda_stress.py -v 2>&1 | tee stress.log
           # Only the two CUDA memory tests may skip.
           grep -qx 'OK (skipped=2)' stress.log
+      - name: Score inside torch.compile with its default compiler
+        if: matrix.python == '3.11.14'
+        working-directory: ${{ runner.temp }}
+        env:
+          TORCH2FMODEL_TEST_INDUCTOR: "1"
+        run: python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p test_compile_contract.py -k inductor -v
       - name: Replay the pinned frame observer against the installed wheel
         if: matrix.python == '3.12.12'
         uses: ./.github/actions/observer-control

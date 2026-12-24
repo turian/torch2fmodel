@@ -1,9 +1,11 @@
 """Verify the @torch.compiler.disable contract across public torch2fmodel entry points."""
 
+import importlib
 import importlib.util
 import inspect
 import os
 from pathlib import Path
+import pkgutil
 import subprocess
 import sys
 import unittest
@@ -13,14 +15,14 @@ import torch
 _HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 
 
-def _run_compile_subprocess(code: str) -> None:
+def _run_compile_subprocess(code: str, *args: str) -> None:
     """Run torch.compile checks in an isolated subprocess so Dynamo weakref caches
     cannot perturb sys.settrace-based interrupt tests in the main test process."""
     # Inject the same test helper when running outside unittest discovery.
     helper = Path(__file__).with_name("_bitwise.py")
     code = f"import runpy\nsame_bits = runpy.run_path({str(helper)!r})['same_bits']\n" + code
     proc = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-c", code, *args],
         capture_output=True,
         text=True,
         timeout=180,
@@ -96,7 +98,7 @@ import torch
 import torch2fmodel as twof
 from torch2fmodel import batch, score as score_mod, waveform
 from torch2fmodel.experimental import two_f_model_details_straight_through
-from torch2fmodel.score import _COMPILE_DISABLE_REASON
+from torch2fmodel._compile import _COMPILE_DISABLE_REASON
 
 assert "torch._dynamo" not in sys.modules, "torch._dynamo loaded before torch.compile"
 
@@ -335,6 +337,91 @@ for dev in devices:
 """
 
 
+_COMPILED_STEP_SCRIPT = r"""
+import importlib.util
+from pathlib import Path
+import sys
+import torch
+import torch._dynamo
+import torch2fmodel as twof
+from torch2fmodel.modulation import _SafePow03 as PLANTED
+
+BACKEND = sys.argv[1]
+ROOT = Path(twof.__file__).parent
+SCORE = twof.two_f_model
+METRIC = twof.TwoFModel if importlib.util.find_spec("torchmetrics") is not None else None
+idx = torch.arange(8192, dtype=torch.float32)
+target = ((idx // 24) % 2 * 2 - 1) * 0.25
+preds = (target * 0.8 + 0.02 * torch.sin(idx * 0.07)).clamp(-0.9, 0.9)
+
+# Count the package's own functions that TorchDynamo compiles. There must be none, except
+# "wrapper" and "checked", which only pass their arguments on to a function that stays eager.
+compiled = []
+def record(code, _new):
+    if Path(code.co_filename).parent == ROOT and code.co_name not in ("wrapper", "checked"):
+        compiled.append(f"{Path(code.co_filename).name}:{code.co_name}")
+torch._dynamo.convert_frame.register_bytecode_hook(record)
+
+def compile_(fn):
+    torch._dynamo.reset()
+    compiled.clear()
+    return torch.compile(fn, backend=BACKEND)
+
+# 1. The whole step inside torch.compile, with backward. On CPU, PyTorch runs our
+#    custom backward functions while TorchDynamo is still watching.
+def step(x, r):
+    loss = SCORE((x * 0.5).clamp(-0.875, 0.875), r).sum() * 0.5
+    loss.backward()
+    return loss.detach()
+
+def run(fn):
+    x = preds.detach().clone().requires_grad_(True)
+    return fn(x, target), x.grad
+
+loss_e, grad_e = run(step)
+loss_c, grad_c = run(compile_(step))
+assert not compiled, f"TorchDynamo compiled our code in a compiled step: {compiled}"
+assert same_bits(loss_e, loss_c) and same_bits(grad_e, grad_c), "compiled step differs from eager"
+assert bool(torch.isfinite(grad_c).all() and grad_c.any())
+
+# 2. The scorer passed straight to torch.compile. Following it to the undecorated function
+#    would trace the scorer, which takes minutes or raises InternalTorchDynamoError.
+direct = compile_(SCORE)(preds, target)
+assert not compiled, f"TorchDynamo compiled the scorer: {compiled}"
+assert same_bits(direct, SCORE(preds, target))
+
+# 3. A metric's bound method. Older PyTorch lost self here.
+if METRIC is not None:
+    m = METRIC()
+    value = compile_(m.forward)(preds, target)
+    assert not compiled and same_bits(value, METRIC()(preds, target)) and int(m.total) == 1
+
+# 4. Metric state written inside a compiled step. With mode="reduce-overhead" on CUDA,
+#    PyTorch reuses the memory of a compiled graph's outputs, so state must come from eager code.
+if METRIC is not None:
+    other = METRIC()
+    other.update(preds, target)
+    def reset_and_merge(x, r):
+        m.reset()
+        m.update(x, r)
+        m.merge_state(other)
+        m.unsync(should_unsync=False)
+        return m.compute()
+    value = compile_(reset_and_merge)(preds, target)
+    assert not compiled, f"TorchDynamo compiled our metric: {compiled}"
+    assert same_bits(value, other.compute()) and int(m.total) == 2
+
+# Planted mistake: one backward function without the decorator. The count must see it.
+orig = PLANTED.backward
+PLANTED.backward = staticmethod(orig.__wrapped__)
+try:
+    run(compile_(step))
+finally:
+    PLANTED.backward = staticmethod(orig)
+assert any(name.endswith(":backward") for name in compiled), "the count misses a compiled backward function"
+"""
+
+
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
         _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
@@ -342,7 +429,7 @@ class TestCompileContract(unittest.TestCase):
     def test_public_entries_carry_compiler_disable_marker(self):
         import torch2fmodel as twof
         from torch2fmodel import batch, experimental, score as score_mod, waveform
-        from torch2fmodel.score import _COMPILE_DISABLE_REASON
+        from torch2fmodel._compile import _COMPILE_DISABLE_REASON
 
         entries = [
             twof.two_f_model,
@@ -374,14 +461,37 @@ class TestCompileContract(unittest.TestCase):
                 _COMPILE_DISABLE_REASON,
             )
             self.assertTrue(getattr(fn, "_torchdynamo_disable_recursive", False))
-            orig = getattr(fn, "_torchdynamo_orig_callable", None)
-            self.assertTrue(callable(orig) and orig is not fn)
-        # observe_gate verifies inspect.getfile(score_from_features) stays inside torch2fmodel/score.py.
+            # torch.compile(fn) would follow this attribute and trace the scorer.
+            self.assertFalse(hasattr(fn, "_torchdynamo_orig_callable"))
+        # observe_gate reads the installed source of the function behind the decorator.
         score_module = sys.modules["torch2fmodel.score"]
         self.assertEqual(
-            Path(inspect.getfile(score_mod.score_from_features)).resolve(),
+            Path(inspect.getfile(inspect.unwrap(score_mod.score_from_features))).resolve(),
             Path(score_module.__file__).resolve(),
         )
+
+    def test_every_custom_backward_stays_eager(self):
+        import torch2fmodel
+
+        for module in pkgutil.iter_modules(torch2fmodel.__path__):
+            if module.name != "metric":  # needs torchmetrics and defines no custom function
+                importlib.import_module(f"torch2fmodel.{module.name}")
+        functions = [f for f in torch.autograd.Function.__subclasses__() if f.__module__.startswith("torch2fmodel.")]
+        self.assertGreaterEqual(len(functions), 8)
+        for function in functions:
+            # A custom function may define vjp instead of backward.
+            name = "backward" if "backward" in vars(function) else "vjp"
+            self.assertTrue(
+                getattr(getattr(function, name), "_torchdynamo_disable", False),
+                f"{function.__qualname__}.{name} needs @_compiler_disable",
+            )
+
+    @unittest.skipIf(
+        sys.version_info >= (3, 15),
+        "torch.compile is not supported on Python 3.15+",
+    )
+    def test_compiled_step_and_scorer_leave_our_code_eager(self):
+        _run_compile_subprocess(_COMPILED_STEP_SCRIPT, "aot_eager")
 
     @unittest.skipIf(
         sys.version_info >= (3, 15),
@@ -400,6 +510,7 @@ class TestCompileContract(unittest.TestCase):
     )
     def test_inductor_outer_loop_bitwise_parity(self):
         _run_compile_subprocess(_INDUCTOR_SMOKE_SCRIPT)
+        _run_compile_subprocess(_COMPILED_STEP_SCRIPT, "inductor")
 
 
 if __name__ == "__main__":

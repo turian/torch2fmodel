@@ -497,7 +497,7 @@ class RunnableExamplesSmoke(unittest.TestCase):
                 torch.testing.assert_close(namespace["raw"], details.raw, rtol=0, atol=0)
 
     def test_readme_diagnostics_and_collection(self):
-        _, coverage, collection, diagnostics = _python_examples("README.md")
+        _, coverage, collection, diagnostics, compiled = _python_examples("README.md")
         target = torch.full((5120,), 0.25)
         preds = torch.zeros_like(target)
         namespace = dict(twof=twof, preds=preds, target=target)
@@ -506,6 +506,12 @@ class RunnableExamplesSmoke(unittest.TestCase):
             self.assertEqual(namespace["coverage"].unexamined_prediction_energy.item(), 0)
             exec(diagnostics, namespace)
             self.assertTrue(namespace["details"].has_active_reference.item())
+        # test_compile_contract.py runs the compiler. Here we check that the example runs.
+        torch.manual_seed(0)
+        noisy = (torch.rand(5120) - 0.5).requires_grad_()
+        with patch.object(torch, "compile", lambda model: model):
+            exec(compiled, dict(torch=torch, twof=twof, model=torch.nn.Identity(), noisy=noisy, clean=noisy.detach() / 2))
+        self.assertTrue(noisy.grad.isfinite().all() and noisy.grad.any())
         if HAS_TORCHMETRICS:
             batch = (preds.repeat(1, 2, 1), target.repeat(1, 2, 1))
             namespace.update(device="cpu", local_loader=[batch])

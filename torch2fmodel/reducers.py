@@ -7,6 +7,8 @@ from typing import Any, NamedTuple
 import torch
 from torch.autograd import forward_ad
 
+from ._compile import _compiler_disable
+
 
 MODULATION_DELAY_FRAMES = 24  # ceil(0.5 seconds × 48000 Hz / 1024 samples)
 # Matches PyTorch's Log10Backward0 literal (0x1.26bb1bbb55515p+1) so normal
@@ -612,6 +614,7 @@ class _WeightedChannelMean(torch.autograd.Function):
             return torch.zeros_like(means) if tangent is None else tangent
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out: torch.Tensor):
         x, w, _, shift_w = ctx.saved_tensors
         need_x, need_w = ctx.needs_input_grad
@@ -854,6 +857,7 @@ class _WeightedChannelMeanVjp(torch.autograd.Function):
         return (dg, dx, dw), (0 if need_g else None, 0 if need_x else None, 0 if need_w else None)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, v_g: torch.Tensor | None, v_x: torch.Tensor | None, v_w: torch.Tensor | None):
         grad_out, x, w, shift_w, gg_x, gg_w = ctx.saved_tensors
         need_gg_x = ctx.has_gg_x and ctx.needs_input_grad[0]
@@ -937,6 +941,7 @@ class _WeightedChannelMeanBackward(torch.autograd.Function):
             )
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, gg_x: torch.Tensor | None, gg_w: torch.Tensor | None):
         grad_out, x, w, shift_w = ctx.saved_tensors
         need_g, need_x, need_w = ctx.needs_input_grad[:3]
@@ -1065,6 +1070,7 @@ class _SafeLog10MeanVjp(torch.autograd.Function):
         return (dg, dt), (0 if need_g else None, 0 if need_t else None)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, v_g: torch.Tensor | None, v_t: torch.Tensor | None):
         gg_t, grad_out, total = ctx.saved_tensors
         need_gg, need_g, need_t = ctx.needs_input_grad[:3]
@@ -1133,6 +1139,7 @@ class _SafeLog10MeanBackward(torch.autograd.Function):
             return torch.zeros_like(total) if tangent is None else tangent
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, gg_t: torch.Tensor | None):
         grad_out, total = ctx.saved_tensors
         need_g, need_t = ctx.needs_input_grad
@@ -1167,6 +1174,7 @@ class _SafeLog10Mean(torch.autograd.Function):
             return _apply(_SafeLog10MeanBackward, dtotal, total)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out: torch.Tensor):
         (total,) = ctx.saved_tensors
         if not ctx.needs_input_grad[0]:

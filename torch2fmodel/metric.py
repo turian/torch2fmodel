@@ -421,6 +421,7 @@ class TwoFModel(Metric):
             self.sum_score = primal_sum.detach().clone()
             self.total = self.total.detach().clone()
 
+    @_compiler_disable
     @_isolated
     def reset(self) -> None:
         # An interrupted reset must not leave a zero sum beside the old count.
@@ -468,6 +469,7 @@ class TwoFModel(Metric):
                 self._detach_state()
             return value
 
+    @_compiler_disable
     @_isolated
     def sync(
         self,
@@ -501,6 +503,7 @@ class TwoFModel(Metric):
             if not math.isfinite(_scalar_float(self.sum_score)):
                 raise OverflowError("Accumulated 'sum_score' overflows float64 during sync")
 
+    @_compiler_disable
     def unsync(self, should_unsync: bool = True) -> None:
         """Return to the local totals, or stay synced if interrupted."""
         with _cuda_device_guard(self.sum_score.device), self._restore_on_error():
@@ -771,6 +774,7 @@ class TwoFModel(Metric):
         )
         super()._reduce_states(incoming_state)
 
+    @_compiler_disable
     @_isolated
     def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
         """Merge incoming running totals onto this metric's device without mutating the source."""
