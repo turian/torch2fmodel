@@ -1,7 +1,9 @@
-"""A PyTorch that cannot suspend torch.func transforms gets a clear refusal.
+"""A PyTorch that cannot suspend torch.func transforms still scores under them.
 
-We build constant tables and metric state outside any transform. A fresh process
-removes the private helper for that, so its table caches start empty.
+A table built inside a transform we cannot suspend holds its wrappers, so we do not
+cache it. Metric state outlives the transform, so we refuse to create a metric there.
+Each fresh process removes the private helper and goes straight to a transform, with
+empty table caches.
 """
 import subprocess
 import sys
@@ -20,67 +22,61 @@ time = torch.arange(30 * 1024, dtype=torch.float64) / 48_000
 reference = 0.25 * torch.sin(2 * torch.pi * 440 * time)
 degraded = 0.8 * reference + 0.02 * torch.sin(2 * torch.pi * 2200 * time)
 score = lambda p: torch2fmodel.two_f_model(p, reference).sum()
+TRANSFORMS = {
+    "grad": lambda f: torch.func.grad(f)(degraded),
+    "vjp": lambda f: torch.func.vjp(f, degraded)[1](torch.ones((), dtype=torch.float64))[0],
+    "jacrev": lambda f: torch.func.jacrev(f)(degraded),
+}
+transform = TRANSFORMS[sys.argv[1]]
+TABLES = (
+    (excitation._excitation_constants_cpu, ()),
+    (excitation._spread_lower_cpu, (109,)),
+    (excitation._basic_upper_base_cpu, ()),
+    (power._calibrated_window_cpu, ()),
+    (temporal._basic_retention_cpu, (0.03,)),
+    (batch._noise_weight_cpu, ()),
+)
 
-def attempt(label, run):
-    try:
-        run()
-    except Exception as error:
-        print(label, type(error).__name__, str(error).splitlines()[0])
-    else:
-        print(label, "ok")
+def check_tables():
+    for table, args in TABLES:
+        value = table(*args)
+        for tensor in value if isinstance(value, tuple) else (value,):
+            assert not torch._C._functorch.is_functorch_wrapped_tensor(tensor), "cached a transform wrapper"
+            tensor.numpy()
 
-def build(x):
+actual = transform(score)
+check_tables()
+p = degraded.clone().requires_grad_()
+expected, = torch.autograd.grad(score(p), p)
+assert expected.any() and torch.allclose(actual, expected), "wrong gradient"
+
+for table, args in TABLES:
+    for cache, _ in TABLES:
+        cache.cache_clear()
+    transform(lambda x: (table(*args), x.sum())[1])
+    assert table.cache_info().currsize == 0, "cached a table built under the transform"
+    check_tables()
+
+def create(x):
     TwoFModel()
     return x.sum()
 
-def same_gradient():
-    p = degraded.clone().requires_grad_()
-    expected, = torch.autograd.grad(score(p), p)
-    actual = torch.func.grad(score)(degraded)
-    assert expected.any() and torch.allclose(actual, expected), "wrong gradient"
-
-TABLES = {
-    "excitation": lambda: excitation._excitation_constants("cpu"),
-    "spread": lambda: excitation._spread_lower(109, "cpu"),
-    "upper": lambda: excitation._basic_upper_base("cpu"),
-    "window": lambda: power._calibrated_window("cpu"),
-    "retention": lambda: temporal._basic_retention(0.03, "cpu"),
-    "noise": lambda: batch._noise_weight("cpu"),
-}
-
-def read(table):
-    value = table()
-    for tensor in value if isinstance(value, tuple) else (value,):
-        assert not torch._C._functorch.is_functorch_wrapped_tensor(tensor), "cached a transform wrapper"
-        tensor.numpy()
-
-CACHES = (excitation._excitation_constants_cpu, excitation._spread_lower_cpu, excitation._basic_upper_base_cpu,
-          power._calibrated_window_cpu, temporal._basic_retention_cpu, batch._noise_weight_cpu)
-print("cached at import:", [c.cache_info().currsize for c in CACHES], file=sys.stderr)
-
-for name, table in TABLES.items():
-    for cache in CACHES:
-        cache.cache_clear()
-    attempt(name + " under grad:", lambda: torch.func.grad(lambda x: (table(), x.sum())[1])(degraded))
-    attempt(name + " after:", lambda: read(table))
-attempt("metric:", lambda: torch.func.grad(build)(degraded))
-for cache in CACHES:
-    cache.cache_clear()
-attempt("cold score:", same_gradient)
-attempt("warm score:", same_gradient)
+try:
+    transform(create)
+except RuntimeError as error:
+    assert "outside torch.func transforms" in str(error), error
+else:
+    raise AssertionError("created a metric under a transform we cannot suspend")
+TwoFModel()
+print("checked")
 """
 
 
 class TransformSuspension(unittest.TestCase):
-    def test_refuses_and_caches_nothing_from_the_transform(self):
-        run = subprocess.run([sys.executable, "-I", "-W", "ignore", "-c", SCRIPT], capture_output=True, text=True)
-        self.assertEqual(run.returncode, 0, run.stderr)
-        lines = run.stdout.splitlines()
-        print(run.stdout, run.stderr, file=sys.stderr)
-        tables = ("excitation", "spread", "upper", "window", "retention", "noise")
-        for name, refused, after in zip(tables, lines[0:12:2], lines[1:12:2]):
-            self.assertRegex(refused, f"^{name} under grad: RuntimeError .*outside torch.func transforms")
-            self.assertEqual(after, f"{name} after: ok")
-        self.assertRegex(lines[12], "^metric: RuntimeError .*outside torch.func transforms")
-        # Scoring builds its tables where PyTorch has already set the transform aside.
-        self.assertEqual(lines[13:], ["cold score: ok", "warm score: ok"])
+    def test_a_first_call_under_a_transform(self):
+        for transform in ("grad", "vjp", "jacrev"):
+            with self.subTest(transform):
+                run = subprocess.run(
+                    [sys.executable, "-I", "-W", "ignore", "-c", SCRIPT, transform], capture_output=True, text=True)
+                self.assertEqual(run.returncode, 0, run.stderr)
+                self.assertEqual(run.stdout, "checked\n")
