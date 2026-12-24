@@ -1297,10 +1297,11 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                                     raised = True
                                 finally:
                                     sys.settrace(None)
-                                    # Interrupts injected inside torch.amp.autocast.__enter__ can
-                                    # leave PyTorch's thread-local autocast nesting counter elevated.
-                                    if points[stop - 1][0] == "autocast_mode.py":
-                                        _restore_autocast()
+                                    # An interrupt can leave PyTorch's thread-local autocast nesting
+                                    # counter elevated, even when it lands outside autocast_mode.py.
+                                    # Later calls then skip autocast's cache clear, run one trace event
+                                    # short and never reach a stop at the last recorded point.
+                                    _restore_autocast()
                                 self.assertTrue(
                                     raised,
                                     f"{mode}@{stop} ({points[stop - 1]}) swallowed KeyboardInterrupt",
