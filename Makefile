@@ -72,9 +72,9 @@ FLOOR_PIP = uv --no-config pip install --python "$$py" --index-url https://downl
 floor-test:
 	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make floor-test runs on a Linux devbox" >&2; exit 2; }
 	@set -eu; work=$$(mktemp -d); py="$$work/venv/bin/python"; root="$$PWD"; \
-	curl --proto '=https' --proto-redir '=https' -fsS --retry 2 -o "$$work/$(FLOOR_WHEEL)" "$(FLOOR_URL)"; \
-	echo "$(FLOOR_SHA)  $$work/$(FLOOR_WHEEL)" | sha256sum --strict --check; \
 	uv venv --python 3.11.14 "$$work/venv"; \
+	"$$py" -I -c "import sys, urllib.request; urllib.request.urlretrieve(sys.argv[1], sys.argv[2])" "$(FLOOR_URL)" "$$work/$(FLOOR_WHEEL)"; \
+	echo "$(FLOOR_SHA)  $$work/$(FLOOR_WHEEL)" | sha256sum --strict --check; \
 	$(FLOOR_PIP) "torch==2.8.0+cpu"; \
 	uv --no-config pip install --python "$$py" --no-index --no-deps "$$work/$(FLOOR_WHEEL)"; \
 	cd "$$work"; export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1; \
