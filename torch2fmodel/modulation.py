@@ -4,6 +4,7 @@ from typing import NamedTuple
 import torch
 
 from ._basic_bands import BANDS_HZ
+from ._compile import _compiler_disable
 from .excitation import _cpu_pow, _internal_noise
 from .reducers import (
     _apply,
@@ -164,6 +165,7 @@ class _SafePow03Backward(torch.autograd.Function):
             return torch.zeros_like(out) if tangent is None else tangent
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out: torch.Tensor):
         scale, es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
@@ -208,6 +210,7 @@ class _SafePow03(torch.autograd.Function):
             return _apply(_SafePow03Backward, des, es, out.detach())
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out: torch.Tensor):
         es, out = ctx.saved_tensors
         with _cuda_device_guard(es.device):
