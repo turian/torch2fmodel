@@ -4,11 +4,11 @@ from math import prod
 from typing import NamedTuple
 
 import torch
-from torch.autograd import forward_ad
 
 from .batch import _BatchPrecursors, _check_chunk_frames, _score_details_batch, score_batch
 from .read_plan import _check_sample_rate
-from .reducers import _check_supported_device, _cuda_device_guard, _reject_vmap
+from .reducers import (_check_supported_device, _cuda_device_guard, _keep_outer_forward_mode,
+                       _primals, _reject_vmap)
 from .score import _compiler_disable
 
 
@@ -27,20 +27,21 @@ class _NanRows(torch.autograd.Function):
 
     @staticmethod
     def setup_context(ctx, inputs, output):
-        ctx.save_for_backward(inputs[1])
+        # Under vmap, PyTorch assumes that both lists hold the same tensors.
+        ctx.save_for_backward(*inputs)
         ctx.save_for_forward(*inputs)
 
     @staticmethod
     def backward(ctx, grad):
-        missing, = ctx.saved_tensors
+        _, missing = ctx.saved_tensors
         marked = torch.where(grad != 0, float("nan"), 0.0).to(grad)
         return torch.where(missing, marked, grad), None
 
     @staticmethod
     def jvp(ctx, dclipped, _):
         clipped, missing = ctx.saved_tensors
-        # As in reducers, keep the tangents of an enclosing forward-mode transform.
-        with forward_ad._set_fwd_grad_enabled(True):
+        with _keep_outer_forward_mode():
+            clipped, = _primals(clipped)
             # NaN times the score keeps later forward derivatives NaN too.
             factor = torch.where(missing, float("nan"), 0.0).to(clipped)
             return dclipped + torch.expm1(clipped * factor)
@@ -62,6 +63,7 @@ class _MissingRows(torch.autograd.Function):
     @staticmethod
     def setup_context(ctx, inputs, output):
         ctx.save_for_backward(*inputs[1:])
+        ctx.save_for_forward(*inputs[1:])
 
     @staticmethod
     def backward(ctx, grad):

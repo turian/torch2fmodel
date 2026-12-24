@@ -753,6 +753,26 @@ class MissingRowGradientTests(unittest.TestCase):
         grad, = torch.autograd.grad(score[1], x)
         self.assert_bad_row(grad.movedim(0, 1))
 
+    def test_forward_mode_of_a_covered_batch_matches_clipped(self):
+        reference, degraded = (x[:1].double() for x in _pair())
+        directions = 0.01 * torch.stack([reference, degraded - reference])
+
+        def along(field):
+            def score(p):
+                moved = degraded + torch.einsum("i,ijt->jt", p, directions)
+                details = twof.two_f_model_details(reference=reference, degraded=moved)
+                return getattr(details, field)[0]
+            return score
+
+        point, tangent = torch.tensor([0.1, -0.2], dtype=torch.float64), torch.ones(2, dtype=torch.float64)
+        for name, derivative in (
+                ("jvp", lambda f: torch.func.jvp(f, (point,), (tangent,))[1]),
+                ("hessian", lambda f: torch.func.hessian(f)(point))):
+            with self.subTest(name):
+                expected = derivative(along("clipped"))
+                self.assertGreater(expected.abs().max().item(), 0)
+                torch.testing.assert_close(derivative(along("score_or_nan")), expected, rtol=0, atol=0)
+
     def test_higher_derivatives_are_nan(self):
         # Too short for a frame, so each row is missing and cheap to differentiate.
         reference = torch.zeros(2, 32, dtype=torch.float64)
