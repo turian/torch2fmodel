@@ -96,8 +96,9 @@ The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 estimates perceptual audio quality relative to an aligned reference recording
 using the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 fitted to McGill `PQevalAudio` Basic v1r0 (Kabal, 2002; v2, 2003), derived from
-ITU-R BS.1387-1 (superseded by ITU-R BS.1387-2 in 2023). The published SASSEC
-scores come from that calibration table. Reproducing them therefore verifies
+ITU-R BS.1387-1 (superseded by ITU-R BS.1387-2 in 2023). The published scores of
+SASSEC, the Stereo Audio Source Separation Evaluation Campaign (a benchmark of
+source separation systems), come from that calibration table. Reproducing them therefore verifies
 numerical parity with the table. It does not test perceptual generalization to
 unseen audio.
 
@@ -159,6 +160,9 @@ and executable tests to find discrepancies between the published
 specification, McGill’s reference code, independent implementations,
 and downstream evaluation assumptions (such as whether a perfect score means
 any audio was compared).
+The verifier pins [the tools that extract its Rust into Lean](https://github.com/turian/verify2fmodel/blob/main/extraction.toml)
+and states [its five-sample gate](https://github.com/turian/verify2fmodel/blob/main/formal/lean/PcmBounds.lean)
+over signed PCM16 samples, from −32,768 to 32,767.
 
 ### Known limitations of torch2fmodel
 
@@ -539,6 +543,22 @@ a first `[B, 1, T]` batch that gives them equal ones. Instances with the same se
 share updates, so `compute_groups=False` is not needed. A collection that 0.9.4
 or earlier pickled after its first batch has already merged its metrics and stays
 merged after loading, so we build a new collection instead.
+
+Calling the metric returns the mean clipped score of that batch, which we can
+differentiate:
+
+```python
+import torch
+import torch2fmodel as twof
+
+target = ((torch.arange(48_000) // 24) % 2 * 2 - 1).float().repeat(2, 1) * 0.25
+preds = (target * torch.tensor([[1.0], [0.5]])).requires_grad_()
+metric = twof.TwoFModel()  # needs torch2fmodel[metrics]
+batch_mean = metric(preds, target)  # scalar mean of the two clipped scores
+batch_mean.backward()
+```
+
+For many batches we update a collection and compute once:
 
 ```python
 from torchmetrics import MetricCollection

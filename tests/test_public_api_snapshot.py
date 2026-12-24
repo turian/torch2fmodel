@@ -547,7 +547,7 @@ class RunnableExamplesSmoke(unittest.TestCase):
                 torch.testing.assert_close(namespace["raw"], details.raw, rtol=0, atol=0)
 
     def test_readme_diagnostics_and_collection(self):
-        _, coverage, collection, diagnostics = _python_examples("README.md")
+        _, coverage, batch_mean, collection, diagnostics = _python_examples("README.md")
         target = torch.full((5120,), 0.25)
         preds = torch.zeros_like(target)
         namespace = dict(twof=twof, preds=preds, target=target)
@@ -557,6 +557,13 @@ class RunnableExamplesSmoke(unittest.TestCase):
             exec(diagnostics, namespace)
             self.assertTrue(namespace["details"].has_active_reference.item())
         if HAS_TORCHMETRICS:
+            example = {}
+            exec(batch_mean, example)
+            expected = twof.two_f_model(example["preds"], example["target"])
+            self.assertEqual(expected.shape, (2,))
+            self.assertNotEqual(*expected.tolist())
+            torch.testing.assert_close(example["batch_mean"].double(), expected.mean())
+            self.assertGreater(example["preds"].grad.abs().max().item(), 0)
             batch = (preds.repeat(1, 2, 1), target.repeat(1, 2, 1))
             namespace.update(device="cpu", local_loader=[batch])
             exec(collection, namespace)
