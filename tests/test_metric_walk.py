@@ -69,6 +69,7 @@ class Walk:
         self.total = torch.zeros((), dtype=torch.float64)
         self.count = 0
         self.updates = 0
+        self.saved = None  # A persistent checkpoint and the totals it must restore.
         self.log = []
 
     def fail(self, message):
@@ -139,6 +140,34 @@ class Walk:
         self.count += scores.numel()
         self.updates += 1
 
+    def merge(self, mode):
+        """Merge another metric, or its state, that saw one or two batches."""
+        m = self.metric
+        other = self.cls(channel_dim=CHANNEL_DIM)
+        total, count = torch.zeros((), dtype=torch.float64), 0
+        for preds, target, scores in self.rng.choices(self.pairs, k=self.rng.randint(1, 2)):
+            other.update(preds, target)
+            total, count = total + scores.sum(), count + scores.numel()
+        source = self.rng.choice(("metric", "dict"))
+        self.log[-1] += f" {source} of {count}"
+        with mode_context(mode):
+            m.merge_state(other if source == "metric" else dict(other.metric_state))
+        self.total, self.count = self.total + total, self.count + count
+        self.updates = m.update_count  # TorchMetrics decides how a merge counts calls.
+
+    def checkpoint(self, op, mode):
+        """Save persistent totals now, or restore an earlier save over the current totals."""
+        m = self.metric
+        with mode_context(mode):
+            if op == "save" or self.saved is None:
+                m.persistent(True)
+                self.saved = copy.deepcopy(m.state_dict()), self.total, self.count
+                m.persistent(False)
+            else:
+                state, total, count = self.saved
+                m.load_state_dict(copy.deepcopy(state))
+                self.total, self.count = total, count
+
     def transform(self, op, mode):
         m = self.metric
         with mode_context(mode):
@@ -179,7 +208,8 @@ class Walk:
 
     def run(self):
         ops = (("call", 3), ("update", 3), ("compute", 3), ("reset", 1), ("reject", 3),
-               ("deepcopy", 1), ("clone", 1), ("pickle", 1), ("state_dict", 1), ("cast", 4))
+               ("deepcopy", 1), ("clone", 1), ("pickle", 1), ("state_dict", 1), ("cast", 4),
+               ("merge", 3), ("save", 2), ("load", 2))
         names = [name for name, weight in ops for _ in range(weight)]
         for _ in range(self.steps):
             op, mode = self.rng.choice(names), self.rng.choice(MODES)
@@ -192,6 +222,10 @@ class Walk:
                     self.fail(f"expected NaN on empty compute, got {value!r}")
             elif op in ("call", "update", "reset", "reject"):
                 self.write(op, mode)
+            elif op == "merge":
+                self.merge(mode)
+            elif op in ("save", "load"):
+                self.checkpoint(op, mode)
             else:
                 self.transform(op, mode)
             self.check()
@@ -203,6 +237,24 @@ if HAS_TORCHMETRICS:
         """A plausible regression: stock Metric._apply narrows float state under .to(dtype=...)."""
 
         _apply = torchmetrics.Metric._apply
+
+    class StaleMergeMetric(twof.TwoFModel):
+        """A plausible regression: merge_state keeps the mean that compute() cached before it."""
+
+        def merge_state(self, incoming_state):
+            cached = self._computed
+            super().merge_state(incoming_state)
+            self._computed = cached
+
+    class AddingLoadMetric(twof.TwoFModel):
+        """A plausible regression: loading a checkpoint adds to the running totals."""
+
+        def load_state_dict(self, state_dict, strict=True, assign=False):
+            total, count = self.sum_score.clone(), self.total.clone()
+            result = super().load_state_dict(state_dict, strict=strict, assign=assign)
+            if state_dict:
+                self.sum_score, self.total = self.sum_score + total, self.total + count
+            return result
 
 
 @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
@@ -218,6 +270,11 @@ class MetricStateWalk(unittest.TestCase):
         # Negative control. The shortest witness is update, then half, then compute.
         with self.assertRaisesRegex(AssertionError, "narrowed buffers"):
             Walk(NarrowingMetric, 0, 250).run()
+
+    def test_walk_detects_wrong_merge_and_load_transitions(self):
+        for cls, message in ((StaleMergeMetric, "compute "), (AddingLoadMetric, "state ")):
+            with self.subTest(cls=cls.__name__), self.assertRaisesRegex(AssertionError, message):
+                Walk(cls, 0, 250).run()
 
     def test_failure_inside_scoring_leaves_totals_unchanged(self):
         preds, target, scores = pool()[1]
