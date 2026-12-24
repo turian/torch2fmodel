@@ -81,8 +81,10 @@ def _scalar_int(value: Tensor) -> int:
 
 
 def _distributed_sync_active(metric: "TwoFModel") -> bool:
-    if not metric._to_sync:
-        return False
+    return metric._to_sync and _distributed_available(metric)
+
+
+def _distributed_available(metric: "TwoFModel") -> bool:
     dist_available = getattr(metric, "distributed_available_fn", None)
     if callable(dist_available):
         return bool(dist_available())
@@ -326,6 +328,12 @@ class TwoFModel(Metric):
     is_differentiable = True
     sum_score: Tensor
     total: Tensor
+    # forward() calls that ranks must share under dist_sync_on_step=True. TorchMetrics
+    # calls reset() inside forward(), so reset() must leave these alone. They are class
+    # defaults so that metrics pickled by earlier releases have them.
+    _forward_calls = 0
+    _inside_forward = False
+    _out_of_step = False
 
     @_isolated
     def __init__(
@@ -445,6 +453,9 @@ class TwoFModel(Metric):
     @_isolated
     def forward(self, preds: Tensor, target: Tensor) -> Tensor:
         """Return the differentiable current batch mean and accumulate each example once."""
+        # Count before any check can reject the batch, outside what an error restores.
+        if self.dist_sync_on_step and _distributed_available(self):
+            self._forward_calls += 1
         self._check_call_inputs(preds, target)
         recomputing = _in_autograd_backward()
         guard = _RestoreOnError(self, always_restore=True) if recomputing else self._restore_on_error()
@@ -452,8 +463,10 @@ class TwoFModel(Metric):
         with _cuda_device_guard(self.sum_score.device), _autocast_disabled(self.sum_score.device), guard:
             try:
                 self._recomputing_forward = recomputing
+                self._inside_forward = True
                 value = super().forward(preds, target)
             finally:
+                self._inside_forward = False
                 self._recomputing_forward = prev_recomputing
             if not recomputing:
                 # Detach the cached batch output and persistent state so dropping the
@@ -477,8 +490,14 @@ class TwoFModel(Metric):
         gather = gather_all_tensors if dist_sync_fn is None else dist_sync_fn
         counts = None
 
+        # A custom dist_sync_fn brings its own transport, which we cannot use.
+        unchecked = self.dist_sync_on_step and gather is gather_all_tensors
+
         def collect(value: Tensor, group: Any = None) -> list[Tensor]:
-            nonlocal counts
+            nonlocal counts, unchecked
+            if unchecked:  # TorchMetrics is about to synchronize the first state.
+                unchecked = False
+                self._check_ranks_in_step(value.device, group)
             gathered = gather(value, group=group)
             if value.dtype == torch.int64:
                 counts = gathered
@@ -497,6 +516,23 @@ class TwoFModel(Metric):
                 raise OverflowError("Accumulated 'total' overflows int64 during sync")
             if not math.isfinite(_scalar_float(self.sum_score)):
                 raise OverflowError("Accumulated 'sum_score' overflows float64 during sync")
+
+    def _check_ranks_in_step(self, device: torch.device, group: Any) -> None:
+        """Raise on every rank once their calls differ. This is a collective."""
+        # The call count alone would miss a rank that rejected a batch and went on to
+        # compute() while the others are still in that forward().
+        call = 2 * self._forward_calls + self._inside_forward
+        extremes = torch.tensor([call, -call, self._out_of_step], device=device)
+        dist.all_reduce(extremes, op=dist.ReduceOp.MAX, group=group)
+        highest, negated_lowest, refused = extremes.tolist()
+        # The calls can match again while still paired wrongly, so we keep refusing.
+        self._out_of_step = bool(refused) or highest != -negated_lowest
+        if self._out_of_step:
+            raise RuntimeError(
+                "Ranks are out of step: with dist_sync_on_step=True their forward() and compute() "
+                "calls stopped matching. A rank probably rejected or skipped a batch, so we refuse "
+                "to synchronize this metric again, even after reset(). Stop the run"
+            )
 
     @_compiler_disable
     def unsync(self, should_unsync: bool = True) -> None:

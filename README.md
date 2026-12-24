@@ -327,6 +327,22 @@ this check has three scope limits.
   example `loss.grad_fn._saved_self`) triggers recomputation outside an active
   backward graph task. This check does not catch it.
 
+Do not apply `torch.func.jvp` or `torch.func.jacfwd` to the backward pass of a
+non-reentrant checkpoint. PyTorch can then return a wrong gradient without an
+error, with all checkpoint options at their defaults and whether or not the
+region calls our scores. Two known triggers are a checkpoint nested inside
+another, and a gradient penalty inside the region that differentiates at a
+detached point. Other regions may trigger it too. Upgrading does not avoid this:
+we reproduced wrong values from 2.8 to 2.16. Neither `determinism_check` nor
+`set_checkpoint_early_stop(False)` guards against every case. Plain backward gave
+the right gradient in every case we tried. So did
+`torch.autograd.forward_ad.dual_level` around the backward pass, with the
+gradient taken by `torch.autograd.grad`; do not use `.backward()` there. We add
+no error of our own, because a score cannot tell whether forward mode will
+follow, and an affected checkpoint need not call torch2fmodel.
+[`tests/test_compat_safety.py`](tests/test_compat_safety.py) pins one example of
+each trigger.
+
 We multiply both signals by 32,768 in float64, round the target to
 nearest-even PCM16 and cap both signals at 32,767 counts. Predictions keep
 fractional counts and local gradients through the selected branches. The score
@@ -454,13 +470,19 @@ caching, so every rank enters the collective even after uneven per-rank updates
 without `reset()`. Single-process `compute()` caching remains intact.
 
 With `dist_sync_on_step=True`, every `forward()` call synchronizes too, so every
-rank must make the same `forward()` and `compute()` calls in the same order. If one
-rank rejects a batch, catches the error and carries on, its next synchronization
-pairs with a different step on the other ranks. Later step means, and even
-`compute()`, can then be wrong without an error, or a rank can wait for the others
-until the process group times out. We therefore check inputs before
-`forward()` and agree across ranks to skip a step, or let the error stop the whole
-run. During evaluation with the default `dist_sync_on_step=False`, a rank may skip
+rank must make the same `forward()` and `compute()` calls in the same order. Before
+each synchronization the ranks compare how many `forward()` calls they have made
+and whether each is inside one. If `forward()` rejects a batch on one rank and that
+rank carries on, to another `forward()` or to `compute()`, every rank raises
+`RuntimeError` at the next synchronization. The metric refuses every later one,
+and `reset()` does not clear this, so continuing needs a newly constructed metric.
+The comparison has limits. It cannot see a batch that a rank skips
+before calling `forward()`: step means can then be wrong without an error until the
+counts differ at a later synchronization. It does not run with a custom
+`dist_sync_fn`. A rank that stops calling the metric still leaves the others waiting
+until the process group times out. We therefore check inputs before `forward()` and
+agree across ranks to skip a step, or let the error stop the whole run. During
+evaluation with the default `dist_sync_on_step=False`, a rank may skip
 a batch: only `compute()` synchronizes, and it averages the examples that were
 accumulated.
 
@@ -1069,7 +1091,10 @@ exact per-version commits, run IDs and receipt links.
 
 At raw scores exactly 0 and 100, the derivative through clipping depends
 on the Torch build. We observed a slope of one on the CPU reference and
-zero in both compatibility tests. The forward endpoint scores agreed.
+zero in both compatibility tests. The forward endpoint scores agreed. On
+Torch 2.15.0+cpu we also [measured zero slope through the score
+head](https://github.com/turian/torch2fmodel/issues/261#issuecomment-7734955810),
+so a training loss receives no gradient from a score exactly at either limit.
 
 | CPU test | Python | Torch | Clamp slopes at 0 and 100 |
 | --- | --- | --- | --- |
