@@ -211,5 +211,14 @@ class CudaAuditSpendGuardTests(unittest.TestCase):
                 self.mod.main(["--run"])
 
 
+class CudaAuditImagePinTests(unittest.TestCase):
+    def test_apt_keyring_is_checked_before_install_and_sanitizer_is_pinned(self):
+        mod = _load_cuda_audit()
+        setup = mod.IMAGE_SETUP
+        self.assertLess(setup.index(f"echo '{mod.KEYRING_SHA256}  /tmp/cuda-keyring.deb' | sha256sum -c -"),
+                        setup.index("dpkg -i /tmp/cuda-keyring.deb"))
+        self.assertRegex(setup, r" cuda-sanitizer-13-0=\d+\.\d+\.\d+-\d+ ")
+
+
 if __name__ == "__main__":
     unittest.main()

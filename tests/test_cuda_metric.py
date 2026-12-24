@@ -405,6 +405,11 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
                 self.assertEqual(out.item(), 100.0)
 
     def test_device_sync_under_default_device_context(self):
+        """Pin that metric.device follows the state, at construction and on a move.
+
+        torchmetrics does this itself. The assignment in TwoFModel.__init__ is
+        defensive, so this test also passes without it.
+        """
         with torch.device("meta"):
             metric = twof.TwoFModel()
         self.assertEqual(metric.sum_score.device, torch.device("meta"))
@@ -413,6 +418,11 @@ class TwoFModelDtypeHardeningTests(unittest.TestCase):
         self.assertEqual(metric.sum_score.dtype, torch.float64)
         self.assertEqual(metric.total.dtype, torch.int64)
         self.assertEqual(metric.dtype, torch.float64)
+
+        moved = twof.TwoFModel()
+        moved.to("meta")
+        self.assertEqual(moved.sum_score.device, torch.device("meta"))
+        self.assertEqual(moved.device, torch.device("meta"))
 
     def test_planted_negative_controls_unguarded_metric_downgrades_dtypes(self):
         # 1. Unguarded Metric.to(dtype=float16) downgrades sum_score and overflows 70,000 to +Inf.
