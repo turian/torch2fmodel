@@ -119,11 +119,18 @@ class VerificationObserversContractTest(unittest.TestCase):
     def test_metric_sync_reset_observer(self):
         mod = _load_observer("metric_sync_reset")
         observed = mod.observe({
-            "schema": "metric-sync-reset-recipe-v1",
+            "schema": "metric-sync-reset-recipe-v2",
             "local": {"sum": 20.0, "total": 2},
             "other": {"sum": 70.0, "total": 1},
             "samples": 4800,
+            "scored_samples": 27 * 1024,
         })
+        for name, sweep in observed.pop("interrupted_modes").items():
+            with self.subTest(interrupted=name):
+                stops = sweep.pop("stops")
+                self.assertGreater(stops, 0)
+                self.assertEqual(sweep, {"interrupted": stops, "wrong_inside": 0,
+                                         "wrong_after_block": 0, "wrong_after_release": 0})
         self.assertEqual(observed, {
             "automatic": [30.0, 30.0],
             "local_first": {"local": 10.0, "synced": 30.0},

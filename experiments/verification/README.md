@@ -35,7 +35,8 @@ checks the observations against its own expectations.
 - `batched_derivatives.py` differentiates the raw score and both features twice
   on verifier-supplied PCM, with the first or the second backward batched. It
   also emits ordinary slopes at nearby points, so the verifier can form finite
-  differences.
+  differences. It differentiates once more after a batched forward-mode
+  Jacobian.
 - `nested_forward_mode.py` emits the Hessian of the weighted mean behind
   `AvgModDiff1B` in all four orders of forward and reverse mode.
 - `pooled_detection.py` emits the Hessians of the pooled detection probability,
@@ -50,7 +51,9 @@ checks the observations against its own expectations.
   and pickles the metric.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
-  what `update()`, `merge_state()` and `load_state_dict()` do while synced.
+  what `update()`, `merge_state()` and `load_state_dict()` do while synced. It
+  also interrupts calls inside `torch.inference_mode()` and reports the modes
+  that the thread is left in.
 - `exact_models.py` runs metric totals, the weighted mean and its first derivatives by
   weight, the score formula, retained frames and bin weights on small inputs. The
   verifier evaluates its Lean definitions on the same inputs.

@@ -1,4 +1,4 @@
-"""Observe second derivatives after a batched first backward, without verdicts."""
+"""Observe second derivatives when PyTorch batches a derivative, without verdicts."""
 import argparse
 from hashlib import sha256
 from importlib import metadata
@@ -58,6 +58,21 @@ def observe_recipe(raw):
             products, = torch.autograd.grad((rows * direction).sum(), vectors)
             return _encode(((products * weight).sum(-1) * cotangents).sum())
 
+        def forward_jacobian():
+            """Differentiate twice after a batched forward-mode Jacobian, along direction and weight."""
+            p = torch.zeros(2, dtype=torch.float64, requires_grad=True)
+            jacobian = torch.autograd.functional.jacobian(
+                lambda q: score(degraded + q[0] * direction + q[1] * weight),
+                p, vectorize=True, strategy="forward-mode",
+            )
+            result = {"first": _encode(jacobian[1]), "second": None, "error": None}
+            try:
+                product, = torch.autograd.grad(jacobian[1], p)
+                result["second"] = _encode(product[0])
+            except RuntimeError as exc:
+                result["error"] = str(exc)
+            return result
+
         return {
             "name": name,
             "slope": _encode(slope(degraded)),
@@ -66,10 +81,11 @@ def observe_recipe(raw):
             "unbatched": second(False),
             "batched": second(True),
             "batched_hessian_vector": batched_hessian_vector(),
+            "forward_jacobian": forward_jacobian(),
         }
 
     return {
-        "schema": "batched-derivatives-observation-v1",
+        "schema": "batched-derivatives-observation-v2",
         "recipe_sha256": sha256(raw).hexdigest(),
         "python": platform.python_version(),
         "torch": torch.__version__,
