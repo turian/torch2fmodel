@@ -730,8 +730,8 @@ def derivatives(reference, degraded, extra=lambda x: 0):
     return out
 
 
-# Largest CPU-versus-CUDA difference relative to the row's largest entry. First derivatives also keep
-# GRAD_RTOL per sample. The second-order limit is the one of tools/cuda_audit.py for float64.
+# Largest CPU-versus-CUDA difference relative to the largest entry of the whole tensor.
+# The second-order limit is the one of tools/cuda_audit.py for float64.
 DERIVATIVE_RTOL = {"first": 1e-6, "second": 1e-5, "third": 1e-4}
 ORDER = {"Hessian-vector": "second", "second after batched first": "second", "forward over forward": "second",
          "forward over reverse": "second", "third": "third"}
@@ -759,8 +759,7 @@ def derivative_gaps(actual, expected):
 class CudaDerivatives(unittest.TestCase):
     """Higher derivatives, forward mode, batched derivatives and checkpoints on the device."""
 
-    # Third derivatives of the score leave out a term on both devices: _SafePow03Backward detaches its output.
-    ORDERS = 2
+    ORDERS = 3
 
     def outside(self, inputs, expected, **planted):
         gaps = derivative_gaps(derivatives(*(x.to(DEVICE) for x in inputs), **planted), expected)
@@ -774,6 +773,11 @@ class CudaDerivatives(unittest.TestCase):
                 report("derivatives against CPU", inputs=name, gaps={k: g for k, (g, _) in gaps.items()},
                        scale={k: v.abs().max().item() for k, v in expected.items()})
                 self.assertEqual(outside, [], gaps)
+                if "Hessian-vector" in expected:
+                    # Forward mode must agree with reverse mode: both devices could share a forward-mode mistake.
+                    want = expected["Hessian-vector"]
+                    gap = (expected["forward over reverse"] - want).abs().max()
+                    self.assertLessEqual(gap, DERIVATIVE_RTOL["second"] * want.abs().max())
                 if name == "mono":
                     self.assertTrue(all(v.any() for v in expected.values()))
                     # Control: this term is zero here, and so are its first and third derivatives.

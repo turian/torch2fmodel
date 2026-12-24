@@ -202,6 +202,29 @@ class LaterDerivatives(unittest.TestCase):
         batched = torch.func.vmap(lambda c: c * mean(p))(V)
         torch.testing.assert_close(torch.autograd.grad(batched.sum(), p)[0], V.sum() * torch.func.grad(mean)(self.p))
 
+    def test_batched_gradient_inside_a_transform_raises(self):
+        # This call used to run forever, so it needs its own process and a time limit.
+        self.run_script("""
+import torch
+from torch2fmodel.reducers import adb_b
+def rows(p):
+    loss = adb_b(torch.ones(3, dtype=torch.float64), p)
+    cotangents = torch.ones(2, dtype=torch.float64)
+    return torch.autograd.grad(loss, p, cotangents, is_grads_batched=True, create_graph=True)[0]
+try:
+    torch.func.vjp(rows, torch.tensor([1.2, 0.7, 2.1], dtype=torch.float64))
+except RuntimeError as error:
+    assert "one at a time" in str(error), error
+else:
+    raise AssertionError("no error")
+""", timeout=60)
+
+    def run_script(self, script, timeout=None):
+        env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, sys.path)))
+        run = subprocess.run(
+            [sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False, timeout=timeout)
+        self.assertEqual(run.returncode, 0, run.stderr)
+
     def test_first_call_in_a_process_inside_a_transform(self):
         # The first call builds the constant tables that later calls reuse.
         script = """
@@ -217,9 +240,7 @@ assert torch.equal(torch.func.hessian(raw)(p), first)
 torch.testing.assert_close(torch.func.jacrev(torch.func.jacfwd(raw))(p), first)
 torch.func.grad(raw)(p)
 """
-        env = dict(os.environ, PYTHONPATH=os.pathsep.join(filter(None, sys.path)))
-        run = subprocess.run([sys.executable, "-c", script], env=env, capture_output=True, text=True, check=False)
-        self.assertEqual(run.returncode, 0, run.stderr)
+        self.run_script(script)
 
     def test_reverse_over_forward_on_either_side_of_the_reference(self):
         # The degraded signal is quieter in some bands, louder in others and equal in the rest.

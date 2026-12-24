@@ -47,6 +47,11 @@ def _legacy_level(x: torch.Tensor) -> int:
     """Return the innermost legacy vmap level that batches x, or 0."""
     level = 0
     while _is_legacy_batched(x):
+        if level == 64:  # PyTorch's kVmapNumLevels. A torch.func wrapper hides the batch from us.
+            raise RuntimeError(
+                "torch2fmodel cannot differentiate this batched gradient inside a torch.func transform; "
+                "compute its rows one at a time, without is_grads_batched=True or vectorize=True"
+            )
         level += 1
         # A tensor without this level gains a dimension of the size we pass, here 0.
         inside = torch._remove_batch_dim(x, level, 0, 0)
