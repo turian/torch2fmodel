@@ -7,7 +7,7 @@ import unittest
 import torch
 
 from torch2fmodel import two_f_model_details
-from torch2fmodel.detection import Detection, _detection, mcgill_detection
+from torch2fmodel.detection import mcgill_detection
 from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.modulation import _SafePow03
 from torch2fmodel.reducers import _SafeLog10Mean, _WeightedChannelMean, adb_b, avg_mod_diff_1b
@@ -148,11 +148,11 @@ torch.func.grad(raw)(p)
             return [[g[0, 0, 0].item() for g in torch.autograd.grad(f[0, 0, 0], x, retain_graph=True)] for f in first]
 
         # Probability saturates at 1 here, so every derivative is 0.
-        for ref in (2.3e-308, 1e-300, 1e-200):
+        for ref in (1e-307, 1e-300, 1e-200):
             self.assertEqual(seconds(ref, 1e20), [[0, 0], [0, 0]])
         # With both levels below 0 dB the probability is c * abs(log(ref / test))**n, with n = 4 or 6.
         log2, log10 = torch.log(torch.tensor([2.0, 10.0], dtype=torch.float64)).tolist()
-        for ref, test, n in ((2.3e-308, 1e-20, 6), (1e-300, 1e-150, 6), (1e-20, 2.3e-308, 4), (1e-160, 1e-161, 4)):
+        for ref, test, n in ((1e-307, 1e-20, 6), (1e-300, 1e-150, 6), (1e-20, 1e-307, 4), (1e-160, 1e-161, 4)):
             c = log2 * (10 / log10 / 1e30) ** n
             ratio = abs(torch.tensor([ref, test], dtype=torch.float64).log().diff().item())
             want = -c * n * (n - 1) * ratio ** (n - 2) / ref / test
@@ -160,20 +160,6 @@ torch.func.grad(raw)(p)
             with self.subTest(ref=ref, test=test):
                 self.assertAlmostEqual(mixed / want, 1, delta=1e-10)
                 self.assertAlmostEqual(swapped / want, 1, delta=1e-10)
-
-    def test_scaled_detection_keeps_ordinary_results(self):
-        exponents = (20 * _noise((2, 4, 2, 109), 8)).clamp(-60, 60)
-        results = []
-        for tiny in (False, True):
-            x = [(10.0**e).requires_grad_() for e in exponents]
-            out = _detection(*x, tiny=tiny)
-            grads = torch.autograd.grad((out.probability + out.steps).sum(), x)
-            results.append([*out, *grads])
-        for name, plain, scaled in zip((*Detection._fields, "by reference", "by test"), *results, strict=True):
-            with self.subTest(name):
-                # PyTorch 2.14 rounds the first derivative of log10 differently from ours.
-                rtol = 1e-14 if name.startswith("by") else 0
-                torch.testing.assert_close(scaled, plain, rtol=rtol, atol=0)
 
 
 if __name__ == "__main__":

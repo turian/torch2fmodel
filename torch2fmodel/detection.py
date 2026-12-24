@@ -4,7 +4,6 @@ from typing import NamedTuple
 import torch
 
 from .excitation import _cpu_pow
-from .reducers import _SafeLog10Mean
 
 
 class PooledDetection(NamedTuple):
@@ -67,23 +66,13 @@ def mcgill_detection(reference: torch.Tensor, test: torch.Tensor) -> Detection:
         if not (torch.isfinite(x) & (x > 0)).all():
             raise ValueError("Time-spread excitation must be finite and positive")
 
-    # Below this bound the ordinary second derivatives can overflow to NaN. The scorer
-    # supplies at least about 1, so it never takes the scaled path.
-    tiny = bool(torch.minimum(reference, test).lt(2.0**-500).any())
-    return _detection(reference, test, pool_detection, tiny=tiny)
+    return _detection(reference, test, pool_detection)
 
 
-def _detection(reference, test, pool=_pool_detection, *, straight_through=False, tiny=False):
-    if tiny:
-        # Same values, but the derivatives with respect to the scaled levels stay finite.
-        unit = 2.0**-60
-        ref_unit, test_unit = (10 * unit * _SafeLog10Mean.apply(x, x.detach()) for x in (reference, test))
-        signed_unit = ref_unit - test_unit
-        ref_db, test_db, signed_db = (x / unit for x in (ref_unit, test_unit, signed_unit))
-    else:
-        ref_db = 10 * torch.log10(reference)
-        test_db = 10 * torch.log10(test)
-        signed_db = ref_db - test_db
+def _detection(reference, test, pool=_pool_detection, *, straight_through=False):
+    ref_db = 10 * torch.log10(reference)
+    test_db = 10 * torch.log10(test)
+    signed_db = ref_db - test_db
     ref_louder = signed_db > 0
     level = torch.where(ref_louder, 0.3 * ref_db + 0.7 * test_db, test_db)
     # Give the inactive power expression a positive operand for autograd.
@@ -93,14 +82,14 @@ def _detection(reference, test, pool=_pool_detection, *, straight_through=False,
     sensitivity = torch.where(positive, 5.95072 * _cpu_pow(6.39468 / x, 1.71332)
                               + (-0.198719) + x * polynomial, 1e30)
     exponent = torch.where(ref_louder, 4, 6)
-    ratio = signed_unit / (sensitivity * unit) if tiny else signed_db / sensitivity
+    ratio = signed_db / sensitivity
     # The exponents are even, so the sign does not matter to the value. PyTorch's reverse over
     # forward mode takes the logarithm of the base, which must therefore be positive.
     different = signed_db != 0
     exponent_arg = torch.where(different, _cpu_pow(torch.where(different, ratio.abs(), 1.0), exponent), 0.0)
-    if tiny:
-        # 0.5**x is 0 here, and so are its derivatives. Do not multiply that 0 by an overflow.
-        exponent_arg = torch.where(exponent_arg > 1100, exponent_arg.detach(), exponent_arg)
+    # 0.5**x is 0 from 1100 on, and so are its derivatives. The limit also zeroes them, so that
+    # a tiny excitation cannot give 0 times an overflow.
+    exponent_arg = exponent_arg.clamp_max(1100)
     raw_prob = 1 - _cpu_pow(0.5, exponent_arg)
     # Non-RNE libm/FMA rounding can push 0.5**x a few ULPs above 1.0 for tiny
     # x >= 0 (e.g. raw_prob == -2^-52). Guard strictly on small negative roundoff
