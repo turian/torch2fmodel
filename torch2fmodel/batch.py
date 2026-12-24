@@ -22,7 +22,7 @@ from .reducers import (
     _reject_vmap,
 )
 from .score import FeatureScore, _compiler_disable, score_from_features
-from .temporal import _basic_retention, _temporal_spread
+from .temporal import _basic_retention, _temporal_spread, mcgill_retention
 from .waveform import WaveformFeatures
 
 

@@ -90,7 +90,7 @@ class StreamTileTests(unittest.TestCase):
 
     def test_replacing_a_stage_routes_every_frame_through_it(self):
         g = torch.Generator().manual_seed(11)
-        samples = 1024 * 20 + 2048
+        samples = 1024 * 40 + 2048  # Modulation counts only after a 24-frame delay.
         reference = torch.rand((2, 2, samples), generator=g) - 0.5
         degraded = 0.7 * reference + 0.1 * (torch.rand(reference.shape, generator=g) - 0.5)
 
