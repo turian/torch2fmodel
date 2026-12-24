@@ -7,6 +7,10 @@ on:
         description: Replay tied gradients and the seeded Octave differential checks
         type: boolean
         default: false
+      replay_blind_spots:
+        description: Replay out-of-band, polarity and gradient-search inputs on McGill
+        type: boolean
+        default: false
   pull_request:
     paths: &inputs
       - 'experiments/mono/**'
@@ -29,7 +33,7 @@ concurrency:
 jobs:
   mono:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: ${{ inputs.replay_blind_spots && 30 || 10 }}
     env:
       DEVBOX_DATA_DIR: ${{ github.workspace }}/.mono-inputs
       DEVBOX_OUT_DIR: ${{ github.workspace }}/.mono-results
@@ -67,3 +71,6 @@ jobs:
           uv run --no-sync --no-build --with hypothesis==6.170.29 --with sortedcontainers==2.4.0 --with numpy==2.5.5 \
             python -I experiments/octave-fuzz/fuzz_driver.py --mode all --examples 200 --seed 20260417 \
             --scorer-commit "$GITHUB_SHA" --mcgill-archive "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz"
+      - name: Replay the blind-spot inputs on McGill and the installed wheel
+        if: inputs.replay_blind_spots
+        run: python -I experiments/blind-spots/replay.py --mcgill "$DEVBOX_DATA_DIR/extras/mcgill.tar.gz" --jobs 4

@@ -82,7 +82,7 @@ can change in any release.
 > output for zero frames is 100. Even an active reference left 31,744 prediction
 > samples unexamined in one example. We check that energy separately.
 > **Errors above 18 kHz or near DC can also score 100,** even when they are
-> louder than the reference. We [measured this blind spot](#psychoacoustic-blind-spots-and-cross-corpus-summary).
+> more powerful than the reference. We [measured this blind spot](#psychoacoustic-blind-spots-and-cross-corpus-summary).
 > **Training remains experimental.** Clipping gives zero gradient outside
 > the score range. Even inside it, a [quiet prediction gave zero gradient](https://github.com/turian/torch2fmodel/issues/309)
 > and [a local step could move away from the reference](https://github.com/turian/torch2fmodel/issues/333).
@@ -807,10 +807,9 @@ unquantized `float32` `preds` in `two_f_model`. L4 CUDA matches CPU to
 SNR (`60 → 0 dB`), low-pass cutoff (`16 → 3.5 kHz`) and hard clipping
 (`-9 → -18 dBFS`). It shows strong simultaneous masking (`100.0000` in-band
 `1.05 kHz` vs. `42.58` out-of-band `4.0 kHz`) and penalizes trailing noise in a
-silent tail (`29.51`). Practitioners should account for five measured blind
-spots. We measured the first only in torch2fmodel and have not replayed it on
-McGill. The other four are inherited from McGill `PQevalAudio-v1r0` /
-ITU-R BS.1387-1.
+silent tail (`29.51`). Practitioners should account for the measured blind
+spots below. McGill `PQevalAudio-v1r0` has all of them, so we inherited them. That
+explains where they come from. It does not make them acceptable.
 
 - **Errors above 18 kHz or near DC.** The model analyzes 109 bands from 80 Hz
   to 18 kHz. We added one tone to a one-second mono reference. At a peak of 0.3,
@@ -824,8 +823,17 @@ ITU-R BS.1387-1.
   on macOS arm64, and Linux x86-64 gave the same scores to two decimals, both
   on CPU with PyTorch 2.13.0.
   [`tests/test_band_limits.py`](tests/test_band_limits.py) checks 20 kHz,
-  23.5 kHz and a faded offset of 0.1 in Linux CI. Other references and levels
+  23.5 kHz and a faded offset of 0.1 in Linux CI. The original McGill program
+  has the same blind spot: on [identical PCM16 copies of these inputs](experiments/blind-spots/README.md)
+  the largest raw-score difference was 2.84 × 10⁻¹⁴. Other references and levels
   can move the edges, and we make no claim about audibility.
+- **Small errors can also cost far more than their level suggests.** We searched
+  for a perturbation between 100 Hz and 17 kHz, 45 dB below a 0.68-second
+  reference. It lowered McGill's raw score, and ours, from 118.5 for identical
+  audio to 60.6. Random noise of equal power gave 117.0. On a one-second
+  clip the same search gave 67.0. This is
+  [one synthetic reference](experiments/blind-spots/README.md) and a search
+  aimed at our scorer, not a typical error.
 - **Silent-reference ceiling (`100.0`).** `silent_ref (0, x)` scores `100.0000`
   in both McGill and torch2fmodel (`0` active reference frames under
   `DataBounds=1`), whereas `silent_deg (x, 0)` scores `6.6693`. Check reference
