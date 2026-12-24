@@ -54,6 +54,20 @@ def _aligned_parallel_rows(rows: int, row_size: int, threads: int) -> int:
     raise AssertionError(f"Unreachable: rows={rows}, row_size={row_size}, threads={threads}")
 
 
+def _aligned_band_groups(rows: int, bands: int, row_size: int, threads: int) -> list[int] | None:
+    """Split bands into at most four groups that each need no padding rows, or return None."""
+    groups: list[int] = []
+    while bands and len(groups) < 4:
+        for size in range(bands, 0, -1):
+            if _aligned_parallel_rows(rows * size, row_size, threads) == rows * size:
+                break
+        else:
+            return None
+        groups.append(size)
+        bands -= size
+    return None if bands else groups
+
+
 def _split_noncontig_pow(base, exponent) -> torch.Tensor:
     if isinstance(base, torch.Tensor):
         if isinstance(exponent, torch.Tensor):
@@ -177,6 +191,13 @@ def _cpu_row_pow(base: torch.Tensor, exponent: torch.Tensor, *, unsqueeze_last: 
     padded_rows = _aligned_parallel_rows(rows, row_size, threads)
     if padded_rows == rows:
         return (base.unsqueeze(-1) if unsqueeze_last else base).pow(exponent)
+    # Padding needs up to three rows per thread, and autograd keeps them for every
+    # chunk. On small tiles, raise groups of source bands separately instead.
+    if unsqueeze_last:
+        groups = _aligned_band_groups(rows, base.size(-1), exponent.size(-1), threads)
+        if groups:
+            return torch.cat([b.unsqueeze(-1).pow(e) for b, e in
+                              zip(base.split(groups, -1), exponent.split(groups), strict=True)], dim=-2)
     padded = pad(base.reshape(rows, base.size(-1)), (0, 0, 0, padded_rows - rows), value=1.0)
     out = (padded.unsqueeze(-1) if unsqueeze_last else padded).pow(exponent)[:rows]
     out_shape = (*base.shape, exponent.size(-1)) if unsqueeze_last else base.shape

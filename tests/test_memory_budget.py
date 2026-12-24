@@ -12,8 +12,9 @@ import weakref
 
 import torch
 
+from _bitwise import same_bits
 import torch2fmodel as twof
-from torch2fmodel import batch, modulation
+from torch2fmodel import batch, excitation, modulation
 from torch2fmodel.read_plan import mcgill_read_plan
 from torch2fmodel.modulation import ModulationState
 from torch2fmodel.reducers import MODULATION_DELAY_FRAMES
@@ -257,6 +258,33 @@ class SavedBackwardStorageBudget(unittest.TestCase):
         self.assertEqual(detached_bytes, 0)
         self.assertFalse(scores_detached.requires_grad)
         self.assertTrue(torch.equal(scores_no_grad, scores_detached))
+
+    def test_threads_leave_saved_storage_and_bits_unchanged(self):
+        """One mono clip saves the same bytes and returns the same bits at 1, 8 and 64 threads."""
+        target = self.target[:1, :1, :RATE]
+
+        def measure(threads):
+            torch.set_num_threads(threads)
+            x = self.preds[:1, :1, :RATE].clone().requires_grad_()
+            saved, score = _measure_saved_storage(
+                lambda: twof.two_f_model(x, target, channel_dim=-2), exclude_tensors=(x, target))
+            grad, = torch.autograd.grad(score.sum(), x)
+            return saved, score.detach(), grad
+
+        previous = torch.get_num_threads()
+        try:
+            saved_1, score_1, grad_1 = measure(1)
+            for threads in (8, 64):
+                with self.subTest(threads=threads):
+                    saved, score, grad = measure(threads)
+                    self.assertLess(saved, 1.01 * saved_1)
+                    self.assertTrue(same_bits(score, score_1))
+                    self.assertTrue(same_bits(grad, grad_1))
+                    # Negative control: padding every tile to the thread count must fail.
+                    with patch.object(excitation, "_aligned_band_groups", return_value=None):
+                        self.assertGreater(measure(threads)[0], 1.05 * saved_1)
+        finally:
+            torch.set_num_threads(previous)
 
 
 if __name__ == "__main__":
