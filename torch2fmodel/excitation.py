@@ -7,6 +7,7 @@ from torch.autograd import forward_ad
 from torch.nn.functional import pad
 
 from ._basic_bands import BANDS_HZ
+from ._compile import _compiler_disable
 from .reducers import _building_table, _CudaTableCache, _is_functorch_wrapped, _normalize_device
 
 
@@ -294,6 +295,7 @@ class _OrderedSum(torch.autograd.Function):
             return _ascending_sum(dx, ctx.dim)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out):
         grad = grad_out.unsqueeze(ctx.dim)
         if not torch.is_grad_enabled():
