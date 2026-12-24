@@ -59,7 +59,7 @@ def _check_chunk_frames(chunk_frames) -> None:
         raise ValueError("chunk_frames must be a positive integer")
 
 
-def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
+def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, straight_through=False):
     _check_sample_rate(sample_rate)
     if not isinstance(reference, torch.Tensor) or reference.layout != torch.strided or reference.is_nested:
         raise TypeError("Batch reference requires dense decoded int16 PCM")
@@ -167,7 +167,8 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
                 )
                 chunk_mod.append(mod_val)
                 chunk_weight.append(wt_val)
-            det = _detection(torch.stack(ref_patterns, dim=1), torch.stack(tst_patterns, dim=1))
+            patterns = torch.stack(ref_patterns, dim=1), torch.stack(tst_patterns, dim=1)
+            det = _detection(*patterns, straight_through=True) if straight_through else _detection(*patterns)
             mod_tile = torch.stack(chunk_mod, -1)
             weight_tile = torch.stack(chunk_weight, -1)
             pc_tile, qc_tile = det.pc, det.qc
@@ -233,8 +234,10 @@ def _score_details_batch(
     *,
     sample_rate: int = 48000,
     chunk_frames: int = 16,
+    straight_through: bool = False,
 ) -> tuple[FeatureScore, WaveformFeatures, _BatchPrecursors]:
-    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
+    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames,
+                             straight_through=straight_through)
     device = rows.steps.device
     with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         feats = _features_from_precursors(rows)
