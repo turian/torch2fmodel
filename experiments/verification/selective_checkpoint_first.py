@@ -44,7 +44,7 @@ def _gradient(degraded, reference, saved_op):
         "saved": len(saved),
         "nonzero": int(gradient.count_nonzero()),
         "l1": _bits(gradient.double().abs().sum()),
-        "sha256": sha256(gradient.contiguous().numpy().tobytes()).hexdigest(),
+        "sha256": sha256(struct.pack(f"<{gradient.numel()}f", *gradient.tolist())).hexdigest(),
     }
 
 
