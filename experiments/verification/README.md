@@ -16,6 +16,12 @@ checks the observations against its own expectations.
   The observer runs in a dedicated process because it wraps functions during
   the call. The [weight investigation](https://github.com/turian/verify2fmodel/issues/424)
   defines the comparisons and their limits.
+
+  Each entry of `reads` is `[stream, absolute frame, start sample,
+  retained-relative frame, physical sample count]`. The stream is `reference`
+  or `test`. `calls` holds one power call for the reference and then one for the
+  test, each with one FFT input. Its first dimension is the channel, which has
+  length one because the input is mono. `features` holds one pair per score.
 - `odaq.py` records batch and scalar calls, intermediate decisions and
   historical driver outputs. We use `test_observation.py` for the synthetic
   preflight, including observing calls during an interruption.

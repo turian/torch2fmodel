@@ -61,11 +61,11 @@ def frame_range(frames):
     return [frames[0], frames[-1]]
 
 
-def measure(source, shims, folder, length, digest):
+def measure(source, shims, folder, length, digest, name):
     raw = pcm("reference.wav", folder)
     if len(raw) != 4 * length or hashlib.sha256(raw).hexdigest() != digest:
         raise ValueError("Different decoded PCM entered the comparison")
-    original = observe_mcgill(source, shims, folder)
+    original = observe_mcgill(source, shims, folder, name)
     bounds, frames = original["bounds"], original["frames"]
     # At length >=5 an active complete window has upper endpoint >=4, so
     # McGill's [0,0] encodes absence unambiguously for this corpus.
@@ -167,7 +167,7 @@ def run():
         def observe(item):
             digest, (folder, length, sources) = item
             start = time.monotonic()
-            result = measure(source, shims, folder, length, digest)
+            result = measure(source, shims, folder, length, digest, sources[0]["path"])
             print(f"Observed {sources[0]['path']} in {time.monotonic() - start:.1f}s", flush=True)
             return {"pcm_sha256": digest, "sources": sources, **result}
 
