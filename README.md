@@ -658,7 +658,7 @@ cover level and Zimtohrli.
 > [!WARNING]
 > **A correct local derivative does not make a useful optimization direction.
 > Autograd can push predictions away from the reference.** Inside a
-> `torch.trunc(signed_db)` cell ([`torch2fmodel/detection.py:100-101`](torch2fmodel/detection.py#L100-L101)),
+> `torch.trunc(signed_db)` cell ([`torch2fmodel/detection.py:100-104`](torch2fmodel/detection.py#L100-L104)),
 > `trunc_db` has zero local derivative, but the denominator `sensitivity`
 > remains differentiable with respect to prediction level. Raising a quieter
 > prediction toward the reference lowers `sensitivity`, raises
@@ -683,6 +683,25 @@ cover level and Zimtohrli.
 > training loss. Pair `two_f_model_details(...).raw` with smooth complementary
 > waveform or spectral losses, and verify the optimization direction on your
 > target task.
+
+**We offer that substitute as an explicit option.**
+[`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
+returns the same scores as `two_f_model_details` with a surrogate gradient that
+passes through the truncation. It is not the derivative of the score, and the
+default gradient does not change. We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+on 17 held-out ODAQ excerpts, with ODAQ damage (coding artifacts and dialogue
+separation) and three synthetic kinds:
+
+- It raised waveform SNR by 0.40 dB more than the released gradient (95%
+  interval 0.20 to 0.57) and reduced band error by 1.03 dB more.
+- The SNR advantage showed only on synthetic damage. On ODAQ damage alone, the
+  difference was inconclusive.
+- Step size may explain some or all of the advantage. We tuned the two gradients
+  separately. The surrogate chose 3e-4, the largest rate we tried, and the
+  released gradient 1e-4.
+- Averaged over all damage, it did not improve on a plain multi-resolution STFT
+  loss, alone or combined with it. We would start with that loss.
+- In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
 
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not

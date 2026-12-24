@@ -115,6 +115,10 @@ internal implementation modules maintained for internal tests and
 outside the public API, so any release can change or reorganize them,
 including a minor or patch release in `1.x`.
 
+`torch2fmodel.experimental` holds documented options for users that are also
+outside this policy. It has [one option](torch2fmodel/experimental.py), a
+surrogate gradient. Any release can change or remove it.
+
 ## Semantic Versioning (`1.x`): API + reference-tolerance SemVer
 
 This policy takes effect with `1.0.0`. Releases before `1.0.0`, including
