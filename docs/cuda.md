@@ -21,9 +21,9 @@ Because the package contains no custom device kernels, custom-kernel
 apply. Our CUDA audit targets the failure modes that apply to pure ATen/cuFFT
 pipelines and stateful TorchMetrics wrappers.
 
-1. **Device-independent constants parity (`constants_parity`)** — Walks all 23
-   constant tables, cached spreading and retention tables, scalar constants,
-   and `TwoFModel` state tensors on CPU and CUDA and requires strictly `0 ULP`
+1. **Device-independent constants parity (`constants_parity`)** — Walks 23 items
+   (15 tables, 6 wrapped constants and 2 state tensors) on CPU and CUDA and
+   requires strictly `0 ULP`
    bitwise agreement (fail-closed, with no `xfail` or allowlist). Planted
    negative controls verify that the bitwise comparator catches 1-ULP shifts in
    `float32` and `float64` as well as `+0.0` versus `-0.0`.
@@ -51,7 +51,9 @@ pipelines and stateful TorchMetrics wrappers.
    A planted control confirms IEEE-754 `0.0 * NaN = NaN` is active on CUDA. Every
    batch must produce zero `NaN` or `Inf` values, exact `100.0` scores and exact
    `0.0` VJP/HVP on inactive lanes, and singleton-CUDA parity across forward,
-   1st-order VJP, and 2nd-order HVP.
+   1st-order VJP, and 2nd-order HVP. The VJP and HVP must agree within an
+   absolute difference of `1e-13` in both dtypes (no relative allowance), a
+   threshold we chose from the [observed maxima](#gradient-tolerances).
 5. **`TwoFModel` CUDA lifecycle and dtype-cast hardening (`two_f_model_cuda_lifecycle`)** —
    Exercises `TwoFModel` on CUDA across `update` (mixed `chunk_frames`),
    differentiable `forward` and `backward`, `compute`, `reset`,
@@ -79,7 +81,8 @@ python tools/cuda_audit.py --commit HEAD
 With `--run`, host mode launches one ephemeral Modal NVIDIA L4 sandbox on the
 digest-pinned `pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44`
 image (`Python 3.12.3`, `PyTorch 2.14.1+cu130`, `CUDA 13.0`,
-`torchmetrics 1.9.0`, `cuda-sanitizer-13-0`):
+`torchmetrics 1.9.0`, `cuda-sanitizer-13-0=13.0.85-1`). The image checks the
+SHA-256 of NVIDIA's `cuda-keyring` package before installing it.
 
 ```sh
 MODAL_PROFILE=turian python tools/cuda_audit.py --commit HEAD --run
@@ -110,9 +113,9 @@ The [run receipt](https://github.com/turian/torchzimtohrli/issues/229#issuecomme
 identifies Modal app `ap-yWJx0yVPPWGnt52q3w0jrp` and sandbox
 `sb-BCSLZEpfkCG47RdWihi4KF`. We observed exit code `0` and five passes.
 
-- `constants_parity`: **passed** (`controls_ok: true`; all `23/23` constant
-  tables, cached spreading/retention tables, scalar constants, and `TwoFModel`
-  state tensors match at strictly `0 ULP` between CPU and CUDA).
+- `constants_parity`: **passed** (`controls_ok: true`; all `23/23`
+  items, which are 15 tables, 6 wrapped constants and 2 state tensors, match
+  at strictly `0 ULP` between CPU and CUDA).
 - `sanitizer_initcheck`: **passed** (0 custom kernels; planted `torch.empty`
   control caught with exit `42`; full `torch2fmodel` workload exited `0` with
   `0 errors`).
@@ -121,10 +124,28 @@ identifies Modal app `ap-yWJx0yVPPWGnt52q3w0jrp` and sandbox
   and `TwoFModel.compute()`).
 - `heterogeneous_200_batches`: **passed** across 200 batches / 1,200 lanes /
   400 inactive lanes (`0` NaN/Inf, `0` failures; exact `100.0` score and exact
-  `0.0` VJP/HVP on inactive lanes; singleton CUDA parity within strict
-  tolerances across forward, 1st-order VJP, and 2nd-order HVP).
+  `0.0` VJP/HVP on inactive lanes; singleton CUDA parity within the
+  thresholds of that commit across forward, 1st-order VJP, and 2nd-order HVP).
 - `two_f_model_cuda_lifecycle`: **passed** across all 11 CPU and CUDA unit
   tests in [tests/test_cuda_metric.py](../tests/test_cuda_metric.py).
+
+### Gradient tolerances
+
+On [commit `9d0bdb4`](https://github.com/turian/torch2fmodel/commit/9d0bdb4b19381e4e23f95888b049f72ea8ab980a)
+the same five sections passed on NVIDIA L4 with
+[PyTorch 2.14.1+cu130](https://modal.com/apps/turian/main/ap-ynCMERqf2cqClQOIlN4TJq).
+The largest differences between a batched lane and its singleton, over 1,200
+lanes, were:
+
+| Input dtype | Score | VJP | HVP |
+| --- | --- | --- | --- |
+| float64 | 2.84e-14 | 2.22e-15 | 2.22e-15 |
+| float32 | 2.84e-14 | 0 | 0 |
+
+We set the gradient threshold to `1e-13`, about 45 times the float64 maximum.
+The score threshold stays at the `4e-8` budget of
+[docs/verification.md](verification.md). One run on one device model does not
+bound other GPUs or PyTorch builds.
 
 ## Repeating the two-device audit
 
@@ -207,3 +228,8 @@ failed process or value mismatch.
   state-management properties on the tested NVIDIA L4 / CUDA 13.0 environment.
   It does not establish ITU conformance, listener preference, or downstream
   training effectiveness.
+- `tools/cuda_audit.py` exercises only the current CUDA device. Scoring on a
+  non-current device had a fault in `torch.ldexp`
+  ([torch2fmodel#435](https://github.com/turian/torch2fmodel/issues/435), since
+  guarded) that this audit does not look for. We check two devices
+  [separately](#repeating-the-two-device-audit).
