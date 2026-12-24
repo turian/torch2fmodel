@@ -3,9 +3,9 @@
 No. On a shared x86-64 CPU, three native peers score the same ten-second stereo
 pairs with far less CPU time than torch2fmodel: audioeval-rs about 20 times
 less, sori-metrics and McGill's C program (AFsp) about 5 times less.
-PyEvalAudio, in NumPy, also takes less, by about 1.2 times per pair. We are faster than Seabass, and than McGill's MATLAB code under
-Octave in [earlier measurements](../../docs/performance.md). CUDA is outside this
-comparison.
+PyEvalAudio, in NumPy, also takes less, by about 1.2 times per pair. We are
+faster than Seabass, and than McGill's MATLAB code under Octave in [earlier
+measurements](../../docs/performance.md). CUDA is outside this comparison.
 
 ## What we ran
 
@@ -28,7 +28,7 @@ each call's CPU time divided by that of the torch2fmodel call in the same round.
 
 | Engine | Median CPU s | Median wall s | Relative CPU | Audio seconds per CPU second | Largest distance from published score |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| audioeval-rs (Rust) | 0.023 | 0.028 | 0.050 | 435 | 0.0005 |
+| audioeval-rs (Rust) | 0.023 | 0.028 | 0.050 | 437 | 0.0005 |
 | sori-metrics (Rust) | 0.093 | 0.106 | 0.215 | 108 | 0.737 |
 | AFsp PQevalAudio v9r0 (C) | 0.094 | 0.101 | 0.214 | 106 | 0.0008 |
 | PyEvalAudio (NumPy) | 0.370 | 0.424 | 0.80 | 27 | 0.722 |
@@ -55,12 +55,13 @@ row is two one-thread processes with four pairs each. Five rounds.
 | **torch2fmodel, one batch of 8, 2 threads** | **2.442** | **4.674** |
 | Seabass, 2 processes | 5.642 | 10.535 |
 
-On this CPU, one batched two-thread process is our slowest way to run torch2fmodel.
-It used 1.5 times the CPU of two one-thread processes, and lost to PyEvalAudio.
-This run does not separate the cost of batching from that of the second thread.
-We did not measure more than two threads. In a later single round at load 170, the same
-batch took 21 s of wall time and 12.6 s of CPU, so the threaded figure depends
-strongly on what else is running.
+In CPU time, one batched two-thread process is the most expensive way we ran
+torch2fmodel: 4.7 s, against 3.1 s for two one-thread processes and about 3.5 s
+for eight one-thread calls in a row (eight times the warm median above). In wall
+time it is slower than two processes, 2.4 s against 1.7 s, but faster than eight
+calls in a row, about 4.1 s. It also lost to PyEvalAudio. This run does not
+separate the cost of batching from that of the second thread. We did not measure
+more than two threads.
 
 ## A new process per pair
 
@@ -83,8 +84,11 @@ frame and is not comparable work. We did not investigate why a cold Seabass call
 takes about a minute.
 
 The driver printed these rows to [results](results). The warm rows are in
-`warm-42a2bdb.jsonl`. The profile and the multiplication trial below were one-off
-checks and are not part of the driver.
+`warm-42a2bdb.jsonl`. They predate the final driver: we later made the cold mode
+add an untimed round, keep bytecode caches and run in the work directory, and
+made lint edits. The `commit` field names the scorer's base commit, not the
+driver. The profile and the multiplication trial below were one-off checks and
+are not part of the driver.
 
 ## Where the time goes
 
@@ -137,7 +141,7 @@ A change that moves score bits is a release decision.
 4. **Keep the process alive.** A cold call is mostly start-up: 1.6 s against 0.44 s
    warm. Importing PyTorch is a cost the native programs do not have.
 
-FFT packing is not worth it: the real FFT is under 2% of operator time.
+FFT packing is not worth it: the real FFT is about 2% of operator time.
 
 ## Run it
 
