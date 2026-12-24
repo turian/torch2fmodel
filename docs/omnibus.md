@@ -35,7 +35,8 @@ experimental even for active references and unclipped scores.
 ## Choosing a development check
 
 On CI or a warm devbox, `make test` runs the [first-slice Torch smoke test](../experiments/first-slice/run.py)
-and reducer replay. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
+and reducer replay. On a Linux devbox, `make box-test` runs every checkout
+test in the locked environment. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
 exercise installed imports, examples and API tests outside the checkout.
 The [reference CPU job](verification.md#test-an-installed-wheel) also checks
 all 182 SASSEC pairs. With `make verify` we use `bakery ci-wait` to read
