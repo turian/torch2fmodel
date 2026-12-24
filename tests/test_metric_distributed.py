@@ -982,6 +982,13 @@ class DistributedTwoFModel(unittest.TestCase):
             for call in (metric.update, metric):
                 with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
                     call(preds, target)
+            other = twof.TwoFModel()
+            other.persistent(True)
+            other.update(preds, target)
+            # merge_state() already refuses dist_sync_on_step.
+            for call in (metric.load_state_dict,) if on_step else (metric.load_state_dict, metric.merge_state):
+                with self.assertRaisesRegex(torchmetrics.utilities.exceptions.TorchMetricsUserError, "unsync"):
+                    call(other.state_dict())
             self.assertEqual((metric.total.item(), metric.update_count), (2 * count, updates))
             metric.unsync()
             metric.update(preds, target)
@@ -1006,6 +1013,34 @@ class DistributedTwoFModel(unittest.TestCase):
             metric.unsync()
             self.assertEqual(metric.total.item(), count)
             self.assertTrue(metric._should_unsync)
+
+    def test_metrics_pickled_by_old_releases_stay_apart(self):
+        (preds, target), _ = _joint_stereo_batches()
+        old = {"mono": twof.TwoFModel(), "stereo": twof.TwoFModel(channel_dim=-2)}
+        for metric in old.values():
+            metric._defaults = dict(metric._defaults)  # Releases through 0.9.4 pickled this.
+        collection = pickle.loads(pickle.dumps(torchmetrics.MetricCollection(old)))
+        collection.update(preds[:, :1], target[:, :1])
+        self.assertEqual(len(collection.compute_groups), 2)
+
+    def test_interrupted_unsync_can_be_repeated(self):
+        class _Interrupting(dict):
+            def items(self):
+                yield next(iter(super().items()))
+                raise KeyboardInterrupt
+
+        (preds, target), _ = _joint_stereo_batches()
+        metric = twof.TwoFModel(sync_on_compute=False)
+        metric.update(preds, target)
+        local, count = metric.sum_score.item(), metric.total.item()
+        metric.sync(dist_sync_fn=lambda value, group=None: [value, value], distributed_available=lambda: True)
+        metric._cache = _Interrupting(metric._cache)
+        with self.assertRaises(KeyboardInterrupt):
+            metric.unsync()
+        self.assertEqual((metric.sum_score.item(), metric.total.item()), (2 * local, 2 * count))
+        metric._cache = dict(dict.items(metric._cache))
+        metric.unsync()
+        self.assertEqual((metric.sum_score.item(), metric.total.item()), (local, count))
 
     def test_interrupted_reset_keeps_the_sum_and_count_together(self):
         class _Interrupting(torch.Tensor):
