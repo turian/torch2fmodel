@@ -68,7 +68,8 @@ checks the observations against its own expectations.
   `compute()` return under `dist_sync_on_step=True` after one rank rejects a
   batch and carries on, beside each pair's own score.
 - `compiled_jacobian.py` compiles `torch.func.jacrev` of a function of the score,
-  and of `a**2` before and after it, to show PyTorch's silently zero Jacobians.
+  and of `a**2` before and after it. PyTorch before 2.12 can return zeros without an
+  error, so there it reports the error that our scorer raises instead.
 - `waveform_invariants.py` scores verifier-supplied PCM16 waveforms through the
   scalar, batch and `TwoFModel` calls and reports the planned bounds, the retained
   frames, both features and both scores as binary64 bit patterns, or the raised
