@@ -22,6 +22,16 @@ class SuppliedReducers(unittest.TestCase):
                 avg_mod_diff_1b(torch.tensor(modulation, dtype=torch.float64),
                                 torch.tensor(weights, dtype=torch.float64), warmup_frames=24)
 
+    def test_modulation_overflow_precedes_the_zero_weight_nan(self):
+        maximum = sys.float_info.max
+        w = torch.tensor([[0, 0], [1, 1]], dtype=torch.float64)  # channel 0 alone gives NaN
+        for row in (0, 1):
+            x = torch.tensor([[1, 1], [maximum, maximum]], dtype=torch.float64)
+            with self.subTest(overflow_row=1 - row), self.assertRaisesRegex(ValueError, "float64 range"):
+                avg_mod_diff_1b(x.roll(row, 0), w.roll(row, 0), warmup_frames=24)
+        x = torch.tensor([[1, 1], [2, 4]], dtype=torch.float64)
+        self.assertTrue(avg_mod_diff_1b(x, w, warmup_frames=24).isnan().item())
+
     def test_modulation_preserves_eligibility_and_zero_weight(self):
         maximum = sys.float_info.max
         x = torch.tensor([[maximum, 3], [maximum, 5]], dtype=torch.float64)

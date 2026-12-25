@@ -43,6 +43,10 @@ class Calibration(unittest.TestCase):
         }
         if torch.__version__ in measured_cpu:
             self.assertEqual(endpoint_grad.tolist(), measured_cpu[torch.__version__])
+            evidence = "measured build, endpoint gradient checked against its recorded value"
+        else:
+            evidence = "UNMEASURED build, we only compare the feature head with this local clamp"
+        print(f"CLIP_ENDPOINTS Torch {torch.__version__}: {evidence}", flush=True)
         lower, upper = (-27.1451 * endpoint_grad).tolist()
         self.assertEqual(clipped_grad.tolist(), [0., lower, -27.1451, -27.1451, upper, upper, 0.])
 
