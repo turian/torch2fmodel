@@ -1,25 +1,18 @@
 """Observe what torch.jit.trace of the score returns on inputs other than its example, without verdicts."""
-import argparse
-from hashlib import sha256
-from importlib import metadata
-import json
 from pathlib import Path
-import platform
-import struct
 import sys
 import warnings
 
 import torch
 from torch2fmodel import two_f_model, two_f_model_details
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import f64_bits, load_recipe, receipt, run
+
 ENTRIES = {
     "two_f_model": two_f_model,
     "two_f_model_details": lambda preds, target: two_f_model_details(reference=target, degraded=preds).clipped,
 }
-
-
-def _bits(score):
-    return struct.pack(">d", score.item()).hex()
 
 
 def _noise(samples, seed):
@@ -44,13 +37,11 @@ def _traced(function, example, pairs):
         traced = torch.jit.trace(function, example, check_trace=False)
     except RuntimeError as error:
         return {"error": str(error)}
-    return {"scores": {name: _bits(traced(*pair)) for name, pair in pairs.items()}}
+    return {"scores": {name: f64_bits(traced(*pair).item()) for name, pair in pairs.items()}}
 
 
 def observe_recipe(raw):
-    recipe = json.loads(raw)
-    if recipe["schema"] != "traced-scoring-recipe-v1":
-        raise ValueError(f"Unsupported recipe {recipe['schema']!r}")
+    recipe = load_recipe(raw, "traced-scoring-recipe-v1")
     pairs = _pairs(recipe)
     results = {}
     for entry, function in ENTRIES.items():
@@ -58,29 +49,12 @@ def observe_recipe(raw):
             warnings.simplefilter("ignore")
             traced = {name: _traced(function, pairs[name], pairs) for name in recipe["examples"]}
         # Eager scores come after tracing, so a refusal must leave eager scoring intact.
-        results[entry] = {"eager": {name: _bits(function(*pair)) for name, pair in pairs.items()}, "traced": traced}
+        results[entry] = {"eager": {name: f64_bits(function(*pair).item()) for name, pair in pairs.items()}, "traced": traced}
     return {
-        "schema": "traced-scoring-observation-v1",
-        "recipe_sha256": sha256(raw).hexdigest(),
-        "python": platform.python_version(),
-        "torch": torch.__version__,
-        "torch2fmodel_version": metadata.version("torch2fmodel"),
+        **receipt("traced-scoring-observation-v1", raw),
         "results": results,
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, default=None)
-    args = parser.parse_args()
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
-    check_installation(args.wheel)
-    torch.set_num_threads(1)
-    print(json.dumps(observe_recipe(sys.stdin.buffer.read()), allow_nan=False))
-
-
 if __name__ == "__main__":
-    main()
+    run(observe_recipe, __doc__)

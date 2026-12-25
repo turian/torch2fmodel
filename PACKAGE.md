@@ -147,6 +147,11 @@ to inspect `coverage.last_examined_sample` (zero-based, inclusive, −1 if empty
 and `coverage.unexamined_prediction_energy` (squared normalized samples summed
 across channels in the remaining tail).
 
+The `raw` score of such a short clip does not move with the prediction, and its
+gradient is correctly zero, while `details.adb_b` is 0 (nothing detected) or −0.5
+(every level difference in the detected frames under 1 dB). A reference with no retained
+frames gives a constant score and a zero gradient at any length.
+
 For stateful running averages over normalized predictions `preds`, install the
 optional extra (`pip install "torch2fmodel[metrics]"`) and create the metric on
 the same device with `metric = twof.TwoFModel().to(preds.device)`. We import
@@ -161,6 +166,8 @@ retaining the backward graph on the metric. Use `update` to accumulate only,
 initialized `torch.distributed` process group, and it returns `NaN` when empty.
 While distributed synchronization is active, every `compute()` is a collective.
 We call it on all ranks every time, even on ranks without new examples.
+A saved state with a sum above 100 per example, or one otherwise invalid, makes
+`load_state_dict()` raise `RuntimeError` and leaves the metric's totals unchanged.
 After a manual `sync()`, `update()`, `forward()`, `merge_state()` and
 `load_state_dict()` raise. With `sync_on_compute=False`, `compute()` then returns
 the global mean until `unsync()`.
@@ -289,8 +296,8 @@ Scoring needs no model download, MATLAB or Octave.
 
 The [0.9.6 report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
 covers only the [published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files).
-On CPU, the score differed from McGill by less than 2.85 × 10⁻¹⁴ points across
-182 SASSEC pairs and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
+On Linux x86-64 CPU with PyTorch 2.13.0, the score differed from McGill by less
+than 2.85 × 10⁻¹⁴ points across 182 SASSEC pairs and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
 85, band 101 in three frozen cases. Sustained gradients exceeded tolerance
 at 41,954–46,720 of 131,072 samples. The
 [0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
@@ -311,7 +318,7 @@ Reproducing SASSEC verifies numerical parity with the AudioLabs reference table.
 Matching McGill on these two features does not establish ITU-R BS.1387
 conformance, because we have not implemented the remaining PEAQ features. It
 also does not establish unseen perceptual generalization or training utility.
-[verify2fmodel v0.9.5](https://github.com/turian/verify2fmodel/releases/tag/v0.9.5)
+[verify2fmodel v0.9.6](https://github.com/turian/verify2fmodel/releases/tag/v0.9.6)
 and [docs/verification.md](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md)
 link the full qualification records and verifier revisions.
 

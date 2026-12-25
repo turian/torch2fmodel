@@ -7,7 +7,8 @@ from torch.autograd import forward_ad
 from torch.nn.functional import pad
 
 from ._basic_bands import BANDS_HZ
-from .reducers import _building_table, _exit_inference, _CudaTableCache, _is_functorch_wrapped, _normalize_device
+from ._compile import _compiler_disable
+from .reducers import _building_table, _exit_inference, _CudaTableCache, _is_functorch_wrapped, _normalize_device, _uncached_under_transforms
 
 
 class Excitation(NamedTuple):
@@ -212,6 +213,7 @@ class _SpreadLowerConstants(NamedTuple):
     lower_transfer: torch.Tensor
 
 
+@_uncached_under_transforms
 @lru_cache(maxsize=4)
 def _spread_lower_cpu(n: int) -> _SpreadLowerConstants:
     with _exit_inference(), _building_table():
@@ -241,6 +243,7 @@ def _spread_lower(n: int, device) -> _SpreadLowerConstants:
     return _SpreadLowerConstants(*(t.to(device=target) for t in _spread_lower_cpu(n)))
 
 
+@_uncached_under_transforms
 @lru_cache(maxsize=1)
 def _basic_upper_base_cpu() -> torch.Tensor:
     with _exit_inference(), _building_table():
@@ -351,6 +354,7 @@ class _OrderedSum(torch.autograd.Function):
             return _ascending_sum(dx, ctx.dim)
 
     @staticmethod
+    @_compiler_disable
     def backward(ctx, grad_out):
         grad = grad_out.unsqueeze(ctx.dim)
         if not torch.is_grad_enabled():
@@ -470,6 +474,7 @@ class _ExcitationConstants(NamedTuple):
     normalization: torch.Tensor
 
 
+@_uncached_under_transforms
 @lru_cache(maxsize=1)
 def _excitation_constants_cpu() -> _ExcitationConstants:
     with _exit_inference(), _building_table():

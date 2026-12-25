@@ -20,8 +20,9 @@ ITU-R BS.1387 conformance.
 
 ## Release qualification matrix
 
-For 0.9.6 see its [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
-For 0.9.5 see the [tested environments and numerical limits](support-matrix.md).
+For 0.9.6 see the [tested environments, numerical limits and wrong results](support-matrix.md)
+and its [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
+For 0.9.5 see [its report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5).
 The table below covers the earlier wheels through 0.9.4.
 
 Each published release has an archive-bound qualification record in
@@ -189,6 +190,7 @@ difference of 2.15231 × 10⁻⁶. Each new wheel needs its own GPU evidence.
 | Reference frames | [14 original-driver reference schedules](../experiments/reference-census/README.md), [12 fixed probes](../research/next-port-and-fuzzing.md) and [32 structured cases](../experiments/frame-pilot/README.md) | Reference-only gating, including a stereo onset discontinuity. |
 | Waveform computation | [Six-pair replay](../experiments/first-slice/waveform/README.md) | 2,748 retained observations. Processing also advances state on preroll frames. |
 | Genuine mono input | [Six per-case results](../experiments/mono/README.md#what-we-measured): five mono pairs and one duplicated stereo pair against the original McGill driver | Synthetic aligned 48 kHz cases on the CPU wheel. |
+| Frozen stereo pairs | [Five-pair installed batch replay](../experiments/frozen-challenge/README.md#installed-batch-replay) | One synthetic anchor. All five scores are interior, and two pairs give identical observations. |
 | CPU comparisons | [Original-driver receipt](../experiments/original-mcgill-182/README.md), [scalar results](../experiments/six-pairs/results/sassec-native-torch.jsonl) and [batch run](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7716098608) | 182 ordered pairs share 14 references. The six development pairs are included. |
 | CUDA batches | [A100 forward results](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715522929) and [gradient comparison](https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172) | Historical run on one GPU configuration. A later wheel needs its own CUDA measurement. |
 | Waveform autograd | [Fixed-branch checks and detachment control](../experiments/first-slice/waveform/gradient.py), [sustained CPU intervention](../experiments/batch/tied-gradients.md) and [0.9.5 CUDA replay](../experiments/cuda/decisions.md) | Derivatives are local. Absolute-value ties can change samplewise gradients while scores stay within budget. Listener benefit remains unmeasured. |
@@ -261,7 +263,8 @@ identities must clip to exactly 100.
 
 We follow the [release runbook](release.md). The [qualification workflow](../.github/workflows/release-qualification.yml)
 checks the installed wheel, fresh McGill traces, 14 reference schedules and
-the independent replay for one candidate. The [metadata check](../scripts/check_dist.py)
+the independent replay for one candidate. It also installs that wheel on the
+minimum Python and Torch, macOS arm64, Windows x86-64 and Linux arm64. The [metadata check](../scripts/check_dist.py)
 requires the selected mode to match the checkout.
 
 - **Private rehearsal** — A branch run requires `Private :: Do Not Upload`.

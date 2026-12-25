@@ -140,5 +140,31 @@ class PublishedScoreRegression(unittest.TestCase):
                     compare_original(pair, corrupt, corrupt)
 
 
+class SuppliedNumbers(unittest.TestCase):
+    """Controls on supplied numbers, which need no published corpus."""
+
+    def test_published_budget_stays_decimal(self):
+        case = dict(reference="ref", test="test", target="0.000")
+        # The binary64 literal lies above decimal 0.0005. Converting the tolerance
+        # itself to binary64 would let it pass.
+        self.assertEqual(score_matches(case, 0.0005), (False, True))
+        self.assertEqual(score_matches(case, math.nextafter(0.0005, 0.)), (True, True))
+
+    def test_original_budgets_are_absolute_on_both_sides(self):
+        pair = ("ref", "test")
+        budgets = dict(avg_mod_diff1=1e-8, adb=1e-9, raw=4e-8, clipped=4e-8)
+        expected = dict(avg_mod_diff1=20., adb=3., raw=50., clipped=50., pcm_sha256=["r", "t"])
+        for field, budget in budgets.items():
+            for sign in (-1, 1):
+                with self.subTest(field=field, sign=sign):
+                    inside = expected[field] + sign * 0.9 * budget
+                    compare_original(pair, dict(expected, **{field: inside}), expected)
+                    outside = expected[field] + sign * 1.1 * budget
+                    # The default relative tolerance of math.isclose would accept this.
+                    self.assertTrue(math.isclose(outside, expected[field]))
+                    with self.assertRaisesRegex(ValueError, f"{field} native Torch"):
+                        compare_original(pair, dict(expected, **{field: outside}), expected)
+
+
 if __name__ == "__main__":
     unittest.main()

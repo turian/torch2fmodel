@@ -324,6 +324,10 @@ class TorchMetricsAndDtypeHardening(unittest.TestCase):
             ("to_cpu0_float16", lambda m: m.to(device="cpu:0", dtype=torch.float16)),
             ("to_cpu0_bfloat16", lambda m: m.to(device="cpu:0", dtype=torch.bfloat16)),
         )
+        # On the metric itself, TorchMetrics 1.9 makes half(), float() and type() return
+        # without calling _apply, so those unwrapped cases only check that nothing changes.
+        # bfloat16(), to() and set_dtype() do reach TwoFModel._apply, as does every cast on
+        # the wrapping parent, which calls the child's _apply directly.
         for wrap in (False, True):
             metric = twof.TwoFModel(channel_dim=-2)
             holder = torch.nn.ModuleList([metric]) if wrap else metric
@@ -824,10 +828,12 @@ def _check_rank_overflow(rank, device):
         (1, 1e308, "sum_score"),
     ):
         metric.reset()
-        metric.merge_state({
-            "total": torch.tensor(count, dtype=torch.int64),
-            "sum_score": torch.tensor(value, dtype=torch.float64),
-        })
+        # The per-example bound rejects this merge. Lift it to reach the sync overflow guard.
+        with patch("torch2fmodel.metric._MAX_SUM_PER_EXAMPLE", float("inf")):
+            metric.merge_state({
+                "total": torch.tensor(count, dtype=torch.int64),
+                "sum_score": torch.tensor(value, dtype=torch.float64),
+            })
         for action in (metric.sync, metric.compute):
             with unittest.TestCase().assertRaisesRegex(OverflowError, field):
                 action()

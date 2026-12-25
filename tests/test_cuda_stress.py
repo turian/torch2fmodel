@@ -205,11 +205,9 @@ def default_dtype(dtype):
 
 @contextlib.contextmanager
 def default_device(device):
-    torch.set_default_device(device)
-    try:
+    # Not set_default_device(None), which breaks get_default_device() on Torch 2.8.
+    with torch.device(device):
         yield
-    finally:
-        torch.set_default_device(None)
 
 
 @contextlib.contextmanager
@@ -585,11 +583,13 @@ class CudaStress(unittest.TestCase):
         rejected = []
         if CUDA:
             before = metric.sum_score.clone(), metric.total.clone()
-            for p, t in ((self.small[0], self.small[1]), (preds, self.small[1])):
-                try:
+            for p, t, kind, message in (
+                (self.small[0], self.small[1], RuntimeError, r"preds and target are on cpu\. Move TwoFModel"),
+                (preds, self.small[1], ValueError, "Both inputs must share a CPU or CUDA device"),
+            ):
+                with self.assertRaisesRegex(kind, message) as caught:
                     metric.update(p, t)
-                except (RuntimeError, ValueError) as error:
-                    rejected.append(str(error))
+                rejected.append(str(caught.exception))
             unchanged = torch.equal(metric.sum_score, before[0]) and torch.equal(metric.total, before[1])
             cpu_receiver = twof.TwoFModel(channel_dim=-2)
             cpu_receiver.merge_state(metric)

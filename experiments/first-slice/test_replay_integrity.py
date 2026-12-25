@@ -22,14 +22,17 @@ class ReplayIntegrity(unittest.TestCase):
         padded = compare_frames(wanted + [15])
         self.assertEqual(padded["frame_grid"], "complete frames match; extra finite-file candidate")
         self.assertEqual(padded["outside_complete_grid"], [15])
-        for frames, position, expected, observed, extra in (
-            ([7, 9, 8, 10, 11], 1, 8, 9, []),
-            ([7, 8, 9, 10, 11, 11], 5, None, 11, [11]),
-            ([7, 9, 8, 10, 11, 11], 1, 8, 9, [11]),
+        for frames, position, expected, observed, missing, extra in (
+            ([7, 9, 8, 10, 11], 1, 8, 9, [], []),
+            ([7, 8, 10, 11], 2, 9, 10, [9], []),  # a dropped interior frame
+            ([7, 8, 9, 10], 4, 11, None, [11], []),  # a dropped final frame
+            ([7, 8, 9, 10, 11, 11], 5, None, 11, [], [11]),
+            ([7, 9, 8, 10, 11, 11], 1, 8, 9, [], [11]),
         ):
             with self.subTest(frames=frames):
                 result = compare_frames(frames)
                 self.assertEqual(result["frame_grid"], "different complete frames")
+                self.assertEqual(result["missing_complete"], missing)
                 self.assertEqual(result["extra_complete"], extra)
                 self.assertEqual(result["first_complete_difference"],
                                  dict(position=position, expected=expected, observed=observed))

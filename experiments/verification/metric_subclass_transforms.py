@@ -1,11 +1,7 @@
 """Observe TwoFModel merging a subclass and running inside torch.func, without verdicts."""
-import argparse
 import copy
-import hashlib
-import importlib.metadata
 import json
 import pickle
-import platform
 import sys
 from pathlib import Path
 
@@ -13,6 +9,9 @@ import torch
 import torchmetrics
 
 from torch2fmodel import TwoFModel
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import receipt, run
 
 
 def _attempt(action):
@@ -82,6 +81,7 @@ def observe_transform(recipe, transform, operation):
         "load_state_dict": lambda: metric.load_state_dict(checkpoint),
         "nested_load_state_dict": lambda: parent.load_state_dict(nested),
         "sync_unsync": sync_unsync,
+        "refused_unsync": lambda: metric.unsync(),  # Nothing is synced.
     }
     raised = []
 
@@ -140,28 +140,10 @@ def observe(recipe):
 
 def observe_recipe(raw):
     return {
-        "schema": "metric-subclass-transforms-observation-v1",
-        "recipe_sha256": hashlib.sha256(raw).hexdigest(),
-        "python": platform.python_version(),
-        "torch": str(torch.__version__),
-        "torchmetrics": torchmetrics.__version__,
-        "torch2fmodel_version": importlib.metadata.version("torch2fmodel"),
+        **receipt("metric-subclass-transforms-observation-v1", raw, torchmetrics=torchmetrics.__version__),
         "observed": observe(json.loads(raw)),
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, default=None)
-    args = parser.parse_args()
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
-    check_installation(args.wheel)
-    torch.set_num_threads(1)
-    print(json.dumps(observe_recipe(sys.stdin.buffer.read()), allow_nan=False))
-
-
 if __name__ == "__main__":
-    main()
+    run(observe_recipe, __doc__)

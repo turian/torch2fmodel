@@ -1,16 +1,22 @@
 """Fast CLI/JSON contract tests for unpackaged paired-verification observers."""
+import hashlib
 import importlib.util
 import io
 import json
 from pathlib import Path
 import sys
+import tempfile
 import unittest
 from unittest.mock import patch
+
+import torch.distributed as dist
 
 
 ROOT = Path(__file__).resolve().parents[1]
 OBSERVERS_DIR = ROOT / "experiments" / "verification"
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
+_ADB_CASE = {"id": "adb", "kind": "adb_b_derivatives", "probability": [0.1, 0.9, 0.9], "steps": [1.0, 2.0, 4.0],
+             "grad_out": 1.0, "tangent": [1.0, 0.0, 1.0], "include_hessian": True}
 
 
 def _load_observer(name: str):
@@ -71,7 +77,7 @@ class VerificationObserversContractTest(unittest.TestCase):
         encoded = json.dumps(obs, allow_nan=False)
         parsed = json.loads(encoded)
 
-        self.assertEqual(parsed["schema"], "autograd-edges-observation-v1")
+        self.assertEqual(parsed["schema"], "autograd-edges-observation-v2")
         self.assertEqual(len(parsed["recipe_sha256"]), 64)
         self.assertEqual(len(parsed["results"]), 4)
         self.assertIsNone(parsed["results"][0]["error"])
@@ -115,6 +121,17 @@ class VerificationObserversContractTest(unittest.TestCase):
         self.assertEqual([len(row) for row in obs["hessian"]], [4] * 4)
         self.assertIsNone(mod.observe_case(dict(case, check_hessian=False))["hessian"])
 
+    def test_draft_export_gradient_observer_json_contract(self):
+        mod = _load_observer("draft_export_gradient")
+        raw = json.dumps({
+            "schema": "draft-export-gradient-recipe-v1", "samples": 8192, "reference_seed": 0,
+            "noise_seed": 1, "direction_seed": 2, "scales": {"example": 1.0}, "step": 1e-6,
+        }).encode()
+        observed = mod.observe_recipe(raw)
+        self.assertEqual(observed["schema"], "draft-export-gradient-observation-v1")
+        self.assertEqual(set(observed["results"]), {"example"})
+        self.assertEqual([len(word) for word in observed["results"]["example"].values()], [16] * 11)
+
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_metric_sync_reset_observer(self):
         mod = _load_observer("metric_sync_reset")
@@ -135,6 +152,26 @@ class VerificationObserversContractTest(unittest.TestCase):
                 for name in ("update", "merge_state", "load_state_dict")
             },
         })
+
+    @unittest.skipUnless(
+        HAS_TORCHMETRICS and dist.is_available() and dist.is_gloo_available() and sys.platform != "win32",
+        "requires torch2fmodel[metrics] and POSIX gloo",
+    )
+    def test_metric_dist_sync_observer(self):
+        mod = _load_observer("metric_dist_sync")
+        observed = mod.observe(json.dumps({
+            "schema": "metric-dist-sync-recipe-v1",
+            "samples": 24000,
+            "levels": [[0.002, 0.02], [0.08, 0.3]],
+        }).encode())
+        scores = observed["scores"]
+        means = [(scores[0][k] + scores[1][k]) / 2 for k in range(2)] + [sum(map(sum, scores)) / 4]
+        # The verifier needs these three to differ to see which batches a mean pairs.
+        self.assertGreater(min(abs(a - b) for a, b in zip(means, means[1:] + means[:1])), 1e-3)
+        for rank, seen in enumerate(observed["ranks"]):
+            self.assertEqual(seen["rejected"], "ValueError" if rank else None)
+            for outcome in seen["matched"]:
+                self.assertAlmostEqual(outcome["value"], means[0], delta=1e-9)
 
     @unittest.skipIf(sys.version_info >= (3, 14), "torch.jit.trace is not supported on Python 3.14+")
     def test_traced_scoring_observer_json_contract(self):
@@ -158,6 +195,27 @@ class VerificationObserversContractTest(unittest.TestCase):
             with self.subTest(order=order):
                 values = [[entry["value"] for entry in row] for row in hessian]
                 self.assertEqual(values, [[0, 0, 1, 0], [0, 0, -1, 0], [1, -1, 4, 2], [0, 0, 2, 0]])
+
+    def test_nonfinite_values_are_not_labelled_finite(self):
+        for name in ("huge_modulation", "nested_forward_mode"):
+            encode = _load_observer(name)._encode
+            for value, kind in ((float("nan"), "nan"), (float("inf"), "+inf"), (float("-inf"), "-inf")):
+                with self.subTest(observer=name, kind=kind):
+                    entry = encode(value)
+                    self.assertEqual((entry["kind"], entry["value"]), (kind, None))
+                    json.dumps(entry, allow_nan=False)
+
+    def test_shared_fields_and_numbers_keep_their_bytes(self):
+        _load_observer("nested_forward_mode")  # It puts the observers' folder on the import path.
+        installation = sys.modules["installation"]
+        self.assertEqual(
+            json.dumps([installation.encode_f64(x) for x in (-0.0, 1.5, float("nan"), float("-inf"))]),
+            '[{"value": -0.0, "bits": "8000000000000000", "kind": "finite"}, '
+            '{"value": 1.5, "bits": "3ff8000000000000", "kind": "finite"}, '
+            '{"value": null, "bits": "7ff8000000000000", "kind": "nan"}, '
+            '{"value": null, "bits": "fff0000000000000", "kind": "-inf"}]')
+        self.assertEqual(list(installation.receipt("s", b"", torchmetrics="1")),
+                         ["schema", "recipe_sha256", "python", "torch", "torchmetrics", "torch2fmodel_version"])
 
     def test_pooled_detection_observer_json_contract(self):
         mod = _load_observer("pooled_detection")
@@ -259,7 +317,7 @@ class VerificationObserversContractTest(unittest.TestCase):
         self.assertIsNone(ok_case["merge_state"]["error"])
 
         self.assertIsNotNone(bad_case["load_error"])
-        self.assertEqual(bad_case["load_error"]["type"], "ValueError")
+        self.assertEqual(bad_case["load_error"]["type"], "RuntimeError")
         self.assertEqual(bad_case["post_load"]["sum_score"]["value"], 100.0)
         self.assertEqual(bad_case["post_load"]["total"], 1)
 
@@ -393,6 +451,85 @@ class VerificationObserversContractTest(unittest.TestCase):
                 mod.main()
             cli_obs = json.loads(fake_stdout.getvalue())
             self.assertEqual(cli_obs["recipe_sha256"], parsed["recipe_sha256"])
+
+
+class ObserverFollowUpTest(unittest.TestCase):
+    def test_missing_private_name_is_observed_for_its_case_only(self):
+        from torch2fmodel import modulation
+
+        with patch.dict(modulation.__dict__):
+            del modulation.__dict__["_SafePow03"]  # An older build lacks the name.
+            mod = _load_observer("autograd_edges")
+            old = mod.observe_case({"id": "old", "kind": "safe_pow03_second_order",
+                                    "es": 1.0, "tangent": 1.0, "grad_out": 1.0})
+            other = mod.observe_case(_ADB_CASE)
+        self.assertEqual((old["id"], old["error"]["type"]), ("old", "ImportError"))
+        self.assertIn("_SafePow03", old["error"]["message"])
+        self.assertEqual(other["forward"]["kind"], "finite")
+
+    def test_vmap_hessian_differentiates_the_installed_reducer(self):
+        from torch2fmodel import reducers
+
+        plain = _load_observer("autograd_edges").observe_case(_ADB_CASE)
+        real = reducers.adb_b
+        with patch.object(reducers, "adb_b", lambda probability, steps: 2 * real(probability, steps)):
+            doubled = _load_observer("autograd_edges").observe_case(_ADB_CASE)
+        values = lambda obs: [[[e["value"] for e in row] for row in h] for h in obs["vmap_hessian"]]
+        self.assertNotEqual(values(plain)[0][1][1], 0.0)
+        self.assertEqual(values(doubled), [[[2 * v for v in row] for row in h] for h in values(plain)])
+        self.assertEqual(values(plain), [[[e["value"] for e in row] for row in plain["hessian"]]] * 2)
+
+    def test_gross_delta_has_no_default(self):
+        mod = _load_observer("autograd_edges")
+        with self.assertRaisesRegex(KeyError, "gross_delta"):
+            mod.observe_case({"id": "gross", "kind": "detection_pow_perturbation", "ref_value": 100.0,
+                              "delta_db": 0.0, "pow_mode": "grossly_negative"})
+
+    def test_modulation_reports_values_not_a_finiteness_verdict(self):
+        mod = _load_observer("autograd_edges")
+        sweep = {"mode": "logspace_sweep", "log10_start": -5.0, "log10_stop": 0.0,
+                 "tangent_scale": 1e-3, "fd_step": 1e-3, "sample_indices": [0, 217]}
+        for case, names in (
+            ({"mode": "identical_small", "es": 1e-3}, {"g1", "rev_over_rev", "functional_hvp",
+                                                       "functional_vhp", "jvp_of_grad"}),
+            (sweep, {"functional_hvp", "functional_vhp", "jvp_of_grad", "g_plus", "g_minus"}),
+        ):
+            with self.subTest(mode=case["mode"]):
+                obs = mod.observe_case({"id": "m", "kind": "modulation_hvp", **case})
+                self.assertNotIn("all_finite", obs)
+                self.assertEqual(set(obs["raw"]), names)
+                for name, row in obs["raw"].items():
+                    self.assertEqual(len(row), 218, name)
+                    self.assertEqual(len(row[0]["bits"]), 16, name)
+
+    def test_observations_name_the_build(self):
+        wheel_bytes = b"not a real wheel"
+        commit = "0123456789abcdef0123456789abcdef01234567"
+        names = ["autograd_edges"] + (["metric_state"] if HAS_TORCHMETRICS else [])
+        with tempfile.TemporaryDirectory() as directory:
+            wheel = Path(directory) / "build.whl"
+            wheel.write_bytes(wheel_bytes)
+            for name in names:
+                mod = _load_observer(name)
+                installation = sys.modules["installation"]  # The observer imported it.
+                schema = {"autograd_edges": "autograd-edges", "metric_state": "metric-state"}[name]
+                raw = json.dumps({"schema": schema + "-recipe-v1", "cases": []}).encode()
+                out = io.StringIO()
+                with (
+                    self.subTest(name=name),
+                    patch.object(installation, "check_installation", lambda wheel=None: None),
+                    patch.object(sys, "path", list(sys.path)),
+                    patch.object(sys, "argv", [name, "--wheel", str(wheel), "--commit", commit]),
+                    patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")),
+                    patch.object(sys, "stdout", out),
+                    patch("torch.set_num_threads"),
+                ):
+                    mod.main()
+                    observed = json.loads(out.getvalue())
+                    self.assertEqual(observed["wheel_sha256"], hashlib.sha256(wheel_bytes).hexdigest())
+                    self.assertEqual(observed["observer_sha256"],
+                                     hashlib.sha256((OBSERVERS_DIR / f"{name}.py").read_bytes()).hexdigest())
+                    self.assertEqual(observed["source_commit"], commit)
 
 
 if __name__ == "__main__":

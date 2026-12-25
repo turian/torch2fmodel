@@ -3,12 +3,8 @@
 Floats leave as the 16 hex digits of their binary64 encoding, because a wrong result can be NaN.
 """
 import argparse
-from hashlib import sha256
-from importlib import metadata
 import json
 from pathlib import Path
-import platform
-import struct
 import subprocess
 import sys
 
@@ -18,6 +14,9 @@ from torch2fmodel import two_f_model_details
 from torch2fmodel.detection import mcgill_detection
 from torch2fmodel.modulation import _SafePow03
 from torch2fmodel.reducers import avg_mod_diff_1b
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import check_installation, f64_bits, load_recipe, receipt
 
 
 def _vector(values):
@@ -181,7 +180,7 @@ def _observe(calls):
     results = {}
     for name, call in calls.items():
         try:
-            rows = [[struct.pack(">d", x).hex() for x in row.tolist()] for row in call()]
+            rows = [[f64_bits(x) for x in row.tolist()] for row in call()]
             results[name] = {"rows": rows}
         except RuntimeError as exc:
             results[name] = {"error": str(exc)}
@@ -194,26 +193,17 @@ def main():
     parser.add_argument("--first-call", action="store_true", help=argparse.SUPPRESS)
     args = parser.parse_args()
 
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
     check_installation(args.wheel)
     torch.set_num_threads(1)
     raw = sys.stdin.buffer.read()
-    recipe = json.loads(raw)
-    if recipe["schema"] != "later-derivatives-recipe-v1":
-        raise ValueError(f"Unsupported recipe {recipe['schema']!r}")
+    recipe = load_recipe(raw, "later-derivatives-recipe-v1")
     if args.first_call:
         print(json.dumps(_observe(_first_call(recipe["score"]))))
         return
     fresh = subprocess.run([sys.executable, "-IB", __file__, "--first-call"],
                            input=raw, stdout=subprocess.PIPE, check=True)
     print(json.dumps({
-        "schema": "later-derivatives-observation-v1",
-        "recipe_sha256": sha256(raw).hexdigest(),
-        "python": platform.python_version(),
-        "torch": str(torch.__version__),
-        "torch2fmodel_version": metadata.version("torch2fmodel"),
+        **receipt("later-derivatives-observation-v1", raw),
         "results": {**json.loads(fresh.stdout),
                     **_observe(_score(recipe["score"])),
                     **_observe(_full_scale(recipe["full_scale"])),

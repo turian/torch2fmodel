@@ -2,11 +2,7 @@
 
 One process stands in for two ranks: the recipe supplies the other rank's totals.
 """
-import argparse
-import hashlib
-import importlib.metadata
 import json
-import platform
 import sys
 from pathlib import Path
 
@@ -14,6 +10,9 @@ import torch
 import torchmetrics
 
 from torch2fmodel import TwoFModel
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import receipt, run
 
 
 class _Interrupting(torch.Tensor):
@@ -120,28 +119,10 @@ def observe(recipe):
 
 def observe_recipe(raw):
     return {
-        "schema": "metric-sync-reset-observation-v1",
-        "recipe_sha256": hashlib.sha256(raw).hexdigest(),
-        "python": platform.python_version(),
-        "torch": str(torch.__version__),
-        "torchmetrics": torchmetrics.__version__,
-        "torch2fmodel_version": importlib.metadata.version("torch2fmodel"),
+        **receipt("metric-sync-reset-observation-v1", raw, torchmetrics=torchmetrics.__version__),
         "observed": observe(json.loads(raw)),
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, default=None)
-    args = parser.parse_args()
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
-    check_installation(args.wheel)
-    torch.set_num_threads(1)
-    print(json.dumps(observe_recipe(sys.stdin.buffer.read()), allow_nan=False))
-
-
 if __name__ == "__main__":
-    main()
+    run(observe_recipe, __doc__)

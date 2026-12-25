@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import tempfile
+import traceback
 from pathlib import Path
 from unittest.mock import patch
 
@@ -232,8 +233,23 @@ def main():
         require(manifest == saved["provenance"]["wav_sha256"], "Cross-engine PCM mismatch")
         pairs = [[read_pcm((wavs / f"{case}-{role}.wav").read_bytes(), manifest[f"{case}-{role}.wav"])
                   for role in ("ref", "test")] for case in CASES]
-        batch = batch_replay(pairs, saved, device)
-        print("FROZEN_BATCH_RUNTIME", device, torch.__version__, twof.__file__, flush=True)
+        # A batch failure must not discard the standalone scalar observations.
+        try:
+            batch = batch_replay(pairs, saved, device)
+        except Exception as error:
+            batch = None
+            traceback.print_exc()
+            failures.append(f"batch setup: {type(error).__name__}: {error}")
+        else:
+            print("FROZEN_BATCH_RUNTIME", device, torch.__version__, twof.__file__, flush=True)
+
+        def attempt(case, path, check, *args):
+            try:
+                check(*args)
+            except (ValueError, RuntimeError, AssertionError) as error:
+                print("TORCH_CHALLENGE_MISMATCH", case, path, str(error), flush=True)
+                failures.append(f"{case} {path}: {error}")
+
         for index, (case, pcm) in enumerate(zip(CASES, pairs, strict=True)):
             rows, branches, values = observe(*pcm)
             gates[case] = (rows.plan.bounds, list(rows.plan.retained))
@@ -242,7 +258,8 @@ def main():
                   "warmup": rows.plan.warmup_frames, "scalars": scalar}), flush=True)
             if case == "A":
                 anchor_branches, anchor_values = branches, values
-            try:
+
+            def check_relations():
                 if case in ("B", "C"):
                     require(gates["A"] == gates[case], f"{case}: reference gate")
                     compare(case, anchor_branches, branches, True, rows.plan.warmup_frames)
@@ -252,8 +269,8 @@ def main():
                     require(gates["A"] == gates["D"], "A/D reference gate mismatch")
                 if case == "E":
                     require(gates["E"][1][0] > gates["D"][1][0], "E sensitivity absent")
-                native_rows, baseline = original(folder, case, saved)
-                compare_batch(case, index, batch, rows.plan, branches, native_rows, baseline, saved["cases"][case])
+
+            def check_original(native_rows, baseline):
                 errors = compare_rows(rows, native_rows)
                 print("TORCH_CROSS_ENGINE", case, json.dumps({"original": baseline,
                       "max_abs_original_precursor_errors": errors}), flush=True)
@@ -262,9 +279,13 @@ def main():
                     require(abs(scalar[name] - baseline[expected]) <= budget, f"{case} {name}: "
                             f"{scalar[name]} vs {baseline[expected]}")
                 require(clip_branch(scalar["raw"]) == clip_branch(baseline["raw"]), f"{case} clipping branch")
-            except ValueError as error:
-                print("TORCH_CHALLENGE_MISMATCH", case, str(error), flush=True)
-                failures.append(f"{case}: {error}")
+
+            attempt(case, "scalar", check_relations)
+            native_rows, baseline = original(folder, case, saved)
+            attempt(case, "scalar", check_original, native_rows, baseline)
+            if batch is not None:
+                attempt(case, "batch", compare_batch, case, index, batch, rows.plan, branches,
+                        native_rows, baseline, saved["cases"][case])
     if failures:
         raise ValueError(" | ".join(failures))
     batch_rows = batch[2]

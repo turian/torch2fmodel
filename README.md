@@ -17,7 +17,8 @@ branch-conditioned [waveform gradients](#waveform-gradients).
 The latest release is [0.9.6](https://github.com/turian/torch2fmodel/releases/tag/v0.9.6),
 with the public API of 0.9.5 and its own
 [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
-The [status section](#implementation-status) below covers 0.9.5. This README
+Some [published results of 0.9.6 are wrong](docs/support-matrix.md#which-published-results-are-wrong-in-096)
+and `main` corrects, refuses or only documents each case. This README
 follows `main`, which adds `require_score()`, `score_or_nan` and `profile` to
 the details result. No release has them yet. On 0.9.5 and 0.9.6, check
 `details.has_active_reference` before using `details.clipped`.
@@ -96,8 +97,9 @@ The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 estimates perceptual audio quality relative to an aligned reference recording
 using the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 fitted to McGill `PQevalAudio` Basic v1r0 (Kabal, 2002; v2, 2003), derived from
-ITU-R BS.1387-1 (superseded by ITU-R BS.1387-2 in 2023). The published SASSEC
-scores come from that calibration table. Reproducing them therefore verifies
+ITU-R BS.1387-1 (superseded by ITU-R BS.1387-2 in 2023). The published scores of
+SASSEC, the Stereo Audio Source Separation Evaluation Campaign (a benchmark of
+source separation systems), come from that calibration table. Reproducing them therefore verifies
 numerical parity with the table. It does not test perceptual generalization to
 unseen audio.
 
@@ -134,9 +136,9 @@ verification of their specifications or reference code.
 
 ## Our contribution
 
-In 0.9.5, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
+In 0.9.6, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
 to three decimal places on CPU and on each of eight tested CUDA GPUs.
-Releases 0.9.2 through 0.9.4 matched them too. This match verifies numerical
+Releases 0.9.2 through 0.9.5 matched them too. This match verifies numerical
 parity with the AudioLabs reference table. It does not test generalization
 to unseen audio.
 
@@ -147,7 +149,7 @@ Batch-1 A100 trailed one-thread CPU (`28.1 clips/s`). That study timed no
 native C or Rust scorer.
 
 [Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
-passed with fixed branches. In 0.9.3 through 0.9.5, full sustained CPU gradients
+passed with fixed branches. In 0.9.3 through 0.9.6, full sustained CPU gradients
 passed with zero failed coordinates. Sustained CUDA gradients still differed
 beyond tolerance at 41,954–46,720 of 131,072 coordinates across eight GPUs.
 In 0.9.2, CPU also passed with zero failed coordinates, and CUDA differed at
@@ -159,6 +161,14 @@ and executable tests to find discrepancies between the published
 specification, McGill’s reference code, independent implementations,
 and downstream evaluation assumptions (such as whether a perfect score means
 any audio was compared).
+The theorem in that file covers one scalar rule, the activity test on five
+integers: for any five 16-bit values the extracted Rust returns the same
+yes-or-no answer as our definition, which asks whether their magnitudes sum to
+more than 200. It says nothing about the rest of the scorer or about the
+PyTorch code.
+The verifier pins [the tools that extract its Rust into Lean](https://github.com/turian/verify2fmodel/blob/main/extraction.toml)
+and states [its five-sample gate](https://github.com/turian/verify2fmodel/blob/main/formal/lean/PcmBounds.lean)
+over signed PCM16 samples, from −32,768 to 32,767.
 
 ### Known limitations of torch2fmodel
 
@@ -166,18 +176,18 @@ any audio was compared).
   interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
   identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
 - **CUDA batching can change gradients on tie-sensitive signals.** In
-  [0.9.5](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5),
-  as in 0.9.3 and 0.9.4, full sustained CPU gradients passed with 0 failed coordinates
+  [0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6),
+  as in 0.9.3 through 0.9.5, full sustained CPU gradients passed with 0 failed coordinates
   and 0 branch changes. Samplewise CUDA gradients differed from scalar
   gradients at 41,954–46,720 of 131,072 samples across eight GPUs
-  ([0.9.5 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.5/results/torch2fmodel/0.9.5/cuda.json)).
+  ([0.9.6 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.6/results/torch2fmodel/0.9.6/cuda.json)).
   Historically in 0.9.0,
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
   at 29,165 samples on CPU and 59,804 on an A100 when compared with
   [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
 - **Detector decisions can differ across devices.** In the
-  [0.9.5 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.5/results/torch2fmodel/0.9.5/cuda.json),
-  as in 0.9.3 and 0.9.4, frozen-challenge cases A–C failed strict `signed_dB` sign
+  [0.9.6 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.6/results/torch2fmodel/0.9.6/cuda.json),
+  as in 0.9.3 through 0.9.5, frozen-challenge cases A–C failed strict `signed_dB` sign
   comparison at frame 85 (band 101), identically on all eight GPUs.
   Historically in 0.9.0,
   [five synthetic A100 tests](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333)
@@ -265,6 +275,11 @@ lack `profile`, `score_or_nan` and `require_score()`, so this example needs `mai
 >>> match = twof.two_f_model_details(reference=wave, degraded=wave)
 >>> match.require_score().item()
 100.0
+>>> details.require_score()  # One pair of the mixed batch retained no frames.
+Traceback (most recent call last):
+  ...
+ValueError: No retained reference frames for at least one example. Inspect score_or_nan and has_active_reference before aggregating.
+>>> # Releases through 0.9.6 lack require_score(), so there we test coverage ourselves.
 >>> mean = details.clipped.mean() if details.has_active_reference.all() else None
 >>> print(mean)
 None
@@ -304,6 +319,14 @@ pass `channel_dim=-2` to the function or constructor. This turns `[B, 2, T]`
 into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips.
 `TwoFModel` validates `fs`, `channel_dim` and `chunk_frames` at construction.
 
+When a call has several faults, the first failing check decides the error.
+`two_f_model()` and `two_f_model_details()` check `fs` and `chunk_frames`
+first, then layout and dtype, shape, device, `channel_dim` and sample range.
+The lower-level `torch2fmodel.batch.score_batch()` and `features_batch()`
+check `sample_rate`, then layout, a supported device, dtype, shape and a shared
+device, and only then
+`chunk_frames` and sample range.
+
 `TwoFModel` does not double-count under `torch.utils.checkpoint.checkpoint`.
 This holds for `use_reentrant=True` and `use_reentrant=False`, including
 `early_stop=False`, `dist_sync_on_step=True`, downstream operations that save
@@ -313,13 +336,19 @@ graph task with `torch._C._current_graph_task_id() != -1`. During that task,
 `forward` runs unchanged, which preserves the exact autograd graph and saved
 tensors, and then restores persistent state (`sum_score`, `total`,
 `update_count`, cached outputs and flags). Direct `update` calls return without
-accumulating. PyTorch exposes no public checkpoint-recomputation predicate, so
+accumulating. Selective checkpointing hands saved results to operations by their
+order, so under it a direct `update`, and `compute()` outside `forward`, run outside
+torch dispatch modes. While selective checkpointing is active, your own dispatch
+mode does not see them either. PyTorch exposes no public recomputation predicate, so
 this check has three scope limits.
 
 - Calls inside a tensor or module backward hook, or inside a custom
   `torch.autograd.Function.backward`, also see an active graph task. `forward`
   still returns the batch mean, but persistent state updates are skipped and
   `update` is a no-op.
+- A `compute()` inside a checkpointed region reads the totals again on
+  recomputation. Do not change the metric between the forward and backward pass
+  if the gradient depends on that value.
 - Only `forward` and `update` are guarded. `merge_state`, `reset` and
   `load_state_dict` inside a checkpointed region execute again on
   recomputation, so call them outside the checkpointed region.
@@ -380,7 +409,9 @@ On `main` (not in 0.9.6), we use `details.require_score()` for a single score or
 `details.require_score().mean()` for an all-pairs mean. Both raise
 `ValueError` if any example retained zero frames. Checking that condition
 synchronizes a CUDA result. For a batch with missing measurements,
-`details.score_or_nan` keeps the shape, device and every covered score.
+`details.score_or_nan` keeps the shape, device and every covered score. A loss
+that reads a missing entry gets NaN derivatives for that example's waveform,
+and indexing the entry out leaves them zero.
 An ordinary mean propagates the missing value. Using `nanmean` would
 silently restrict the study to covered pairs.
 
@@ -399,6 +430,15 @@ frames 0–31 use windows through sample 33,791. Full-scale prediction noise
 on the remaining 31,744 samples (48.4%) can coexist with a score of 100.
 On clips shorter than 25,600 samples, no retained frame reaches absolute
 frame 24. Only ADBB can contribute a difference on those clips.
+
+**The raw score can then be flat, and its gradient zero.** ADBB takes one value,
+0, while no retained frame has a detection probability above 0.5, and one value,
+−0.5, while every level difference in the detected frames stays under 1 dB. On a short clip
+in either state, `.raw` itself does not move with the prediction, so its zero
+gradient is correct. The same holds for any length when the reference retains no
+frames. An optimizer gets no direction from such a clip, so we check
+`coverage.modulation_eligible_frames`, `coverage.detected_frames` and
+`details.adb_b`.
 
 From 0.9.5 on, we can inspect coverage in the same scoring pass.
 
@@ -423,7 +463,7 @@ inside (0), exactly 100 (1) and above 100 (2). We leave these observations
 detached from the score gradient.
 
 Runnable recipes using the unified API:
-- [`examples/evaluate.py`](examples/evaluate.py) reports scores and coverage from one details call. It checks the optional metric separately on eligible pairs.
+- [`examples/evaluate.py`](examples/evaluate.py): scores and coverage from one details call, with a separate check of the optional metric on eligible pairs.
 - [`examples/train.py`](examples/train.py): experimental waveform optimization through `two_f_model_details(...).raw`.
 - [`examples/distributed_eval.py`](examples/distributed_eval.py): multi-rank `TwoFModel` evaluation with uneven shards and coverage filtering.
 - [`examples/score_batch.py`](examples/score_batch.py): 44.1 → 48 kHz resampling and coverage reporting across six edge cases (2/6 eligible, then 0/4 eligible with no mean).
@@ -503,8 +543,8 @@ batch.
 
 We also support explicit `metric.sync()` / `metric.unsync()` and
 `metric.merge_state(...)`. `merge_state()` enforces the same scalar,
-finiteness, non-negativity, zero-count and checked-overflow state contract as
-`load_state_dict()`. It copies incoming canonical `float64`/`int64` scalar
+finiteness, non-negativity, zero-count, 100-per-example and checked-overflow
+state contract as `load_state_dict()`. It copies incoming canonical `float64`/`int64` scalar
 totals onto the receiving metric's device without mutating the source, for
 example to aggregate GPU worker metrics onto a CPU receiver. It refuses
 dataless `meta` cross-device merges with `RuntimeError`. Before mutating state,
@@ -514,6 +554,18 @@ dataless `meta` cross-device merges with `RuntimeError`. Before mutating state,
 prior totals and cached results unchanged. If the cross-rank count or sum
 overflows, `sync()` and synchronized `compute()` raise `OverflowError` and
 restore the local state.
+
+Loading saved state replaces the running totals and drops the cached mean. The
+checkpoint must hold both `sum_score` and `total`, or neither, as scalar dense
+tensors. We promote a `float16`, `bfloat16` or `float32` sum and an integer count
+of 32 bits or fewer to `float64` and `int64`. We copy them to the metric's
+device, or with `assign=True` keep the checkpoint's, where both must agree. We
+reject other types, a nonfinite or negative value, a nonzero sum over no
+examples and a sum above 100 per example. Clipped scores cannot reach such a sum.
+We allow 0.4% above it, the most that one save rounded to `bfloat16` can add. A rejected
+checkpoint raises `RuntimeError` through PyTorch's own error list and leaves the
+metric's totals unchanged. When the metric sits inside a larger module, the
+other modules still load, as with any PyTorch load error.
 
 While a metric is synced, `update()`, `forward()`, `merge_state()` and
 `load_state_dict()` raise an error, because `unsync()` restores the earlier
@@ -539,6 +591,22 @@ a first `[B, 1, T]` batch that gives them equal ones. Instances with the same se
 share updates, so `compute_groups=False` is not needed. A collection that 0.9.4
 or earlier pickled after its first batch has already merged its metrics and stays
 merged after loading, so we build a new collection instead.
+
+Calling the metric returns the mean clipped score of that batch, which we can
+differentiate:
+
+```python
+import torch
+import torch2fmodel as twof
+
+target = ((torch.arange(48_000) // 24) % 2 * 2 - 1).float().repeat(2, 1) * 0.25
+preds = (target * torch.tensor([[1.0], [0.5]])).requires_grad_()
+metric = twof.TwoFModel()  # needs torch2fmodel[metrics]
+batch_mean = metric(preds, target)  # scalar mean of the two clipped scores
+batch_mean.backward()
+```
+
+For many batches we update a collection and compute once:
 
 ```python
 from torchmetrics import MetricCollection
@@ -628,7 +696,11 @@ print(details.has_active_reference.item())  # True when active_frames > 0
 
 Group clips by their original sample count. Extra padding can change the
 historical end-of-file decision. Each example gets its own frame schedule.
-We plan reads on CPU and run float64 scoring on the input device.
+We plan reads on CPU and run float64 scoring on the input device. Batches must
+be dense strided tensors; sparse, jagged and nested layouts raise `TypeError`.
+Each chunk of `chunk_frames` frames computes spectra only for the clips whose
+retained frames reach it. A clip with no retained frames, such as one with a
+silent reference, or one that has already finished is skipped.
 
 > [!WARNING]
 > **Consumer and inference GPUs throttle `float64`.** torch2fmodel executes in
@@ -803,17 +875,27 @@ stateful `TwoFModel` module updates running buffers in place, so it is not a
 `torch.func` transform target. Use `two_f_model` or `two_f_model_details` under
 `torch.func` transforms.
 
-Every public scoring entry point is decorated with `@torch.compiler.disable`.
-This covers `two_f_model`, `two_f_model_details`, `TwoFModel.forward` and the
-internal update and compute helpers invoked through `TwoFModel._wrap_update`
-and `TwoFModel._wrap_compute`. We apply the decorator lazily, so importing
-torch2fmodel does not load `torch._dynamo`. Under
-`torch.compile(..., fullgraph=False)` (the default), surrounding user model and
-loss operations compile cleanly across a graph break. torch2fmodel then
-executes eagerly with bitwise forward and backward parity on both CPU and CUDA.
-Under `torch.compile(..., fullgraph=True)`, TorchDynamo raises
-`torch._dynamo.exc.Unsupported` naming the disabled boundary. It does not
-unroll frame loops or alter floating-point evaluation.
+Use `torch.compile` for the model and leave the scorer as it is. Our scoring
+and its backward pass always run eagerly, so their values match an eager call.
+
+```python
+model = torch.compile(model)
+details = twof.two_f_model_details(reference=clean, degraded=model(noisy), fs=48_000)
+loss = 100 - details.raw.mean()
+loss.backward()
+```
+
+We can also call the scorer or `TwoFModel` inside a compiled function, including
+a whole training step that calls `backward()`. PyTorch then compiles the code
+around the scorer and leaves a graph break at our call. Passing the scorer or
+metric itself to `torch.compile` changes nothing, because it still runs eagerly.
+`torch.compile(..., fullgraph=True)` around our call and `torch.export` are not
+supported, and PyTorch raises an error. Second derivatives do not work through a
+compiled function, because PyTorch does not support them there. With
+`mode="reduce-overhead"` on CUDA, PyTorch reuses the memory of a compiled
+function's outputs, so call `.clone()` on any output you keep for a later step,
+and clear gradients with `zero_grad(set_to_none=True)` before the next step.
+Importing torch2fmodel does not load the compiler.
 
 We know of these limits on derivatives ([how we found them](https://github.com/turian/torch2fmodel/issues/600)).
 The last three concern magnitudes or calls that scoring does not produce or
@@ -822,7 +904,8 @@ need. We measured on CPU.
 - **Compiled transforms of our internal functions.** Inside a
   `torch.compile`d `torch.func` transform, PyTorch ignores the `jvp` and
   `backward` of a custom `autograd.Function` and differentiates its `forward`.
-  Our internal logarithm then returns a derivative of zero without an error.
+  Our internal functions then lose the rules we give them for edge values, such
+  as the zero derivative of `es**0.3` at zero excitation, without an error.
   Data-dependent checks keep our functions out of the compiled graph, and we
   test that two stage functions agree with eager mode. Do not compile
   transforms of private functions. On Torch 2.8.0, compiling `jacrev` of one
@@ -851,30 +934,29 @@ constants. Traced on a silent reference, the scorer returned 100 for an active
 pair that scores 69.9. Scoring now raises `RuntimeError` while tracing.
 0.9.6 and earlier releases have no such check.
 
-**Known limit: before PyTorch 2.12, a compiled Jacobian can be silently zero.**
-On these versions, do not apply `torch.compile` to a `torch.func.jacrev` or
-`torch.func.vjp` call that reaches our score. Use PyTorch 2.12 or later, leave
-that call uncompiled, or take the gradient of a scalar loss with
-`torch.func.grad`.
+**Before PyTorch 2.12, we refuse a compiled Jacobian.** There, `torch.compile`
+around a `torch.func.jacrev` or `torch.func.vjp` call that reaches our score
+raises `RuntimeError`. PyTorch could return zeros from such a call without an
+error, as in `torch.compile(torch.func.jacrev(lambda a: 100 - score(a)))`. Use
+PyTorch 2.12 or later, or take the gradient of a scalar loss with
+`loss.backward()` or `torch.func.grad`. We do not refuse those, or
+`torch.func.hessian`. Otherwise keep the whole derivative out of `torch.compile`:
+the `jacrev` or `vjp` call, and also the function that `vjp` returns.
 
-- With more arithmetic after the score, as in
-  `torch.compile(torch.func.jacrev(lambda a: 100 - score(a)))`, the
-  result can be all zeros, with no error.
-- With the score alone, or a model followed by the score, the result is right,
-  also when we call the same compiled function again, as long as no earlier call
-  has done the damage below.
-- After any compiled `jacrev` that reaches our score, including a right one, any
-  other compiled `jacrev` in the process can return zeros, at any input shape
-  and even if it was compiled earlier and was right. This includes `jacrev` of
-  the score alone. `torch._dynamo.reset()` restores them until the next such
-  call.
-
-The fault is in PyTorch, where a graph break inside such a call can trigger it
-without our package. We raise no error. While our score runs, we cannot see
-whether arithmetic follows it, so an error would also stop calls that return
-the right result, and it would not protect later calls. We measured on CPU with
-`backend="aot_eager"`: 2.8.0 to 2.11.0 showed the limit and 2.12.0, 2.13.0
-and 2.14.1 did not. We did not measure CUDA.
+- **Cause.** The fault is in PyTorch. Our score runs outside the compiled graph,
+  and PyTorch then compiles the second half of `jacrev` on its own, without the
+  history it needs. A graph break in any other code has the same effect.
+- **We also refuse calls that could be right,** such as `jacrev` of the score
+  alone. While our score runs, we cannot see what follows it.
+- **After the error,** call `torch._dynamo.reset()` before you compile another
+  `jacrev` or `vjp` in that process. Until then PyTorch can return zeros for it,
+  even if it does not use torch2fmodel.
+- **What we cannot catch.** If `torch.func.vjp` runs uncompiled but the function
+  it returns runs inside `torch.compile`, the gradient can still be zero without
+  an error. Our score has already run, so we cannot raise. This includes
+  `torch.compiler.disable` on the `torch.func.vjp` call alone, inside a compiled
+  function. Disable one function that makes both calls instead.
+- torch2fmodel 0.9.6 and earlier raise no error.
 
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.
@@ -1036,18 +1118,19 @@ We implement the [April 2020 AudioLabs recalibration](https://www.audiolabs-erla
 with the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
 v2, 2003; derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in
 2023).
-For [the published 0.9.5 files](https://pypi.org/project/torch2fmodel/0.9.5/#files),
-the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+For [the published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files),
+the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
 identifies both archives, the source and verifier commits, and the tested
-environments. The wheel and source distribution each passed 35 quickstart
-examples. The [PyPI reinstall](https://github.com/turian/torch2fmodel/actions/runs/50585884455/job/156089210652)
-also checked all 15 installed modules.
+environments. The wheel and source distribution each passed 41 quickstart
+examples and a check of all 15 installed modules.
 
-On CPU, scalar and batch scores differed from McGill by at most 2.14 × 10⁻¹⁴
+On CPU, scalar and batch scores differed from McGill by less than 2.85 × 10⁻¹⁴
 points across 182 SASSEC pairs and 210 ODAQ trials. All eight GPUs passed
 SASSEC and six traces. All eight failed the sustained samplewise gradient
 check and three [detector comparisons](#known-limitations-of-torch2fmodel).
-The separate two-L4 run passed 16 multi-GPU tests.
+The separate two-L40S run passed 16 multi-GPU tests. The
+[0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+is separate.
 
 The table below preserves the earlier results through 0.9.4.
 We tested on Linux x86-64. Cross-platform smoke checks also ran on Linux arm64,
@@ -1061,7 +1144,7 @@ on Torch 2.14.1+cu130. The
 lists the other tested combinations. The installation requirements alone do not
 establish compatibility with every Python and Torch version.
 
-See the [0.9.5 hardware and dependency matrix](docs/support-matrix.md)
+See the [0.9.6 hardware and dependency matrix](docs/support-matrix.md)
 for the tested releases of Torch, driver versions and CUDA gradient failures.
 
 | Qualification check | [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4) | [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3) | [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2) | [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1) | [0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0) |
@@ -1113,6 +1196,13 @@ to compare with the installed scorer. On a Linux devbox, `make box-test`
 installs the locked environment with the `metrics` extra and runs those checkout
 tests. `make test` runs a first-slice smoke test. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
 also exercise installed examples and the full SASSEC comparison.
+
+The research environments carry their own pins, which `uv.lock` does not cover:
+[clean tones](experiments/clean-tones/requirements.txt),
+[precision search](experiments/precision-search/requirements.txt) and the
+[six-pair comparison](experiments/six-pairs/requirements.lock), with its
+[Rust lock](experiments/six-pairs/Cargo.lock). Change a study's pin in its own
+file, and use that file to reproduce the study.
 
 - [Independent Rust and Lean verification roadmap](https://github.com/turian/verify2fmodel/issues/1)
 - [How the score works](docs/research.md)
