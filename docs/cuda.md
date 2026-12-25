@@ -66,6 +66,18 @@ pipelines and stateful TorchMetrics wrappers.
    Running totals remain `sum_score: torch.float64` and `total: torch.int64`
    while honoring device transfers and synchronizing `metric.device` with
    `metric.sum_score.device`.
+6. **Inputs on a GPU other than the current one (`noncurrent_device`)** — Runs
+   the two-GPU tests in
+   [tests/test_cuda_multigpu.py](../tests/test_cuda_multigpu.py), which score
+   inputs on `cuda:1` while `cuda:0` is current. They require results on the
+   input's device, the current device left unchanged and `0 ULP` agreement with
+   `cuda:0`. With one visible GPU the worker prints `CUDA_AUDIT_UNMEASURED`
+   and lists the section under `unmeasured` in its summary.
+
+The launcher's Modal sandbox has one GPU, so it leaves section 6 unmeasured,
+and hosted CI has none. To measure it we run `python tools/cuda_audit.py
+--worker` on a machine with two GPUs. We have not run section 6. The recorded
+results below cover the first five sections.
 
 ## Running the audit
 
@@ -93,7 +105,7 @@ the image with these checks.
 With `--run` the commit must be public on GitHub. The launcher accepts only an
 L4 and a timeout of at most 600 seconds.
 
-Inside an existing CUDA environment, pass `--worker` to run the five sections
+Inside an existing CUDA environment, pass `--worker` to run the six sections
 directly without Modal.
 
 ## Modal L4 verification results

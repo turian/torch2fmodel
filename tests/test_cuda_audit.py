@@ -9,6 +9,7 @@ import importlib.util
 import io
 from pathlib import Path
 import sys
+import types
 import unittest
 from unittest import mock
 import urllib.error
@@ -100,6 +101,35 @@ class CudaAuditDecoupledScheduleTests(unittest.TestCase):
         self.assertTrue(saw_f64_stereo_left_silent)
         self.assertTrue(saw_f64_stereo_right_silent)
         self.mod._assert_sweep_coverage_complete(tracker, num_batches, require_full_cross_terms=False)
+
+
+class CudaAuditNonCurrentDeviceTests(unittest.TestCase):
+    """The non-current-device section never passes without running its tests."""
+
+    def test_one_gpu_is_unmeasured_and_two_gpus_report_the_suite(self):
+        section = _load_cuda_audit()._noncurrent_device_section
+        ok, detail = section(1)
+        self.assertIsNone(ok)
+        self.assertIn("found 1", detail["reason"])
+
+        def passes(case):
+            pass
+
+        def fails(case):
+            case.fail("planted")
+
+        def skips(case):
+            case.skipTest("planted")
+
+        for method, expected in ((passes, True), (fails, False), (skips, False), (None, False)):
+            with self.subTest(method=method and method.__name__):
+                body = {"test_planted": method} if method else {}
+                suite = type("MultiGpuNonCurrentDeviceTests", (unittest.TestCase,), body)
+                fake = types.SimpleNamespace(MultiGpuNonCurrentDeviceTests=suite)
+                with mock.patch.dict(sys.modules, {"test_cuda_multigpu": fake}):
+                    ok, detail = section(2)
+                self.assertIs(ok, expected)
+                self.assertEqual(detail["tests_run"], 1 if method else 0)
 
 
 class CudaAuditNegativeControlsTests(unittest.TestCase):

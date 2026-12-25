@@ -23,6 +23,8 @@ a GPU. Inside a CUDA environment, ``--worker`` executes the full audit suite:
    clipped +-1.0, single-silent-channel stereo, and normal clips), verifying
    forward, 1st-order VJP, and 2nd-order HVP against singleton CUDA calls.
 5. ``TwoFModel`` CUDA lifecycle and dtype-cast hardening verification.
+6. Inputs on a GPU other than the current one, against the current device at
+   0 ULP. This needs two visible GPUs. With one we report it as unmeasured.
 """
 
 from __future__ import annotations
@@ -721,6 +723,23 @@ def _eval_fwd_vjp_hvp(preds: Any, target: Any, tangent: Any, *, chunk_frames: in
     return y.detach(), g1.detach(), hvp.detach()
 
 
+def _noncurrent_device_section(device_count: int) -> tuple[bool | None, dict[str, Any]]:
+    """Score inputs on cuda:1 while cuda:0 is current. ``None`` means unmeasured."""
+    if device_count < 2:
+        return None, {"reason": f"needs two visible GPUs, found {device_count}"}
+    from test_cuda_multigpu import MultiGpuNonCurrentDeviceTests
+
+    result = unittest.TestResult()
+    unittest.TestLoader().loadTestsFromTestCase(MultiGpuNonCurrentDeviceTests).run(result)
+    ok = result.wasSuccessful() and result.testsRun > 0 and not result.skipped
+    return ok, {
+        "tests_run": result.testsRun,
+        "failures": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.failures],
+        "errors": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.errors],
+        "skipped": [f"{t}: {reason}" for t, reason in result.skipped],
+    }
+
+
 def _worker_run(args: argparse.Namespace) -> int:
     import torch
     import torch2fmodel as twof
@@ -1090,11 +1109,23 @@ def _worker_run(args: argparse.Namespace) -> int:
         },
     )
 
+    # 6. Inputs on a GPU other than the current one. It changes the current
+    # device, so it runs last.
+    t0 = time.perf_counter()
+    unmeasured = []
+    noncurrent_ok, detail = _noncurrent_device_section(torch.cuda.device_count())
+    if noncurrent_ok is None:
+        unmeasured.append("noncurrent_device")
+        print("CUDA_AUDIT_UNMEASURED " + json.dumps({"section": "noncurrent_device", **detail}), flush=True)
+    else:
+        record("noncurrent_device", noncurrent_ok, {"seconds": round(time.perf_counter() - t0, 3), **detail})
+
     total_seconds = round(time.perf_counter() - total_t0, 3)
     summary = {
         "all_ok": all_ok,
         "total_seconds": total_seconds,
         "section_results": {name: sec["ok"] for name, sec in sections.items()},
+        "unmeasured": unmeasured,
     }
     print("CUDA_AUDIT_SUMMARY " + json.dumps(summary), flush=True)
     return 0 if all_ok else 1
@@ -1148,6 +1179,8 @@ def main(argv: list[str] | None = None) -> int:
                 "heterogeneous_200_batches",
                 "two_f_model_cuda_lifecycle",
             ],
+            # The sandbox has one GPU.
+            "unmeasured": ["noncurrent_device"],
         }
         print("CUDA_AUDIT_PLAN " + json.dumps(plan), flush=True)
         if not args.run:

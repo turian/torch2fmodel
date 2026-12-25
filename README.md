@@ -1134,6 +1134,13 @@ installs the locked environment with the `metrics` extra and runs those checkout
 tests. `make test` runs a first-slice smoke test. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
 also exercise installed examples and the full SASSEC comparison.
 
+The research environments carry their own pins, which `uv.lock` does not cover:
+[clean tones](experiments/clean-tones/requirements.txt),
+[precision search](experiments/precision-search/requirements.txt) and the
+[six-pair comparison](experiments/six-pairs/requirements.lock), with its
+[Rust lock](experiments/six-pairs/Cargo.lock). Change a study's pin in its own
+file, and use that file to reproduce the study.
+
 - [Independent Rust and Lean verification roadmap](https://github.com/turian/verify2fmodel/issues/1)
 - [How the score works](docs/research.md)
 - [Why implementations differ](research/implementation-comparison.md)
