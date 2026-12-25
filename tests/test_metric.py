@@ -1,5 +1,6 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
 import copy
+from functools import partial
 import importlib.util
 import inspect
 import os
@@ -12,6 +13,8 @@ from unittest.mock import patch
 import warnings
 
 import torch
+from torch.utils.checkpoint import (CheckpointPolicy, checkpoint,
+                                    create_selective_checkpoint_contexts)
 import torch2fmodel as twof
 from torch2fmodel.batch import score_batch
 from torch2fmodel.functional import two_f_model
@@ -555,6 +558,97 @@ class MetricCheckpointRecomputation(unittest.TestCase):
             self.assertEqual(metric.update_count, 1)
             self.assertTrue(torch.equal(metric.sum_score, ref_metric.sum_score))
             self.assertTrue(torch.equal(y.grad, y_ref.grad))
+
+    def test_selective_checkpoint_around_the_metric_keeps_gradient_and_totals(self):
+        # Selective checkpointing hands saved results to operations by their order. A
+        # recomputation that runs fewer operations than the forward pass gives later
+        # ones another operation's result, and a saved clone of the running totals
+        # would roll them back to before the batch.
+        preds, target = self._pairs()
+
+        def save_all(context, op, *args, **kwargs):
+            return CheckpointPolicy.MUST_SAVE
+
+        def save_divisions(context, op, *args, **kwargs):
+            if str(op) == "aten.div.Tensor":
+                return CheckpointPolicy.MUST_SAVE
+            return CheckpointPolicy.PREFER_RECOMPUTE
+
+        def later(x):
+            y = x * x
+            y = (y.clone() * x + x).detach() * x + y
+            count = (x.double().sum() + 1).item()
+            return (y / (x.abs().sum() + 1)).sum() + count * x.square().mean()
+
+        def update(metric, x):
+            metric.update(x, target)
+            return later(x)
+
+        def forward(metric, x):
+            return metric(x, target) * later(x)
+
+        def compute(metric, x):
+            return metric.compute().to(x.dtype) * later(x)
+
+        def compute_then_divide(metric, x):
+            mean = metric.compute()
+            quotient = x.double().square().sum() / x.numel()
+            return quotient.square() * mean
+
+        # forward() then calls update twice, and only the second carries the derivative.
+        synced = {
+            "dist_sync_on_step": True,
+            "distributed_available_fn": lambda: True,
+            "dist_sync_fn": lambda value, group=None: [value],
+        }
+        for region, policy, kwargs in (
+                (update, save_all, {}), (forward, save_all, {}), (compute, save_all, {}),
+                (compute_then_divide, save_divisions, {}), (forward, save_all, synced),
+                (forward, save_divisions, synced)):
+            with self.subTest(region=region.__name__, policy=policy.__name__, synced=bool(kwargs)):
+                results = []
+                for checkpointed in (False, True):
+                    metric = twof.TwoFModel(**kwargs)
+                    metric.update(preds[:1], target[:1])
+                    x = preds.clone().requires_grad_()
+                    if checkpointed:
+                        out = checkpoint(
+                            lambda a: region(metric, a), x, use_reentrant=False,
+                            context_fn=partial(create_selective_checkpoint_contexts, policy))
+                    else:
+                        out = region(metric, x)
+                    out.backward()
+                    results.append({
+                        "score": out.detach(), "gradient": x.grad,
+                        "sum_score": metric.sum_score, "total": metric.total,
+                        "update_count": torch.tensor(metric.update_count),
+                        "compute": metric.compute(),
+                    })
+                plain, got = results
+                self.assertEqual(
+                    [name for name in plain if not torch.equal(plain[name], got[name])], [])
+
+    @unittest.skipIf(
+        tuple(map(int, torch.__version__.split(".")[:2])) < (2, 13),
+        "draft_export of an update fails on PyTorch 2.8.0 without selective checkpoint handling "
+        "too; 2.9 to 2.12 are unchecked",
+    )
+    def test_draft_export_of_an_update_still_returns(self):
+        # Leaving every dispatch mode, not only selective checkpointing, broke this.
+        preds, target = self._pairs()
+
+        class Update(torch.nn.Module):
+            def __init__(self):
+                super().__init__()
+                self.metric = twof.TwoFModel()
+
+            def forward(self, x):
+                self.metric.update(x, target)
+                return x * 2
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            torch.export.draft_export(Update(), (preds,))
 
     def test_checkpoint_merge_state_after_backward(self):
         preds, target = self._pairs()
