@@ -5,11 +5,8 @@ a NaN, and carries on after the error.
 """
 import argparse
 import datetime
-import hashlib
-import importlib.metadata
 import json
 import os
-import platform
 import subprocess
 import sys
 import tempfile
@@ -20,6 +17,9 @@ import torch.distributed as dist
 import torchmetrics
 
 from torch2fmodel import TwoFModel
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import check_installation, receipt
 
 
 def _pair(recipe, level):
@@ -114,12 +114,7 @@ def observe(raw):
 
 def observe_recipe(raw):
     return {
-        "schema": "metric-dist-sync-observation-v1",
-        "recipe_sha256": hashlib.sha256(raw).hexdigest(),
-        "python": platform.python_version(),
-        "torch": str(torch.__version__),
-        "torchmetrics": torchmetrics.__version__,
-        "torch2fmodel_version": importlib.metadata.version("torch2fmodel"),
+        **receipt("metric-dist-sync-observation-v1", raw, torchmetrics=torchmetrics.__version__),
         "observed": observe(raw),
     }
 
@@ -140,9 +135,6 @@ def main():
             os.dup2(sys.stderr.fileno(), sys.stdout.fileno())
             json.dump(observe_rank(json.loads(raw), args.rank, args.store), result, allow_nan=False)
         return
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
 
     check_installation(args.wheel)
     print(json.dumps(observe_recipe(raw), allow_nan=False))

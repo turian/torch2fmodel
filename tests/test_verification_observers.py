@@ -6,7 +6,6 @@ import json
 from pathlib import Path
 import sys
 import tempfile
-import types
 import unittest
 from unittest.mock import patch
 
@@ -205,6 +204,18 @@ class VerificationObserversContractTest(unittest.TestCase):
                     entry = encode(value)
                     self.assertEqual((entry["kind"], entry["value"]), (kind, None))
                     json.dumps(entry, allow_nan=False)
+
+    def test_shared_fields_and_numbers_keep_their_bytes(self):
+        _load_observer("nested_forward_mode")  # It puts the observers' folder on the import path.
+        installation = sys.modules["installation"]
+        self.assertEqual(
+            json.dumps([installation.encode_f64(x) for x in (-0.0, 1.5, float("nan"), float("-inf"))]),
+            '[{"value": -0.0, "bits": "8000000000000000", "kind": "finite"}, '
+            '{"value": 1.5, "bits": "3ff8000000000000", "kind": "finite"}, '
+            '{"value": null, "bits": "7ff8000000000000", "kind": "nan"}, '
+            '{"value": null, "bits": "fff0000000000000", "kind": "-inf"}]')
+        self.assertEqual(list(installation.receipt("s", b"", torchmetrics="1")),
+                         ["schema", "recipe_sha256", "python", "torch", "torchmetrics", "torch2fmodel_version"])
 
     def test_pooled_detection_observer_json_contract(self):
         mod = _load_observer("pooled_detection")
@@ -494,20 +505,19 @@ class ObserverFollowUpTest(unittest.TestCase):
     def test_observations_name_the_build(self):
         wheel_bytes = b"not a real wheel"
         commit = "0123456789abcdef0123456789abcdef01234567"
-        installation = types.ModuleType("installation")
-        installation.check_installation = lambda wheel=None: None
         names = ["autograd_edges"] + (["metric_state"] if HAS_TORCHMETRICS else [])
         with tempfile.TemporaryDirectory() as directory:
             wheel = Path(directory) / "build.whl"
             wheel.write_bytes(wheel_bytes)
             for name in names:
                 mod = _load_observer(name)
+                installation = sys.modules["installation"]  # The observer imported it.
                 schema = {"autograd_edges": "autograd-edges", "metric_state": "metric-state"}[name]
                 raw = json.dumps({"schema": schema + "-recipe-v1", "cases": []}).encode()
                 out = io.StringIO()
                 with (
                     self.subTest(name=name),
-                    patch.dict(sys.modules, {"installation": installation}),
+                    patch.object(installation, "check_installation", lambda wheel=None: None),
                     patch.object(sys, "path", list(sys.path)),
                     patch.object(sys, "argv", [name, "--wheel", str(wheel), "--commit", commit]),
                     patch.object(sys, "stdin", io.TextIOWrapper(io.BytesIO(raw), encoding="utf-8")),

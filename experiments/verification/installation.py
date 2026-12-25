@@ -1,8 +1,17 @@
-"""Check the isolated installation before reading any observation inputs."""
+"""Check the isolated installation before reading any observation inputs.
+
+The observers also share their recipe check, their first observation fields, their entry point and
+their number encoder here. This file imports neither the package nor, at its top, Torch.
+"""
+import argparse
+from hashlib import sha256
 from importlib import metadata
+import json
 import os
 from pathlib import Path
+import platform
 import re
+import struct
 import sys
 import tomllib
 
@@ -36,3 +45,56 @@ def check_installation(wheel=None):
     if not loaded or not loaded <= owned or not all(path.is_relative_to(prefix) for path in loaded):
         raise RuntimeError("Unexpected torch2fmodel import origin")
     return owned
+
+
+def load_recipe(raw, schema):
+    recipe = json.loads(raw)
+    if recipe.get("schema") != schema:
+        raise ValueError(f"Unsupported recipe schema: {recipe.get('schema')!r}")
+    return recipe
+
+
+def receipt(schema, raw, **libraries):
+    """Return the fields an observation starts with, in order."""
+    import torch
+
+    return {"schema": schema, "recipe_sha256": sha256(raw).hexdigest(), "python": platform.python_version(),
+            "torch": str(torch.__version__), **libraries,
+            "torch2fmodel_version": metadata.version("torch2fmodel")}
+
+
+def f64_bits(value):
+    """Return the 16 hex digits of the binary64 encoding."""
+    return struct.pack(">d", float(value)).hex()
+
+
+def encode_f64(value):
+    """JSON has no NaN or infinity, so we name them and always report the bits."""
+    x = float(value)
+    kind = "finite" if x - x == 0 else "nan" if x != x else "+inf" if x > 0 else "-inf"
+    return {"value": x if kind == "finite" else None, "bits": f64_bits(x), "kind": kind}
+
+
+def run(observe_recipe, description, observer=None):
+    """Print what observe_recipe sees for the recipe on stdin, after checking the installation.
+
+    Given the observer's own path, also take --commit and name the observer and the wheel.
+    """
+    import torch
+
+    parser = argparse.ArgumentParser(description=description)
+    parser.add_argument("--wheel", type=Path, default=None)
+    if observer is not None:
+        parser.add_argument("--commit", help="source commit the caller built the wheel from, recorded as given")
+    args = parser.parse_args()
+
+    check_installation(args.wheel)
+    torch.set_num_threads(1)
+    observation = observe_recipe(sys.stdin.buffer.read())
+    if observer is not None:
+        observation["observer_sha256"] = sha256(Path(observer).read_bytes()).hexdigest()
+        if args.wheel is not None:
+            observation["wheel_sha256"] = sha256(args.wheel.read_bytes()).hexdigest()
+        if args.commit is not None:
+            observation["source_commit"] = args.commit
+    print(json.dumps(observation, allow_nan=False))

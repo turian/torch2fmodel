@@ -1,21 +1,17 @@
 """Observe compiled Jacobians that reach the score, without verdicts."""
-import argparse
-from hashlib import sha256
-from importlib import metadata
-import json
 from pathlib import Path
-import platform
-import struct
 import sys
 
 import torch
 from torch.func import jacrev
 import torch2fmodel
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import encode_f64, load_recipe, receipt, run
+
 
 def _encode(values):
-    return [{"value": x, "bits": struct.pack(">d", x).hex(), "kind": "finite"}
-            for x in values.detach().flatten().tolist()]
+    return [encode_f64(x) for x in values.detach().flatten().tolist()]
 
 
 def _compiled(function):
@@ -23,9 +19,7 @@ def _compiled(function):
 
 
 def observe_recipe(raw):
-    recipe = json.loads(raw)
-    if recipe["schema"] != "compiled-jacobian-recipe-v1":
-        raise ValueError(f"Unsupported recipe {recipe['schema']!r}")
+    recipe = load_recipe(raw, "compiled-jacobian-recipe-v1")
     reference, degraded = (torch.tensor(recipe[key], dtype=torch.float64) / 32768
                            for key in ("reference", "degraded"))
     probe = torch.tensor(recipe["probe"], dtype=torch.float64)
@@ -56,11 +50,7 @@ def observe_recipe(raw):
     # Two scores along the eager Jacobian, so that the verifier can form its own slope.
     step = recipe["step"] * eager / eager.norm()
     return {
-        "schema": "compiled-jacobian-observation-v2",
-        "recipe_sha256": sha256(raw).hexdigest(),
-        "python": platform.python_version(),
-        "torch": str(torch.__version__),
-        "torch2fmodel_version": metadata.version("torch2fmodel"),
+        **receipt("compiled-jacobian-observation-v2", raw),
         "square_before": _encode(before),
         "compiled": compiled,
         "refusal": refusal,
@@ -71,18 +61,5 @@ def observe_recipe(raw):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, default=None)
-    args = parser.parse_args()
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
-    check_installation(args.wheel)
-    torch.set_num_threads(1)
-    print(json.dumps(observe_recipe(sys.stdin.buffer.read()), allow_nan=False))
-
-
 if __name__ == "__main__":
-    main()
+    run(observe_recipe, __doc__)

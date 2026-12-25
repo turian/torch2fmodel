@@ -1,30 +1,17 @@
 """Observe installed detection, modulation, reducer, and ADB derivatives without verdicts."""
-import argparse
-from hashlib import sha256
-from importlib import metadata
-import json
 import math
 from pathlib import Path
-import platform
-import struct
 import sys
 from unittest.mock import patch
 
 import torch
 import torch2fmodel as product
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import encode_f64, load_recipe, receipt, run
+
 # We import names from inside the package in the case that uses them, so an older
 # build without one still reports every other case and says which name it lacks.
-
-
-def encode_f64(value: float) -> dict[str, object]:
-    x = float(value)
-    bits = f"{struct.unpack('>Q', struct.pack('>d', x))[0]:016x}"
-    if math.isnan(x):
-        return {"value": None, "bits": bits, "kind": "nan"}
-    if math.isinf(x):
-        return {"value": None, "bits": bits, "kind": "+inf" if x > 0 else "-inf"}
-    return {"value": x, "bits": bits, "kind": "finite"}
 
 
 def encode_tensor(tensor: torch.Tensor):
@@ -450,38 +437,15 @@ def _observe_kind(case: dict[str, object]) -> dict[str, object]:
 
 
 def observe_recipe(raw_bytes: bytes) -> dict[str, object]:
-    recipe = json.loads(raw_bytes.decode("utf-8"))
-    if recipe.get("schema") != "autograd-edges-recipe-v1":
-        raise ValueError(f"Unsupported recipe schema: {recipe.get('schema')!r}")
+    recipe = load_recipe(raw_bytes, "autograd-edges-recipe-v1")
     return {
-        "schema": "autograd-edges-observation-v2",
-        "recipe_sha256": sha256(raw_bytes).hexdigest(),
-        "python": platform.python_version(),
-        "torch": torch.__version__,
-        "torch2fmodel_version": metadata.version("torch2fmodel"),
+        **receipt("autograd-edges-observation-v2", raw_bytes),
         "results": [observe_case(case) for case in recipe["cases"]],
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, default=None)
-    parser.add_argument("--commit", help="source commit the caller built the wheel from, recorded as given")
-    args = parser.parse_args()
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
-    check_installation(args.wheel)
-    torch.set_num_threads(1)
-    raw = sys.stdin.buffer.read()
-    observation = observe_recipe(raw)
-    observation["observer_sha256"] = sha256(Path(__file__).read_bytes()).hexdigest()
-    if args.wheel is not None:
-        observation["wheel_sha256"] = sha256(args.wheel.read_bytes()).hexdigest()
-    if args.commit is not None:
-        observation["source_commit"] = args.commit
-    print(json.dumps(observation, allow_nan=False))
+    run(observe_recipe, __doc__, observer=__file__)
 
 
 if __name__ == "__main__":

@@ -3,12 +3,7 @@
 The verifier evaluates its Lean definitions on the same inputs. Floats travel as
 the 16 hex digits of their binary64 encoding, so neither side rounds an input.
 """
-import argparse
-from hashlib import sha256
-from importlib import metadata
-import json
 from pathlib import Path
-import platform
 import struct
 import sys
 
@@ -19,9 +14,8 @@ from torch2fmodel.frames import mcgill_frames
 from torch2fmodel.reducers import avg_mod_diff_1b
 from torch2fmodel.score import score_from_features
 
-
-def _hex(x):
-    return struct.pack(">d", x).hex()
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import f64_bits as _hex, load_recipe, receipt, run
 
 
 def _floats(words):
@@ -114,32 +108,13 @@ OBSERVE = {"metric": _metric, "weighted": _weighted, "score": _score, "frames": 
 
 
 def observe_recipe(raw):
-    recipe = json.loads(raw)
-    if recipe["schema"] != "exact-models-recipe-v1":
-        raise ValueError(f"Unsupported recipe {recipe['schema']!r}")
+    recipe = load_recipe(raw, "exact-models-recipe-v1")
     return {
-        "schema": "exact-models-observation-v1",
-        "recipe_sha256": sha256(raw).hexdigest(),
-        "python": platform.python_version(),
-        "torch": str(torch.__version__),
-        "torch2fmodel_version": metadata.version("torch2fmodel"),
+        **receipt("exact-models-observation-v1", raw),
         "results": [{"id": case["id"], "kind": case["kind"], **OBSERVE[case["kind"]](case)}
                     for case in recipe["cases"]],
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, default=None)
-    args = parser.parse_args()
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
-    check_installation(args.wheel)
-    torch.set_num_threads(1)
-    print(json.dumps(observe_recipe(sys.stdin.buffer.read()), allow_nan=False))
-
-
 if __name__ == "__main__":
-    main()
+    run(observe_recipe, __doc__)
