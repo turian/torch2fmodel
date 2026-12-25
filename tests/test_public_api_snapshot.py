@@ -22,6 +22,7 @@ from unittest.mock import patch
 import torch
 import torch.distributed as dist
 import torch2fmodel as twof
+from torch2fmodel.experimental import two_f_model_details_straight_through
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -316,6 +317,68 @@ class PublicApiSnapshot(unittest.TestCase):
                         with self.assertRaises(ValueError):
                             one.require_score()
 
+    def _assert_batch_matches_singles(self, reference, degraded, frames, **options):
+        """Score every row alone and in a shuffled batch, and require the expected frame counts."""
+        order = [2, 0, 1]
+        details = twof.two_f_model_details(reference=reference[order], degraded=degraded[order], **options)
+        self.assertEqual(details.active_frames.tolist(), [frames[j] for j in order])
+        self.assertEqual(details.has_active_reference.tolist(), [frames[j] > 0 for j in order])
+        for i, j in enumerate(order):
+            one = twof.two_f_model_details(reference=reference[j], degraded=degraded[j], **options)
+            self.assertEqual(one.active_frames.item(), frames[j])
+            torch.testing.assert_close(one.clipped, details.clipped[i], rtol=0, atol=1e-10)
+            torch.testing.assert_close(one.score_or_nan, details.score_or_nan[i], rtol=0, atol=1e-10,
+                                       equal_nan=True)
+        return details
+
+    @torch.no_grad()
+    def test_unequal_inputs_at_the_pcm_activity_threshold(self):
+        # The reference alone decides which frames count, so a loud prediction
+        # cannot activate a reference that stays at the threshold.
+        counts = torch.tensor([[40, -40, 40, -40, n] for n in (39, 40, 41)])
+        reference = counts.repeat(1, 1024).float() / 32768
+        square = ((torch.arange(5120) // 24) % 2 * 2 - 1).float()
+        degraded = reference + 0.25 * square
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                details = self._assert_batch_matches_singles(
+                    reference.to(device), degraded.to(device), [0, 0, 5])
+                # Shuffled rows are the active one, then the two inactive ones.
+                self.assertLess(details.score_or_nan[0].item(), 100.)
+                self.assertEqual(details.score_or_nan.isnan().tolist(), [False, True, True])
+                self.assertEqual(details.clipped[1:].tolist(), [100., 100.])
+
+    @torch.no_grad()
+    def test_crossing_inside_an_endpoint_search_block(self):
+        # Every five-sample window of 40 counts sums to exactly 200. One sample
+        # of 41 lifts a window above it, so the first such window starts four
+        # samples before the step. McGill searches in 2,048-sample blocks; these
+        # steps lie inside the second one, on either side of frame 3's start.
+        counts = torch.full((3, 8192), 40.)
+        counts[0, 3075:] = 41
+        counts[1, 3076:] = 41
+        reference = counts / 32768
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                values = reference.to(device)
+                self._assert_batch_matches_singles(values, values, [6, 5, 0])
+
+    @torch.no_grad()
+    def test_stereo_channels_that_start_at_different_samples(self):
+        # McGill takes the later channel's start when both become active in the
+        # first active block, and ignores a channel that starts in a later block.
+        def pair(left, right):
+            counts = torch.zeros(2, 8192)
+            counts[0, left:] = 41
+            counts[1, right:] = 41
+            return counts / 32768
+
+        reference = torch.stack([pair(100, 1500), pair(1500, 100), pair(100, 5000)])
+        for device in (["cpu", "cuda"] if torch.cuda.is_available() else ["cpu"]):
+            with self.subTest(device=device):
+                values = reference.to(device)
+                self._assert_batch_matches_singles(values, values, [7, 7, 8], channel_dim=-2)
+
     @torch.no_grad()
     def test_quiet_bands_alone_and_permuted(self):
         t = torch.arange(48_000, dtype=torch.float64) / 48_000
@@ -547,7 +610,7 @@ class RunnableExamplesSmoke(unittest.TestCase):
                 torch.testing.assert_close(namespace["raw"], details.raw, rtol=0, atol=0)
 
     def test_readme_diagnostics_and_collection(self):
-        _, coverage, collection, diagnostics = _python_examples("README.md")
+        _, coverage, collection, diagnostics, compiled = _python_examples("README.md")
         target = torch.full((5120,), 0.25)
         preds = torch.zeros_like(target)
         namespace = dict(twof=twof, preds=preds, target=target)
@@ -556,6 +619,12 @@ class RunnableExamplesSmoke(unittest.TestCase):
             self.assertEqual(namespace["coverage"].unexamined_prediction_energy.item(), 0)
             exec(diagnostics, namespace)
             self.assertTrue(namespace["details"].has_active_reference.item())
+        # test_compile_contract.py runs the compiler. Here we check that the example runs.
+        torch.manual_seed(0)
+        noisy = (torch.rand(5120) - 0.5).requires_grad_()
+        with patch.object(torch, "compile", lambda model: model):
+            exec(compiled, dict(torch=torch, twof=twof, model=torch.nn.Identity(), noisy=noisy, clean=noisy.detach() / 2))
+        self.assertTrue(noisy.grad.isfinite().all() and noisy.grad.any())
         if HAS_TORCHMETRICS:
             batch = (preds.repeat(1, 2, 1), target.repeat(1, 2, 1))
             namespace.update(device="cpu", local_loader=[batch])
@@ -619,6 +688,112 @@ class RunnableExamplesSmoke(unittest.TestCase):
             f"distributed_eval.py failed\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}",
         )
         self.assertIn("Distributed active-reference 2f mean (2 ranks):", result.stdout)
+
+
+def _score_or_nan(degraded, reference, **kwargs):
+    return twof.two_f_model_details(reference=reference, degraded=degraded, **kwargs).score_or_nan
+
+
+def _pair():
+    """One covered row and one silent-reference row, with a sample on the positive rail."""
+    t = torch.arange(8192, dtype=torch.float32) / 48_000
+    tone = 0.25 * torch.sin(2 * torch.pi * 1000 * t)
+    noisy = tone + 0.05 * torch.sin(2 * torch.pi * 3100 * t)
+    degraded = torch.stack([noisy, noisy])
+    degraded[1, 0] = 1.0
+    return torch.stack([tone, torch.zeros_like(tone)]), degraded
+
+
+class MissingRowGradientTests(unittest.TestCase):
+    """A row without retained frames scores NaN, so its derivatives must not read as zero."""
+
+    def assert_bad_row(self, grad):
+        self.assertTrue(grad[1].isnan().all())
+        self.assertTrue(grad[0].isfinite().all())
+        self.assertEqual(grad[0].count_nonzero().item(), 0)
+
+    def test_reverse_mode_marks_only_the_row_that_the_loss_reads(self):
+        reference, degraded = _pair()
+        for scorer in (twof.two_f_model_details, two_f_model_details_straight_through):
+            with self.subTest(scorer=scorer.__name__):
+                x = degraded.clone().requires_grad_()
+                details = scorer(reference=reference, degraded=x)
+                score = details.score_or_nan
+                self.assertEqual(score.isnan().tolist(), [False, True])
+                bad, = torch.autograd.grad(score[1], x, retain_graph=True)
+                self.assert_bad_row(bad)
+                total, = torch.autograd.grad(score.sum(), x, retain_graph=True)
+                self.assertTrue(total[1].isnan().all())
+                # The control: a constant NaN fill, as the property used to be, reads as a zero gradient.
+                filled = details.clipped.masked_fill(~details.has_active_reference, float("nan"))
+                silent, = torch.autograd.grad(filled[1], x, retain_graph=True)
+                self.assertTrue(filled[1].isnan())
+                self.assertEqual(silent.count_nonzero().item(), 0)
+                expected, = torch.autograd.grad(details.clipped[0], x, retain_graph=True)
+                self.assertGreater(expected[0].abs().max().item(), 0)
+                self.assertEqual(expected[1].count_nonzero().item(), 0)
+                for loss in (score[0], score[details.has_active_reference].sum(), score.nanmean(),
+                             torch.where(score.isnan(), 0.0, score).sum()):
+                    kept, = torch.autograd.grad(loss, x, retain_graph=True)
+                    torch.testing.assert_close(kept, expected, rtol=0, atol=0)
+
+    def test_transforms_and_channels(self):
+        reference, degraded = _pair()
+        bad = torch.func.grad(lambda x: _score_or_nan(x, reference)[1])(degraded)
+        self.assert_bad_row(bad)
+        jacobian = torch.func.jacrev(_score_or_nan)(degraded, reference)
+        self.assert_bad_row(jacobian[1])
+        self.assertEqual(jacobian[0, 1].count_nonzero().item(), 0)
+        tangent = torch.func.jvp(lambda x: _score_or_nan(x, reference), (degraded,), (torch.ones_like(degraded),))[1]
+        self.assertEqual(tangent.isnan().tolist(), [False, True])
+        # Stereo lanes with the channel axis last but one of a moved layout.
+        stereo = lambda x: x[:, None].expand(-1, 2, -1).movedim(1, 0)
+        x = stereo(degraded).clone().requires_grad_()
+        score = _score_or_nan(x, stereo(reference), channel_dim=0)
+        grad, = torch.autograd.grad(score[1], x)
+        self.assert_bad_row(grad.movedim(0, 1))
+
+    def test_forward_mode_of_a_covered_batch_matches_clipped(self):
+        reference, degraded = (x[:1].double() for x in _pair())
+        directions = 0.01 * torch.stack([reference, degraded - reference])
+
+        def along(field):
+            def score(p):
+                moved = degraded + torch.einsum("i,ijt->jt", p, directions)
+                details = twof.two_f_model_details(reference=reference, degraded=moved)
+                return getattr(details, field)[0]
+            return score
+
+        point, tangent = torch.tensor([0.1, -0.2], dtype=torch.float64), torch.ones(2, dtype=torch.float64)
+        for name, derivative in (
+                ("jvp", lambda f: torch.func.jvp(f, (point,), (tangent,))[1]),
+                ("hessian", lambda f: torch.func.hessian(f)(point))):
+            with self.subTest(name):
+                expected = derivative(along("clipped"))
+                self.assertGreater(expected.abs().max().item(), 0)
+                torch.testing.assert_close(derivative(along("score_or_nan")), expected, rtol=0, atol=0)
+
+    def test_higher_derivatives_are_nan(self):
+        # Too short for a frame, so each row is missing and cheap to differentiate.
+        reference = torch.zeros(2, 32, dtype=torch.float64)
+        degraded = torch.full((2, 32), 0.25, dtype=torch.float64)
+        x = degraded.clone().requires_grad_()
+        value = _score_or_nan(x, reference)[1]
+        self.assertTrue(value.isnan())
+        for order in range(1, 4):
+            value, = torch.autograd.grad(value if order == 1 else value.sum(), x, create_graph=True)
+            with self.subTest(order=order):
+                self.assertTrue(value[1].isnan().all())
+                self.assertEqual(value[0].count_nonzero().item(), 0)
+
+        second = torch.func.hessian(lambda x: _score_or_nan(x, reference)[1])(degraded)
+        self.assertTrue(second[1, :, 1].isnan().all())
+        self.assertEqual(second[0].count_nonzero().item(), 0)
+        for outer in (torch.func.jacfwd, torch.func.jacrev):
+            for inner in (torch.func.jacfwd, torch.func.jacrev):
+                with self.subTest(outer=outer.__name__, inner=inner.__name__):
+                    second = outer(inner(_score_or_nan))(degraded, reference)
+                    self.assertTrue(second[1, 1, :, 1].isnan().all())
 
 
 if __name__ == "__main__":

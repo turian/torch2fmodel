@@ -68,6 +68,18 @@ pipelines and stateful TorchMetrics wrappers.
    Running totals remain `sum_score: torch.float64` and `total: torch.int64`
    while honoring device transfers and synchronizing `metric.device` with
    `metric.sum_score.device`.
+6. **Inputs on a GPU other than the current one (`noncurrent_device`)** — Runs
+   the two-GPU tests in
+   [tests/test_cuda_multigpu.py](../tests/test_cuda_multigpu.py), which score
+   inputs on `cuda:1` while `cuda:0` is current. They require results on the
+   input's device, the current device left unchanged and `0 ULP` agreement with
+   `cuda:0`. With one visible GPU the worker prints `CUDA_AUDIT_UNMEASURED`
+   and lists the section under `unmeasured` in its summary.
+
+The launcher's Modal sandbox has one GPU, so it leaves section 6 unmeasured,
+and hosted CI has none. To measure it we run `python tools/cuda_audit.py
+--worker` on a machine with two GPUs. We have not run section 6. The recorded
+results below cover the first five sections.
 
 ## Running the audit
 
@@ -81,17 +93,21 @@ python tools/cuda_audit.py --commit HEAD
 With `--run`, host mode launches one ephemeral Modal NVIDIA L4 sandbox on the
 digest-pinned `pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44`
 image (`Python 3.12.3`, `PyTorch 2.14.1+cu130`, `CUDA 13.0`,
-`torchmetrics 1.9.0`, `cuda-sanitizer-13-0=13.0.85-1`). The image checks the
-SHA-256 of NVIDIA's `cuda-keyring` package before installing it.
+`torchmetrics 1.9.0`, `cuda-sanitizer-13-0=13.0.85-1`):
 
 ```sh
 MODAL_PROFILE=turian python tools/cuda_audit.py --commit HEAD --run
 ```
 
+The image checks NVIDIA's repository key package and the
+`cuda-sanitizer-13-0` package, at one pinned version, against recorded SHA-256
+digests. We read both digests from NVIDIA's package index and have not built
+the image with these checks.
+
 With `--run` the commit must be public on GitHub. The launcher accepts only an
 L4 and a timeout of at most 600 seconds.
 
-Inside an existing CUDA environment, pass `--worker` to run the five sections
+Inside an existing CUDA environment, pass `--worker` to run the six sections
 directly without Modal.
 
 ## Modal L4 verification results
@@ -228,8 +244,8 @@ failed process or value mismatch.
   state-management properties on the tested NVIDIA L4 / CUDA 13.0 environment.
   It does not establish ITU conformance, listener preference, or downstream
   training effectiveness.
-- `tools/cuda_audit.py` exercises only the current CUDA device. Scoring on a
-  non-current device had a fault in `torch.ldexp`
+- On one GPU, `tools/cuda_audit.py` exercises only the current CUDA device.
+  Scoring on a non-current device had a fault in `torch.ldexp`
   ([torch2fmodel#435](https://github.com/turian/torch2fmodel/issues/435), since
-  guarded) that this audit does not look for. We check two devices
-  [separately](#repeating-the-two-device-audit).
+  guarded) that the audit looks for only in section 6, which needs two visible
+  GPUs and which we have not run.

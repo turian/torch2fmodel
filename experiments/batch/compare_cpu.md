@@ -69,7 +69,7 @@ and nonfinite outputs stop the case. We record failures separately.
 | --- | --- |
 | torch2fmodel | One native `two_f_model` batch on normalized float32 tensors, including scaling, planning, chunk-16 scoring and conversion to a list |
 | PyEvalAudio and Seabass | One waveform call per pair, including defensive copies |
-| audioeval-rs | One request per pair to a persistent Cargo **dev** build, including pipe traffic and decoding |
+| audioeval-rs | One request per pair to a persistent Cargo release build, including pipe traffic and decoding |
 | McGill Basic v1r0 | **Cold only** per pair, including Octave startup, WAV reads, compatibility reducer replay and Python calibration |
 
 ## Before measuring
@@ -78,7 +78,8 @@ Only on an approved single-tenant physical host do we replace `--dry-run`
 with `--allocation /path/to/record.json`. The JSON object must include
 a nonempty string `allocation_id`, `tenancy` equal to `single-tenant-physical`,
 the integer `cpu` matching affinity and `cpu_model` matching Linux CPU
-identification. The CLI rejects missing or mismatched fields and CI timing.
+identification. The CLI rejects a record that is not a JSON object, missing or
+mismatched fields, CI timing and a process not pinned to one logical CPU.
 It records a declaration and its digest. We independently verify tenancy,
 SKU, microarchitecture, topology, clocks, memory, quotas, thread counts,
 idle siblings and absence of competing jobs. We retain the checkout revision,

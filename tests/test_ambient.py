@@ -168,6 +168,9 @@ class AmbientState(unittest.TestCase):
 
         for context in (nullcontext, torch.no_grad, torch.inference_mode):
             run(0)  # Warm up one-time imports and caches.
+            # Each collection below then scans only what the sweep creates, not all of PyTorch.
+            gc.freeze()
+            self.addCleanup(gc.unfreeze)
             # One-time work can change the event count, so stop when a run ends first.
             for stop in itertools.count(1):
                 with context():
@@ -186,7 +189,8 @@ class AmbientState(unittest.TestCase):
             self.assertGreater(stop, 50)  # The sweep reached inside the table build.
 
     def test_fresh_interpreter_import_and_single_threads(self):
-        # Inter-op thread count (which can only be set before parallel work) and process-state isolation at import.
+        # Inter-op thread count (which can only be set before parallel work) and process-state
+        # isolation at import.
         code = FIXTURE + """
 import warnings
 before = (torch.get_rng_state(), torch.get_num_threads(), torch.get_default_dtype(), list(warnings.filters))

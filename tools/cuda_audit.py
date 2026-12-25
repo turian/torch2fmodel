@@ -23,6 +23,8 @@ a GPU. Inside a CUDA environment, ``--worker`` executes the full audit suite:
    clipped +-1.0, single-silent-channel stereo, and normal clips), verifying
    forward, 1st-order VJP, and 2nd-order HVP against singleton CUDA calls.
 5. ``TwoFModel`` CUDA lifecycle and dtype-cast hardening verification.
+6. Inputs on a GPU other than the current one, against the current device at
+   0 ULP. This needs two visible GPUs. With one we report it as unmeasured.
 """
 
 from __future__ import annotations
@@ -50,20 +52,6 @@ PACKAGES = (
     "torchmetrics==1.9.0",
     "packaging==26.4",
     "uv-build==0.13.13",
-)
-# NVIDIA's apt repository, pinned: the keyring by digest, the sanitizer by version.
-KEYRING_SHA256 = "d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba"
-SANITIZER = "cuda-sanitizer-13-0=13.0.85-1"
-IMAGE_SETUP = (
-    "set -eu; "
-    "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && "
-    "curl -fsSL --proto =https -o /tmp/cuda-keyring.deb "
-    "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb && "
-    f"echo '{KEYRING_SHA256}  /tmp/cuda-keyring.deb' | sha256sum -c - && "
-    "dpkg -i /tmp/cuda-keyring.deb && rm -f /tmp/cuda-keyring.deb && "
-    f"apt-get update && apt-get install -y --no-install-recommends {SANITIZER} && "
-    "ln -sf /usr/local/cuda-13.0/bin/compute-sanitizer /usr/local/bin/compute-sanitizer && "
-    "rm -rf /var/lib/apt/lists/*"
 )
 RATE = 48_000
 # Largest batched-versus-singleton gradient difference we allow, for both dtypes.
@@ -401,6 +389,26 @@ def _assert_sweep_coverage_complete(
     return _summarize_coverage_for_json(tracker)
 
 
+# NVIDIA's repository key package and Compute Sanitizer, checked by digest so
+# an image rebuild cannot change either silently.
+_CUDA_REPO = "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64"
+CUDA_KEYRING_SHA256 = "d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba"
+SANITIZER_VERSION = "13.0.85-1"
+SANITIZER_SHA256 = "5913520009ecc86be1c62b5793b032f81fdffdfcd4493da6212e14c3dc1f35a4"
+_SANITIZER_DEB = f"cuda-sanitizer-13-0_{SANITIZER_VERSION}_amd64.deb"
+_SANITIZER_CMD = (
+    "set -eu; "
+    "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && "
+    f"curl -fsSL --proto =https -o /tmp/cuda-keyring.deb {_CUDA_REPO}/cuda-keyring_1.1-1_all.deb && "
+    f"echo '{CUDA_KEYRING_SHA256}  /tmp/cuda-keyring.deb' | sha256sum -c - && "
+    "dpkg -i /tmp/cuda-keyring.deb && rm -f /tmp/cuda-keyring.deb && "
+    "apt-get update && cd /tmp && "
+    f"apt-get download cuda-sanitizer-13-0={SANITIZER_VERSION} && "
+    f"echo '{SANITIZER_SHA256}  {_SANITIZER_DEB}' | sha256sum -c - && "
+    f"apt-get install -y --no-install-recommends ./{_SANITIZER_DEB} && rm -f {_SANITIZER_DEB} && "
+    "ln -sf /usr/local/cuda-13.0/bin/compute-sanitizer /usr/local/bin/compute-sanitizer && "
+    "rm -rf /var/lib/apt/lists/*"
+)
 # Spend bounds for one Modal allocation.
 GPUS = ("L4",)
 MAX_TIMEOUT = 600
@@ -448,7 +456,7 @@ def modal_run(args: argparse.Namespace, archive: Path) -> int:
     image = (
         modal.Image.from_registry(IMAGE)
         .env({"PIP_BREAK_SYSTEM_PACKAGES": "1", "DEBIAN_FRONTEND": "noninteractive"})
-        .run_commands(IMAGE_SETUP)
+        .run_commands(_SANITIZER_CMD)
         .pip_install(*PACKAGES)
         .add_local_file(archive, remote_path="/inputs/source.tar.gz")
     )
@@ -715,6 +723,23 @@ def _eval_fwd_vjp_hvp(preds: Any, target: Any, tangent: Any, *, chunk_frames: in
     g1, = torch.autograd.grad(y.sum(), x, create_graph=True)
     hvp, = torch.autograd.grad((g1 * tangent).sum(), x)
     return y.detach(), g1.detach(), hvp.detach()
+
+
+def _noncurrent_device_section(device_count: int) -> tuple[bool | None, dict[str, Any]]:
+    """Score inputs on cuda:1 while cuda:0 is current. ``None`` means unmeasured."""
+    if device_count < 2:
+        return None, {"reason": f"needs two visible GPUs, found {device_count}"}
+    from test_cuda_multigpu import MultiGpuNonCurrentDeviceTests
+
+    result = unittest.TestResult()
+    unittest.TestLoader().loadTestsFromTestCase(MultiGpuNonCurrentDeviceTests).run(result)
+    ok = result.wasSuccessful() and result.testsRun > 0 and not result.skipped
+    return ok, {
+        "tests_run": result.testsRun,
+        "failures": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.failures],
+        "errors": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.errors],
+        "skipped": [f"{t}: {reason}" for t, reason in result.skipped],
+    }
 
 
 def _worker_run(args: argparse.Namespace) -> int:
@@ -1080,11 +1105,23 @@ def _worker_run(args: argparse.Namespace) -> int:
         },
     )
 
+    # 6. Inputs on a GPU other than the current one. It changes the current
+    # device, so it runs last.
+    t0 = time.perf_counter()
+    unmeasured = []
+    noncurrent_ok, detail = _noncurrent_device_section(torch.cuda.device_count())
+    if noncurrent_ok is None:
+        unmeasured.append("noncurrent_device")
+        print("CUDA_AUDIT_UNMEASURED " + json.dumps({"section": "noncurrent_device", **detail}), flush=True)
+    else:
+        record("noncurrent_device", noncurrent_ok, {"seconds": round(time.perf_counter() - t0, 3), **detail})
+
     total_seconds = round(time.perf_counter() - total_t0, 3)
     summary = {
         "all_ok": all_ok,
         "total_seconds": total_seconds,
         "section_results": {name: sec["ok"] for name, sec in sections.items()},
+        "unmeasured": unmeasured,
     }
     print("CUDA_AUDIT_SUMMARY " + json.dumps(summary), flush=True)
     return 0 if all_ok else 1
@@ -1138,6 +1175,8 @@ def main(argv: list[str] | None = None) -> int:
                 "heterogeneous_200_batches",
                 "two_f_model_cuda_lifecycle",
             ],
+            # The sandbox has one GPU.
+            "unmeasured": ["noncurrent_device"],
         }
         print("CUDA_AUDIT_PLAN " + json.dumps(plan), flush=True)
         if not args.run:

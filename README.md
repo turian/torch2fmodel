@@ -17,7 +17,8 @@ branch-conditioned [waveform gradients](#waveform-gradients).
 The latest release is [0.9.6](https://github.com/turian/torch2fmodel/releases/tag/v0.9.6),
 with the public API of 0.9.5 and its own
 [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
-The [status section](#implementation-status) below covers 0.9.5. This README
+Some [published results of 0.9.6 are wrong](docs/support-matrix.md#which-published-results-are-wrong-in-096)
+and `main` corrects, refuses or only documents each case. This README
 follows `main`, which adds `require_score()`, `score_or_nan` and `profile` to
 the details result. No release has them yet. On 0.9.5 and 0.9.6, check
 `details.has_active_reference` before using `details.clipped`.
@@ -134,9 +135,9 @@ verification of their specifications or reference code.
 
 ## Our contribution
 
-In 0.9.5, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
+In 0.9.6, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
 to three decimal places on CPU and on each of eight tested CUDA GPUs.
-Releases 0.9.2 through 0.9.4 matched them too. This match verifies numerical
+Releases 0.9.2 through 0.9.5 matched them too. This match verifies numerical
 parity with the AudioLabs reference table. It does not test generalization
 to unseen audio.
 
@@ -147,7 +148,7 @@ Batch-1 A100 trailed one-thread CPU (`28.1 clips/s`). That study timed no
 native C or Rust scorer.
 
 [Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
-passed with fixed branches. In 0.9.3 through 0.9.5, full sustained CPU gradients
+passed with fixed branches. In 0.9.3 through 0.9.6, full sustained CPU gradients
 passed with zero failed coordinates. Sustained CUDA gradients still differed
 beyond tolerance at 41,954–46,720 of 131,072 coordinates across eight GPUs.
 In 0.9.2, CPU also passed with zero failed coordinates, and CUDA differed at
@@ -159,6 +160,11 @@ and executable tests to find discrepancies between the published
 specification, McGill’s reference code, independent implementations,
 and downstream evaluation assumptions (such as whether a perfect score means
 any audio was compared).
+The theorem in that file covers one scalar rule, the activity test on five
+integers: for any five 16-bit values the extracted Rust returns the same
+yes-or-no answer as our definition, which asks whether their magnitudes sum to
+more than 200. It says nothing about the rest of the scorer or about the
+PyTorch code.
 
 ### Known limitations of torch2fmodel
 
@@ -166,18 +172,18 @@ any audio was compared).
   interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
   identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
 - **CUDA batching can change gradients on tie-sensitive signals.** In
-  [0.9.5](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5),
-  as in 0.9.3 and 0.9.4, full sustained CPU gradients passed with 0 failed coordinates
+  [0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6),
+  as in 0.9.3 through 0.9.5, full sustained CPU gradients passed with 0 failed coordinates
   and 0 branch changes. Samplewise CUDA gradients differed from scalar
   gradients at 41,954–46,720 of 131,072 samples across eight GPUs
-  ([0.9.5 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.5/results/torch2fmodel/0.9.5/cuda.json)).
+  ([0.9.6 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.6/results/torch2fmodel/0.9.6/cuda.json)).
   Historically in 0.9.0,
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
   at 29,165 samples on CPU and 59,804 on an A100 when compared with
   [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
 - **Detector decisions can differ across devices.** In the
-  [0.9.5 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.5/results/torch2fmodel/0.9.5/cuda.json),
-  as in 0.9.3 and 0.9.4, frozen-challenge cases A–C failed strict `signed_dB` sign
+  [0.9.6 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.6/results/torch2fmodel/0.9.6/cuda.json),
+  as in 0.9.3 through 0.9.5, frozen-challenge cases A–C failed strict `signed_dB` sign
   comparison at frame 85 (band 101), identically on all eight GPUs.
   Historically in 0.9.0,
   [five synthetic A100 tests](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333)
@@ -265,6 +271,11 @@ lack `profile`, `score_or_nan` and `require_score()`, so this example needs `mai
 >>> match = twof.two_f_model_details(reference=wave, degraded=wave)
 >>> match.require_score().item()
 100.0
+>>> details.require_score()  # One pair of the mixed batch retained no frames.
+Traceback (most recent call last):
+  ...
+ValueError: No retained reference frames for at least one example. Inspect score_or_nan and has_active_reference before aggregating.
+>>> # Releases through 0.9.6 lack require_score(), so there we test coverage ourselves.
 >>> mean = details.clipped.mean() if details.has_active_reference.all() else None
 >>> print(mean)
 None
@@ -380,7 +391,9 @@ On `main` (not in 0.9.6), we use `details.require_score()` for a single score or
 `details.require_score().mean()` for an all-pairs mean. Both raise
 `ValueError` if any example retained zero frames. Checking that condition
 synchronizes a CUDA result. For a batch with missing measurements,
-`details.score_or_nan` keeps the shape, device and every covered score.
+`details.score_or_nan` keeps the shape, device and every covered score. A loss
+that reads a missing entry gets NaN derivatives for that example's waveform,
+and indexing the entry out leaves them zero.
 An ordinary mean propagates the missing value. Using `nanmean` would
 silently restrict the study to covered pairs.
 
@@ -423,7 +436,7 @@ inside (0), exactly 100 (1) and above 100 (2). We leave these observations
 detached from the score gradient.
 
 Runnable recipes using the unified API:
-- [`examples/evaluate.py`](examples/evaluate.py) reports scores and coverage from one details call. It checks the optional metric separately on eligible pairs.
+- [`examples/evaluate.py`](examples/evaluate.py): scores and coverage from one details call, with a separate check of the optional metric on eligible pairs.
 - [`examples/train.py`](examples/train.py): experimental waveform optimization through `two_f_model_details(...).raw`.
 - [`examples/distributed_eval.py`](examples/distributed_eval.py): multi-rank `TwoFModel` evaluation with uneven shards and coverage filtering.
 - [`examples/score_batch.py`](examples/score_batch.py): 44.1 → 48 kHz resampling and coverage reporting across six edge cases (2/6 eligible, then 0/4 eligible with no mean).
@@ -803,17 +816,27 @@ stateful `TwoFModel` module updates running buffers in place, so it is not a
 `torch.func` transform target. Use `two_f_model` or `two_f_model_details` under
 `torch.func` transforms.
 
-Every public scoring entry point is decorated with `@torch.compiler.disable`.
-This covers `two_f_model`, `two_f_model_details`, `TwoFModel.forward` and the
-internal update and compute helpers invoked through `TwoFModel._wrap_update`
-and `TwoFModel._wrap_compute`. We apply the decorator lazily, so importing
-torch2fmodel does not load `torch._dynamo`. Under
-`torch.compile(..., fullgraph=False)` (the default), surrounding user model and
-loss operations compile cleanly across a graph break. torch2fmodel then
-executes eagerly with bitwise forward and backward parity on both CPU and CUDA.
-Under `torch.compile(..., fullgraph=True)`, TorchDynamo raises
-`torch._dynamo.exc.Unsupported` naming the disabled boundary. It does not
-unroll frame loops or alter floating-point evaluation.
+Use `torch.compile` for the model and leave the scorer as it is. Our scoring
+and its backward pass always run eagerly, so their values match an eager call.
+
+```python
+model = torch.compile(model)
+details = twof.two_f_model_details(reference=clean, degraded=model(noisy), fs=48_000)
+loss = 100 - details.raw.mean()
+loss.backward()
+```
+
+We can also call the scorer or `TwoFModel` inside a compiled function, including
+a whole training step that calls `backward()`. PyTorch then compiles the code
+around the scorer and leaves a graph break at our call. Passing the scorer or
+metric itself to `torch.compile` changes nothing, because it still runs eagerly.
+`torch.compile(..., fullgraph=True)` around our call and `torch.export` are not
+supported, and PyTorch raises an error. Second derivatives do not work through a
+compiled function, because PyTorch does not support them there. With
+`mode="reduce-overhead"` on CUDA, PyTorch reuses the memory of a compiled
+function's outputs, so call `.clone()` on any output you keep for a later step,
+and clear gradients with `zero_grad(set_to_none=True)` before the next step.
+Importing torch2fmodel does not load the compiler.
 
 We know of these limits on derivatives ([how we found them](https://github.com/turian/torch2fmodel/issues/600)).
 The last three concern magnitudes or calls that scoring does not produce or
@@ -822,7 +845,8 @@ need. We measured on CPU.
 - **Compiled transforms of our internal functions.** Inside a
   `torch.compile`d `torch.func` transform, PyTorch ignores the `jvp` and
   `backward` of a custom `autograd.Function` and differentiates its `forward`.
-  Our internal logarithm then returns a derivative of zero without an error.
+  Our internal functions then lose the rules we give them for edge values, such
+  as the zero derivative of `es**0.3` at zero excitation, without an error.
   Data-dependent checks keep our functions out of the compiled graph, and we
   test that two stage functions agree with eager mode. Do not compile
   transforms of private functions. On Torch 2.8.0, compiling `jacrev` of one
@@ -1036,18 +1060,19 @@ We implement the [April 2020 AudioLabs recalibration](https://www.audiolabs-erla
 with the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
 v2, 2003; derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in
 2023).
-For [the published 0.9.5 files](https://pypi.org/project/torch2fmodel/0.9.5/#files),
-the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+For [the published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files),
+the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
 identifies both archives, the source and verifier commits, and the tested
-environments. The wheel and source distribution each passed 35 quickstart
-examples. The [PyPI reinstall](https://github.com/turian/torch2fmodel/actions/runs/50585884455/job/156089210652)
-also checked all 15 installed modules.
+environments. The wheel and source distribution each passed 41 quickstart
+examples and a check of all 15 installed modules.
 
-On CPU, scalar and batch scores differed from McGill by at most 2.14 × 10⁻¹⁴
+On CPU, scalar and batch scores differed from McGill by less than 2.85 × 10⁻¹⁴
 points across 182 SASSEC pairs and 210 ODAQ trials. All eight GPUs passed
 SASSEC and six traces. All eight failed the sustained samplewise gradient
 check and three [detector comparisons](#known-limitations-of-torch2fmodel).
-The separate two-L4 run passed 16 multi-GPU tests.
+The separate two-L40S run passed 16 multi-GPU tests. The
+[0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+is separate.
 
 The table below preserves the earlier results through 0.9.4.
 We tested on Linux x86-64. Cross-platform smoke checks also ran on Linux arm64,
@@ -1061,7 +1086,7 @@ on Torch 2.14.1+cu130. The
 lists the other tested combinations. The installation requirements alone do not
 establish compatibility with every Python and Torch version.
 
-See the [0.9.5 hardware and dependency matrix](docs/support-matrix.md)
+See the [0.9.6 hardware and dependency matrix](docs/support-matrix.md)
 for the tested releases of Torch, driver versions and CUDA gradient failures.
 
 | Qualification check | [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4) | [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3) | [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2) | [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1) | [0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0) |
@@ -1113,6 +1138,13 @@ to compare with the installed scorer. On a Linux devbox, `make box-test`
 installs the locked environment with the `metrics` extra and runs those checkout
 tests. `make test` runs a first-slice smoke test. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
 also exercise installed examples and the full SASSEC comparison.
+
+The research environments carry their own pins, which `uv.lock` does not cover:
+[clean tones](experiments/clean-tones/requirements.txt),
+[precision search](experiments/precision-search/requirements.txt) and the
+[six-pair comparison](experiments/six-pairs/requirements.lock), with its
+[Rust lock](experiments/six-pairs/Cargo.lock). Change a study's pin in its own
+file, and use that file to reproduce the study.
 
 - [Independent Rust and Lean verification roadmap](https://github.com/turian/verify2fmodel/issues/1)
 - [How the score works](docs/research.md)
