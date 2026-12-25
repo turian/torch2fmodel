@@ -1,4 +1,5 @@
 """Fast CLI/JSON contract tests for unpackaged paired-verification observers."""
+from contextlib import nullcontext
 import hashlib
 import importlib.util
 import io
@@ -30,6 +31,33 @@ def _load_observer(name: str):
 
 
 class VerificationObserversContractTest(unittest.TestCase):
+    def test_window_observer_sees_every_wrapper_run_once(self):
+        mod = _load_observer("observe_window")
+        request = {"reference": [201] * 1024, "test": [1] * 1024}
+
+        def check(result):
+            # Stream, absolute frame, start sample, retained-relative frame, physical count.
+            self.assertEqual(result["reads"],
+                             [["reference", 0, 0, 0, 1024], ["test", 0, 0, 0, 1024]])
+            # Reference then test, one transform of one mono 2048-sample frame each.
+            self.assertEqual([len(call["weighted"]) for call in result["calls"]], [1, 1])
+            for call in result["calls"]:
+                self.assertEqual([len(channel) for channel in call["weighted"][0]], [2048])
+            self.assertEqual([len(pair) for pair in result["features"]], [2])
+
+        check(mod.observe(request))
+        real_object = mod.patch.object
+        for skipped in ("reads", "_frame_power", "rfft", "score_from_features"):
+            def selective(target, name, *args, skipped=skipped):
+                return nullcontext() if name == skipped else real_object(target, name, *args)
+
+            with self.subTest(skipped=skipped):
+                with real_object(mod.patch, "object", selective):
+                    result = mod.observe(request)
+                with self.assertRaises(AssertionError):
+                    check(result)
+        check(mod.observe(request))
+
     def test_autograd_edges_observer_json_contract(self):
         mod = _load_observer("autograd_edges")
         recipe = {

@@ -439,8 +439,8 @@ class MetricCheckpointRecomputation(unittest.TestCase):
                 self.assertTrue(torch.equal(y_reset.grad, y_ref.grad))
 
                 # 3. Direct .forward() inside nested checkpoints counts once and matches gradients.
-                # Also replay a reentrant checkpoint inside a non-reentrant one.
-                for inner_reentrant in ((True,) if use_reentrant else (False, True)):
+                # Both same-mode cases and both mixed orders.
+                for inner_reentrant in (True, False):
                     nested = twof.TwoFModel()
                     y_nested = preds[1:].clone().requires_grad_()
                     nested_loss = torch.utils.checkpoint.checkpoint(
@@ -453,7 +453,8 @@ class MetricCheckpointRecomputation(unittest.TestCase):
                         use_reentrant=use_reentrant,
                     )
                     nested_loss.backward()
-                    self.assertEqual(nested.total.item(), 2)
+                    order = f"outer reentrant={use_reentrant}, inner reentrant={inner_reentrant}"
+                    self.assertEqual(nested.total.item(), 2, order)
                     self.assertEqual(nested.update_count, 1)
                     self.assertTrue(torch.equal(nested.sum_score, ref_nested.sum_score))
                     self.assertTrue(torch.equal(y_nested.grad, y_nested_ref.grad))

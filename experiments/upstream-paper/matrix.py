@@ -12,6 +12,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 import wave
 
 HERE = Path(__file__).resolve().parent
@@ -86,11 +87,17 @@ def install_mcgill_observer(tmp):
     return source, shims
 
 
-def observe_mcgill(source, shims, folder):
+def observe_mcgill(source, shims, folder, name=None):
+    """Observe one pair. name identifies the recording when the folder name does not."""
     command = ["octave", "--quiet", "--no-gui", "--norc", "--path", str(shims), "--eval",
                "PQboundsObservation(getenv('REF'),getenv('TEST'));"]
-    p = subprocess.run(command, cwd=source, env=dict(os.environ, REF=str(folder / "reference.wav"),
-                       TEST=str(folder / "test.wav")), capture_output=True, text=True, timeout=120)
+    start = time.monotonic()
+    try:
+        p = subprocess.run(command, cwd=source, env=dict(os.environ, REF=str(folder / "reference.wav"),
+                           TEST=str(folder / "test.wav")), capture_output=True, text=True, timeout=120)
+    except subprocess.TimeoutExpired as error:
+        error.add_note(f"McGill Octave timed out on {name or folder.name} after {time.monotonic() - start:.1f}s")
+        raise
     if p.returncode:
         raise RuntimeError(f"{folder.name}: {p.stderr[-2000:]}")
     bounds = re.findall(r"^PEAQ Data Boundaries: (\d+) \([^)]+\) - (\d+) ", p.stdout, re.M)
