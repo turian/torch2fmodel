@@ -5,6 +5,7 @@ import math
 import os
 from fractions import Fraction
 from pathlib import Path
+import platform
 import shutil
 import subprocess
 import sys
@@ -98,16 +99,46 @@ def run_rust(tmp, cases=None, audio_root=DATA):
         score("audioeval-rs", case, value, raw=raw, avg_mod_diff1=mod, adb=adb)
 
 
+def revision(command):
+    """Return a tool's answer about the running code, or None where it cannot say."""
+    try:
+        return subprocess.check_output(command, cwd=HERE, text=True, stderr=subprocess.DEVNULL).strip()
+    except (OSError, subprocess.CalledProcessError):
+        return None
+
+
+def summarize(engines):
+    rows = [json.loads(line) for line in (OUT / "results.jsonl").read_text().splitlines()]
+    summary = {}
+    for name in engines:
+        scored = [r for r in rows if r.get("engine") == name and "score" in r]
+        summary[name] = {"cases": len(MANIFEST["cases"]), "attempted": len(scored),
+                         "matched": sum(r["matches_reference"] for r in scored)}
+    return summary
+
+
 def main():
-    for name, expected in MANIFEST["sha256"].items():
-        if hashlib.sha256((DATA / name).read_bytes()).hexdigest() != expected:
-            raise ValueError(f"input hash mismatch: {name}")
+    # Empty a reused output directory first, so a failed hash check leaves no earlier result.
     OUT.mkdir(parents=True, exist_ok=True)
     (OUT / "results.jsonl").write_text("")
-    record(revisions=MANIFEST["revisions"])
+    engines = [("audioeval-rs", run_rust), ("PyEvalAudio", run_python)]
+    # Each engine's sources live in a directory of its name. An absent directory was never staged.
+    unstaged = {name for name, _ in engines if not (DATA / name).is_dir()}
+    for name, expected in MANIFEST["sha256"].items():
+        if name.split("/")[0] in unstaged:
+            continue
+        if hashlib.sha256((DATA / name).read_bytes()).hexdigest() != expected:
+            raise ValueError(f"input hash mismatch: {name}")
+    record(revisions=MANIFEST["revisions"], project_revision=revision(["git", "rev-parse", "HEAD"]),
+           python=platform.python_version(), platform=platform.platform(),
+           rustc=revision(["rustc", "--version"]), cargo=revision(["cargo", "--version"]))
     failed = False
     with tempfile.TemporaryDirectory() as td:
-        for name, run in [("audioeval-rs", run_rust), ("PyEvalAudio", run_python)]:
+        for name, run in engines:
+            if name in unstaged:
+                record(engine=name, status="NOT_STAGED", detail=f"no {name} directory in DEVBOX_DATA_DIR")
+                failed = True
+                continue
             try:
                 run(Path(td))
             except FileNotFoundError as e:
@@ -116,6 +147,7 @@ def main():
             except (OSError, subprocess.CalledProcessError, ValueError) as e:
                 record(engine=name, status="ERROR", detail=str(e))
                 failed = True
+    record(summary=summarize([name for name, _ in engines]))
     if failed:
         sys.exit(1)
 

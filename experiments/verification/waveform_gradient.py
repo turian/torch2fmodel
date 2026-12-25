@@ -1,12 +1,8 @@
 """Observe installed end-to-end two_f_model directional derivatives, branch fingerprints, and VJP isolation without verdicts."""
-import argparse
 from array import array
 from hashlib import sha256
-from importlib import metadata
-import json
 import math
 from pathlib import Path
-import platform
 import struct
 import sys
 from unittest.mock import patch
@@ -17,19 +13,8 @@ from torch2fmodel import batch as batch_mod
 from torch2fmodel import two_f_model
 from torch2fmodel.read_plan import mcgill_read_plan
 
-
-def encode_f64(value: float) -> dict[str, object]:
-    x = float(value)
-    bits = f"{struct.unpack('>Q', struct.pack('>d', x))[0]:016x}"
-    if math.isnan(x):
-        return {"value": None, "bits": bits, "kind": "nan"}
-    if math.isinf(x):
-        return {"value": None, "bits": bits, "kind": "+inf" if x > 0 else "-inf"}
-    return {"value": x, "bits": bits, "kind": "finite"}
-
-
-def encode_f64_bits(value: float) -> str:
-    return f"{struct.unpack('>Q', struct.pack('>d', float(value)))[0]:016x}"
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import encode_f64, f64_bits as encode_f64_bits, load_recipe, receipt, run
 
 
 def decode_f64_bits(bits_hex: str) -> float:
@@ -715,32 +700,15 @@ def observe_case(case: dict[str, object]) -> dict[str, object]:
 
 
 def observe_recipe(raw_bytes: bytes) -> dict[str, object]:
-    recipe = json.loads(raw_bytes.decode("utf-8"))
-    if recipe.get("schema") != "waveform-gradient-recipe-v1":
-        raise ValueError(f"Unsupported recipe schema: {recipe.get('schema')!r}")
+    recipe = load_recipe(raw_bytes, "waveform-gradient-recipe-v1")
     return {
-        "schema": "waveform-gradient-observation-v1",
-        "recipe_sha256": sha256(raw_bytes).hexdigest(),
-        "python": platform.python_version(),
-        "torch": torch.__version__,
-        "torch2fmodel_version": metadata.version("torch2fmodel"),
+        **receipt("waveform-gradient-observation-v1", raw_bytes),
         "results": [observe_case(case) for case in recipe["cases"]],
     }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, default=None)
-    args = parser.parse_args()
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
-    check_installation(args.wheel)
-    torch.set_num_threads(1)
-    raw = sys.stdin.buffer.read()
-    observation = observe_recipe(raw)
-    print(json.dumps(observation, allow_nan=False))
+    run(observe_recipe, __doc__)
 
 
 if __name__ == "__main__":

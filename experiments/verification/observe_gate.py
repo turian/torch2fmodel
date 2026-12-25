@@ -47,7 +47,7 @@ def main():
     module = Path(inspect.getfile(mcgill_frames)).resolve()
     with zipfile.ZipFile(wheel) as archive:
         for source in [Path(product.__file__).resolve(), module,
-                       Path(inspect.getfile(score_from_features)).resolve()]:
+                       Path(inspect.getfile(inspect.unwrap(score_from_features))).resolve()]:
             name = f"torch2fmodel/{source.name}"
             if (source not in owned or not source.is_relative_to(Path(sys.prefix).resolve())
                     or source.read_bytes() != archive.read(name)):

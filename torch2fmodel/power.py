@@ -4,7 +4,7 @@ import math
 
 import torch
 
-from .reducers import _building_table, _exit_inference, _CudaTableCache, _normalize_device
+from .reducers import _building_table, _exit_inference, _CudaTableCache, _normalize_device, _uncached_under_transforms
 
 
 def _calibration_gain() -> float:
@@ -40,6 +40,7 @@ def mcgill_frame_power(frame: torch.Tensor) -> torch.Tensor:
     return power
 
 
+@_uncached_under_transforms
 @lru_cache(maxsize=1)
 def _calibrated_window_cpu() -> torch.Tensor:
     with _exit_inference(), _building_table():

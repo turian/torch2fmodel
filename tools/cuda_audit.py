@@ -23,6 +23,8 @@ a GPU. Inside a CUDA environment, ``--worker`` executes the full audit suite:
    clipped +-1.0, single-silent-channel stereo, and normal clips), verifying
    forward, 1st-order VJP, and 2nd-order HVP against singleton CUDA calls.
 5. ``TwoFModel`` CUDA lifecycle and dtype-cast hardening verification.
+6. Inputs on a GPU other than the current one, against the current device at
+   0 ULP. This needs two visible GPUs. With one we report it as unmeasured.
 """
 
 from __future__ import annotations
@@ -52,6 +54,8 @@ PACKAGES = (
     "uv-build==0.13.13",
 )
 RATE = 48_000
+# Largest batched-versus-singleton gradient difference we allow, for both dtypes.
+GRADIENT_ATOL = 1e-13
 MOD_ELIGIBLE_MIN_SAMPLES = 24_576
 SHORT_LENGTHS = (2048, 4096, 8192, 12288, 16384)
 MOD_ELIGIBLE_LENGTHS = (26624, 28672, 32768)
@@ -385,6 +389,26 @@ def _assert_sweep_coverage_complete(
     return _summarize_coverage_for_json(tracker)
 
 
+# NVIDIA's repository key package and Compute Sanitizer, checked by digest so
+# an image rebuild cannot change either silently.
+_CUDA_REPO = "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64"
+CUDA_KEYRING_SHA256 = "d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba"
+SANITIZER_VERSION = "13.0.85-1"
+SANITIZER_SHA256 = "5913520009ecc86be1c62b5793b032f81fdffdfcd4493da6212e14c3dc1f35a4"
+_SANITIZER_DEB = f"cuda-sanitizer-13-0_{SANITIZER_VERSION}_amd64.deb"
+_SANITIZER_CMD = (
+    "set -eu; "
+    "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && "
+    f"curl -fsSL --proto =https -o /tmp/cuda-keyring.deb {_CUDA_REPO}/cuda-keyring_1.1-1_all.deb && "
+    f"echo '{CUDA_KEYRING_SHA256}  /tmp/cuda-keyring.deb' | sha256sum -c - && "
+    "dpkg -i /tmp/cuda-keyring.deb && rm -f /tmp/cuda-keyring.deb && "
+    "apt-get update && cd /tmp && "
+    f"apt-get download cuda-sanitizer-13-0={SANITIZER_VERSION} && "
+    f"echo '{SANITIZER_SHA256}  {_SANITIZER_DEB}' | sha256sum -c - && "
+    f"apt-get install -y --no-install-recommends ./{_SANITIZER_DEB} && rm -f {_SANITIZER_DEB} && "
+    "ln -sf /usr/local/cuda-13.0/bin/compute-sanitizer /usr/local/bin/compute-sanitizer && "
+    "rm -rf /var/lib/apt/lists/*"
+)
 # Spend bounds for one Modal allocation.
 GPUS = ("L4",)
 MAX_TIMEOUT = 600
@@ -432,16 +456,7 @@ def modal_run(args: argparse.Namespace, archive: Path) -> int:
     image = (
         modal.Image.from_registry(IMAGE)
         .env({"PIP_BREAK_SYSTEM_PACKAGES": "1", "DEBIAN_FRONTEND": "noninteractive"})
-        .run_commands(
-            "set -eu; "
-            "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && "
-            "curl -fsSL --proto =https -o /tmp/cuda-keyring.deb "
-            "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb && "
-            "dpkg -i /tmp/cuda-keyring.deb && rm -f /tmp/cuda-keyring.deb && "
-            "apt-get update && apt-get install -y --no-install-recommends cuda-sanitizer-13-0 && "
-            "ln -sf /usr/local/cuda-13.0/bin/compute-sanitizer /usr/local/bin/compute-sanitizer && "
-            "rm -rf /var/lib/apt/lists/*"
-        )
+        .run_commands(_SANITIZER_CMD)
         .pip_install(*PACKAGES)
         .add_local_file(archive, remote_path="/inputs/source.tar.gz")
     )
@@ -710,6 +725,23 @@ def _eval_fwd_vjp_hvp(preds: Any, target: Any, tangent: Any, *, chunk_frames: in
     return y.detach(), g1.detach(), hvp.detach()
 
 
+def _noncurrent_device_section(device_count: int) -> tuple[bool | None, dict[str, Any]]:
+    """Score inputs on cuda:1 while cuda:0 is current. ``None`` means unmeasured."""
+    if device_count < 2:
+        return None, {"reason": f"needs two visible GPUs, found {device_count}"}
+    from test_cuda_multigpu import MultiGpuNonCurrentDeviceTests
+
+    result = unittest.TestResult()
+    unittest.TestLoader().loadTestsFromTestCase(MultiGpuNonCurrentDeviceTests).run(result)
+    ok = result.wasSuccessful() and result.testsRun > 0 and not result.skipped
+    return ok, {
+        "tests_run": result.testsRun,
+        "failures": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.failures],
+        "errors": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.errors],
+        "skipped": [f"{t}: {reason}" for t, reason in result.skipped],
+    }
+
+
 def _worker_run(args: argparse.Namespace) -> int:
     import torch
     import torch2fmodel as twof
@@ -922,9 +954,7 @@ def _worker_run(args: argparse.Namespace) -> int:
     total_lanes = 0
     inactive_lanes = 0
     nan_or_inf_batches = 0
-    max_fwd_abs = 0.0
-    max_vjp_abs = 0.0
-    max_hvp_abs = 0.0
+    max_abs = {dtype: {"fwd": 0.0, "vjp": 0.0, "hvp": 0.0} for dtype in DTYPE_CHOICES}
     class_counts: dict[str, int] = {}
     coverage_tracker = _empty_coverage_tracker()
     failures: list[dict[str, Any]] = []
@@ -949,10 +979,7 @@ def _worker_run(args: argparse.Namespace) -> int:
                 failures.append({"batch": b_idx, "reason": "nonfinite_batch_output", "labels": labels})
             continue
 
-        is_f32 = preds.dtype == torch.float32
         fwd_atol = 4e-8
-        vjp_atol, vjp_rtol = (1e-5, 1e-4) if is_f32 else (1e-9, 1e-6)
-        hvp_atol, hvp_rtol = (1e-3, 1e-3) if is_f32 else (1e-7, 1e-5)
 
         for lane_i, label in enumerate(labels):
             total_lanes += 1
@@ -979,9 +1006,9 @@ def _worker_run(args: argparse.Namespace) -> int:
             fwd_err = (y_b[lane_i] - y_s[0]).abs().item()
             vjp_err = (g1_b[lane_i] - g1_s[0]).abs().max().item()
             hvp_err = (hvp_b[lane_i] - hvp_s[0]).abs().max().item()
-            max_fwd_abs = max(max_fwd_abs, fwd_err)
-            max_vjp_abs = max(max_vjp_abs, vjp_err)
-            max_hvp_abs = max(max_hvp_abs, hvp_err)
+            maxima = max_abs[str(preds.dtype).removeprefix("torch.")]
+            for stage, err in (("fwd", fwd_err), ("vjp", vjp_err), ("hvp", hvp_err)):
+                maxima[stage] = max(maxima[stage], err)
 
             if label in ("silent", "sub_boundary_-75dBFS"):
                 inactive_lanes += 1
@@ -1002,8 +1029,8 @@ def _worker_run(args: argparse.Namespace) -> int:
                         })
 
             fwd_ok = math.isfinite(fwd_err) and fwd_err <= fwd_atol
-            vjp_ok = bool(torch.allclose(g1_b[lane_i], g1_s[0], atol=vjp_atol, rtol=vjp_rtol))
-            hvp_ok = bool(torch.allclose(hvp_b[lane_i], hvp_s[0], atol=hvp_atol, rtol=hvp_rtol))
+            vjp_ok = bool(torch.allclose(g1_b[lane_i], g1_s[0], atol=GRADIENT_ATOL, rtol=0.0))
+            hvp_ok = bool(torch.allclose(hvp_b[lane_i], hvp_s[0], atol=GRADIENT_ATOL, rtol=0.0))
             if not (fwd_ok and vjp_ok and hvp_ok):
                 if len(failures) < 10:
                     failures.append({
@@ -1048,9 +1075,8 @@ def _worker_run(args: argparse.Namespace) -> int:
             "coverage_missing": {k: [list(v) if isinstance(v, tuple) else v for v in vals] for k, vals in coverage_missing.items()},
             "coverage": _summarize_coverage_for_json(coverage_tracker),
             "nan_or_inf_batches": nan_or_inf_batches,
-            "max_fwd_abs": max_fwd_abs,
-            "max_vjp_abs": max_vjp_abs,
-            "max_hvp_abs": max_hvp_abs,
+            "max_abs_by_dtype": max_abs,
+            "gradient_atol": GRADIENT_ATOL,
             "failure_count": len(failures),
             "failures": failures,
         },
@@ -1079,11 +1105,23 @@ def _worker_run(args: argparse.Namespace) -> int:
         },
     )
 
+    # 6. Inputs on a GPU other than the current one. It changes the current
+    # device, so it runs last.
+    t0 = time.perf_counter()
+    unmeasured = []
+    noncurrent_ok, detail = _noncurrent_device_section(torch.cuda.device_count())
+    if noncurrent_ok is None:
+        unmeasured.append("noncurrent_device")
+        print("CUDA_AUDIT_UNMEASURED " + json.dumps({"section": "noncurrent_device", **detail}), flush=True)
+    else:
+        record("noncurrent_device", noncurrent_ok, {"seconds": round(time.perf_counter() - t0, 3), **detail})
+
     total_seconds = round(time.perf_counter() - total_t0, 3)
     summary = {
         "all_ok": all_ok,
         "total_seconds": total_seconds,
         "section_results": {name: sec["ok"] for name, sec in sections.items()},
+        "unmeasured": unmeasured,
     }
     print("CUDA_AUDIT_SUMMARY " + json.dumps(summary), flush=True)
     return 0 if all_ok else 1
@@ -1137,6 +1175,8 @@ def main(argv: list[str] | None = None) -> int:
                 "heterogeneous_200_batches",
                 "two_f_model_cuda_lifecycle",
             ],
+            # The sandbox has one GPU.
+            "unmeasured": ["noncurrent_device"],
         }
         print("CUDA_AUDIT_PLAN " + json.dumps(plan), flush=True)
         if not args.run:

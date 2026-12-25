@@ -1,6 +1,7 @@
 """Stateful 2f quality metric built on TorchMetrics."""
 
 from collections.abc import Callable, KeysView, Mapping
+from contextlib import AbstractContextManager, nullcontext
 import copy
 from functools import wraps
 import math
@@ -9,6 +10,8 @@ from typing import Any
 import torch
 from torch import Tensor
 import torch.distributed as dist
+from torch.utils import checkpoint as torch_checkpoint
+from torch.utils._python_dispatch import _get_current_dispatch_mode_stack
 
 try:
     from torchmetrics import Metric
@@ -26,13 +29,31 @@ from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
 from .reducers import (
     _autocast_disabled,
+    _cannot_suspend_transforms,
     _check_supported_device,
     _cuda_device_guard,
     _exit_inference,
     _is_functorch_wrapped,
+    _outside_dispatch_modes,
     _outside_func_transforms,
 )
 from .score import _compiler_disable
+
+
+# The modes of the public factory, so that no private class name is needed.
+_SELECTIVE_CHECKPOINT_MODES = tuple(map(type, torch_checkpoint.create_selective_checkpoint_contexts([])))
+
+
+def _outside_selective_checkpoint() -> AbstractContextManager[Any]:
+    """Hide operations from selective activation checkpointing, when it is active.
+
+    It hands saved results to operations by their order, so work that differs between
+    the forward pass and its recomputation must stay out of its sight. We leave every
+    other dispatch mode alone: export needs its own to run its fake tensors.
+    """
+    if any(isinstance(mode, _SELECTIVE_CHECKPOINT_MODES) for mode in _get_current_dispatch_mode_stack()):
+        return _outside_dispatch_modes()
+    return nullcontext()
 
 
 def _isolated(method: Callable) -> Callable:
@@ -70,6 +91,8 @@ _INTEGER_STATE_DTYPES = (
     *(dtype for name in ("uint16", "uint32") if (dtype := getattr(torch, name, None)) is not None),
 )
 _INT64_MAX = (1 << 63) - 1
+# Clipped scores are at most 100. A bfloat16 checkpoint can round a sum up by 2^-8.
+_MAX_SUM_PER_EXAMPLE = 100.0 * (1 + 2**-8)
 
 
 def _scalar_float(value: Tensor) -> float:
@@ -110,6 +133,11 @@ def _validate_state_pair(sum_score: Tensor, total: Tensor, *, context: str) -> N
     if total_val == 0 and sum_val != 0.0:
         raise ValueError(
             f"Inconsistent {context} state: 'sum_score' ({sum_val}) must be 0 when 'total' is 0"
+        )
+    if sum_val > _MAX_SUM_PER_EXAMPLE * total_val:
+        raise ValueError(
+            f"Inconsistent {context} state: 'sum_score' ({sum_val}) must be at most 100 per "
+            f"example, but 'total' is {total_val}"
         )
 
 
@@ -240,7 +268,10 @@ class _RestoreOnError:
 def _run_wrapped_compute(
     metric: "TwoFModel", synced: Callable, args: tuple[Any, ...], kwargs: dict[str, Any]
 ) -> Tensor:
-    with _cuda_device_guard(metric.sum_score.device):
+    # A cached value makes a recomputation skip these operations. The totals carry no
+    # derivative outside forward(), so selective checkpointing need not see them.
+    modes = nullcontext() if metric._inside_forward else _outside_selective_checkpoint()
+    with _cuda_device_guard(metric.sum_score.device), modes:
         # After a manual sync() the totals are global. The cached local mean must not
         # answer for them, and the global mean must not be cached for the local totals.
         manual_sync = metric._is_synced
@@ -284,7 +315,12 @@ def _run_wrapped_update(
     if not metric._enable_grad and _in_autograd_backward():
         return
     _refuse_while_synced(metric, "update")
-    with _cuda_device_guard(metric.sum_score.device), metric._restore_on_error():
+    # A recomputation skips a direct update, and selective checkpointing hands saved
+    # results to operations by their order. It must not see this call in either pass.
+    # The update that carries the derivative runs in both passes. With dist_sync_on_step=True,
+    # forward() first makes another that only accumulates and is skipped on recomputation.
+    modes = nullcontext() if metric._enable_grad else _outside_selective_checkpoint()
+    with _cuda_device_guard(metric.sum_score.device), modes, metric._restore_on_error():
         counted(*args, **kwargs)
 
 
@@ -344,6 +380,11 @@ class TwoFModel(Metric):
         chunk_frames: int = 16,
         **kwargs: Any,
     ) -> None:
+        if _cannot_suspend_transforms():
+            raise RuntimeError(
+                f"torch2fmodel cannot suspend torch.func transforms with PyTorch {torch.__version__}; "
+                "create TwoFModel metrics outside torch.func transforms"
+            )
         super().__init__(**kwargs)
         _check_fs(fs)
         if channel_dim is not None and (type(channel_dim) is not int or channel_dim == -1):
@@ -359,6 +400,8 @@ class TwoFModel(Metric):
             self.add_state("total", default=torch.tensor(0, dtype=torch.long), dist_reduce_fx="sum")
         self._scope_defaults()
         self._dtype = torch.float64
+        # Defensive: torchmetrics already takes metric.device from the default device
+        # here, and moves it with the metric on every later .to() call.
         self._device = self.sum_score.device
         self._recomputing_forward = False
 
@@ -388,7 +431,6 @@ class TwoFModel(Metric):
 
         out = super()._apply(convert, *args, **kwargs)
         out._dtype = out.sum_score.dtype
-        out._device = out.sum_score.device
         if torch.is_inference(out.sum_score) != torch.is_inference(out.total):
             mode = torch.is_inference_mode_enabled()
             if torch.is_inference(out.sum_score) != mode:
@@ -415,15 +457,18 @@ class TwoFModel(Metric):
         self._scope_defaults()
 
     def _copy_state_dict(self) -> dict[str, Any]:
-        with _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        # A snapshot must hold the current totals. Selective checkpointing would
+        # otherwise answer a recomputation's clone with the forward pass's copy.
+        with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
             return super()._copy_state_dict()
 
     def _detach_state(self) -> None:
-        with _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
             primal_sum = torch.autograd.forward_ad.unpack_dual(self.sum_score).primal
             self.sum_score = primal_sum.detach().clone()
             self.total = self.total.detach().clone()
 
+    @_compiler_disable
     @_isolated
     def reset(self) -> None:
         # An interrupted reset must not leave a zero sum beside the old count.
@@ -468,14 +513,17 @@ class TwoFModel(Metric):
                 self._inside_forward = False
                 self._recomputing_forward = prev_recomputing
             if not recomputing:
-                # Detach the cached batch output and persistent state so dropping the
-                # returned tensor frees its backward graph, deepcopy/clone succeed, and
-                # forward-mode AD tangents never leak into sum_score or _forward_cache.
-                if isinstance(self._forward_cache, Tensor):
-                    self._forward_cache = self._forward_cache.detach()
-                self._detach_state()
+                # Skipped on recomputation, so selective checkpointing must not see it.
+                with _outside_selective_checkpoint():
+                    # Detach the cached batch output and persistent state so dropping the
+                    # returned tensor frees its backward graph, deepcopy/clone succeed, and
+                    # forward-mode AD tangents never leak into sum_score or _forward_cache.
+                    if isinstance(self._forward_cache, Tensor):
+                        self._forward_cache = self._forward_cache.detach()
+                    self._detach_state()
             return value
 
+    @_compiler_disable
     @_isolated
     def sync(
         self,
@@ -532,6 +580,8 @@ class TwoFModel(Metric):
                 "to synchronize this metric again, even after reset(). Stop the run"
             )
 
+    @_compiler_disable
+    @_isolated
     def unsync(self, should_unsync: bool = True) -> None:
         """Return to the local totals, or stay synced if interrupted."""
         with _cuda_device_guard(self.sum_score.device), self._restore_on_error():
@@ -655,7 +705,8 @@ class TwoFModel(Metric):
 
         Direct ``metric.load_state_dict(..., strict=True)`` failures (including
         unexpected or missing keys alongside valid replacement totals) roll back
-        atomically. When loaded through an outer parent ``nn.Module.load_state_dict``,
+        atomically. A rejected checkpoint value raises ``RuntimeError``, as other
+        ``nn.Module`` load errors do. When loaded through an outer parent ``nn.Module.load_state_dict``,
         invalid ``TwoFModel`` entries still fail before mutating the metric, while
         PyTorch provides no cross-submodule rollback if a sibling fails later.
         """
@@ -682,31 +733,38 @@ class TwoFModel(Metric):
         sum_name = prefix + "sum_score"
         total_name = prefix + "total"
         canonical: dict[str, Any] = {}
-        for key in self._defaults:
-            name = prefix + key
-            if name in state_dict:
-                canonical[name] = self._canonicalize_loaded_state(
-                    key, state_dict[name], assign=assign
-                )
+        # As PyTorch does, report a bad checkpoint through error_msgs: load_state_dict()
+        # then raises RuntimeError after loading the other modules. This metric keeps its totals.
+        try:
+            for key in self._defaults:
+                name = prefix + key
+                if name in state_dict:
+                    canonical[name] = self._canonicalize_loaded_state(
+                        key, state_dict[name], assign=assign
+                    )
 
-        if canonical:
-            _refuse_while_synced(self, "load_state_dict")
-            next_sum = canonical.get(sum_name, self.sum_score)
-            next_total = canonical.get(total_name, self.total)
-            if next_sum.device != next_total.device:
-                raise RuntimeError(
-                    f"Loaded state_dict leaves 'sum_score' on {next_sum.device} and "
-                    f"'total' on {next_total.device}"
-                )
-            present_paired = [name for name in (sum_name, total_name) if name in canonical]
-            if len(present_paired) == 1:
-                missing = [name for name in (sum_name, total_name) if name not in canonical]
-                raise ValueError(
-                    f"Cannot load partial TwoFModel state_dict; expected both {sum_name!r} and "
-                    f"{total_name!r} or neither, missing {', '.join(repr(k) for k in missing)}"
-                )
-            if len(present_paired) == 2:
-                _validate_state_pair(next_sum, next_total, context="loaded")
+            if canonical:
+                _refuse_while_synced(self, "load_state_dict")
+                next_sum = canonical.get(sum_name, self.sum_score)
+                next_total = canonical.get(total_name, self.total)
+                if next_sum.device != next_total.device:
+                    raise RuntimeError(
+                        f"Loaded state_dict leaves 'sum_score' on {next_sum.device} and "
+                        f"'total' on {next_total.device}"
+                    )
+                present_paired = [name for name in (sum_name, total_name) if name in canonical]
+                if len(present_paired) == 1:
+                    missing = [name for name in (sum_name, total_name) if name not in canonical]
+                    raise ValueError(
+                        f"Cannot load partial TwoFModel state_dict; expected both {sum_name!r} and "
+                        f"{total_name!r} or neither, missing {', '.join(repr(k) for k in missing)}"
+                    )
+                if len(present_paired) == 2:
+                    _validate_state_pair(next_sum, next_total, context="loaded")
+        except (RuntimeError, TypeError, ValueError) as error:
+            kind = type(error).__name__
+            error_msgs.append(f"While loading the TwoFModel state at {prefix!r}: {kind}: {error}")
+            return
 
         with self._restore_on_error():
             if canonical:
@@ -793,15 +851,17 @@ class TwoFModel(Metric):
             raise TypeError(
                 f"Expected incoming 'total' state to be a torch.Tensor, got {type(inc_total).__name__}"
             )
-        _check_state_addition(
-            self.sum_score,
-            self.total,
-            inc_sum,
-            inc_total,
-            operation="state reduction",
-        )
-        super()._reduce_states(incoming_state)
+        with _outside_selective_checkpoint():
+            _check_state_addition(
+                self.sum_score,
+                self.total,
+                inc_sum,
+                inc_total,
+                operation="state reduction",
+            )
+            super()._reduce_states(incoming_state)
 
+    @_compiler_disable
     @_isolated
     def merge_state(self, incoming_state: dict[str, Any] | Metric) -> None:
         """Merge incoming running totals onto this metric's device without mutating the source."""
@@ -853,13 +913,16 @@ class TwoFModel(Metric):
             )
             batch_sum = scores.sum(dtype=self.sum_score.dtype)
             count = scores.numel()
-            _check_state_addition(
-                self.sum_score,
-                self.total,
-                batch_sum,
-                count,
-                operation="update",
-            )
+            # The totals differ between a forward pass and its recomputation, so we
+            # keep their checks out of sight of selective checkpointing.
+            with _outside_selective_checkpoint():
+                _check_state_addition(
+                    self.sum_score,
+                    self.total,
+                    batch_sum,
+                    count,
+                    operation="update",
+                )
             if self._enable_grad:
                 # Forward call: preserve reverse/forward AD for batch compute() only.
                 new_sum = (self.sum_score + batch_sum).to(self.sum_score)
