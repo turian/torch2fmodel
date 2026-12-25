@@ -85,6 +85,11 @@ image (`Python 3.12.3`, `PyTorch 2.14.1+cu130`, `CUDA 13.0`,
 MODAL_PROFILE=turian python tools/cuda_audit.py --commit HEAD --run
 ```
 
+The image checks NVIDIA's repository key package and the
+`cuda-sanitizer-13-0` package, at one pinned version, against recorded SHA-256
+digests. We read both digests from NVIDIA's package index and have not built
+the image with these checks.
+
 With `--run` the commit must be public on GitHub. The launcher accepts only an
 L4 and a timeout of at most 600 seconds.
 

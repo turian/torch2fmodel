@@ -385,6 +385,26 @@ def _assert_sweep_coverage_complete(
     return _summarize_coverage_for_json(tracker)
 
 
+# NVIDIA's repository key package and Compute Sanitizer, checked by digest so
+# an image rebuild cannot change either silently.
+_CUDA_REPO = "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64"
+CUDA_KEYRING_SHA256 = "d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba"
+SANITIZER_VERSION = "13.0.85-1"
+SANITIZER_SHA256 = "5913520009ecc86be1c62b5793b032f81fdffdfcd4493da6212e14c3dc1f35a4"
+_SANITIZER_DEB = f"cuda-sanitizer-13-0_{SANITIZER_VERSION}_amd64.deb"
+_SANITIZER_CMD = (
+    "set -eu; "
+    "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && "
+    f"curl -fsSL --proto =https -o /tmp/cuda-keyring.deb {_CUDA_REPO}/cuda-keyring_1.1-1_all.deb && "
+    f"echo '{CUDA_KEYRING_SHA256}  /tmp/cuda-keyring.deb' | sha256sum -c - && "
+    "dpkg -i /tmp/cuda-keyring.deb && rm -f /tmp/cuda-keyring.deb && "
+    "apt-get update && cd /tmp && "
+    f"apt-get download cuda-sanitizer-13-0={SANITIZER_VERSION} && "
+    f"echo '{SANITIZER_SHA256}  {_SANITIZER_DEB}' | sha256sum -c - && "
+    f"apt-get install -y --no-install-recommends ./{_SANITIZER_DEB} && rm -f {_SANITIZER_DEB} && "
+    "ln -sf /usr/local/cuda-13.0/bin/compute-sanitizer /usr/local/bin/compute-sanitizer && "
+    "rm -rf /var/lib/apt/lists/*"
+)
 # Spend bounds for one Modal allocation.
 GPUS = ("L4",)
 MAX_TIMEOUT = 600
@@ -432,16 +452,7 @@ def modal_run(args: argparse.Namespace, archive: Path) -> int:
     image = (
         modal.Image.from_registry(IMAGE)
         .env({"PIP_BREAK_SYSTEM_PACKAGES": "1", "DEBIAN_FRONTEND": "noninteractive"})
-        .run_commands(
-            "set -eu; "
-            "apt-get update && apt-get install -y --no-install-recommends curl ca-certificates && "
-            "curl -fsSL --proto =https -o /tmp/cuda-keyring.deb "
-            "https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb && "
-            "dpkg -i /tmp/cuda-keyring.deb && rm -f /tmp/cuda-keyring.deb && "
-            "apt-get update && apt-get install -y --no-install-recommends cuda-sanitizer-13-0 && "
-            "ln -sf /usr/local/cuda-13.0/bin/compute-sanitizer /usr/local/bin/compute-sanitizer && "
-            "rm -rf /var/lib/apt/lists/*"
-        )
+        .run_commands(_SANITIZER_CMD)
         .pip_install(*PACKAGES)
         .add_local_file(archive, remote_path="/inputs/source.tar.gz")
     )

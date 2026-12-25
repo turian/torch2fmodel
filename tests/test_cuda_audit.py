@@ -210,6 +210,19 @@ class CudaAuditSpendGuardTests(unittest.TestCase):
             with self.assertRaisesRegex(SystemExit, "not downloadable from public GitHub"):
                 self.mod.main(["--run"])
 
+    def test_audit_image_checks_both_cuda_downloads_before_installing(self):
+        steps = [step.strip() for step in self.mod._SANITIZER_CMD.split("&&")]
+        version = self.mod.SANITIZER_VERSION
+        for digest, install in (
+            (self.mod.CUDA_KEYRING_SHA256, "dpkg -i /tmp/cuda-keyring.deb"),
+            (self.mod.SANITIZER_SHA256,
+             f"apt-get install -y --no-install-recommends ./cuda-sanitizer-13-0_{version}"),
+        ):
+            self.assertEqual(len(digest), 64)
+            check = next(i for i, s in enumerate(steps) if digest in s and s.endswith("sha256sum -c -"))
+            self.assertLess(check, next(i for i, s in enumerate(steps) if s.startswith(install)))
+        self.assertIn(f"apt-get download cuda-sanitizer-13-0={version}", steps)
+
 
 if __name__ == "__main__":
     unittest.main()
