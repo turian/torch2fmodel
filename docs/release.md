@@ -521,8 +521,11 @@ Lake import and proof. Keep Verify off PyPI and the workspace off crates.io.
 
 ### Publish the Torch notes
 
-Link the matching verifier release, PyPI, original qualification and exact
-evidence. Use thematic bullets with merged PR links, a short plain-English
+Link the matching verifier release, original qualification and exact
+evidence. Leave out the PyPI link for a new version: we publish these notes
+before the upload, so the link would not resolve yet. We add it
+[after the upload](#promote-torch-to-pypi-separately). The 0.9.0 files are
+already on PyPI, so its notes link them. Use thematic bullets with merged PR links, a short plain-English
 Verification summary, archive SHA-256 hashes and a Full Changelog compare link.
 Include notable release and verification timings in the summary, matching the
 annotated tag message. Do not repeat install boilerplate. Keep the qualification
@@ -582,6 +585,14 @@ reinstall skipped and stop. For public releases require successful publish
 **and** reinstall, dependency checks and a clean installed call outside the
 checkout. On partial or uncertain upload stop and reconcile logs, approvals
 and served files. Never blindly retry an upload.
+
+After a public upload passes the [served-file check](#check-the-served-files),
+we add `https://pypi.org/project/torch2fmodel/X.Y.Z/` for this version to the
+approved notes, update the GitHub Release and check that the link resolves.
+
+```sh
+gh release edit "$tag" -R "$repo" --notes-file "${notes:?approved Torch notes with the PyPI link}"
+```
 
 ## Check the served files
 

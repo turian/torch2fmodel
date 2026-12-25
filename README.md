@@ -319,6 +319,14 @@ pass `channel_dim=-2` to the function or constructor. This turns `[B, 2, T]`
 into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips.
 `TwoFModel` validates `fs`, `channel_dim` and `chunk_frames` at construction.
 
+When a call has several faults, the first failing check decides the error.
+`two_f_model()` and `two_f_model_details()` check `fs` and `chunk_frames`
+first, then layout and dtype, shape, device, `channel_dim` and sample range.
+The lower-level `torch2fmodel.batch.score_batch()` and `features_batch()`
+check `sample_rate`, then layout, a supported device, dtype, shape and a shared
+device, and only then
+`chunk_frames` and sample range.
+
 `TwoFModel` does not double-count under `torch.utils.checkpoint.checkpoint`.
 This holds for `use_reentrant=True` and `use_reentrant=False`, including
 `early_stop=False`, `dist_sync_on_step=True`, downstream operations that save
@@ -673,7 +681,11 @@ print(details.has_active_reference.item())  # True when active_frames > 0
 
 Group clips by their original sample count. Extra padding can change the
 historical end-of-file decision. Each example gets its own frame schedule.
-We plan reads on CPU and run float64 scoring on the input device.
+We plan reads on CPU and run float64 scoring on the input device. Batches must
+be dense strided tensors; sparse, jagged and nested layouts raise `TypeError`.
+Each chunk of `chunk_frames` frames computes spectra only for the clips whose
+retained frames reach it. A clip with no retained frames, such as one with a
+silent reference, or one that has already finished is skipped.
 
 > [!WARNING]
 > **Consumer and inference GPUs throttle `float64`.** torch2fmodel executes in
