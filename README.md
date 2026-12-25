@@ -160,6 +160,11 @@ and executable tests to find discrepancies between the published
 specification, McGill’s reference code, independent implementations,
 and downstream evaluation assumptions (such as whether a perfect score means
 any audio was compared).
+The theorem in that file covers one scalar rule, the activity test on five
+integers: for any five 16-bit values the extracted Rust returns the same
+yes-or-no answer as our definition, which asks whether their magnitudes sum to
+more than 200. It says nothing about the rest of the scorer or about the
+PyTorch code.
 
 ### Known limitations of torch2fmodel
 
