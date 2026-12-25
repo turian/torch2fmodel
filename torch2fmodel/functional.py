@@ -7,8 +7,76 @@ import torch
 
 from .batch import _BatchPrecursors, _check_chunk_frames, _score_details_batch, score_batch
 from .read_plan import _check_sample_rate
-from .reducers import _check_supported_device, _cuda_device_guard, _reject_vmap
+from .reducers import (_check_supported_device, _cuda_device_guard, _keep_outer_forward_mode,
+                       _primals, _reject_vmap)
 from .score import _compiler_disable
+
+
+class _NanRows(torch.autograd.Function):
+    """Fill missing rows with NaN, in the value and in every derivative of it.
+
+    A constant NaN would have a zero derivative. A row that the loss does not
+    read gets a zero cotangent and stays zero, so masked reductions still work.
+    """
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(clipped: torch.Tensor, missing: torch.Tensor) -> torch.Tensor:
+        return clipped.masked_fill(missing, float("nan"))
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        # Under vmap, PyTorch assumes that both lists hold the same tensors.
+        ctx.save_for_backward(*inputs)
+        ctx.save_for_forward(*inputs)
+
+    @staticmethod
+    @_compiler_disable
+    def backward(ctx, grad):
+        _, missing = ctx.saved_tensors
+        marked = torch.where(grad != 0, float("nan"), 0.0).to(grad)
+        return torch.where(missing, marked, grad), None
+
+    @staticmethod
+    def jvp(ctx, dclipped, _):
+        clipped, missing = ctx.saved_tensors
+        with _keep_outer_forward_mode():
+            clipped, = _primals(clipped)
+            # NaN times the score keeps later forward derivatives NaN too.
+            factor = torch.where(missing, float("nan"), 0.0).to(clipped)
+            return dclipped + torch.expm1(clipped * factor)
+
+
+class _MissingRows(torch.autograd.Function):
+    """Return clipped scores, and hand a NaN cotangent on a missing row to its waveform.
+
+    No sample of a missing row contributes to its score, so the NaN that
+    ``_NanRows`` sends back would otherwise stop before the waveform.
+    """
+
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(clipped: torch.Tensor, lanes: torch.Tensor, missing: torch.Tensor) -> torch.Tensor:
+        return clipped.clone()
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        ctx.save_for_backward(*inputs[1:])
+        ctx.save_for_forward(*inputs[1:])
+
+    @staticmethod
+    @_compiler_disable
+    def backward(ctx, grad):
+        lanes, missing = ctx.saved_tensors
+        factor = torch.where(missing & grad.isnan(), float("nan"), 0.0).to(lanes)
+        # Zero with a zero derivative elsewhere. On a marked row every order is NaN.
+        return grad, torch.expm1(lanes * factor[:, None, None]), None
+
+    @staticmethod
+    def jvp(ctx, dclipped, dlanes, _):
+        return dclipped.clone()
 
 
 class TwoFModelDetails(NamedTuple):
@@ -25,7 +93,8 @@ class TwoFModelDetails(NamedTuple):
 
     Releases after 0.9.6 add three helpers beside the six tuple fields.
     ``profile`` names that frame rule and calibration. ``score_or_nan`` is
-    ``clipped`` with NaN for every example that retained no frames.
+    ``clipped`` with NaN for every example that retained no frames, and NaN
+    derivatives of those entries with respect to their ``degraded`` samples.
     ``require_score()`` returns ``clipped``, and raises ``ValueError`` if any
     example retained none.
     """
@@ -48,8 +117,10 @@ class TwoFModelDetails(NamedTuple):
 
         The validity mask is ``has_active_reference``. Nonempty coverage can
         still exclude part of a clip. Use ``clipped`` for historical replication.
+        A loss that reads a NaN entry gets NaN derivatives for that example's
+        waveform. Indexing it out, or ``nanmean``, leaves them zero.
         """
-        return self.clipped.masked_fill(~self.has_active_reference, float("nan"))
+        return _NanRows.apply(self.clipped, ~self.has_active_reference)
 
     def require_score(self) -> torch.Tensor:
         """Return clipped scores only if every example retained at least one frame.
@@ -244,13 +315,19 @@ def _details(
             straight_through=straight_through,
         )
         active_frames = rows.retained_mask.sum(-1)
+        clipped = scores.clipped
+        missing = active_frames == 0
+        if missing.any():
+            # The caller's samples, not the saturated estimate, which drops their cotangent.
+            lanes = degraded.unsqueeze(-2) if channel_dim is None else degraded.movedim(channel_dim, -2)
+            clipped = _MissingRows.apply(clipped, lanes.reshape(-1, *lanes.shape[-2:]), missing)
         details = TwoFModelDetails(
             raw=scores.raw.reshape(shape),
-            clipped=scores.clipped.reshape(shape),
+            clipped=clipped.reshape(shape),
             avg_mod_diff_1b=feats.avg_mod_diff_1b.reshape(shape),
             adb_b=feats.adb_b.reshape(shape),
             active_frames=active_frames.reshape(shape),
-            has_active_reference=(active_frames > 0).reshape(shape),
+            has_active_reference=(~missing).reshape(shape),
         )
         if return_coverage:
             return details, _analysis_coverage(rows, details.raw, degraded, channel_dim)

@@ -381,7 +381,9 @@ On `main` (not in 0.9.6), we use `details.require_score()` for a single score or
 `details.require_score().mean()` for an all-pairs mean. Both raise
 `ValueError` if any example retained zero frames. Checking that condition
 synchronizes a CUDA result. For a batch with missing measurements,
-`details.score_or_nan` keeps the shape, device and every covered score.
+`details.score_or_nan` keeps the shape, device and every covered score. A loss
+that reads a missing entry gets NaN derivatives for that example's waveform,
+and indexing the entry out leaves them zero.
 An ordinary mean propagates the missing value. Using `nanmean` would
 silently restrict the study to covered pairs.
 
