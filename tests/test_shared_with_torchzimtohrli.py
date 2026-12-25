@@ -85,7 +85,7 @@ FINGERPRINTS = {
     "metric_sync_reset.py:observe": "ea0969491ebadf554b3b2b7c7a714df428bd1ab0c9408c10f0ff5a7fecb50f09",
     "metric_sync_reset.py:observe_recipe": "349af4408523e9e6b0d83b7feb5651f3f611bfea658d7096d83d6faec6dba01e",
     "compiled_jacobian.py:_compiled": "9f881119569cc108dfa650f0e64097273569e2ce876048fc61e820e09890f178",
-    "compiled_jacobian.py:observe_recipe": "74183d1934abb1f0feaff67e44ecc220b1ec517dbc509e39b94ad0587a68810c",
+    "compiled_jacobian.py:observe_recipe": "bbb389cab45c9dc70f8a92205bafe447e172249d3189a689f81e0d6f1c998767",
 }
 
 _RENAMES = (("torchzimtohrli", "torch2fmodel"), ("Zimtohrli", "TwoFModel"), ("sum_distance", "sum_score"),
