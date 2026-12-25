@@ -5,6 +5,7 @@ We compare `torch2fmodel` against the pinned McGill `PQevalAudio` Basic `v1r0` a
 ## Architecture and IPC guardrails
 
 - [`worker.m`](worker.m): Zero-logic persistent GNU Octave worker. It performs no scoring formulas, tolerances, or candidate comparisons. It evaluates pinned McGill `PQevalAudio` pairs and returns big-endian IEEE-754 binary64 hex words (`num2hex`) for `ADBB` and `AvgModDiff1B` along with echoed request IDs.
+  - Pins `fftw('threads', 1)` and `fftw('planner', 'estimate')`, and reports both in its `READY` line. Octave 8.4.0 otherwise uses up to three FFTW threads, which changes the rounding of the 2,048-point FFT ([bisect](https://github.com/turian/verify2fmodel/issues/268#issuecomment-7823611582)).
   - Uses `page_screen_output(0)`, `more off`, `input('', 's')`, and `fflush(stdout)` to avoid non-TTY pipe hangs observed with `fgetl(stdin)` and `fgets(0)` on GNU Octave `8.4.0`.
   - Appends McGill subdirectories with `addpath(genpath(pwd), '-end')` so `--path` compatibility shims take precedence.
 - [`protocol.py`](protocol.py): Standard-library IPC client (`PersistentOctaveWorker`), strict IEEE-754 hex codec, line-protocol parser, and forward/reverse order-permutation gate.

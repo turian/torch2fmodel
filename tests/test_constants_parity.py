@@ -135,11 +135,11 @@ class ConstantTablesCPU(unittest.TestCase):
         _clear_all_caches()
         try:
             torch.set_default_dtype(torch.float32)
-            torch.set_default_device("meta")
-            with torch.inference_mode(), torch.amp.autocast(device_type="cpu", enabled=True, dtype=torch.bfloat16):
+            # A context, not set_default_device(None): on Torch 2.8 that call leaves
+            # torch.get_default_device() raising AttributeError in later tests.
+            with torch.device("meta"), torch.inference_mode(), torch.amp.autocast(device_type="cpu", enabled=True, dtype=torch.bfloat16):
                 warmed = _collect_constant_tables("cpu", include_metric=False)
         finally:
-            torch.set_default_device(None)
             torch.set_default_dtype(saved_dtype)
 
         for name, expected in baseline.items():

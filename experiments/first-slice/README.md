@@ -2,7 +2,7 @@
 
 In the [run of 14 December 2026](#measured-on-blacksmith-14-december-2026), the PyTorch score head reproduced every published score from six McGill feature pairs and 182 audioeval-rs feature pairs. Original McGill under Octave confirmed all five predeclared stereo witnesses. The [implementation status](../../README.md#implementation-status) summarizes the scope of the measurements and proofs.
 
-The [GitHub Actions workflow](../../.github/workflows/first-slice.yml) runs two independent checks on Ubuntu 24.04 x86-64 runners (GitHub-hosted under `turian`, Blacksmith under `turian-2027`). The PyTorch job uses the pinned 2.13.0 CPU wheel and the reference job runs the digest-checked McGill release under Octave. All formal Rust and Lean verification now runs in [verify2fmodel](https://github.com/turian/verify2fmodel). Each job writes its numerical results to its log. The warm devbox recipe is also available below.
+The [GitHub Actions workflow](../../.github/workflows/first-slice.yml) runs two independent checks on Ubuntu 24.04 x86-64 runners (GitHub-hosted). The PyTorch job uses the pinned 2.13.0 CPU wheel and the reference job runs the digest-checked McGill release under Octave. All formal Rust and Lean verification now runs in [verify2fmodel](https://github.com/turian/verify2fmodel). Each job writes its numerical results to its log. The warm devbox recipe is also available below.
 
 The calibration function accepts two already-computed, same-shape CPU or CUDA float64 tensors. For example, `torch2fmodel.score_from_features(avg_mod_diff_1b, adb_b).clipped` returns the April 2020 AudioLabs score in [0, 100]. The same call exposes the raw score. The separate temporal-spreading check exercises autograd across two frames of supplied per-band excitations.
 

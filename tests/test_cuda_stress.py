@@ -205,11 +205,9 @@ def default_dtype(dtype):
 
 @contextlib.contextmanager
 def default_device(device):
-    torch.set_default_device(device)
-    try:
+    # Not set_default_device(None), which breaks get_default_device() on Torch 2.8.
+    with torch.device(device):
         yield
-    finally:
-        torch.set_default_device(None)
 
 
 @contextlib.contextmanager
