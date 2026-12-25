@@ -100,6 +100,8 @@ def observe(ref, pred):
     with patch.object(waveform, "mcgill_frame_power", tap):
         p = waveform._precursors(ref, pred)
     b = batch._batch_precursors(ref[None], pred[None], chunk_frames=16)
+    if b.plans != (p.plan,):
+        raise ValueError(f"Scalar and batch read plans differ: {p.plan} and {b.plans}")
     scalar = torch.stack((*waveform.features(ref, pred), *waveform.score(ref, pred)))
     tiled = torch.stack((*batch.features_batch(ref[None], pred[None]),
                          *batch.score_batch(ref[None], pred[None]))).flatten()
@@ -108,7 +110,7 @@ def observe(ref, pred):
           p.plan.bounds, p.plan.retained, int(b.eligible_mask.sum()))
     if not 0 < scalar[-2] < 100:
         raise ValueError("Polarity control requires an interior raw score")
-    return (torch.stack(powers), *p[1:], *b[1:], scalar, tiled)
+    return p.plan, (torch.stack(powers), *p[1:], *b[1:], scalar, tiled)
 
 
 def polarity(rows):
@@ -121,7 +123,9 @@ def polarity(rows):
     products = [int(x[0].long() @ x[1].long()) for x in (pred, flip)]
     if products != [74522112000, -74522112000]:
         raise ValueError(f"Unexpected cross products {products}")
-    left, right = observe(ref, pred), observe(ref, flip)
+    (plan, left), (flipped_plan, right) = observe(ref, pred), observe(ref, flip)
+    if plan != flipped_plan:
+        raise ValueError(f"The left inversion changed the read plan: {plan} and {flipped_plan}")
     for a, b in zip(left, right, strict=True):
         torch.testing.assert_close(a, b, atol=0, rtol=0)
     print("POLARITY", products, "equal Torch powers, precursors, masks, features and scores")
@@ -139,7 +143,10 @@ def check(engine, results):
         if isinstance(value, str):
             match = value == expected
         else:
-            match = math.isfinite(value) and abs(value - float(expected)) <= TOL
+            try:
+                match = math.isfinite(value) and abs(value - float(expected)) <= TOL
+            except ValueError:  # The expectation is an exception label, not a score.
+                match = False
         if not match:
             raise ValueError(f"{engine} {name} gave {value}, expected {expected}")
     scores = dict(results)

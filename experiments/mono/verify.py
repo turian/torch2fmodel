@@ -1,8 +1,10 @@
 """Check genuine mono against the pinned McGill driver and the installed wheel."""
 import hashlib
+from importlib.metadata import version
 import json
 import math
 from pathlib import Path
+import platform
 import struct
 import sys
 import sysconfig
@@ -17,7 +19,7 @@ from torch2fmodel import batch, waveform
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 from fixtures import CASES, generate
-from oracle import capture, prepare
+from oracle import ARCHIVES, capture, prepare
 
 FIELDS = ("AvgModDiff1B", "ADBB", "raw", "clipped")
 LIMITS = (1e-8, 1e-9, 4e-8, 4e-8)
@@ -132,6 +134,14 @@ def check_case(case, names, directory, manifest, oracle):
         channels, n = manifest[name]["channels"], manifest[name]["samples"]
         require(native["decoder"][i] == [n, channels, n, channels], f"{case} native WAV/driver dimensions")
         require(native["pcm"][i] == manifest[name]["interleaved_s16le_sha256"], f"{case} native PCM digest")
+    digest, folder = ARCHIVES["mcgill"]
+    observed = {"decoder": [dict(zip(("samples", "channels", "driver_nframe", "driver_nchan"), row, strict=True))
+                            for row in native["decoder"]],
+                "driver_buffer_channels": [sorted({read[3] for read in native["reads"]}),
+                                           sorted({read[4] for read in native["reads"]})],
+                "source": {"archive": folder + ".tar.gz", "sha256": digest},
+                "versions": {"octave": native["octave"], "python": platform.python_version(),
+                             "torch": torch.__version__, "torch2fmodel": version("torch2fmodel")}}
     values = native_values(native["words"])
     signal = inputs(paths, manifest)
     scalar, serr = checked_path("scalar", signal, native)
@@ -141,7 +151,7 @@ def check_case(case, names, directory, manifest, oracle):
               "channels": channels, "frame_reads": len(native["reads"]), "retained": len(native["stored"]),
               "first_retained": native["stored"][0], "first_eligible": max(native["stored"][0],24),
               "final_physical": native["reads"][-1][-2:], "detected": sum(p > .5 for p in native["pc"]),
-              "scalar_stage_max_abs": serr, "batch_stage_max_abs": berr}
+              "scalar_stage_max_abs": serr, "batch_stage_max_abs": berr, **observed}
     if case == "identity":
         require(result["first_eligible"] <= native["stored"][-1] and values[-1] == 100, "Inactive identity")
     if case == "broadband":

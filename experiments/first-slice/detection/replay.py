@@ -16,7 +16,7 @@ def read_row(lines, key, width):
     return [struct.unpack(">d", bytes.fromhex(word))[0] for word in row[len(key):]]
 
 
-def compare(name, actual, expected, atol=0., rtol=0.):
+def compare(name, actual, expected, atol=0., rtol=0., operands=None):
     if actual.shape != expected.shape:
         raise ValueError(f"{name}: shape {actual.shape} vs native {expected.shape}")
     if actual.dtype == torch.bool or (atol == 0 and rtol == 0):
@@ -26,7 +26,11 @@ def compare(name, actual, expected, atol=0., rtol=0.):
                    | ((actual - expected).abs() > atol + rtol * expected.abs()))
     if unequal.any():
         index = tuple(unequal.nonzero()[0].tolist())
-        raise ValueError(f"{name}: at {index} got {actual[index].item()}, expected {expected[index].item()}")
+        message = f"{name}: at {index} got {actual[index].item()}, expected {expected[index].item()}"
+        if operands is not None:
+            ref, test = (x[index].item() for x in operands)
+            message += f"; Ehs reference {ref!r}, test {test!r}"
+        raise ValueError(message)
 
 
 def tensor(values):
@@ -41,19 +45,25 @@ def frame(lines, label, number):
     ref, test, signed, level, sensitivity, trunc, probability, steps = native.unbind(-1)
     actual = mcgill_detection(ref, test)
     where = f"{label} frame {number}"
+    # A pooled Pc or Qc mismatch has no single pair; every per-band comparison has passed by then.
+    pair = (ref, test)
     for field, expected, atol, rtol in (
         ("signed_db", signed, 2e-12, 5e-13), ("level", level, 2e-12, 5e-13),
         ("sensitivity", sensitivity, 2e-12, 5e-13), ("trunc_db", trunc, 0., 0.),
         ("probability", probability, 2e-13, 0.), ("steps", steps, 2e-12, 1e-12),
         ("pc", tensor(pc), 5e-13, 0.), ("qc", tensor(qc), 1e-10, 1e-12),
     ):
-        compare(f"{where} {field}", getattr(actual, field), expected, atol, rtol)
-    compare(where + " sign", actual.signed_db.sign(), signed.sign())
-    compare(where + " level branch", actual.level > 0, level > 0)
-    compare(where + " fallback", actual.sensitivity[level <= 0], torch.full_like(level[level <= 0], 1e30))
+        compare(f"{where} {field}", getattr(actual, field), expected, atol, rtol,
+                None if field in ("pc", "qc") else pair)
+    compare(where + " sign", actual.signed_db.sign(), signed.sign(), operands=pair)
+    compare(where + " level branch", actual.level > 0, level > 0, operands=pair)
+    inactive = level <= 0
+    compare(where + " fallback", actual.sensitivity[inactive], torch.full_like(level[inactive], 1e30),
+            operands=(ref[inactive], test[inactive]))
     for field, expected in (("probability", probability), ("steps", steps)):
         observed = getattr(actual, field)
-        compare(f"{where} {field} winners/ties", observed == observed.amax(0), expected == expected.amax(0))
+        compare(f"{where} {field} winners/ties", observed == observed.amax(0), expected == expected.amax(0),
+                operands=pair)
     compare(where + " detection", actual.pc > 0.5, tensor(pc) > 0.5)
 
     receipt = dict(frame=number, pc=pc, qc=qc, detected=pc > 0.5)
@@ -74,7 +84,8 @@ def frame(lines, label, number):
 
 
 def replay(path):
-    lines = iter(path.read_text().splitlines())
+    rows = path.read_text().splitlines()
+    lines = iter(rows)
     wave = [frame(lines, "wave", number) for number in (1, 2)]
     features = read_row(lines, ["F"], 2)
     direct = frame(lines, "direct", 0)
@@ -94,7 +105,10 @@ def replay(path):
         threshold.append(dict(second=second, pc=pc, qc=qc, detected=pc > 0.5))
     if next(lines, None) is not None:
         raise ValueError("Unexpected extra rows in native detector trace")
-    return dict(wave=wave, features=features, direct=direct, louder=louder, pool=threshold, compared_band_rows=872)
+    # Every row was consumed above, so these are the per-channel band rows we compared.
+    band_rows = sum(row.startswith("D ") for row in rows)
+    return dict(wave=wave, features=features, direct=direct, louder=louder, pool=threshold,
+                compared_band_rows=band_rows)
 
 
 if __name__ == "__main__":

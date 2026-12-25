@@ -30,6 +30,7 @@ result.bounds = str2double(bounds);
 result.reads = reads;
 result.stored = stored;
 result.warmup = warm;
+result.octave = version();
 result.mt = MOVC.MDiff.Mt1B;
 result.wt = MOVC.MDiff.Wt;
 result.pc = MOVC.PD.Pc;
