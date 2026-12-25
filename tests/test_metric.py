@@ -57,6 +57,10 @@ class AudioMetric(unittest.TestCase):
             self.assertTrue(metric._is_synced)
             metric.unsync()
 
+        def refused_unsync(metric):
+            with self.assertRaises(torchmetrics.utilities.exceptions.TorchMetricsUserError):
+                metric.unsync()  # Nothing was synced.
+
         # Each operation is the only state write inside its transform, so that a
         # later write cannot replace a leaked wrapper. The number is the updates' worth of clips held after.
         operations = {
@@ -72,6 +76,7 @@ class AudioMetric(unittest.TestCase):
             "nested load": (
                 lambda m: torch.nn.ModuleDict({"metric": m}).load_state_dict(nested), 2),
             "sync": (sync_unsync, 1),
+            "refused unsync": (refused_unsync, 1),
         }
         zero = torch.tensor(0.0, dtype=torch.float64)
         transforms = {
