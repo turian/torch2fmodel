@@ -18,7 +18,7 @@ verify:
 check: verify
 
 test:
-	@python3 experiments/first-slice/run.py --torch-only
+	@uv run --locked --no-sync python experiments/first-slice/run.py --torch-only
 
 box-test:
 	@test "$$(uname -s)" = "Linux" || { echo "BLOCKED make box-test runs on a Linux devbox or CI worker, not $$(uname -s); run it through devbox run" >&2; exit 2; }
@@ -38,8 +38,9 @@ require-staging:
 	    echo "Set DEVBOX_DATA_DIR and DEVBOX_OUT_DIR for this experiment." >&2; exit 2; }
 
 compare-six: require-staging
-	@python3 experiments/six-pairs/compare.py
+	@uv run --locked --no-sync python experiments/six-pairs/compare.py
 
+# The McGill and SASSEC CI jobs set up no uv. These two standard-library launchers keep python3.
 compare-existing: require-staging
 	@python3 experiments/six-pairs/alternatives.py
 
@@ -65,7 +66,7 @@ update-citation:
 	@uv run --no-build --script scripts/citation.py --write
 
 check-deps:
-	@python3 -B scripts/test_dependency_refs.py
+	@PYTHONDONTWRITEBYTECODE=1 uv run --no-project --no-build python -B scripts/test_dependency_refs.py
 	@uv run --no-build --script scripts/dependencies.py
 
 audit:

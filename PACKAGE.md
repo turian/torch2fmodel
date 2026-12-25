@@ -289,8 +289,8 @@ Scoring needs no model download, MATLAB or Octave.
 
 The [0.9.6 report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
 covers only the [published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files).
-On CPU, the score differed from McGill by less than 2.85 × 10⁻¹⁴ points across
-182 SASSEC pairs and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
+On Linux x86-64 CPU with PyTorch 2.13.0, the score differed from McGill by less
+than 2.85 × 10⁻¹⁴ points across 182 SASSEC pairs and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
 85, band 101 in three frozen cases. Sustained gradients exceeded tolerance
 at 41,954–46,720 of 131,072 samples. The
 [0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
@@ -311,7 +311,7 @@ Reproducing SASSEC verifies numerical parity with the AudioLabs reference table.
 Matching McGill on these two features does not establish ITU-R BS.1387
 conformance, because we have not implemented the remaining PEAQ features. It
 also does not establish unseen perceptual generalization or training utility.
-[verify2fmodel v0.9.5](https://github.com/turian/verify2fmodel/releases/tag/v0.9.5)
+[verify2fmodel v0.9.6](https://github.com/turian/verify2fmodel/releases/tag/v0.9.6)
 and [docs/verification.md](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md)
 link the full qualification records and verifier revisions.
 

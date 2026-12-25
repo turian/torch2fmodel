@@ -31,6 +31,16 @@ env -u PYTHONPATH -u DEVBOX_OUT_DIR "$WHEEL_PYTHON" "$REPO/experiments/frozen-ch
 env -u PYTHONPATH -u DEVBOX_OUT_DIR "$WHEEL_PYTHON" "$REPO/experiments/frozen-challenge/native.py" --device cuda
 ```
 
+The five pairs share one anchor, so the replay is narrow. A and C give identical
+observations, all five scores lie strictly inside 0 to 100, and the trace compares
+complete winner sets without counting how many ties each run reached. A deliberately
+misassociated read plan is exercised by the
+[separate batch matrix](https://github.com/turian/torch2fmodel/pull/221), not here.
+
+A batch failure leaves the standalone scalar observations in the log. Each
+`TORCH_CHALLENGE_MISMATCH` line names the pair and the `scalar` or `batch` path
+before the first differing field.
+
 A successful run prints `FROZEN_BATCH_ORIGINAL` and
 `FROZEN_BATCH_SCALAR_BRANCHES` once per pair, then `FROZEN_BATCH_PASS` with
 the device and frame counts. A CUDA run requires an available CUDA device.
