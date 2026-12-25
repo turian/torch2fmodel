@@ -192,6 +192,15 @@ class VerificationObserversContractTest(unittest.TestCase):
                 values = [[entry["value"] for entry in row] for row in hessian]
                 self.assertEqual(values, [[0, 0, 1, 0], [0, 0, -1, 0], [1, -1, 4, 2], [0, 0, 2, 0]])
 
+    def test_nonfinite_values_are_not_labelled_finite(self):
+        for name in ("huge_modulation", "nested_forward_mode"):
+            encode = _load_observer(name)._encode
+            for value, kind in ((float("nan"), "nan"), (float("inf"), "+inf"), (float("-inf"), "-inf")):
+                with self.subTest(observer=name, kind=kind):
+                    entry = encode(value)
+                    self.assertEqual((entry["kind"], entry["value"]), (kind, None))
+                    json.dumps(entry, allow_nan=False)
+
     def test_pooled_detection_observer_json_contract(self):
         mod = _load_observer("pooled_detection")
         recipe = {"schema": "pooled-detection-recipe-v2", "bands": [3, 7],
