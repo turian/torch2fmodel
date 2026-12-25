@@ -9,6 +9,7 @@ import importlib.util
 import io
 from pathlib import Path
 import sys
+import types
 import unittest
 from unittest import mock
 import urllib.error
@@ -100,6 +101,35 @@ class CudaAuditDecoupledScheduleTests(unittest.TestCase):
         self.assertTrue(saw_f64_stereo_left_silent)
         self.assertTrue(saw_f64_stereo_right_silent)
         self.mod._assert_sweep_coverage_complete(tracker, num_batches, require_full_cross_terms=False)
+
+
+class CudaAuditNonCurrentDeviceTests(unittest.TestCase):
+    """The non-current-device section never passes without running its tests."""
+
+    def test_one_gpu_is_unmeasured_and_two_gpus_report_the_suite(self):
+        section = _load_cuda_audit()._noncurrent_device_section
+        ok, detail = section(1)
+        self.assertIsNone(ok)
+        self.assertIn("found 1", detail["reason"])
+
+        def passes(case):
+            pass
+
+        def fails(case):
+            case.fail("planted")
+
+        def skips(case):
+            case.skipTest("planted")
+
+        for method, expected in ((passes, True), (fails, False), (skips, False), (None, False)):
+            with self.subTest(method=method and method.__name__):
+                body = {"test_planted": method} if method else {}
+                suite = type("MultiGpuNonCurrentDeviceTests", (unittest.TestCase,), body)
+                fake = types.SimpleNamespace(MultiGpuNonCurrentDeviceTests=suite)
+                with mock.patch.dict(sys.modules, {"test_cuda_multigpu": fake}):
+                    ok, detail = section(2)
+                self.assertIs(ok, expected)
+                self.assertEqual(detail["tests_run"], 1 if method else 0)
 
 
 class CudaAuditNegativeControlsTests(unittest.TestCase):
@@ -209,6 +239,19 @@ class CudaAuditSpendGuardTests(unittest.TestCase):
                 mock.patch.object(self.mod, "modal_run", side_effect=AssertionError):
             with self.assertRaisesRegex(SystemExit, "not downloadable from public GitHub"):
                 self.mod.main(["--run"])
+
+    def test_audit_image_checks_both_cuda_downloads_before_installing(self):
+        steps = [step.strip() for step in self.mod._SANITIZER_CMD.split("&&")]
+        version = self.mod.SANITIZER_VERSION
+        for digest, install in (
+            (self.mod.CUDA_KEYRING_SHA256, "dpkg -i /tmp/cuda-keyring.deb"),
+            (self.mod.SANITIZER_SHA256,
+             f"apt-get install -y --no-install-recommends ./cuda-sanitizer-13-0_{version}"),
+        ):
+            self.assertEqual(len(digest), 64)
+            check = next(i for i, s in enumerate(steps) if digest in s and s.endswith("sha256sum -c -"))
+            self.assertLess(check, next(i for i, s in enumerate(steps) if s.startswith(install)))
+        self.assertIn(f"apt-get download cuda-sanitizer-13-0={version}", steps)
 
 
 if __name__ == "__main__":

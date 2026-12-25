@@ -101,7 +101,7 @@ We plan to cover the helpers by the `1.x` policy once a release ships them.
 | Helper | Contract |
 | --- | --- |
 | `details.require_score()` | Method without arguments. Returns `clipped`, or raises `ValueError` if any example retained zero frames. The check synchronizes a CUDA result. |
-| `details.score_or_nan` | Property. Returns `clipped` with `NaN` for each example that retained zero frames. Shape, dtype and device match `clipped`. |
+| `details.score_or_nan` | Property. Returns `clipped` with `NaN` for each example that retained zero frames. A loss that reads a `NaN` entry gets `NaN` derivatives for that example's `degraded` waveform. Shape, dtype and device match `clipped`. |
 | `details.profile` | Property. Returns the `str` `"mcgill_v1r0_audiolabs2020"`, the only supported profile. |
 
 Code that must run on 0.9.5 or 0.9.6 can use `details.has_active_reference` with
