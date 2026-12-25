@@ -234,6 +234,23 @@ class DependencyRefs(unittest.TestCase):
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 dependencies.extract_script_packages(change, "launcher.py")
 
+    def test_only_the_published_package_check_installs_unpinned(self):
+        path = "experiments/cuda/pypi_check.py"
+        source = (dependencies.ROOT / path).read_text()
+        call = 'pip_install(f"torch2fmodel[metrics]=={args.version}", force_build=True)'
+        self.assertEqual(source.count(call), 1)
+        self.assertEqual(dependencies.extract_script_packages(source, path), {("PyPI", "modal", "1.7.0")})
+        for changed, name in (
+            (source, "experiments/cuda/another_check.py"),
+            (source.replace(call, 'pip_install("torch2fmodel[metrics]", force_build=True)'), path),
+            (source.replace(call, call.replace("force_build=True", 'extra_options="extra"')), path),
+            (source.replace(call, call.replace("pip_install", "uv_pip_install")), path),
+            (source + f"\nimage.{call}\n", path),
+            (source + '\nimage.pip_install("extra")\n', path),
+        ):
+            with self.subTest(name=name, tail=changed[-60:]), self.assertRaisesRegex(SystemExit, "Un-audited"):
+                dependencies.extract_script_packages(changed, name)
+
     def test_workflow_commits_and_marketplace_actions(self):
         sha = "ab" * 20
         workflow = "org/reader/.github/workflows/verify.yml"

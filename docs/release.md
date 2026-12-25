@@ -424,20 +424,24 @@ accepts no substitute device. The launcher also offers `H100!`, and the list
 tolerates an H100 or an 80 GB A100 with a warning, but neither completes a
 release record.
 
-We run one row at a time from the reviewed checkout, with the Modal SDK
-login set up. Each run rents one GPU for at most 300 seconds. Without `--run`
-the launcher only stages and checks the inputs. A nonzero exit is a result to
-record, so we keep the log and do not rerun until it passes.
+We run all eight rows from the reviewed checkout, with the Modal SDK login
+set up. The launcher attempts every row once, one sandbox of at most 300
+seconds each. It saves each row's output to `<GPU>.log` in the `--logs`
+directory, prints a `LOG` line with that file's path, SHA-256 and exit status
+and a `ROW` line with the result, and exits nonzero if a required row fails.
+Without `--run` it only stages the inputs and names the rows. A failure is a
+result to record, so we keep the log and do not rerun until it passes. To
+repeat one row for a stated reason, we replace `--matrix --logs "$logs"` with
+`--gpu`, save the output to a new file and keep both logs.
 
 ```sh
-logs=${logs:-$(mktemp -d)}
-log=$logs/${sku:?GPU from the table}.log
+logs=$(mktemp -d)
 status=0
 uv --no-config run --python 3.12 --script experiments/cuda/modal_wheel.py \
   --wheel "$dest"/*.whl --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
-  --gpu "$sku" --run > "$log" 2>&1 || status=$?
-printf '%s exit=%s log=%s\n' "$sku" "$status" "$log"
-sha256sum "$log"
+  --matrix --logs "$logs" --run > "$logs/summary.txt" 2>&1 || status=$?
+printf 'exit=%s logs=%s\n' "$status" "$logs"
+cat "$logs/summary.txt"
 ```
 
 We also require [device isolation on two L40S](../experiments/cuda/README.md#checking-the-installed-wheel-on-two-l40s-devices).
@@ -453,16 +457,17 @@ uv --no-config run --python 3.12 --script experiments/cuda/modal_isolation.py \
 These commands do not complete the [shared release matrix](https://github.com/turian/verify2fmodel/issues/239),
 and we report each gap with the release.
 
-- The `cuda.json` reader accepts only the 0.9.5 and 0.9.6 archives and version
-  1.0.0. A record for any other version fails `--cuda-check` until
-  verify2fmodel admits it.
-- Its two-device entry expects 16 passing tests, on two L40S for 0.9.6 and
-  two L4 for 1.0.0. The isolation probe above runs more tests on two L40S, so
-  its result cannot fill that entry as it stands.
+- The `cuda.json` reader on verify2fmodel's `main` accepts the 0.9.5 and 0.9.6
+  archives and any later `X.Y.Z` release. For a later release its two-device
+  entry takes the isolation probe's result from two L40S, with at least 18
+  passing tests, and pins that runtime, including driver 620.70.10. A run on
+  another driver does not fill the entry.
 - The `cu126` image holds PyTorch 2.13.0. No launcher here runs the wheel on
   the lowest PyTorch that the package allows.
-- No launcher here runs L40S ODAQ, the Hugging Face H200 check on driver 580,
-  a GPU install from PyPI after publication or periodic GPU monitoring.
+- No launcher here runs L40S ODAQ, rotating or otherwise, or any check on
+  Hugging Face, including H200 on driver 580.
+- The [GPU checks of the published package](#check-the-published-package-on-gpus)
+  run only when we start them. Nothing schedules them.
 
 ### Record the CUDA evidence for each device
 
@@ -613,3 +618,24 @@ attempts, URLs, source and publication targets, served filenames and SHA-256
 values and reinstall outcome on the release issue. Then update
 the [support matrix](support-matrix.md) and the README status section to the
 published version from its verify2fmodel record. Keep the [0.9.0 record](https://github.com/turian/torch2fmodel/issues/142) intact.
+
+## Check the published package on GPUs
+
+The hosted reinstall runs on CPU. After publication we also install the version
+from PyPI on `T4`, `L40S` and `RTX-PRO-6000`, with the newest dependencies that
+PyPI resolves. Each image build installs them anew. We require PyPI's wheel to
+have the approved SHA-256, the installed files to be that wheel's bytes and
+every test in the released `tests/test_cuda_metric.py` to run and pass, with
+none skipped. These tests compare CUDA with CPU on synthetic signals. They do
+not repeat the corpus qualification.
+
+```sh
+uv --no-config run --python 3.12 --script experiments/cuda/pypi_check.py post-publish \
+  --version "$version" --sha256 "${wheel_sha256:?wheel digest}" --commit "$commit" \
+  --probe "$(git rev-parse HEAD)" --run
+```
+
+Between releases we run the same command weekly with `weekly` in place of
+`post-publish`, naming the latest published version. It uses `T4`, `L4` and
+`RTX-PRO-6000`. Each profile rents three GPUs, one at a time, for at most
+300 seconds each. We keep the output, including every `ROW` and `LEDGER` line.
