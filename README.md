@@ -431,6 +431,15 @@ on the remaining 31,744 samples (48.4%) can coexist with a score of 100.
 On clips shorter than 25,600 samples, no retained frame reaches absolute
 frame 24. Only ADBB can contribute a difference on those clips.
 
+**The raw score can then be flat, and its gradient zero.** ADBB takes one value,
+0, while no retained frame has a detection probability above 0.5, and one value,
+−0.5, while every level difference in the detected frames stays under 1 dB. On a short clip
+in either state, `.raw` itself does not move with the prediction, so its zero
+gradient is correct. The same holds for any length when the reference retains no
+frames. An optimizer gets no direction from such a clip, so we check
+`coverage.modulation_eligible_frames`, `coverage.detected_frames` and
+`details.adb_b`.
+
 From 0.9.5 on, we can inspect coverage in the same scoring pass.
 
 ```python

@@ -147,6 +147,11 @@ to inspect `coverage.last_examined_sample` (zero-based, inclusive, −1 if empty
 and `coverage.unexamined_prediction_energy` (squared normalized samples summed
 across channels in the remaining tail).
 
+The `raw` score of such a short clip does not move with the prediction, and its
+gradient is correctly zero, while `details.adb_b` is 0 (nothing detected) or −0.5
+(every level difference in the detected frames under 1 dB). A reference with no retained
+frames gives a constant score and a zero gradient at any length.
+
 For stateful running averages over normalized predictions `preds`, install the
 optional extra (`pip install "torch2fmodel[metrics]"`) and create the metric on
 the same device with `metric = twof.TwoFModel().to(preds.device)`. We import
