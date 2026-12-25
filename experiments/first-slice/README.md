@@ -68,9 +68,9 @@ The McGill check uses the [native-audio worker and data recipe](mcgill/README.md
 
 ### What has been proved about the Rust since
 
-The results above are the archived run's. verify2fmodel has since proved two things about Rust that it extracts into Lean, as read at commit [`e7878b5`](https://github.com/turian/verify2fmodel/commit/e7878b5f2ef0039ec99859741353926af861633c):
+The 14 December run left the connection between the Rust and its Lean definition open. We first proved parts of it later in this repository's [archived study](https://github.com/turian/torch2fmodel/tree/95d8be291ab04e21fb3537c4ced9b7a5f407d3e1/experiments/first-slice/aeneas). verify2fmodel now checks two results about Rust that it extracts into Lean, as read at commit [`e7878b5`](https://github.com/turian/verify2fmodel/commit/e7878b5f2ef0039ec99859741353926af861633c):
 
 * The [five-sample activity gate](https://github.com/turian/verify2fmodel/blob/e7878b5f2ef0039ec99859741353926af861633c/formal/aeneas/GateRefinement.lean) accepts a PCM16 window exactly when its magnitudes sum to more than 200.
-* Its [scan proofs](https://github.com/turian/verify2fmodel/blob/e7878b5f2ef0039ec99859741353926af861633c/docs/scanner.md) cover the publication reading's onset and end on aligned channels, and the historical rule's forward start on aligned channels of at least five samples.
+* Its [scan proofs](https://github.com/turian/verify2fmodel/blob/e7878b5f2ef0039ec99859741353926af861633c/docs/scanner.md) cover the publication reading's onset on aligned channels, its inclusive end when the caller supplies both channels reversed, and the historical rule's forward start on aligned channels of at least five samples. The proofs trust the pinned translation and primitive semantics.
 
 The historical upper endpoint, the final retained frame indices, the installed PyTorch code and the signal processing are outside these proofs. Neither they nor the RFFT control establishes waveform-score equivalence.
