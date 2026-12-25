@@ -124,3 +124,12 @@ precision-search:
 	$$run clips.py $(CLIP_SECONDS) $(SEED) || status=1; \
 	PREC=4000 $$run stages.py $(STAGE_SECONDS) $(SEED) || status=1; \
 	$(if $(REPLAY),$$run explain.py $(REPLAY) || status=1;) exit $$status
+
+.PHONY: check-workflows
+help: check-workflows-help
+.PHONY: check-workflows-help
+check-workflows-help:
+	@echo "make check-workflows checks the rules every GitHub workflow must keep."
+
+check-workflows:
+	@python3 -B scripts/test_workflows.py

@@ -26,8 +26,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: platform-smoke-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: platform-smoke-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   build:
     if: ${{ !inputs.artifact_id }}
@@ -147,7 +147,7 @@ jobs:
     needs: build
     if: ${{ !cancelled() && (inputs.artifact_id || needs.build.result == 'success') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       OMP_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
@@ -228,3 +228,22 @@ jobs:
           second_half() { suite 'test_[!a-kmp]*.py'; }
           source "$GITHUB_WORKSPACE/scripts/ci_pair.sh"
           run_ci_pair first_half second_half
+      # The metrics floor above is pinned. An existing Torch 2.8 environment gets the newest
+      # TorchMetrics with the extra, so check that pair outside pull requests.
+      - name: Run the full test suite on Torch 2.8.0 with the latest TorchMetrics
+        if: github.event_name != 'pull_request'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The project's 14-day release cutoff still applies. Dependencies stay as installed.
+          uv --no-config pip install --python "$FLOOR_PYTHON" --no-deps --only-binary :all: \
+            --exclude-newer "14 days" --upgrade torchmetrics
+          uv --no-config pip check --python "$FLOOR_PYTHON"
+          "$FLOOR_PYTHON" -I -c "
+          import torch, torchmetrics
+          assert torch.__version__ == '2.8.0+cpu', torch.__version__
+          assert torchmetrics.__version__ != '1.7.0', 'TorchMetrics was not upgraded'
+          print('latest metrics:', torch.__version__, torchmetrics.__version__)
+          "
+          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
