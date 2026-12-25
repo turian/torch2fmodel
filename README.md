@@ -835,7 +835,8 @@ need. We measured on CPU.
 - **Compiled transforms of our internal functions.** Inside a
   `torch.compile`d `torch.func` transform, PyTorch ignores the `jvp` and
   `backward` of a custom `autograd.Function` and differentiates its `forward`.
-  Our internal logarithm then returns a derivative of zero without an error.
+  Our internal functions then lose the rules we give them for edge values, such
+  as the zero derivative of `es**0.3` at zero excitation, without an error.
   Data-dependent checks keep our functions out of the compiled graph, and we
   test that two stage functions agree with eager mode. Do not compile
   transforms of private functions. On Torch 2.8.0, compiling `jacrev` of one

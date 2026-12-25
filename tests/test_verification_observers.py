@@ -117,6 +117,17 @@ class VerificationObserversContractTest(unittest.TestCase):
         self.assertEqual([len(row) for row in obs["hessian"]], [4] * 4)
         self.assertIsNone(mod.observe_case(dict(case, check_hessian=False))["hessian"])
 
+    def test_draft_export_gradient_observer_json_contract(self):
+        mod = _load_observer("draft_export_gradient")
+        raw = json.dumps({
+            "schema": "draft-export-gradient-recipe-v1", "samples": 8192, "reference_seed": 0,
+            "noise_seed": 1, "direction_seed": 2, "scales": {"example": 1.0}, "step": 1e-6,
+        }).encode()
+        observed = mod.observe_recipe(raw)
+        self.assertEqual(observed["schema"], "draft-export-gradient-observation-v1")
+        self.assertEqual(set(observed["results"]), {"example"})
+        self.assertEqual([len(word) for word in observed["results"]["example"].values()], [16] * 11)
+
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_metric_sync_reset_observer(self):
         mod = _load_observer("metric_sync_reset")
