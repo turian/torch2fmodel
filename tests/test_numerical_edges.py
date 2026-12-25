@@ -44,37 +44,41 @@ class NumericalEdges(unittest.TestCase):
             return rows
 
         diagnostic = []
+        # First-frame probabilities of the two neighbouring controls, low then high.
+        control_pc = tuple(scalar_rows[i].probability[0].item() for i in (0, 2))
         for chunk in (1, 16):
             for order in ((1,), (1, 1), (1, 0, 2), (2, 0, 1)):
-                preds = torch.stack([signals[i] for i in order])
-                with patch.object(batch, "_batch_precursors", record):
-                    scores = twof.two_f_model(preds, target.expand_as(preds), chunk_frames=chunk)
-                self.assertEqual(scores.shape, (len(order),))
-                rows, = observed
-                observed.clear()
-                for j, i in enumerate(order):
-                    p, steps = rows.probability[j], rows.steps[j]
-                    self.assertEqual(rows.retained_mask[j].tolist(), [True, True])
-                    self.assertEqual(steps[0].item(), 0)
-                    self.assertGreater(steps[1].item(), 0)
-                    self.assertGreater(p[1].item(), 0.5)
-                    self.assertTrue(torch.equal(p, scalar_rows[i].probability))
-                    self.assertTrue(torch.equal(steps, scalar_rows[i].steps))
-                    self.assertEqual((p > 0.5).tolist(), (scalar_rows[i].probability > 0.5).tolist())
-                    adb = reducers.adb_b(p, steps)
-                    expected = score_mod.score_from_features(torch.zeros_like(adb), adb).raw
-                    self.assertTrue(0 < scores[j].item() < 100)
-                    self.assertAlmostEqual(scores[j].item(), expected.item(), delta=4e-8)
-                    self.assertAlmostEqual(adb.item(), scalar[i], delta=1e-9)
-                    self.assertAlmostEqual(scores[j].item(), scalar_scores[i], delta=4e-8)
-                    self.assertEqual(scores[j].item(), scalar_scores[i])
-                    if i == 1:
-                        # Fixed-order grouping and spreading reductions keep this
-                        # witness on one consistent side of the strict Pc > 0.5
-                        # threshold on tested CPUs; remaining CPU elementwise pow
-                        # tail sensitivity in _spread is tracked in #306.
-                        self.assertAlmostEqual(p[0].item(), 0.5, delta=1e-12)
-                        diagnostic.append((chunk, len(order), j, p[0].item(), scores[j].item()))
+                # A failure reports the chunk, row order and control probabilities.
+                with self.subTest(chunk=chunk, order=order, control_first_pc=control_pc):
+                    observed.clear()
+                    preds = torch.stack([signals[i] for i in order])
+                    with patch.object(batch, "_batch_precursors", record):
+                        scores = twof.two_f_model(preds, target.expand_as(preds), chunk_frames=chunk)
+                    self.assertEqual(scores.shape, (len(order),))
+                    rows, = observed
+                    for j, i in enumerate(order):
+                        p, steps = rows.probability[j], rows.steps[j]
+                        self.assertEqual(rows.retained_mask[j].tolist(), [True, True])
+                        self.assertEqual(steps[0].item(), 0)
+                        self.assertGreater(steps[1].item(), 0)
+                        self.assertGreater(p[1].item(), 0.5)
+                        self.assertTrue(torch.equal(p, scalar_rows[i].probability))
+                        self.assertTrue(torch.equal(steps, scalar_rows[i].steps))
+                        self.assertEqual((p > 0.5).tolist(), (scalar_rows[i].probability > 0.5).tolist())
+                        adb = reducers.adb_b(p, steps)
+                        expected = score_mod.score_from_features(torch.zeros_like(adb), adb).raw
+                        self.assertTrue(0 < scores[j].item() < 100)
+                        self.assertAlmostEqual(scores[j].item(), expected.item(), delta=4e-8)
+                        self.assertAlmostEqual(adb.item(), scalar[i], delta=1e-9)
+                        self.assertAlmostEqual(scores[j].item(), scalar_scores[i], delta=4e-8)
+                        self.assertEqual(scores[j].item(), scalar_scores[i])
+                        if i == 1:
+                            # Fixed-order grouping and spreading reductions keep this
+                            # witness on one consistent side of the strict Pc > 0.5
+                            # threshold on tested CPUs; remaining CPU elementwise pow
+                            # tail sensitivity in _spread is tracked in #306.
+                            self.assertAlmostEqual(p[0].item(), 0.5, delta=1e-12)
+                            diagnostic.append((chunk, len(order), j, p[0].item(), scores[j].item()))
         print("float32 boundary (chunk, batch, row, first Pc, score)", diagnostic)
 
     def test_quiet_prediction_gradient(self):
@@ -88,7 +92,21 @@ class NumericalEdges(unittest.TestCase):
         gains = target.new_tensor([0, tiny, active, active])
         preds = (gains[:, None] * target).requires_grad_()
         waveforms = torch.cat((preds[:3], preds[3:].detach()))
-        scores = twof.two_f_model(waveforms, target.expand_as(waveforms))
+        precursors = batch._batch_precursors
+        observed = []
+
+        def record(*args, **kwargs):
+            rows = precursors(*args, **kwargs)
+            observed.append(rows)
+            return rows
+
+        def branches(rows, row):
+            return (rows.retained_mask[row], rows.eligible_mask[row],
+                    rows.probability[row] > 0.5, rows.steps[row] > 0)
+
+        with patch.object(batch, "_batch_precursors", record):
+            scores = twof.two_f_model(waveforms, target.expand_as(waveforms))
+        center, = observed
         scores.sum().backward()
         self.assertTrue(((scores > 0) & (scores < 100)).all())
         self.assertTrue(torch.isfinite(preds.grad).all())
@@ -98,17 +116,30 @@ class NumericalEdges(unittest.TestCase):
         # Compare the active gain derivative with a centered difference.
         # The detached copy must give the same score and fail that comparison.
         h = 2**-33
-        nearby = target.new_tensor([active - h, active + h])[:, None] * target
-        left, right = twof.two_f_model(nearby, target.expand_as(nearby))
-        slope = ((right - left) / (2 * h)).item()
         backward = (preds.grad[2] * target).sum().item()
+        # Compare three step sizes, to tell roundoff from a wrong derivative. Each
+        # endpoint must keep the frame masks and detection decisions of the center.
+        slopes = {}
+        for step in (h / 2, h, 2 * h):
+            nearby = target.new_tensor([active - step, active + step])[:, None] * target
+            observed.clear()
+            with patch.object(batch, "_batch_precursors", record):
+                left, right = twof.two_f_model(nearby, target.expand_as(nearby))
+            ends, = observed
+            for row in (0, 1):
+                for name, end, middle in zip(("retained", "eligible", "detected", "positive steps"),
+                                             branches(ends, row), branches(center, 2), strict=True):
+                    self.assertTrue(torch.equal(end, middle), f"{name} mask changed at step {step}, end {row}")
+            slopes[step] = ((right - left) / (2 * step)).item()
+        slope = slopes[h]
         detached = (preds.grad[3] * target).sum().item()
         tolerance = 0.002 * abs(slope)
         self.assertEqual(scores[2].item(), scores[3].item())
         self.assertEqual(detached, 0)
         self.assertNotAlmostEqual(detached, slope, delta=tolerance)
-        self.assertAlmostEqual(backward, slope, delta=tolerance)
-        print("quiet scores, active backward, centered difference", scores.tolist(), backward, slope)
+        for step, value in slopes.items():
+            self.assertAlmostEqual(backward, value, delta=tolerance, msg=f"step {step}; all slopes {slopes}")
+        print("quiet scores, active backward, centered differences", scores.tolist(), backward, slopes)
 
     def test_huge_modulation_derivatives(self):
         # https://github.com/turian/torch2fmodel/issues/334

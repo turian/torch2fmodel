@@ -1,6 +1,7 @@
 """Run the original driver and an observed copy over the same WAV paths."""
 import json
 import os
+from importlib.util import module_from_spec, spec_from_file_location
 from pathlib import Path
 import subprocess
 import sys
@@ -8,7 +9,11 @@ import sys
 HERE = Path(__file__).resolve().parent
 MCGILL = HERE.parent / "first-slice" / "mcgill"
 sys.path.insert(0, str(MCGILL))
-from trace import prepare_observer
+# Load the McGill observer by path: the standard library has a `trace` module too.
+_spec = spec_from_file_location("mcgill_trace", MCGILL / "trace.py")
+_trace = module_from_spec(_spec)
+_spec.loader.exec_module(_trace)
+ARCHIVES, prepare_observer = _trace.ARCHIVES, _trace.prepare_observer
 
 
 def prepare(directory):
