@@ -92,6 +92,11 @@ checks the observations against its own expectations.
 of the wheel given by `--wheel`. A wheel does not say which commit built it, so
 the verifier can pass `--commit`, which we record as given in `source_commit`.
 
+`installation.py` also holds what several observers share: the recipe's schema
+check, the first observation fields, the entry point and the number encoder. An
+observer's own SHA-256 does not cover them, so a verifier that pins an observer
+must fetch `installation.py` from the same commit and pin its SHA-256 too.
+
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
 tolerances, changed inputs and verdicts. We keep private recordings and
