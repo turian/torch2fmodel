@@ -22,7 +22,7 @@ op-agent run --env-file="$HOME/dev/devbox/op.cloud.env" -- devbox run \
   -src "$twof_src" -workload lean -size small -warm-only \
   -expect os=debian-13,tool=python3,tool=uv,tool=rustc,tool=cargo \
   -data-in /path/to/new-inputs -data-out /path/to/new-results \
-  "turian-2027/2f-model@$twof_revision" -- make compare-six
+  "turian/torch2fmodel@$twof_revision" -- make compare-six
 ```
 
 The Python lock targets CPython 3.13 on x86-64 Linux. Rust needs Cargo, a linker and rustc 1.89 or newer for the pinned SIMD dependency. Cargo builds offline. Each engine has an independent execution status. A missing tool produces a nonzero job exit while the other engine is still attempted. Individual numerical mismatches are observations in `results.jsonl` and the job log. A provisioning failure means neither engine started. Keep WAVs, vendored crates and upstream sources outside this repo.

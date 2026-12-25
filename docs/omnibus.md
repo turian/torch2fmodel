@@ -69,6 +69,12 @@ Torch versions they expect, so a Torch PR fails until we review the new release
 and update them. CI and the GPU launchers install torchmetrics 1.9.0 by name,
 so we update those names when we accept a new torchmetrics.
 
+We do constrain `numpy==2.5.5` on Python 3.14 and later. torchmetrics depends on
+numpy, and our reducer measurements pin numpy 2.1.3 on Python 3.12. When we added
+the metrics extra, uv reused 2.1.3 on every interpreter, although 2.1.3 has no
+wheels for CPython 3.14. A lock made from scratch may choose the newer numpy by
+itself, but the constraint keeps an update of the older lock from going back.
+
 For an urgent fix we record the advisory, exact package and version, reason and
 expiry in the PR. In `[tool.uv]` we constrain that package to the reviewed
 `name==version` in `constraint-dependencies` and set

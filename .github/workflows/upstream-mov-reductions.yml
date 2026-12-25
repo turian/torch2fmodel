@@ -28,12 +28,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: upstream-mov-reductions-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: upstream-mov-reductions-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 
 jobs:
   measure:
-    runs-on: ${{ github.repository_owner == 'turian-2027' && 'blacksmith-4vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
+    runs-on: ubuntu-24.04
     timeout-minutes: 12
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -48,6 +48,7 @@ jobs:
         run: |
           sudo apt-get -qq update
           sudo apt-get -qy install --no-install-recommends octave
+          octave-cli --quiet --no-gui --norc --eval "printf('FFTW threads %d, planner %s\n', fftw('threads'), fftw('planner'))"
           curl --fail --silent --show-error --location --retry 2 -o mcgill.tgz \
             https://www.mmsp.ece.mcgill.ca/Documents/Downloads/PQevalAudio/PQevalAudio-v1r0.tar.gz
           echo '3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a  mcgill.tgz' | sha256sum --check

@@ -53,7 +53,7 @@ fn main() -> io::Result<()> {
 """
 
 
-def prepare(engines: Path, scratch: Path):
+def prepare(engines: Path, scratch: Path, *, release: bool = False):
     source = engines / "rust"
     pin = MANIFEST["revisions"]["audioeval-rs"]
     if subprocess.check_output(["git", "-C", source, "rev-parse", "HEAD"], text=True).strip() != pin:
@@ -68,11 +68,12 @@ def prepare(engines: Path, scratch: Path):
     target = scratch / "target"
     subprocess.run(
         ["cargo", "build", "--locked", "--target-dir", target,
-         "--package", "audioeval-2f", "--example", "wheel_probe"],
+         "--package", "audioeval-2f", "--example", "wheel_probe", *(["--release"] if release else [])],
         cwd=checkout, check=True,
     )
     worker = subprocess.Popen(
-        [target / "debug/examples/wheel_probe"], stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        [target / ("release" if release else "debug") / "examples/wheel_probe"],
+        stdin=subprocess.PIPE, stdout=subprocess.PIPE,
     )
 
     def score(ref, pred) -> float:

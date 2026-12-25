@@ -1,5 +1,15 @@
 name: Cross-platform installed wheel smoke test
 on:
+  workflow_call:
+    inputs:
+      artifact_id:
+        description: Archives built earlier in the calling run, tested here instead of a new build
+        type: string
+        required: true
+      wheel_sha256:
+        description: Digest that the wheel in those archives must have
+        type: string
+        required: true
   workflow_dispatch:
   pull_request:
     paths: &inputs
@@ -16,10 +26,11 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: platform-smoke-${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+  group: platform-smoke-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: true
 jobs:
   build:
+    if: ${{ !inputs.artifact_id }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     outputs:
@@ -43,6 +54,7 @@ jobs:
   smoke:
     name: smoke (${{ matrix.label }})
     needs: build
+    if: ${{ !cancelled() && (inputs.artifact_id || needs.build.result == 'success') }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 10
     strategy:
@@ -72,9 +84,20 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          artifact-ids: ${{ inputs.artifact_id || needs.build.outputs.artifact_id }}
           merge-multiple: true
           path: dist/
+      - &check-wheel
+        name: Check the wheel against the calling run
+        if: inputs.artifact_id
+        shell: bash
+        env:
+          WHEEL_SHA256: ${{ inputs.wheel_sha256 }}
+        run: |
+          [[ "$WHEEL_SHA256" =~ ^[0-9a-f]{64}$ ]]
+          actual="$(openssl dgst -sha256 -r dist/*.whl | cut -d' ' -f1)"
+          echo "expected $WHEEL_SHA256, found $actual"
+          [[ "$actual" == "$WHEEL_SHA256" ]]
       - name: Install pinned runtime and built wheel
         shell: bash
         run: |
@@ -122,8 +145,9 @@ jobs:
   lowest-floor:
     name: lowest-floor (Python 3.11.14, Torch 2.8.0+cpu, TorchMetrics 1.7.0)
     needs: build
+    if: ${{ !cancelled() && (inputs.artifact_id || needs.build.result == 'success') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
     env:
       OMP_NUM_THREADS: 1
       MKL_NUM_THREADS: 1
@@ -138,9 +162,10 @@ jobs:
           enable-cache: false
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          artifact-ids: ${{ needs.build.outputs.artifact_id }}
+          artifact-ids: ${{ inputs.artifact_id || needs.build.outputs.artifact_id }}
           merge-multiple: true
           path: dist/
+      - *check-wheel
       - name: Install minimum base runtime (Python 3.11.14, Torch 2.8.0+cpu) and built wheel
         shell: bash
         run: |
@@ -203,3 +228,22 @@ jobs:
           second_half() { suite 'test_[!a-kmp]*.py'; }
           source "$GITHUB_WORKSPACE/scripts/ci_pair.sh"
           run_ci_pair first_half second_half
+      # The metrics floor above is pinned. An existing Torch 2.8 environment gets the newest
+      # TorchMetrics with the extra, so check that pair outside pull requests.
+      - name: Run the full test suite on Torch 2.8.0 with the latest TorchMetrics
+        if: github.event_name != 'pull_request'
+        working-directory: ${{ runner.temp }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          # The project's 14-day release cutoff still applies. Dependencies stay as installed.
+          uv --no-config pip install --python "$FLOOR_PYTHON" --no-deps --only-binary :all: \
+            --exclude-newer "14 days" --upgrade torchmetrics
+          uv --no-config pip check --python "$FLOOR_PYTHON"
+          "$FLOOR_PYTHON" -I -c "
+          import torch, torchmetrics
+          assert torch.__version__ == '2.8.0+cpu', torch.__version__
+          assert torchmetrics.__version__ != '1.7.0', 'TorchMetrics was not upgraded'
+          print('latest metrics:', torch.__version__, torchmetrics.__version__)
+          "
+          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v

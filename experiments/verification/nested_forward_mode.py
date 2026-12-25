@@ -1,16 +1,13 @@
 """Observe the Hessian of the weighted channel mean in all four derivative orders, without verdicts."""
-import argparse
-from hashlib import sha256
-from importlib import metadata
-import json
 from pathlib import Path
-import platform
-import struct
 import sys
 
 import torch
 from torch.func import jacfwd, jacrev
 from torch2fmodel.reducers import avg_mod_diff_1b
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from installation import encode_f64 as _encode, load_recipe, receipt, run
 
 ORDERS = {
     "forward_over_forward": (jacfwd, jacfwd),
@@ -20,14 +17,8 @@ ORDERS = {
 }
 
 
-def _encode(x):
-    return {"value": x, "bits": struct.pack(">d", x).hex(), "kind": "finite"}
-
-
 def observe_recipe(raw):
-    recipe = json.loads(raw)
-    if recipe["schema"] != "nested-forward-recipe-v1":
-        raise ValueError(f"Unsupported recipe {recipe['schema']!r}")
+    recipe = load_recipe(raw, "nested-forward-recipe-v1")
     point = torch.tensor([recipe["modulation"], recipe["weights"]], dtype=torch.float64)
 
     def mean(flat):
@@ -35,11 +26,7 @@ def observe_recipe(raw):
         return avg_mod_diff_1b(modulation[None], weights[None], warmup_frames=recipe["warmup_frames"])
 
     return {
-        "schema": "nested-forward-observation-v1",
-        "recipe_sha256": sha256(raw).hexdigest(),
-        "python": platform.python_version(),
-        "torch": torch.__version__,
-        "torch2fmodel_version": metadata.version("torch2fmodel"),
+        **receipt("nested-forward-observation-v1", raw),
         "hessians": {
             name: [[_encode(x) for x in row] for row in outer(inner(mean))(point.flatten()).tolist()]
             for name, (outer, inner) in ORDERS.items()
@@ -47,18 +34,5 @@ def observe_recipe(raw):
     }
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--wheel", type=Path, default=None)
-    args = parser.parse_args()
-
-    sys.path.insert(0, str(Path(__file__).resolve().parent))
-    from installation import check_installation
-
-    check_installation(args.wheel)
-    torch.set_num_threads(1)
-    print(json.dumps(observe_recipe(sys.stdin.buffer.read()), allow_nan=False))
-
-
 if __name__ == "__main__":
-    main()
+    run(observe_recipe, __doc__)

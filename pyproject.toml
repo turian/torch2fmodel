@@ -31,6 +31,7 @@ Homepage = "https://github.com/turian/torch2fmodel"
 Documentation = "https://github.com/turian/torch2fmodel#readme"
 Source = "https://github.com/turian/torch2fmodel"
 Issues = "https://github.com/turian/torch2fmodel/issues"
+Verification = "https://github.com/turian/verify2fmodel"
 
 [dependency-groups]
 dev = [{ include-group = "build" }, "packaging==26.4"]

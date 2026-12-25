@@ -10,6 +10,14 @@ checks the observations against its own expectations.
   channel, and reports the installed module, read plan, features and score.
 - `observe_gate.py` reads five-sample windows or portable calibration and
   boundary recipes. It records the wheel and input hashes.
+- `observe_gpu_sweep.py` runs on one CUDA device. It reads verifier-supplied
+  float32 triples of one-second signals (reference, degraded and gradient
+  direction) and reports the installed wheel's scores, features and
+  directional slope on the CPU and on the device, one case at a time and as a
+  reversed batch. It also records the device identity, peak allocation and
+  whether `libnvrtc` was mapped. The verifier's
+  [GPU sweep reader](https://github.com/turian/verify2fmodel/blob/main/docs/gpu-sweep.md)
+  pins this file's revision and digest.
 - `observe_window.py` reads one JSON object per line with mono PCM16 integer
   arrays `reference` and `test`. We record actual reads, pre-window samples,
   FFT inputs and the features and scores from the same CPU waveform call.
@@ -26,7 +34,8 @@ checks the observations against its own expectations.
 - `autograd_edges.py` evaluates verifier-supplied detection, modulation,
   weighted-channel-mean, and `adb_b` / `_adb_b_batch` derivative recipes across
   first- and second-order AD modes and emits raw binary64 values and bit
-  patterns without verdicts.
+  patterns without verdicts. It imports package internals case by case, so a
+  build that lacks one reports an error for that case and still observes the rest.
 - `waveform_gradient.py` evaluates verifier-supplied end-to-end `two_f_model`
   directional sweeps, feature-gradient decompositions (`AvgModDiff1B` and
   `ADBB`), chunk-boundary replays, and seeded batched/channel VJPs, emitting
@@ -36,6 +45,10 @@ checks the observations against its own expectations.
   on verifier-supplied PCM, with the first or the second backward batched. It
   also emits ordinary slopes at nearby points, so the verifier can form finite
   differences.
+- `draft_export_gradient.py` exports the raw score with
+  `torch.export.draft_export` and reports the first and second derivatives of
+  the program beside the eager ones. It also emits eager scores at nearby
+  points, so the verifier can form a finite difference.
 - `nested_forward_mode.py` emits the Hessian of the weighted mean behind
   `AvgModDiff1B` in all four orders of forward and reverse mode.
 - `pooled_detection.py` emits the Hessians of the pooled detection probability,
@@ -51,8 +64,12 @@ checks the observations against its own expectations.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.
+- `metric_dist_sync.py` starts two `gloo` ranks and reports what `forward()` and
+  `compute()` return under `dist_sync_on_step=True` after one rank rejects a
+  batch and carries on, beside each pair's own score.
 - `compiled_jacobian.py` compiles `torch.func.jacrev` of a function of the score,
-  and of `a**2` before and after it, to show PyTorch's silently zero Jacobians.
+  and of `a**2` before and after it. PyTorch before 2.12 can return zeros without an
+  error, so there it reports the error that our scorer raises instead.
 - `waveform_invariants.py` scores verifier-supplied PCM16 waveforms through the
   scalar, batch and `TwoFModel` calls and reports the planned bounds, the retained
   frames, both features and both scores as binary64 bit patterns, or the raised
@@ -65,6 +82,21 @@ checks the observations against its own expectations.
 - `later_derivatives.py` emits second and third derivatives of the score, the
   weighted mean and the detection step, the results of a first scoring call inside
   `torch.func.hessian`, and gradients at full-scale samples.
+- `draft_export_first.py` runs `torch.export.draft_export` as the first scoring
+  call of its process, then reports the next eager score and a real total that
+  took it in place.
+- `selective_checkpoint_first.py` wraps the first scoring call of its process in
+  a selective activation checkpoint that saves one operation, then reports that
+  gradient, a second one and one without a checkpoint.
+
+`autograd_edges.py` and `metric_state.py` record the SHA-256 of the observer and
+of the wheel given by `--wheel`. A wheel does not say which commit built it, so
+the verifier can pass `--commit`, which we record as given in `source_commit`.
+
+`installation.py` also holds what several observers share: the recipe's schema
+check, the first observation fields, the entry point and the number encoder. An
+observer's own SHA-256 does not cover them, so a verifier that pins an observer
+must fetch `installation.py` from the same commit and pin its SHA-256 too.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,

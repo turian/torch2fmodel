@@ -18,6 +18,8 @@ inventory and SHA-256 digests before replay. We reconstruct synthetic audio
 from the [frozen recipes](../frozen-challenge/README.md) and check each real
 WAV against the [input manifest](../six-pairs/inputs.json). Run the integrity
 checks alone with `python3 -B experiments/mcgill-reference/test_check.py`.
+[The trigger test](test_triggers.py) checks that changes to the files these
+replays and the frame pilot read start their workflows.
 
 The [reference workflow](../../.github/workflows/mcgill-trace.yml) runs both
 original-driver experiments on reference changes or manual dispatch. We

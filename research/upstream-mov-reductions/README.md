@@ -4,14 +4,14 @@ On all six synthetic reducer fixtures, the pinned McGill MATLAB implementation a
 
 | Preregistered case | McGill | PyEvalAudio | What the MOV reveals on this input |
 | --- | ---: | ---: | --- |
-| Modulation: unequal channel weight totals | 5.0 | 5.0 | Different channel weight totals yield 5. Pooling first would yield 7.4. |
-| Modulation: uneven within-channel weights | 5.5 | 5.5 | The within-channel temporal weighting yields 5.5. Equal frame weights would yield 6. |
-| ADB: exact probability tie (0.5) | 0.3010299956639812 | 0.3010299956639812 | The exact probability tie contributes no detected block under the two tested alternatives. |
-| ADB: zero detected blocks | 0.0 | 0.0 | With no detected blocks, positive steps still yield 0. |
-| ADB: undetected frame with positive step | 0.3010299956639812 | 0.3010299956639812 | An undetected frame with one step leaves the MOV at log₁₀(2). The all-retained-frame reading predicts 0.47712125471966244. |
-| ADB: detected frame with zero steps | -0.5 | -0.5 | A detected frame with zero steps returns −0.5. |
+| Modulation: unequal channel weight totals (`M1`) | 5.0 | 5.0 | Different channel weight totals yield 5. Pooling first would yield 7.4. |
+| Modulation: uneven within-channel weights (`M2`) | 5.5 | 5.5 | The within-channel temporal weighting yields 5.5. Equal frame weights would yield 6. |
+| ADB: exact probability tie (0.5) (`A1`) | 0.3010299956639812 | 0.3010299956639812 | The exact probability tie contributes no detected block under the two tested alternatives. |
+| ADB: zero detected blocks (`A2`) | 0.0 | 0.0 | With no detected blocks, positive steps still yield 0. |
+| ADB: undetected frame with positive step (`A3`) | 0.3010299956639812 | 0.3010299956639812 | An undetected frame with one step leaves the MOV at log₁₀(2). The all-retained-frame reading predicts 0.47712125471966244. |
+| ADB: detected frame with zero steps (`A4`) | -0.5 | -0.5 | A detected frame with zero steps returns −0.5. |
 
-Each cell is an observed final feature value. The fixtures and predictions were committed before inspecting either reducer. The tolerance was absolute error ≤10⁻⁶. Only the undetected-frame-with-step case gives different numerical predictions under the two published readings. [Frozen fixtures, commit 17a048c](https://github.com/turian-2027/2f-model/blob/17a048cb15c38c65f4870c7d1b2c48bc9f37e906/research/upstream-mov-reductions/preregistration.md) · [Blacksmith job and measurement log](https://github.com/turian-2027/2f-model/actions/runs/49244939955/job/151500376501)
+Each case carries its frozen key from [fixtures.json](fixtures.json) and the measurement log. Each cell is an observed final feature value. The fixtures and predictions were committed before inspecting either reducer. The tolerance was absolute error ≤10⁻⁶. Only the undetected-frame-with-step case gives different numerical predictions under the two published readings. [Frozen fixtures, commit 17a048c](https://github.com/turian-2027/2f-model/blob/17a048cb15c38c65f4870c7d1b2c48bc9f37e906/research/upstream-mov-reductions/preregistration.md) · [Blacksmith job and measurement log](https://github.com/turian-2027/2f-model/actions/runs/49244939955/job/151500376501)
 
 ## Where the fixtures enter
 
@@ -35,7 +35,7 @@ tests the archived operands and rejects a changed frame. This observation
 establishes reachability of the distinction, while the exact synthetic
 fixture values remain unverified on PCM.
 
-**Limits of the injected experiment.** Both engines expose the resulting MOV. Internal detected counts, accumulated steps, and intermediate per-channel means were not separately recorded. A frame probability of exactly 0.5 has a strict predicted outcome. Empty modulation eligibility or a zero modulation-weight denominator has no frozen numerical expectation and remains unscored. The experiment has no gradient, final score, waveform, or audible-quality endpoint. [Frozen English specification](https://github.com/turian-2027/2f-model/blob/dfbd311/research/publications-only/spec.md#stereo-feature-reductions)
+**Limits of the injected experiment.** Both engines expose the resulting MOV. Internal detected counts, accumulated steps, and intermediate per-channel means were not separately recorded. A frame probability of exactly 0.5 has a strict predicted outcome, and the A1 feature supports that prediction among the alternatives we enumerated, though no count shows which frames were taken. M1 has equal weights within each channel, so it separates per-channel averaging from pooling but cannot see the frame weighting. M2 has equal channel totals, so it does the reverse. Only together do they distinguish the weighting alternatives. The PyEvalAudio carrier passes `startFrame_idx=24` with `N500ms=24`. Empty modulation eligibility or a zero modulation-weight denominator has no frozen numerical expectation and remains unscored. The experiment has no gradient, final score, waveform, or audible-quality endpoint. [Frozen English specification](https://github.com/turian-2027/2f-model/blob/dfbd311/research/publications-only/spec.md#stereo-feature-reductions)
 
 ## Reproduction
 
@@ -47,4 +47,8 @@ The `Upstream feature reductions` workflow pins original sources, installs Octav
 
 `torch2fmodel.adb_b(probability, steps)` takes the pooled Pc and Qc vectors over **all retained frames**, including frames before modulation eligibility. With no probability above 0.5 it returns zero. With detections and zero total detected steps it returns −0.5. Otherwise it returns the base-ten logarithm of the mean detected steps. Both functions take finite, nonnegative CPU float64 inputs. Use mono or stereo for modulation, and probabilities in [0, 1]. Preserve the original retained-column order and every occurrence when preparing the input. Waveform processing, frame selection and per-frame feature construction precede these entry points.
 
+Supplied operands must also stay within binary64. For modulation, each eligible product, each channel's weighted and weight sums in chronological order and the sum of the two channel means, which the arithmetic mean forms before halving, must be finite. Otherwise we raise `ValueError`, even when the other channel has zero total weight and would alone give NaN. For detection, the chronological sum of the detected steps must be finite and the mean of a positive sum must not round to zero. These are limits of our entry points. The six reducer fixtures do not probe them.
+
 The upstream workflow compares the six frozen cases and both modulation denominator edge cases directly to `PQavgMOVB` under Octave. `make test` replays the frozen 63- and 64-frame synthetic arms through both reducers and the score head, checking the two features and raw and clipped scores separately. The declared absolute tolerance for finite values is 10⁻¹². The zero-weight case checks NaN explicitly. The gradient check uses analytical derivatives of the weighted mean and positive detected-step mean on fixed branches, including the excluded modulation prefix and an undetected positive step. [Frozen waveform, precursor arrays and oracle features](../../experiments/first-slice/results/mcgill-trace-49228900211.json)
+
+The workflow also replays one mono input and one stereo input with a warmup count of 25, past the 24-hop delay, against the same McGill function. `measure.py` now fails unless both engines return the Kabal value on all six cases (absolute error ≤10⁻⁶) and agree with each other (≤10⁻¹²). The preregistered predictions and the two comparisons it records are unchanged.

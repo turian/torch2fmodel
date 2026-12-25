@@ -43,7 +43,8 @@ class TensorKinds(unittest.TestCase):
         return view
 
     def test_views_aliases_and_storage(self):
-        # Non-contiguous views, aliased storage and memory-mapped tensors. PyTorch has no negative-stride view; torch.flip copies.
+        # Non-contiguous views, aliased storage and memory-mapped tensors. PyTorch has no
+        # negative-stride view; torch.flip copies.
         p, t = self.preds, self.target
         columns = p.transpose(0, 1).contiguous()
         self.check(self.assertView(columns.transpose(0, 1), columns), t, self.expected)
@@ -70,7 +71,8 @@ class TensorKinds(unittest.TestCase):
                 self.check(mapped.view_as(p), t, self.expected)
 
     def test_read_only_numpy(self):
-        # Read-only NumPy buffer. NumPy is not installed in the waveform CI jobs, so this is UNMEASURED there.
+        # Read-only NumPy buffer. NumPy is not installed in the waveform CI jobs, so this is
+        # UNMEASURED there.
         if importlib.util.find_spec("numpy") is None:
             self.skipTest("NumPy is not installed")
         array = self.preds.numpy().copy()
@@ -105,7 +107,8 @@ class TensorKinds(unittest.TestCase):
         self.assertTrue(torch.isfinite(leaf.grad).all() and leaf.grad.count_nonzero() > 0)
 
     def test_rejected_kinds(self):
-        # Unsupported dtypes, quantized tensors and invalid scalar arguments: clear TypeError or ValueError at validation.
+        # Unsupported dtypes, quantized tensors and invalid scalar arguments: clear TypeError or
+        # ValueError at validation.
         p, t = self.preds[0, 0], self.target[0, 0]
         for dtype in (torch.int16, torch.int32, torch.bool, torch.float16, torch.bfloat16,
                       torch.complex64, torch.complex128):
