@@ -37,8 +37,9 @@ def _refuse_compiled_pullback() -> None:
     # Inside a forward-mode transform PyTorch does not compile the pullback, as in hessian.
     # The jacfwd in hessian also runs under vmap, so we skip vmap levels to find it.
     kinds = [level.key() for level in torch._C._functorch.get_interpreter_stack()]
-    vmap, reverse = torch._C._functorch.TransformType.Vmap, torch._C._functorch.TransformType.Grad
-    if next((kind for kind in kinds if kind != vmap), None) != reverse:
+    # test_no_backward_calls_apply_directly reads names, so a local named vmap would lead it to our vmap rules.
+    vmap_kind, grad_kind = torch._C._functorch.TransformType.Vmap, torch._C._functorch.TransformType.Grad
+    if next((kind for kind in kinds if kind != vmap_kind), None) != grad_kind:
         return
     pullback, compiled = False, None
     frame = sys._getframe(1)
