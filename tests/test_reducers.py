@@ -59,3 +59,14 @@ class SuppliedReducers(unittest.TestCase):
         self.assertAlmostEqual(adb_b(p.new_tensor([1, .5]), q).item(), math.log10(sys.float_info.max))
         with self.assertRaisesRegex(ValueError, "underflows"):
             adb_b(p, p.new_tensor([math.ulp(0.), 0.]))
+
+    def test_modulation_delay_stops_at_zero_after_long_warmup(self):
+        x = torch.tensor([[2, 6], [4, 12]], dtype=torch.float64)
+        w = x.new_tensor([[1, 3], [3, 1]])
+        for warmup in (24, 25, 10**6):
+            with self.subTest(warmup=warmup):
+                self.assertEqual(avg_mod_diff_1b(x, w, warmup_frames=warmup).item(), 5.5)
+
+
+if __name__ == "__main__":
+    unittest.main()

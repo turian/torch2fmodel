@@ -9,12 +9,11 @@ import subprocess
 import sys
 from types import SimpleNamespace
 
-import numpy as np
-
 
 HERE = Path(__file__).resolve().parent
 FIXTURES = HERE / "fixtures.json"
 MOVS_SHA256 = "df44b895f31f395df7ab26b355a78bc3913a9c51c0359eafb8bf6a441ca94b1b"
+ENGINES = ("McGill", "PyEvalAudio")
 
 
 def instrument_py_eval(path):
@@ -37,6 +36,8 @@ def instrument_py_eval(path):
 
 
 def py_eval(mixin, fixture):
+    import numpy as np
+
     # The two upstream methods also compute unrelated quantities. Four carrier
     # frames satisfy the sibling sliding-window MOV. None enters the target.
     carrier = np.ones((2, 1, 4))
@@ -49,6 +50,20 @@ def py_eval(mixin, fixture):
     return float(mixin.detectionProbability(state, carrier * 10, carrier * 11)[1])
 
 
+def disagreements(fixtures, rows):
+    """Require the Kabal profile from each engine and direct agreement between them."""
+    observed = {(row["case"], row["engine"]): row["observed"] for row in rows}
+    found = []
+    for case, fixture in fixtures.items():
+        values = [observed[case, engine] for engine in ENGINES]
+        for engine, value in zip(ENGINES, values, strict=True):
+            if not math.isclose(value, fixture["kabal"], rel_tol=0, abs_tol=1e-6):
+                found.append(f"{case} {engine}: {value!r}, expected the Kabal value {fixture['kabal']!r}")
+        if not math.isclose(*values, rel_tol=0, abs_tol=1e-12):
+            found.append(f"{case}: the engines disagree, {values[0]!r} and {values[1]!r}")
+    return found
+
+
 def main(mcgill_dir, movs_path):
     mixin = instrument_py_eval(movs_path)
     fixtures = json.loads(FIXTURES.read_text())
@@ -58,7 +73,7 @@ def main(mcgill_dir, movs_path):
             "octave-cli", "--quiet", "--no-init-file", "--no-site-file", "--no-history",
             str(HERE / "mcgill.m"), str(mcgill_dir), str(FIXTURES), case,
         ], text=True).strip())
-        for engine, value in (("McGill", mcgill_value), ("PyEvalAudio", py_eval(mixin, fixture))):
+        for engine, value in zip(ENGINES, (mcgill_value, py_eval(mixin, fixture)), strict=True):
             matches = {profile: math.isclose(value, fixture[profile], rel_tol=0, abs_tol=1e-6)
                        for profile in ("kabal", "all_valid")}
             row = {"case": case, "engine": engine, "observed": value, **matches}
@@ -70,7 +85,10 @@ def main(mcgill_dir, movs_path):
                   "|---|---|---:|---|---|", file=out)
             for row in rows:
                 print("| {case} | {engine} | {observed!r} | {kabal} | {all_valid} |".format(**row), file=out)
-    return int(any(not (r["kabal"] or r["all_valid"]) for r in rows))
+    found = disagreements(fixtures, rows)
+    for message in found:
+        print("MISMATCH", message, flush=True)
+    return int(bool(found))
 
 
 if __name__ == "__main__":
