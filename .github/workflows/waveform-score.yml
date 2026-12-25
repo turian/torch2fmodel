@@ -27,6 +27,7 @@ on:
       - '.github/actions/observer-control/**'
       - 'scripts/ci_pair.sh'
       - 'scripts/test_ci_pair.sh'
+      - 'scripts/ci_unittest_part.py'
       - '.python-version'
       - 'pyproject.toml'
       - 'uv.lock'
@@ -190,6 +191,8 @@ jobs:
         run: |
           set -o pipefail
           # The two suites run side by side, each on one thread, so TorchMetrics gets its own environment.
+          # The reference leg also runs the CUDA stress battery on CPU beside them.
+          # Tests that start distributed ranks all need TorchMetrics. They run afterwards with nothing beside them.
           metrics="$RUNNER_TEMP/torch-metrics"
           (cd "$GITHUB_WORKSPACE" && UV_PROJECT_ENVIRONMENT="$metrics" uv sync --locked --no-default-groups \
             --no-install-project --extra metrics --python "$EXPECTED_PYTHON")
@@ -199,37 +202,48 @@ jobs:
           fi
           uv --no-config pip install --no-index --no-deps --python "$metrics/bin/python" "$GITHUB_WORKSPACE"/dist/*.whl
           uv --no-config pip check --python "$metrics/bin/python"
-          exercise() {
+          check_wheel() {
             python -I "$GITHUB_WORKSPACE/scripts/check_installed.py" \
               --python "$EXPECTED_PYTHON" --torch "$EXPECTED_TORCH"
-            python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
-            python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
           }
           torch_only() {
             python -I -c "import importlib.util; assert importlib.util.find_spec('torchmetrics') is None"
-            exercise
+            check_wheel
+            python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+            python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
+          }
+          use_metrics() {
+            export PATH="$metrics/bin:$PATH" UV_PROJECT_ENVIRONMENT="$metrics"
           }
           with_metrics() {
-            export PATH="$metrics/bin:$PATH" UV_PROJECT_ENVIRONMENT="$metrics"
+            use_metrics
             python -I -c "import torchmetrics; print('torchmetrics', torchmetrics.__version__)"
-            exercise
+            check_wheel
+            python -I "$GITHUB_WORKSPACE/scripts/ci_unittest_part.py" rest
+            python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
           }
+          stress() {
+            use_metrics
+            TORCH2FMODEL_STRESS_DEVICE=cpu python -I -m unittest discover \
+              -s "$GITHUB_WORKSPACE/tests" -p test_cuda_stress.py -v 2>&1 | tee stress.log &&
+              # Only the two CUDA memory tests may skip.
+              grep -qx 'OK (skipped=2)' stress.log
+          }
+          metrics_and_stress() { run_ci_pair with_metrics stress; }
+          second=with_metrics
+          if [[ "$EXPECTED_PYTHON" == 3.12.12 ]]; then second=metrics_and_stress; fi
           source "$GITHUB_WORKSPACE/scripts/ci_pair.sh"
-          run_ci_pair torch_only with_metrics
+          run_ci_pair torch_only "$second"
+          (use_metrics && python -I "$GITHUB_WORKSPACE/scripts/ci_unittest_part.py" ranks)
           # Later steps use the environment with TorchMetrics.
           echo "$metrics/bin" >> "$GITHUB_PATH"
           echo "UV_PROJECT_ENVIRONMENT=$metrics" >> "$GITHUB_ENV"
-      - name: Run the CUDA stress battery on CPU
-        if: matrix.python == '3.12.12'
+      - name: Score inside torch.compile with its default compiler
+        if: matrix.python == '3.11.14'
         working-directory: ${{ runner.temp }}
-        shell: bash
         env:
-          TORCH2FMODEL_STRESS_DEVICE: cpu
-        run: |
-          set -o pipefail
-          python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p test_cuda_stress.py -v 2>&1 | tee stress.log
-          # Only the two CUDA memory tests may skip.
-          grep -qx 'OK (skipped=2)' stress.log
+          TORCH2FMODEL_TEST_INDUCTOR: "1"
+        run: python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p test_compile_contract.py -k inductor -v
       - name: Replay the pinned frame observer against the installed wheel
         if: matrix.python == '3.12.12'
         uses: ./.github/actions/observer-control

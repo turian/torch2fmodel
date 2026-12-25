@@ -1,9 +1,11 @@
 """Verify the @torch.compiler.disable contract across public torch2fmodel entry points."""
 
+import importlib
 import importlib.util
 import inspect
 import os
 from pathlib import Path
+import pkgutil
 import subprocess
 import sys
 import unittest
@@ -14,14 +16,14 @@ import torch
 _HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 
 
-def _run_compile_subprocess(code: str) -> None:
+def _run_compile_subprocess(code: str, *args: str) -> None:
     """Run torch.compile checks in an isolated subprocess so Dynamo weakref caches
     cannot perturb sys.settrace-based interrupt tests in the main test process."""
     # Inject the same test helper when running outside unittest discovery.
     helper = Path(__file__).with_name("_bitwise.py")
     code = f"import runpy\nsame_bits = runpy.run_path({str(helper)!r})['same_bits']\n" + code
     proc = subprocess.run(
-        [sys.executable, "-c", code],
+        [sys.executable, "-c", code, *args],
         capture_output=True,
         text=True,
         timeout=180,
@@ -97,7 +99,7 @@ import torch
 import torch2fmodel as twof
 from torch2fmodel import batch, score as score_mod, waveform
 from torch2fmodel.experimental import two_f_model_details_straight_through
-from torch2fmodel.score import _COMPILE_DISABLE_REASON
+from torch2fmodel._compile import _COMPILE_DISABLE_REASON
 
 assert "torch._dynamo" not in sys.modules, "torch._dynamo loaded before torch.compile"
 
@@ -336,6 +338,91 @@ for dev in devices:
 """
 
 
+_COMPILED_STEP_SCRIPT = r"""
+import importlib.util
+from pathlib import Path
+import sys
+import torch
+import torch._dynamo
+import torch2fmodel as twof
+from torch2fmodel.modulation import _SafePow03 as PLANTED
+
+BACKEND = sys.argv[1]
+ROOT = Path(twof.__file__).parent
+SCORE = twof.two_f_model
+METRIC = twof.TwoFModel if importlib.util.find_spec("torchmetrics") is not None else None
+idx = torch.arange(8192, dtype=torch.float32)
+target = ((idx // 24) % 2 * 2 - 1) * 0.25
+preds = (target * 0.8 + 0.02 * torch.sin(idx * 0.07)).clamp(-0.9, 0.9)
+
+# Count the package's own functions that TorchDynamo compiles. There must be none, except
+# "wrapper" and "checked", which only pass their arguments on to a function that stays eager.
+compiled = []
+def record(code, _new):
+    if Path(code.co_filename).parent == ROOT and code.co_name not in ("wrapper", "checked"):
+        compiled.append(f"{Path(code.co_filename).name}:{code.co_name}")
+torch._dynamo.convert_frame.register_bytecode_hook(record)
+
+def compile_(fn):
+    torch._dynamo.reset()
+    compiled.clear()
+    return torch.compile(fn, backend=BACKEND)
+
+# 1. The whole step inside torch.compile, with backward. On CPU, PyTorch runs our
+#    custom backward functions while TorchDynamo is still watching.
+def step(x, r):
+    loss = SCORE((x * 0.5).clamp(-0.875, 0.875), r).sum() * 0.5
+    loss.backward()
+    return loss.detach()
+
+def run(fn):
+    x = preds.detach().clone().requires_grad_(True)
+    return fn(x, target), x.grad
+
+loss_e, grad_e = run(step)
+loss_c, grad_c = run(compile_(step))
+assert not compiled, f"TorchDynamo compiled our code in a compiled step: {compiled}"
+assert same_bits(loss_e, loss_c) and same_bits(grad_e, grad_c), "compiled step differs from eager"
+assert bool(torch.isfinite(grad_c).all() and grad_c.any())
+
+# 2. The scorer passed straight to torch.compile. Following it to the undecorated function
+#    would trace the scorer, which takes minutes or raises InternalTorchDynamoError.
+direct = compile_(SCORE)(preds, target)
+assert not compiled, f"TorchDynamo compiled the scorer: {compiled}"
+assert same_bits(direct, SCORE(preds, target))
+
+# 3. A metric's bound method. Older PyTorch lost self here.
+if METRIC is not None:
+    m = METRIC()
+    value = compile_(m.forward)(preds, target)
+    assert not compiled and same_bits(value, METRIC()(preds, target)) and int(m.total) == 1
+
+# 4. Metric state written inside a compiled step. With mode="reduce-overhead" on CUDA,
+#    PyTorch reuses the memory of a compiled graph's outputs, so state must come from eager code.
+if METRIC is not None:
+    other = METRIC()
+    other.update(preds, target)
+    def reset_and_merge(x, r):
+        m.reset()
+        m.update(x, r)
+        m.merge_state(other)
+        m.unsync(should_unsync=False)
+        return m.compute()
+    value = compile_(reset_and_merge)(preds, target)
+    assert not compiled, f"TorchDynamo compiled our metric: {compiled}"
+    assert same_bits(value, other.compute()) and int(m.total) == 2
+
+# Planted mistake: one backward function without the decorator. The count must see it.
+orig = PLANTED.backward
+PLANTED.backward = staticmethod(orig.__wrapped__)
+try:
+    run(compile_(step))
+finally:
+    PLANTED.backward = staticmethod(orig)
+assert any(name.endswith(":backward") for name in compiled), "the count misses a compiled backward function"
+"""
+
+
 # The limit the README documents: before PyTorch 2.12 a compiled jacrev or vjp over our score
 # can return zeros. These are observations of PyTorch, pinned so that the README stays accurate.
 _COMPILED_JACOBIAN_LIMIT_SCRIPT = r"""
@@ -392,9 +479,14 @@ for name, f in (("the score alone", score), ("a model then the score", model_the
     torch._dynamo.reset()
     later("after torch._dynamo.reset()", zero=False)
 
+def inside(f):
+    jacobian = torch.func.jacrev(f)
+    return lambda x: jacobian(x) + 0
+
 for name, transform, zero in (
     ("jacrev", torch.func.jacrev, affected),
     ("vjp", vjp, affected),
+    ("jacrev inside a compiled function", inside, affected),
     ("grad", torch.func.grad, False),
 ):
     torch._dynamo.reset()
@@ -423,6 +515,7 @@ for stage in ("in a fresh compiler", "after torch._dynamo.reset()"):
     check(f"{stage}: a new jacrev on 7 samples", compiled(new)(seven), new(seven), zero=affected)
 """
 
+
 # Inside a compiled torch.func transform PyTorch differentiates the forward of a custom
 # autograd.Function and ignores its jvp and backward. Data-dependent checks in the stage
 # functions keep our Functions out of the compiled graph.
@@ -430,11 +523,26 @@ _COMPILED_STAGE_TRANSFORMS_SCRIPT = r"""
 import torch
 from torch.func import grad, jacfwd, jvp
 from torch2fmodel.modulation import mcgill_modulation
-from torch2fmodel.reducers import _SafeLog10Mean, adb_b
+from torch2fmodel.reducers import adb_b
 
 # Control: the compiled transform does lose the derivative of a Function that it traces.
+class Frozen(torch.autograd.Function):
+    generate_vmap_rule = True
+
+    @staticmethod
+    def forward(x):
+        return x.detach().log10()
+
+    @staticmethod
+    def setup_context(ctx, inputs, output):
+        pass
+
+    @staticmethod
+    def jvp(ctx, dx):
+        return dx
+
 def push(x):
-    return jvp(lambda x: _SafeLog10Mean.apply(x, x.detach()), (x,), (torch.ones_like(x),))[1]
+    return jvp(Frozen.apply, (x,), (torch.ones_like(x),))[1]
 
 x = torch.tensor([2.0], dtype=torch.float64)
 assert push(x).item() != 0
@@ -456,9 +564,125 @@ for stage, point in ((lambda s: adb_b(probability, s), steps),
 """
 
 
+_DRAFT_EXPORT_FIRST_SCRIPT = r"""
+import torch
+import torch2fmodel as twof
+from torch2fmodel import batch, excitation, power, temporal
+
+generator = torch.Generator().manual_seed(0)
+reference = (torch.rand(8192, generator=generator) - 0.5) * 0.5
+degraded = reference + (torch.rand(8192, generator=generator) - 0.5) * 0.4
+
+class Score(torch.nn.Module):
+    def forward(self, preds, target):
+        return twof.two_f_model(preds, target)
+
+tables = (power._calibrated_window_cpu, excitation._excitation_constants_cpu,
+          excitation._spread_lower_cpu, excitation._basic_upper_base_cpu,
+          temporal._basic_retention_cpu, batch._noise_weight_cpu)
+assert not any(table.cache_info().currsize for table in tables)
+torch.export.draft_export(Score(), (degraded, reference))
+# The export must have filled every table, or the checks below prove nothing.
+assert all(table.cache_info().currsize for table in tables), [t.cache_info() for t in tables]
+
+score = twof.two_f_model(degraded, reference)
+assert type(score) is torch.Tensor, type(score)
+# A leftover fake score leaves a real total at zero without raising.
+total = torch.zeros((), dtype=torch.float64)
+total += score
+assert same_bits(total, score), (total, score)
+
+for table in tables:
+    table.cache_clear()
+assert same_bits(score, twof.two_f_model(degraded, reference))
+"""
+
+
+_DRAFT_EXPORT_GRADIENT_SCRIPT = r"""
+import torch
+import torch2fmodel as twof
+from torch.func import grad, jvp
+
+generator = torch.Generator().manual_seed(0)
+reference = (torch.rand(8192, generator=generator, dtype=torch.float64) - 0.5) * 0.5
+degraded = reference + (torch.rand(8192, generator=generator, dtype=torch.float64) - 0.5) * 0.4
+direction = torch.rand(8192, generator=generator, dtype=torch.float64) - 0.5
+
+class Score(torch.nn.Module):
+    def forward(self, preds):
+        return twof.two_f_model_details(reference=reference, degraded=preds).raw
+
+# The ADB term must contribute, or losing its derivative would not show.
+assert twof.two_f_model_details(reference=reference, degraded=degraded).adb_b > 0
+exported = torch.export.draft_export(Score(), (degraded,)).module()
+
+def backward(fn, x):
+    preds = x.clone().requires_grad_()
+    return torch.autograd.grad(fn(preds), preds)[0]
+
+def forward(fn, x):
+    return jvp(fn, (x,), (direction,))[1]
+
+def second(fn, x):
+    preds = x.clone().requires_grad_()
+    gradient, = torch.autograd.grad(fn(preds), preds, create_graph=True)
+    return torch.autograd.grad((gradient * direction).sum(), preds)[0]
+
+# The second point is not the example the program was exported with.
+for x in (degraded, 0.9 * degraded):
+    assert same_bits(exported(x), Score()(x))
+    for derivative in (backward, lambda fn, x: grad(fn)(x), forward, second):
+        want, got = derivative(Score(), x), derivative(exported, x)
+        # A captured graph differentiates the forward operations, so only rounding may differ.
+        assert want.any() and (got - want).norm() <= 1e-10 * want.norm(), (
+            (got - want).norm() / want.norm(), got.norm() / want.norm())
+"""
+
+
+_CHECKPOINT_FIRST_SCRIPT = r"""
+from functools import partial
+import torch
+from torch.utils.checkpoint import CheckpointPolicy, checkpoint, create_selective_checkpoint_contexts
+import torch2fmodel as twof
+
+generator = torch.Generator().manual_seed(0)
+reference = (torch.rand(8192, generator=generator) - 0.5) * 0.5
+degraded = reference + (torch.rand(8192, generator=generator) - 0.5) * 0.4
+saved = []
+
+def policy(context, op, *args, **kwargs):
+    if str(op) != "aten.pow.Tensor_Tensor":
+        return CheckpointPolicy.PREFER_RECOMPUTE
+    saved.append(op)
+    return CheckpointPolicy.MUST_SAVE
+
+def gradient():
+    preds = degraded.clone().requires_grad_()
+    checkpoint(twof.two_f_model, preds, reference, use_reentrant=False,
+               context_fn=partial(create_selective_checkpoint_contexts, policy)).backward()
+    return preds.grad
+
+# The first call builds the constant tables. A table missing from the recomputation
+# hands a saved result to the wrong operation, and the gradient is silently zero.
+cold = gradient()
+warm = gradient()
+assert saved
+assert warm.any() and same_bits(cold, warm), (cold.abs().sum(), warm.abs().sum())
+"""
+
+
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
         _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
+
+    def test_draft_export_before_first_score_leaves_real_tables(self):
+        _run_compile_subprocess(_DRAFT_EXPORT_FIRST_SCRIPT)
+
+    def test_draft_export_keeps_the_gradient(self):
+        _run_compile_subprocess(_DRAFT_EXPORT_GRADIENT_SCRIPT)
+
+    def test_selective_checkpoint_around_the_first_score_keeps_the_gradient(self):
+        _run_compile_subprocess(_CHECKPOINT_FIRST_SCRIPT)
 
     @unittest.skipIf(sys.version_info >= (3, 14), "torch.jit.trace is not supported on Python 3.14+")
     def test_jit_trace_is_refused(self):
@@ -489,7 +713,7 @@ class TestCompileContract(unittest.TestCase):
     def test_public_entries_carry_compiler_disable_marker(self):
         import torch2fmodel as twof
         from torch2fmodel import batch, experimental, score as score_mod, waveform
-        from torch2fmodel.score import _COMPILE_DISABLE_REASON
+        from torch2fmodel._compile import _COMPILE_DISABLE_REASON
 
         entries = [
             twof.two_f_model,
@@ -521,14 +745,37 @@ class TestCompileContract(unittest.TestCase):
                 _COMPILE_DISABLE_REASON,
             )
             self.assertTrue(getattr(fn, "_torchdynamo_disable_recursive", False))
-            orig = getattr(fn, "_torchdynamo_orig_callable", None)
-            self.assertTrue(callable(orig) and orig is not fn)
-        # observe_gate verifies inspect.getfile(score_from_features) stays inside torch2fmodel/score.py.
+            # torch.compile(fn) would follow this attribute and trace the scorer.
+            self.assertFalse(hasattr(fn, "_torchdynamo_orig_callable"))
+        # observe_gate reads the installed source of the function behind the decorator.
         score_module = sys.modules["torch2fmodel.score"]
         self.assertEqual(
-            Path(inspect.getfile(score_mod.score_from_features)).resolve(),
+            Path(inspect.getfile(inspect.unwrap(score_mod.score_from_features))).resolve(),
             Path(score_module.__file__).resolve(),
         )
+
+    def test_every_custom_backward_stays_eager(self):
+        import torch2fmodel
+
+        for module in pkgutil.iter_modules(torch2fmodel.__path__):
+            if module.name != "metric":  # needs torchmetrics and defines no custom function
+                importlib.import_module(f"torch2fmodel.{module.name}")
+        functions = [f for f in torch.autograd.Function.__subclasses__() if f.__module__.startswith("torch2fmodel.")]
+        self.assertGreaterEqual(len(functions), 8)
+        for function in functions:
+            # A custom function may define vjp instead of backward.
+            name = "backward" if "backward" in vars(function) else "vjp"
+            self.assertTrue(
+                getattr(getattr(function, name), "_torchdynamo_disable", False),
+                f"{function.__qualname__}.{name} needs @_compiler_disable",
+            )
+
+    @unittest.skipIf(
+        sys.version_info >= (3, 15),
+        "torch.compile is not supported on Python 3.15+",
+    )
+    def test_compiled_step_and_scorer_leave_our_code_eager(self):
+        _run_compile_subprocess(_COMPILED_STEP_SCRIPT, "aot_eager")
 
     @unittest.skipIf(
         sys.version_info >= (3, 15),
@@ -554,6 +801,7 @@ class TestCompileContract(unittest.TestCase):
     )
     def test_inductor_outer_loop_bitwise_parity(self):
         _run_compile_subprocess(_INDUCTOR_SMOKE_SCRIPT)
+        _run_compile_subprocess(_COMPILED_STEP_SCRIPT, "inductor")
 
 
 if __name__ == "__main__":

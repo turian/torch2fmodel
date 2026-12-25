@@ -116,9 +116,17 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
+  platforms:
+    name: Minimum versions and other platforms
+    needs: prepare
+    uses: ./.github/workflows/platform-smoke.yml
+    with:
+      artifact_id: ${{ needs.prepare.outputs.artifact_id }}
+      wheel_sha256: ${{ needs.prepare.outputs.wheel_sha256 }}
+
   qualified:
     name: Qualify distributions
-    needs: [reference, census, prepare, independent, odaq]
+    needs: [reference, census, prepare, independent, platforms, odaq]
     if: ${{ !cancelled() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 3
@@ -132,16 +140,17 @@ jobs:
           CENSUS: ${{ needs.census.result }}
           PREPARED: ${{ needs.prepare.result }}
           VERIFIED: ${{ needs.independent.result }}
+          PLATFORMS: ${{ needs.platforms.result }}
           RECEIPT: ${{ needs.independent.outputs.receipt_sha256 }}
           ARTIFACT: ${{ needs.prepare.outputs.artifact_id }}
           DIGEST: ${{ needs.prepare.outputs.artifact_digest }}
           WHEEL: ${{ needs.prepare.outputs.wheel_sha256 }}
           SDIST: ${{ needs.prepare.outputs.sdist_sha256 }}
         run: |
-          passed() { [[ "$*" == 'success success success success' ]]; }
+          passed() { [[ "$*" == 'success success success success success' ]]; }
           for state in failure skipped; do
-            for i in 0 1 2 3; do
-              results=(success success success success)
+            for i in 0 1 2 3 4; do
+              results=(success success success success success)
               results[i]="$state"
               if passed "${results[@]}"; then
                 echo "::error::A $state job at position $i passed the release gate"
@@ -149,9 +158,9 @@ jobs:
               fi
             done
           done
-          if ! passed "$REFERENCE" "$CENSUS" "$PREPARED" "$VERIFIED"; then
-            echo "reference=$REFERENCE census=$CENSUS prepare=$PREPARED independent=$VERIFIED"
-            echo "::error::Qualification requires completed reference, wheel and independent checks. Select a branch for a private rehearsal or main for a public candidate."
+          if ! passed "$REFERENCE" "$CENSUS" "$PREPARED" "$VERIFIED" "$PLATFORMS"; then
+            echo "reference=$REFERENCE census=$CENSUS prepare=$PREPARED independent=$VERIFIED platforms=$PLATFORMS"
+            echo "::error::Qualification requires completed reference, wheel, independent and platform checks. Select a branch for a private rehearsal or main for a public candidate."
             exit 1
           fi
           [[ "$RECEIPT" =~ ^[0-9a-f]{64}$ && "$ARTIFACT" =~ ^[1-9][0-9]*$ ]]

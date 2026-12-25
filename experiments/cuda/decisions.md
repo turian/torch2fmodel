@@ -113,6 +113,41 @@ rounded to 0.4810. The 751 Hz control gave cosine 1.000 at this precision.
 This comparison measures sensitivity near an absolute-value kink. It
 cannot establish a training effect or uniquely select a derivative.
 
+## Does 0.9.6 differ, and is the CPU gradient the right answer?
+
+The [0.9.6 record](https://github.com/turian/verify2fmodel/blob/v0.9.6/results/torch2fmodel/0.9.6/cuda.json)
+fails the same way on all eight GPUs. **The tolerance is not merely too tight.** The
+largest error is 46% to 59% of the largest scalar gradient, and at that sample
+the two gradients point in opposite directions. Neither is zero there. The record does
+not count exact zeros elsewhere.
+
+| Failed samples | GPUs | Largest error | Scalar CPU there | CUDA there | Scalar CPU peak | CUDA peak |
+| ---: | --- | ---: | ---: | ---: | ---: | ---: |
+| 41,954 | T4, A10, H200, B200, B300 | 2.21e-6 | -6.21e-7 | 1.59e-6 | 4.862e-6 | 4.964e-6 |
+| 46,720 | A100, L40S, RTX PRO 6000 | 2.62e-6 | 9.64e-7 | -1.66e-6 | 4.469e-6 | 4.964e-6 |
+
+**The scalar CPU gradient also disagrees with itself between runs.** Its peak differs
+by 3.9e-7 between the two groups, thousands of times the tolerance, with one wheel.
+The CUDA peak is the same number in all eight runs. Each group contains both Torch
+builds, and from 0.9.5 to 0.9.6 the A10 and the RTX PRO 6000 changed groups. So
+the count follows the scalar run and not the GPU model. We suspect the
+host CPU's instruction set, which the record does not name.
+
+This signal is a hard case by construction. The test differs from the reference
+only in the first 1,024 left samples. Afterwards the two modulation patterns
+converge until their difference is rounding noise (0 on one device and 2⁻⁶⁷ on the
+other), and the score takes its absolute value. The sign of that noise decides the
+local slope. The release check therefore measures agreement between two
+rounding choices here, and does not show which gradient is correct. It
+still limits the error and requires a changed sign to explain it, and
+the gradient check on signals without such ties passed on all eight GPUs with zero
+failures. We keep the `FAIL` and the tolerance.
+
+**What this means for users:** where an estimate nearly equals its reference, or
+repeats from frame to frame, do not rely on individual gradient samples on any device.
+We have not run this comparison on a GPU since 0.9.6, or repeated the sign
+replacement above on that wheel.
+
 ## Replay
 
 From the measured checkout with Modal 1.7.0 and a funded allocation,

@@ -44,7 +44,8 @@ def families():
 
 class Totality(unittest.TestCase):
     def test_families_identity_range_and_gradients(self):
-        # Diverse signal families, identity score, range and finite gradients: four predictions per seeded target in one batch.
+        # Diverse signal families, identity score, range and finite gradients: four predictions
+        # per seeded target in one batch.
         g = torch.Generator().manual_seed(7)
         names, rows, targets = [], [], []
         for name, target in families().items():
@@ -136,8 +137,8 @@ class Totality(unittest.TestCase):
                 self.assertEqual(value == 100, not kept)
 
     def test_post_validation_raises_are_unreachable(self):
-        # Post-validation raises and endpoint invariants. Each candidate is valid input. We observe the operands that
-        # guard the remaining raises rather than only the final score.
+        # Post-validation raises. Each candidate is valid input. We observe the operands
+        # that guard the remaining raises rather than only the final score.
         fam = families()
         g = torch.Generator().manual_seed(11)
         long = torch.zeros(5 * 48000, dtype=torch.float64)
