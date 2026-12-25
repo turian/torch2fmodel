@@ -308,7 +308,8 @@ When a call has several faults, the first failing check decides the error.
 `two_f_model()` and `two_f_model_details()` check `fs` and `chunk_frames`
 first, then layout and dtype, shape, device, `channel_dim` and sample range.
 The lower-level `torch2fmodel.batch.score_batch()` and `features_batch()`
-check `sample_rate`, then layout, dtype, shape and device, and only then
+check `sample_rate`, then layout, a supported device, dtype, shape and a shared
+device, and only then
 `chunk_frames` and sample range.
 
 `TwoFModel` does not double-count under `torch.utils.checkpoint.checkpoint`.
