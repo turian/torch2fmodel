@@ -18,9 +18,9 @@ def f64(values):
 
 def fixture_value(fixture):
     if "x" in fixture:
-        # The upstream carrier prepends 24 zero frames and uses Nwup=0.
+        # Without a warmup count, mcgill.m prepends 24 zero frames and uses Nwup=0.
         x, w = map(f64, (fixture["x"], fixture["w"]))
-        return avg_mod_diff_1b(x, w, warmup_frames=24).item()
+        return avg_mod_diff_1b(x, w, warmup_frames=fixture.get("warmup", 24)).item()
     return adb_b(f64(fixture["p"]), f64(fixture["q"])).item()
 
 
@@ -30,13 +30,18 @@ def replay_octave(mcgill_dir):
     cases = ("M1", "M2", "A1", "A2", "A3", "A4")
     if set(fixtures) != set(cases):
         raise ValueError("Frozen case inventory changed")
-    # The two additional M cases test the native empty and 0/0 branches.
+    # The additional M cases test the native empty and 0/0 branches, one mono input
+    # and a warmup count past the 24-hop delay, where the delay stays at zero.
     fixtures["empty"] = {"x": [], "w": []}
     fixtures["zero_weight"] = {"x": [[1, 2], [3, 4]], "w": [[1, 1], [0, 0]]}
+    fixtures["mono"] = {"x": [[2, 6]], "w": [[1, 3]], "kabal": 5}
+    fixtures["late_warmup"] = {"x": [[2, 6], [4, 12]], "w": [[1, 3], [3, 1]], "warmup": 25,
+                               "kabal": 5.5}
+    extra = ("empty", "zero_weight", "mono", "late_warmup")
     with tempfile.TemporaryDirectory() as directory:
         path = Path(directory) / "cases.json"
         path.write_text(json.dumps(fixtures))
-        for case in (*cases, "empty", "zero_weight"):
+        for case in (*cases, *extra):
             original = float(subprocess.check_output([
                 "octave-cli", "--quiet", "--no-init-file", "--no-site-file", "--no-history",
                 str(here / "mcgill.m"), str(mcgill_dir), str(path), case,
