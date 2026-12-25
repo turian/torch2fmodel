@@ -634,22 +634,22 @@ class TwoFModelCudaLifecycleTests(unittest.TestCase):
             cuda_m.total.clone(),
             cuda_m.compute(),
         )
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(RuntimeError, "ValueError"):
             cuda_m.load_state_dict({
                 "sum_score": torch.tensor(float("nan"), dtype=torch.float64, device="cuda"),
                 "total": torch.tensor(1, dtype=torch.int64, device="cuda"),
             })
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(RuntimeError, "ValueError"):
             cuda_m.load_state_dict({
                 "sum_score": torch.tensor(10.0, dtype=torch.float64, device="cuda"),
                 "total": torch.tensor(-1, dtype=torch.int64, device="cuda"),
             })
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(RuntimeError, "ValueError"):
             cuda_m.load_state_dict({
                 "sum_score": torch.tensor(1.0, dtype=torch.float64, device="cuda"),
                 "total": torch.tensor(0, dtype=torch.int64, device="cuda"),
             })
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(RuntimeError, "ValueError"):
             cuda_m.load_state_dict(
                 {"sum_score": torch.tensor(10.0, dtype=torch.float64, device="cuda")},
                 strict=False,

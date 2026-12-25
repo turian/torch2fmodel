@@ -61,7 +61,8 @@ def _metric(case):
             else:
                 raise AssertionError(name)
             rejected.append(None)
-        except (OverflowError, ValueError) as exc:
+        # load_state_dict() reports a rejected state as RuntimeError.
+        except (OverflowError, RuntimeError, ValueError) as exc:
             rejected.append(type(exc).__name__)
     seen = {"rejected": rejected, "sum": _hex(metric.sum_score.item()), "total": metric.total.item()}
     if metric._is_synced:

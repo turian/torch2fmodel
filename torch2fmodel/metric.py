@@ -70,6 +70,8 @@ _INTEGER_STATE_DTYPES = (
     *(dtype for name in ("uint16", "uint32") if (dtype := getattr(torch, name, None)) is not None),
 )
 _INT64_MAX = (1 << 63) - 1
+# Clipped scores are at most 100. A bfloat16 checkpoint can round a sum up by 2^-8.
+_MAX_SUM_PER_EXAMPLE = 100.0 * (1 + 2**-8)
 
 
 def _scalar_float(value: Tensor) -> float:
@@ -110,6 +112,11 @@ def _validate_state_pair(sum_score: Tensor, total: Tensor, *, context: str) -> N
     if total_val == 0 and sum_val != 0.0:
         raise ValueError(
             f"Inconsistent {context} state: 'sum_score' ({sum_val}) must be 0 when 'total' is 0"
+        )
+    if sum_val > _MAX_SUM_PER_EXAMPLE * total_val:
+        raise ValueError(
+            f"Inconsistent {context} state: 'sum_score' ({sum_val}) must be at most 100 per "
+            f"example, but 'total' is {total_val}"
         )
 
 
@@ -658,7 +665,8 @@ class TwoFModel(Metric):
 
         Direct ``metric.load_state_dict(..., strict=True)`` failures (including
         unexpected or missing keys alongside valid replacement totals) roll back
-        atomically. When loaded through an outer parent ``nn.Module.load_state_dict``,
+        atomically. A rejected checkpoint value raises ``RuntimeError``, as other
+        ``nn.Module`` load errors do. When loaded through an outer parent ``nn.Module.load_state_dict``,
         invalid ``TwoFModel`` entries still fail before mutating the metric, while
         PyTorch provides no cross-submodule rollback if a sibling fails later.
         """
@@ -685,31 +693,38 @@ class TwoFModel(Metric):
         sum_name = prefix + "sum_score"
         total_name = prefix + "total"
         canonical: dict[str, Any] = {}
-        for key in self._defaults:
-            name = prefix + key
-            if name in state_dict:
-                canonical[name] = self._canonicalize_loaded_state(
-                    key, state_dict[name], assign=assign
-                )
+        # As PyTorch does, report a bad checkpoint through error_msgs: load_state_dict()
+        # then raises RuntimeError after loading the other modules. This metric keeps its totals.
+        try:
+            for key in self._defaults:
+                name = prefix + key
+                if name in state_dict:
+                    canonical[name] = self._canonicalize_loaded_state(
+                        key, state_dict[name], assign=assign
+                    )
 
-        if canonical:
-            _refuse_while_synced(self, "load_state_dict")
-            next_sum = canonical.get(sum_name, self.sum_score)
-            next_total = canonical.get(total_name, self.total)
-            if next_sum.device != next_total.device:
-                raise RuntimeError(
-                    f"Loaded state_dict leaves 'sum_score' on {next_sum.device} and "
-                    f"'total' on {next_total.device}"
-                )
-            present_paired = [name for name in (sum_name, total_name) if name in canonical]
-            if len(present_paired) == 1:
-                missing = [name for name in (sum_name, total_name) if name not in canonical]
-                raise ValueError(
-                    f"Cannot load partial TwoFModel state_dict; expected both {sum_name!r} and "
-                    f"{total_name!r} or neither, missing {', '.join(repr(k) for k in missing)}"
-                )
-            if len(present_paired) == 2:
-                _validate_state_pair(next_sum, next_total, context="loaded")
+            if canonical:
+                _refuse_while_synced(self, "load_state_dict")
+                next_sum = canonical.get(sum_name, self.sum_score)
+                next_total = canonical.get(total_name, self.total)
+                if next_sum.device != next_total.device:
+                    raise RuntimeError(
+                        f"Loaded state_dict leaves 'sum_score' on {next_sum.device} and "
+                        f"'total' on {next_total.device}"
+                    )
+                present_paired = [name for name in (sum_name, total_name) if name in canonical]
+                if len(present_paired) == 1:
+                    missing = [name for name in (sum_name, total_name) if name not in canonical]
+                    raise ValueError(
+                        f"Cannot load partial TwoFModel state_dict; expected both {sum_name!r} and "
+                        f"{total_name!r} or neither, missing {', '.join(repr(k) for k in missing)}"
+                    )
+                if len(present_paired) == 2:
+                    _validate_state_pair(next_sum, next_total, context="loaded")
+        except (RuntimeError, TypeError, ValueError) as error:
+            kind = type(error).__name__
+            error_msgs.append(f"While loading the TwoFModel state at {prefix!r}: {kind}: {error}")
+            return
 
         with self._restore_on_error():
             if canonical:

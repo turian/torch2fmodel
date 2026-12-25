@@ -161,6 +161,8 @@ retaining the backward graph on the metric. Use `update` to accumulate only,
 initialized `torch.distributed` process group, and it returns `NaN` when empty.
 While distributed synchronization is active, every `compute()` is a collective.
 We call it on all ranks every time, even on ranks without new examples.
+A saved state with a sum above 100 per example, or one otherwise invalid, makes
+`load_state_dict()` raise `RuntimeError` and leaves the metric's totals unchanged.
 After a manual `sync()`, `update()`, `forward()`, `merge_state()` and
 `load_state_dict()` raise. With `sync_on_compute=False`, `compute()` then returns
 the global mean until `unsync()`.
