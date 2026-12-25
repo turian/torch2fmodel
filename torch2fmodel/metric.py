@@ -26,6 +26,7 @@ from .batch import _check_chunk_frames
 from .functional import _check_fs, two_f_model
 from .reducers import (
     _autocast_disabled,
+    _cannot_suspend_transforms,
     _check_supported_device,
     _cuda_device_guard,
     _exit_inference,
@@ -351,6 +352,11 @@ class TwoFModel(Metric):
         chunk_frames: int = 16,
         **kwargs: Any,
     ) -> None:
+        if _cannot_suspend_transforms():
+            raise RuntimeError(
+                f"torch2fmodel cannot suspend torch.func transforms with PyTorch {torch.__version__}; "
+                "create TwoFModel metrics outside torch.func transforms"
+            )
         super().__init__(**kwargs)
         _check_fs(fs)
         if channel_dim is not None and (type(channel_dim) is not int or channel_dim == -1):
@@ -366,6 +372,8 @@ class TwoFModel(Metric):
             self.add_state("total", default=torch.tensor(0, dtype=torch.long), dist_reduce_fx="sum")
         self._scope_defaults()
         self._dtype = torch.float64
+        # Defensive: torchmetrics already takes metric.device from the default device
+        # here, and moves it with the metric on every later .to() call.
         self._device = self.sum_score.device
         self._recomputing_forward = False
 
@@ -395,7 +403,6 @@ class TwoFModel(Metric):
 
         out = super()._apply(convert, *args, **kwargs)
         out._dtype = out.sum_score.dtype
-        out._device = out.sum_score.device
         if torch.is_inference(out.sum_score) != torch.is_inference(out.total):
             mode = torch.is_inference_mode_enabled()
             if torch.is_inference(out.sum_score) != mode:

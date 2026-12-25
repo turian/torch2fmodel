@@ -21,12 +21,14 @@ from .reducers import (
     _cuda_device_guard,
     _normalize_device,
     _reject_vmap,
+    _uncached_under_transforms,
 )
 from .score import FeatureScore, _compiler_disable, score_from_features
 from .temporal import _basic_retention, _temporal_spread, mcgill_retention
 from .waveform import WaveformFeatures
 
 
+@_uncached_under_transforms
 @lru_cache(maxsize=1)
 def _noise_weight_cpu() -> torch.Tensor:
     with _exit_inference(), _building_table():

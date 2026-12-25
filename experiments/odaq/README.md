@@ -28,7 +28,14 @@ The adapter verifies the reader's SHA-256 before loading it and compares
 the installed Python modules with the supplied wheel. The receipt identifies
 that wheel by SHA-256. Each channel-major float32 sample multiplied by 32768
 must be an exact signed PCM16 count. We preserve the entire 48 kHz waveform
-and score both channels jointly. We reject partial inventories and restore
+and score both channels jointly.
+
+Each `reference_sha256` and `estimate_sha256` covers exactly the bytes of one staged
+`.f32le` file, which holds `2 * samples_per_channel` little-endian IEEE-754 float32
+values in channel-major order, all of the left channel and then all of the right.
+The file has no header. These digests identify decoded samples. They differ from
+the hashes of the WAV or other source containers, which the adapter does not read.
+A calibration or feature rejection names the offending pair and writes no receipt. We reject partial inventories and restore
 the original row order after batching. We write one complete receipt without
 replacing an existing file.
 

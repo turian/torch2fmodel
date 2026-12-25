@@ -97,8 +97,9 @@ The [2f-model](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS)
 estimates perceptual audio quality relative to an aligned reference recording
 using the [April 2020 AudioLabs recalibration](https://www.audiolabs-erlangen.de/resources/2019-WASPAA-SEBASS#NewModelParams)
 fitted to McGill `PQevalAudio` Basic v1r0 (Kabal, 2002; v2, 2003), derived from
-ITU-R BS.1387-1 (superseded by ITU-R BS.1387-2 in 2023). The published SASSEC
-scores come from that calibration table. Reproducing them therefore verifies
+ITU-R BS.1387-1 (superseded by ITU-R BS.1387-2 in 2023). The published scores of
+SASSEC, the Stereo Audio Source Separation Evaluation Campaign (a benchmark of
+source separation systems), come from that calibration table. Reproducing them therefore verifies
 numerical parity with the table. It does not test perceptual generalization to
 unseen audio.
 
@@ -165,6 +166,9 @@ integers: for any five 16-bit values the extracted Rust returns the same
 yes-or-no answer as our definition, which asks whether their magnitudes sum to
 more than 200. It says nothing about the rest of the scorer or about the
 PyTorch code.
+The verifier pins [the tools that extract its Rust into Lean](https://github.com/turian/verify2fmodel/blob/main/extraction.toml)
+and states [its five-sample gate](https://github.com/turian/verify2fmodel/blob/main/formal/lean/PcmBounds.lean)
+over signed PCM16 samples, from −32,768 to 32,767.
 
 ### Known limitations of torch2fmodel
 
@@ -314,6 +318,14 @@ Each leading index in `[..., time]` gets its own score. For joint stereo,
 pass `channel_dim=-2` to the function or constructor. This turns `[B, 2, T]`
 into `[B]` and `[2, T]` into a scalar. Without it, `[2, T]` means two mono clips.
 `TwoFModel` validates `fs`, `channel_dim` and `chunk_frames` at construction.
+
+When a call has several faults, the first failing check decides the error.
+`two_f_model()` and `two_f_model_details()` check `fs` and `chunk_frames`
+first, then layout and dtype, shape, device, `channel_dim` and sample range.
+The lower-level `torch2fmodel.batch.score_batch()` and `features_batch()`
+check `sample_rate`, then layout, a supported device, dtype, shape and a shared
+device, and only then
+`chunk_frames` and sample range.
 
 `TwoFModel` does not double-count under `torch.utils.checkpoint.checkpoint`.
 This holds for `use_reentrant=True` and `use_reentrant=False`, including
@@ -565,6 +577,22 @@ share updates, so `compute_groups=False` is not needed. A collection that 0.9.4
 or earlier pickled after its first batch has already merged its metrics and stays
 merged after loading, so we build a new collection instead.
 
+Calling the metric returns the mean clipped score of that batch, which we can
+differentiate:
+
+```python
+import torch
+import torch2fmodel as twof
+
+target = ((torch.arange(48_000) // 24) % 2 * 2 - 1).float().repeat(2, 1) * 0.25
+preds = (target * torch.tensor([[1.0], [0.5]])).requires_grad_()
+metric = twof.TwoFModel()  # needs torch2fmodel[metrics]
+batch_mean = metric(preds, target)  # scalar mean of the two clipped scores
+batch_mean.backward()
+```
+
+For many batches we update a collection and compute once:
+
 ```python
 from torchmetrics import MetricCollection
 
@@ -653,7 +681,11 @@ print(details.has_active_reference.item())  # True when active_frames > 0
 
 Group clips by their original sample count. Extra padding can change the
 historical end-of-file decision. Each example gets its own frame schedule.
-We plan reads on CPU and run float64 scoring on the input device.
+We plan reads on CPU and run float64 scoring on the input device. Batches must
+be dense strided tensors; sparse, jagged and nested layouts raise `TypeError`.
+Each chunk of `chunk_frames` frames computes spectra only for the clips whose
+retained frames reach it. A clip with no retained frames, such as one with a
+silent reference, or one that has already finished is skipped.
 
 > [!WARNING]
 > **Consumer and inference GPUs throttle `float64`.** torch2fmodel executes in
@@ -887,30 +919,29 @@ constants. Traced on a silent reference, the scorer returned 100 for an active
 pair that scores 69.9. Scoring now raises `RuntimeError` while tracing.
 0.9.6 and earlier releases have no such check.
 
-**Known limit: before PyTorch 2.12, a compiled Jacobian can be silently zero.**
-On these versions, do not apply `torch.compile` to a `torch.func.jacrev` or
-`torch.func.vjp` call that reaches our score. Use PyTorch 2.12 or later, leave
-that call uncompiled, or take the gradient of a scalar loss with
-`torch.func.grad`.
+**Before PyTorch 2.12, we refuse a compiled Jacobian.** There, `torch.compile`
+around a `torch.func.jacrev` or `torch.func.vjp` call that reaches our score
+raises `RuntimeError`. PyTorch could return zeros from such a call without an
+error, as in `torch.compile(torch.func.jacrev(lambda a: 100 - score(a)))`. Use
+PyTorch 2.12 or later, or take the gradient of a scalar loss with
+`loss.backward()` or `torch.func.grad`. We do not refuse those, or
+`torch.func.hessian`. Otherwise keep the whole derivative out of `torch.compile`:
+the `jacrev` or `vjp` call, and also the function that `vjp` returns.
 
-- With more arithmetic after the score, as in
-  `torch.compile(torch.func.jacrev(lambda a: 100 - score(a)))`, the
-  result can be all zeros, with no error.
-- With the score alone, or a model followed by the score, the result is right,
-  also when we call the same compiled function again, as long as no earlier call
-  has done the damage below.
-- After any compiled `jacrev` that reaches our score, including a right one, any
-  other compiled `jacrev` in the process can return zeros, at any input shape
-  and even if it was compiled earlier and was right. This includes `jacrev` of
-  the score alone. `torch._dynamo.reset()` restores them until the next such
-  call.
-
-The fault is in PyTorch, where a graph break inside such a call can trigger it
-without our package. We raise no error. While our score runs, we cannot see
-whether arithmetic follows it, so an error would also stop calls that return
-the right result, and it would not protect later calls. We measured on CPU with
-`backend="aot_eager"`: 2.8.0 to 2.11.0 showed the limit and 2.12.0, 2.13.0
-and 2.14.1 did not. We did not measure CUDA.
+- **Cause.** The fault is in PyTorch. Our score runs outside the compiled graph,
+  and PyTorch then compiles the second half of `jacrev` on its own, without the
+  history it needs. A graph break in any other code has the same effect.
+- **We also refuse calls that could be right,** such as `jacrev` of the score
+  alone. While our score runs, we cannot see what follows it.
+- **After the error,** call `torch._dynamo.reset()` before you compile another
+  `jacrev` or `vjp` in that process. Until then PyTorch can return zeros for it,
+  even if it does not use torch2fmodel.
+- **What we cannot catch.** If `torch.func.vjp` runs uncompiled but the function
+  it returns runs inside `torch.compile`, the gradient can still be zero without
+  an error. Our score has already run, so we cannot raise. This includes
+  `torch.compiler.disable` on the `torch.func.vjp` call alone, inside a compiled
+  function. Disable one function that makes both calls instead.
+- torch2fmodel 0.9.6 and earlier raise no error.
 
 This example adds a disturbance before the first retained frame. The filters
 carry its effect into the scored interval.

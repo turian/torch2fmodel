@@ -6,7 +6,7 @@ from typing import NamedTuple
 import torch
 
 from ._basic_bands import BANDS_HZ
-from .reducers import _building_table, _exit_inference, _CudaTableCache, _cuda_device_guard, _is_functorch_wrapped, _normalize_device
+from .reducers import _building_table, _exit_inference, _CudaTableCache, _cuda_device_guard, _is_functorch_wrapped, _normalize_device, _uncached_under_transforms
 
 
 class TemporalSpread(NamedTuple):
@@ -24,6 +24,7 @@ def _mcgill_retention_eval(center_hz: torch.Tensor, tau_100: float) -> torch.Ten
     return retention
 
 
+@_uncached_under_transforms
 @lru_cache(maxsize=8)
 def _basic_retention_cpu(tau_100: float) -> torch.Tensor:
     with _exit_inference(), _building_table():
@@ -51,6 +52,10 @@ def mcgill_retention(center_hz: torch.Tensor, tau_100: float) -> torch.Tensor:
     non-boolean real number. Raises ValueError if center_hz is not on CPU or
     CUDA, if center_hz, tau_100, or the derived band time constant tau is not
     finite and positive, or if any resulting retention leaves [0, 1).
+
+    A CUDA center_hz that carries no derivative (no requires_grad, forward-mode
+    tangent or torch.func wrapper) is evaluated on the CPU and the result is
+    copied back to its device. Both transfers synchronize with the GPU.
     """
     if not isinstance(center_hz, torch.Tensor) or center_hz.dtype != torch.float64:
         raise TypeError("center_hz must be a float64 tensor")

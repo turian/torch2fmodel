@@ -54,6 +54,8 @@ PACKAGES = (
     "uv-build==0.13.13",
 )
 RATE = 48_000
+# Largest batched-versus-singleton gradient difference we allow, for both dtypes.
+GRADIENT_ATOL = 1e-13
 MOD_ELIGIBLE_MIN_SAMPLES = 24_576
 SHORT_LENGTHS = (2048, 4096, 8192, 12288, 16384)
 MOD_ELIGIBLE_LENGTHS = (26624, 28672, 32768)
@@ -952,9 +954,7 @@ def _worker_run(args: argparse.Namespace) -> int:
     total_lanes = 0
     inactive_lanes = 0
     nan_or_inf_batches = 0
-    max_fwd_abs = 0.0
-    max_vjp_abs = 0.0
-    max_hvp_abs = 0.0
+    max_abs = {dtype: {"fwd": 0.0, "vjp": 0.0, "hvp": 0.0} for dtype in DTYPE_CHOICES}
     class_counts: dict[str, int] = {}
     coverage_tracker = _empty_coverage_tracker()
     failures: list[dict[str, Any]] = []
@@ -979,10 +979,7 @@ def _worker_run(args: argparse.Namespace) -> int:
                 failures.append({"batch": b_idx, "reason": "nonfinite_batch_output", "labels": labels})
             continue
 
-        is_f32 = preds.dtype == torch.float32
         fwd_atol = 4e-8
-        vjp_atol, vjp_rtol = (1e-5, 1e-4) if is_f32 else (1e-9, 1e-6)
-        hvp_atol, hvp_rtol = (1e-3, 1e-3) if is_f32 else (1e-7, 1e-5)
 
         for lane_i, label in enumerate(labels):
             total_lanes += 1
@@ -1009,9 +1006,9 @@ def _worker_run(args: argparse.Namespace) -> int:
             fwd_err = (y_b[lane_i] - y_s[0]).abs().item()
             vjp_err = (g1_b[lane_i] - g1_s[0]).abs().max().item()
             hvp_err = (hvp_b[lane_i] - hvp_s[0]).abs().max().item()
-            max_fwd_abs = max(max_fwd_abs, fwd_err)
-            max_vjp_abs = max(max_vjp_abs, vjp_err)
-            max_hvp_abs = max(max_hvp_abs, hvp_err)
+            maxima = max_abs[str(preds.dtype).removeprefix("torch.")]
+            for stage, err in (("fwd", fwd_err), ("vjp", vjp_err), ("hvp", hvp_err)):
+                maxima[stage] = max(maxima[stage], err)
 
             if label in ("silent", "sub_boundary_-75dBFS"):
                 inactive_lanes += 1
@@ -1032,8 +1029,8 @@ def _worker_run(args: argparse.Namespace) -> int:
                         })
 
             fwd_ok = math.isfinite(fwd_err) and fwd_err <= fwd_atol
-            vjp_ok = bool(torch.allclose(g1_b[lane_i], g1_s[0], atol=vjp_atol, rtol=vjp_rtol))
-            hvp_ok = bool(torch.allclose(hvp_b[lane_i], hvp_s[0], atol=hvp_atol, rtol=hvp_rtol))
+            vjp_ok = bool(torch.allclose(g1_b[lane_i], g1_s[0], atol=GRADIENT_ATOL, rtol=0.0))
+            hvp_ok = bool(torch.allclose(hvp_b[lane_i], hvp_s[0], atol=GRADIENT_ATOL, rtol=0.0))
             if not (fwd_ok and vjp_ok and hvp_ok):
                 if len(failures) < 10:
                     failures.append({
@@ -1078,9 +1075,8 @@ def _worker_run(args: argparse.Namespace) -> int:
             "coverage_missing": {k: [list(v) if isinstance(v, tuple) else v for v in vals] for k, vals in coverage_missing.items()},
             "coverage": _summarize_coverage_for_json(coverage_tracker),
             "nan_or_inf_batches": nan_or_inf_batches,
-            "max_fwd_abs": max_fwd_abs,
-            "max_vjp_abs": max_vjp_abs,
-            "max_hvp_abs": max_hvp_abs,
+            "max_abs_by_dtype": max_abs,
+            "gradient_atol": GRADIENT_ATOL,
             "failure_count": len(failures),
             "failures": failures,
         },
