@@ -66,12 +66,22 @@ def compare(reader, stage, pairs, device):
     for batch in reader.batches(pairs):
         refs, tests = (torch.stack([pcm(reader, stage, pair, role) for pair in batch])
                        for role in ("reference", "estimate"))
-        actual = values(features_batch(refs.to(device), tests.to(device)))
+        # The scalar path goes first, so that a rejection by the calibration names its pair.
+        scalar = []
+        for pair, ref, test in zip(batch, refs, tests, strict=True):
+            try:
+                scalar.append(values(waveform_features(ref, test)))
+            except ValueError as error:
+                raise ValueError(f"{pair['id']}: {error}") from error
+        features = features_batch(refs.to(device), tests.to(device))
+        for pair, finite in zip(batch, torch.stack(tuple(features), -1).isfinite().all(-1).tolist()):
+            if not finite:
+                raise ValueError(f"{pair['id']}: nonfinite batch feature")
+        actual = values(features)
         if actual.device.type != device or actual.shape != (len(batch), 4):
             raise ValueError("expected one joint-stereo result per pair on the requested device")
         actual = actual.cpu()
-        for pair, ref, test, observed in zip(batch, refs, tests, actual, strict=True):
-            expected = values(waveform_features(ref, test))
+        for pair, ref, expected, observed in zip(batch, refs, scalar, actual, strict=True):
             if not (torch.isfinite(expected).all() and torch.isfinite(observed).all()):
                 raise ValueError(f"{pair['id']}: nonfinite score or feature")
             for name, limit, a, b in zip(LIMITS, LIMITS.values(), expected.tolist(), observed.tolist(), strict=True):

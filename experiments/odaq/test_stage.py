@@ -6,6 +6,8 @@ import struct
 import sys
 import tempfile
 import unittest
+from unittest import mock
+import zipfile
 
 import torch
 from torch2fmodel.waveform import score as waveform_score
@@ -38,11 +40,60 @@ class Stage(unittest.TestCase):
                                        reference_sha256=reference, samples_per_channel=n,
                                        estimate_sha256=changed if k % 2 else reference))
 
-    def run_stage(self):
+    def run_stage(self, wheel=None, manifest_sha256=None):
         manifest = dict(version="odaq-v1-bsu", sample_rate=48000, pairs=self.pairs)
         raw = json.dumps(manifest).encode()
         (self.stage / "manifest.json").write_bytes(raw)
-        adapter.run(READER, WHEEL, self.stage, hashlib.sha256(raw).hexdigest(), self.stage / "out.json")
+        adapter.run(READER, wheel or WHEEL, self.stage, manifest_sha256 or hashlib.sha256(raw).hexdigest(),
+                    self.stage / "out.json")
+
+    def test_installed_modules_must_match_the_wheel(self):
+        with zipfile.ZipFile(WHEEL) as wheel:
+            members = {name: wheel.read(name) for name in wheel.namelist()}
+        module = "torch2fmodel/score.py"
+        for label, changed in (("changed module", {module: members[module] + b"# changed\n"}),
+                               ("extra module", {"torch2fmodel/extra.py": b""})):
+            altered = self.stage / "altered.whl"
+            with zipfile.ZipFile(altered, "w") as wheel:
+                for name, data in {**members, **changed}.items():
+                    wheel.writestr(name, data)
+            with self.subTest(label), self.assertRaisesRegex(ValueError, "installed modules differ"):
+                self.run_stage(wheel=altered)
+            self.assertFalse((self.stage / "out.json").exists())
+
+    def test_wrong_digests_leave_no_receipt(self):
+        with self.assertRaisesRegex(ValueError, "SHA-256 mismatch for manifest.json"):
+            self.run_stage(manifest_sha256="0" * 64)
+        changed = self.stage / f"{self.pairs[-2]['estimate_sha256']}.f32le"
+        data = bytearray(changed.read_bytes())
+        data[-1] ^= 1
+        changed.write_bytes(data)
+        with self.assertRaisesRegex(ValueError, f"SHA-256 mismatch for {changed.name}"):
+            self.run_stage()
+        self.assertFalse((self.stage / "out.json").exists())
+
+    def test_invalid_feature_names_its_pair(self):
+        # Artificial features stand in for a waveform that the scorer cannot reduce.
+        target = self.pairs[1]["id"]
+        nan, zero = (torch.tensor(v, dtype=torch.float64) for v in (float("nan"), 0.0))
+        calls = []
+
+        def scalar(ref, test):
+            calls.append(None)
+            return (nan, zero) if len(calls) == 2 else adapter_scalar(ref, test)
+
+        def batch(refs, tests):
+            features = adapter_batch(refs, tests)
+            features[0][1] = nan
+            return features
+
+        adapter_scalar, adapter_batch = adapter.waveform_features, adapter.features_batch
+        for name, broken, message in (("waveform_features", scalar, "must be finite"),
+                                      ("features_batch", batch, "nonfinite batch feature")):
+            with self.subTest(name), mock.patch.object(adapter, name, broken):
+                with self.assertRaisesRegex(ValueError, f"^{target}: .*{message}"):
+                    self.run_stage()
+            self.assertFalse((self.stage / "out.json").exists())
 
     def test_order_and_joint_stereo(self):
         self.run_stage()
