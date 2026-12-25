@@ -47,7 +47,7 @@ def check_tables():
         value = table(*args)
         for tensor in value if isinstance(value, tuple) else (value,):
             assert not torch._C._functorch.is_functorch_wrapped_tensor(tensor), "cached a transform wrapper"
-            tensor.numpy()
+            assert not tensor.requires_grad, "cached a table that requires grad"
 
 actual = transform(score)
 check_tables()
