@@ -3,19 +3,21 @@
 A table built inside a transform we cannot suspend holds its wrappers, so we do not
 cache it. Metric state outlives the transform, so we refuse to create a metric there.
 Each fresh process removes the private helper and goes straight to a transform, with
-empty table caches.
+empty table caches. The metric refusal needs the optional metrics extra.
 """
+import importlib.util
 import subprocess
 import sys
 import unittest
 
-SCRIPT = """
+HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
+
+PRELUDE = """
 import sys
 import torch
 from torch._functorch import pyfunctorch
 import torch2fmodel
 from torch2fmodel import batch, excitation, power, temporal
-from torch2fmodel.metric import TwoFModel
 
 del pyfunctorch.temporarily_clear_interpreter_stack
 time = torch.arange(30 * 1024, dtype=torch.float64) / 48_000
@@ -28,6 +30,9 @@ TRANSFORMS = {
     "jacrev": lambda f: torch.func.jacrev(f)(degraded),
 }
 transform = TRANSFORMS[sys.argv[1]]
+"""
+
+SCORE = PRELUDE + """
 TABLES = (
     (excitation._excitation_constants_cpu, ()),
     (excitation._spread_lower_cpu, (109,)),
@@ -56,6 +61,11 @@ for table, args in TABLES:
     transform(lambda x: (table(*args), x.sum())[1])
     assert table.cache_info().currsize == 0, "cached a table built under the transform"
     check_tables()
+print("checked")
+"""
+
+METRIC = PRELUDE + """
+from torch2fmodel.metric import TwoFModel
 
 def create(x):
     TwoFModel()
@@ -73,10 +83,17 @@ print("checked")
 
 
 class TransformSuspension(unittest.TestCase):
-    def test_a_first_call_under_a_transform(self):
+    def check(self, script):
         for transform in ("grad", "vjp", "jacrev"):
             with self.subTest(transform):
                 run = subprocess.run(
-                    [sys.executable, "-I", "-W", "ignore", "-c", SCRIPT, transform], capture_output=True, text=True)
+                    [sys.executable, "-I", "-W", "ignore", "-c", script, transform], capture_output=True, text=True)
                 self.assertEqual(run.returncode, 0, run.stderr)
                 self.assertEqual(run.stdout, "checked\n")
+
+    def test_a_first_call_under_a_transform(self):
+        self.check(SCORE)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_no_metric_under_a_transform(self):
+        self.check(METRIC)
