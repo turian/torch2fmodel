@@ -34,7 +34,8 @@ checks the observations against its own expectations.
 - `autograd_edges.py` evaluates verifier-supplied detection, modulation,
   weighted-channel-mean, and `adb_b` / `_adb_b_batch` derivative recipes across
   first- and second-order AD modes and emits raw binary64 values and bit
-  patterns without verdicts.
+  patterns without verdicts. It imports package internals case by case, so a
+  build that lacks one reports an error for that case and still observes the rest.
 - `waveform_gradient.py` evaluates verifier-supplied end-to-end `two_f_model`
   directional sweeps, feature-gradient decompositions (`AvgModDiff1B` and
   `ADBB`), chunk-boundary replays, and seeded batched/channel VJPs, emitting
@@ -86,6 +87,10 @@ checks the observations against its own expectations.
 - `selective_checkpoint_first.py` wraps the first scoring call of its process in
   a selective activation checkpoint that saves one operation, then reports that
   gradient, a second one and one without a checkpoint.
+
+`autograd_edges.py` and `metric_state.py` record the SHA-256 of the observer and
+of the wheel given by `--wheel`. A wheel does not say which commit built it, so
+the verifier can pass `--commit`, which we record as given in `source_commit`.
 
 The [wheel workflow](../../.github/workflows/waveform-score.yml) exercises
 the pipes with generated inputs. The verifier owns the comparison,
