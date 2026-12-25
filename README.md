@@ -160,6 +160,11 @@ and executable tests to find discrepancies between the published
 specification, McGill’s reference code, independent implementations,
 and downstream evaluation assumptions (such as whether a perfect score means
 any audio was compared).
+The theorem in that file covers one scalar rule, the activity test on five
+integers: for any five 16-bit values the extracted Rust returns the same
+yes-or-no answer as our definition, which asks whether their magnitudes sum to
+more than 200. It says nothing about the rest of the scorer or about the
+PyTorch code.
 
 ### Known limitations of torch2fmodel
 
@@ -266,6 +271,11 @@ lack `profile`, `score_or_nan` and `require_score()`, so this example needs `mai
 >>> match = twof.two_f_model_details(reference=wave, degraded=wave)
 >>> match.require_score().item()
 100.0
+>>> details.require_score()  # One pair of the mixed batch retained no frames.
+Traceback (most recent call last):
+  ...
+ValueError: No retained reference frames for at least one example. Inspect score_or_nan and has_active_reference before aggregating.
+>>> # Releases through 0.9.6 lack require_score(), so there we test coverage ourselves.
 >>> mean = details.clipped.mean() if details.has_active_reference.all() else None
 >>> print(mean)
 None
@@ -381,7 +391,9 @@ On `main` (not in 0.9.6), we use `details.require_score()` for a single score or
 `details.require_score().mean()` for an all-pairs mean. Both raise
 `ValueError` if any example retained zero frames. Checking that condition
 synchronizes a CUDA result. For a batch with missing measurements,
-`details.score_or_nan` keeps the shape, device and every covered score.
+`details.score_or_nan` keeps the shape, device and every covered score. A loss
+that reads a missing entry gets NaN derivatives for that example's waveform,
+and indexing the entry out leaves them zero.
 An ordinary mean propagates the missing value. Using `nanmean` would
 silently restrict the study to covered pairs.
 
@@ -833,7 +845,8 @@ need. We measured on CPU.
 - **Compiled transforms of our internal functions.** Inside a
   `torch.compile`d `torch.func` transform, PyTorch ignores the `jvp` and
   `backward` of a custom `autograd.Function` and differentiates its `forward`.
-  Our internal logarithm then returns a derivative of zero without an error.
+  Our internal functions then lose the rules we give them for edge values, such
+  as the zero derivative of `es**0.3` at zero excitation, without an error.
   Data-dependent checks keep our functions out of the compiled graph, and we
   test that two stage functions agree with eager mode. Do not compile
   transforms of private functions. On Torch 2.8.0, compiling `jacrev` of one
@@ -1124,6 +1137,13 @@ to compare with the installed scorer. On a Linux devbox, `make box-test`
 installs the locked environment with the `metrics` extra and runs those checkout
 tests. `make test` runs a first-slice smoke test. The [hosted wheel tests](https://github.com/turian/torch2fmodel/actions/workflows/waveform-score.yml)
 also exercise installed examples and the full SASSEC comparison.
+
+The research environments carry their own pins, which `uv.lock` does not cover:
+[clean tones](experiments/clean-tones/requirements.txt),
+[precision search](experiments/precision-search/requirements.txt) and the
+[six-pair comparison](experiments/six-pairs/requirements.lock), with its
+[Rust lock](experiments/six-pairs/Cargo.lock). Change a study's pin in its own
+file, and use that file to reproduce the study.
 
 - [Independent Rust and Lean verification roadmap](https://github.com/turian/verify2fmodel/issues/1)
 - [How the score works](docs/research.md)
