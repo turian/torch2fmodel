@@ -29,10 +29,10 @@ def _signal(spec, samples):
 
 
 def _observe(reference, estimate, seed, units):
-    """Return the score, its gradient, and each compared difference over its rule's scale."""
+    """Return the score, its gradient, each compared difference over its rule's scale, and each level difference's sign."""
     power, tied_abs, tied_maximum = (getattr(module, name, None) for module, name in (
         (batch, "_frame_power"), (temporal, "_tied_abs"), (temporal, "_tied_maximum")))
-    calls, ratios = [0], []
+    detect, calls, ratios, signs = batch._detection, [0], [], []
 
     def rounded(frame, window):
         calls[0] += 1
@@ -54,9 +54,15 @@ def _observe(reference, estimate, seed, units):
         keep(a - b, torch.maximum(a, b) if scale is None else scale)
         return tied_maximum(a, b, scale)
 
+    def detected(*args, **kwargs):
+        result = detect(*args, **kwargs)
+        signs.append(result.signed_db.detach().sign().flatten())
+        return result
+
     estimate = estimate.clone().requires_grad_()
     with ExitStack() as stack:
         stack.enter_context(patch.object(batch, "_frame_power", rounded))
+        stack.enter_context(patch.object(batch, "_detection", detected))
         if tied_abs is not None:
             # Each module holds its own name for the rule. The CPU path does not use batch's.
             for module in (batch, modulation):
@@ -65,7 +71,7 @@ def _observe(reference, estimate, seed, units):
                 stack.enter_context(patch.object(module, "_tied_maximum", maximum))
         score = batch.score_batch(reference, estimate).raw
     gradient, = torch.autograd.grad(score.sum(), estimate)
-    return score.item(), gradient.flatten(), ratios
+    return score.item(), gradient.flatten(), ratios, torch.cat(signs)
 
 
 def _slopes(reference, estimate, gradient, recipe):
@@ -83,16 +89,18 @@ def _slopes(reference, estimate, gradient, recipe):
 
 def _case(spec, recipe):
     reference, estimate = _signal(spec, recipe["samples"])
-    score, gradient, ratios = _observe(reference, estimate, None, 0)
-    runs = [{"score": _bits(score), "gradient": struct.pack(f"<{gradient.numel()}d", *gradient.tolist()).hex()}]
+    score, gradient, ratios, signs = _observe(reference, estimate, None, 0)
+    runs = [{"score": _bits(score), "gradient": struct.pack(f"<{gradient.numel()}d", *gradient.tolist()).hex(),
+             "level_signs_changed": 0}]
     shift = 0.0 if ratios else None
     for seed in recipe["seeds"]:
-        moved_score, moved, moved_ratios = _observe(reference, estimate, seed, recipe["units"])
+        moved_score, moved, moved_ratios, moved_signs = _observe(reference, estimate, seed, recipe["units"])
         runs.append({"score": _bits(moved_score),
-                     "gradient": struct.pack(f"<{moved.numel()}d", *moved.tolist()).hex()})
+                     "gradient": struct.pack(f"<{moved.numel()}d", *moved.tolist()).hex(),
+                     "level_signs_changed": (signs != moved_signs).sum().item()})
         for before, after in zip(ratios, moved_ratios, strict=True):
             shift = max(shift, (before - after).abs().max().item())
-    return {"name": spec["name"], "runs": runs, "comparisons": len(ratios),
+    return {"name": spec["name"], "runs": runs, "comparisons": len(ratios), "level_signs": signs.numel(),
             "largest_shift": None if shift is None else _bits(shift),
             "slopes": _slopes(reference, estimate, gradient, recipe)}
 

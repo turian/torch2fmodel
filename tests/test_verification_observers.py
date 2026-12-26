@@ -49,6 +49,8 @@ class VerificationObserversContractTest(unittest.TestCase):
             self.assertTrue(0 < shift < 2.0**-40)
             self.assertEqual([len(run["gradient"]) for run in case["runs"]], [16 * 12288 * channels] * 2)
             self.assertEqual(len(case["slopes"]), 2)
+            self.assertEqual(case["level_signs"], 12 * 109 * channels)
+            self.assertEqual([run["level_signs_changed"] for run in case["runs"]], [0, 0])
 
     def test_window_observer_sees_every_wrapper_run_once(self):
         mod = _load_observer("observe_window")

@@ -809,7 +809,7 @@ noise did not. On six sine, harmonic and vibrato signals, we traced this to
 [sign flips in two absolute values and, at larger noise, the squaring of the spectrum](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones).
 The gradient is the correct derivative there. The score has many kinks close together
 in nearly silent bands, so higher precision does not help. At half amplitude, a step of
-10⁻⁶ RMS along the gradient already lowered the score on every tone we tried.
+10⁻⁶ RMS along the gradient already lowered the score on each of the six.
 Avoid relying on
 individual gradient samples for such signals. For exact repeats, we
 [kept PyTorch's gradient](https://github.com/turian/torch2fmodel/issues/335).

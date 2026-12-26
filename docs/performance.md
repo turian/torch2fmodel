@@ -171,10 +171,10 @@ eight tested GPUs.
 
 **On `main` two values count as tied when they differ by
 [at most 2⁻⁴⁰ of their size](https://github.com/turian/torch2fmodel/pull/694)**,
-which is 4,096 rounding units. The absolute value then has a zero derivative. The
-temporal maximum and the maximum over two channels give each side half. A level
-difference below 10 × 2⁻⁴⁰ dB has no sign. The scores keep every bit. On a chord
-whose first 1,024 samples we halved, the gradient missed the score change over steps
+which is 4,096 rounding units. For two probabilities the cut is 2⁻⁴⁰ itself. The
+absolute value then has a zero derivative. The temporal maximum and the maximum over
+two channels give each side half. A level difference below 10 × 2⁻⁴⁰ dB has no sign.
+The scores keep every bit. On a chord whose first 1,024 samples we halved, the gradient missed the score change over steps
 of 0.001 PCM units by 2.3 × 10⁻⁴, against 4.6 × 10⁻⁴ before and 2.5 × 10⁻³ for a
 zero gradient.
 
