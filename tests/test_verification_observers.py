@@ -214,13 +214,18 @@ class VerificationObserversContractTest(unittest.TestCase):
             "decibels": [0.1], "step": 1e-7, "dtypes": ["bfloat16"], "updates": 3,
         })
         self.assertEqual([row["error"] for row in seen["refused"]], ["ValueError"] * 2)
-        ordinary = seen["transforms"][0]["after"]
-        self.assertEqual(seen["transforms"][1]["seen"], ordinary)
+        functionalize, grad = seen["transforms"]
+        self.assertEqual(functionalize["error"], "RuntimeError")
+        self.assertIn("custom_function", functionalize["message"])
+        self.assertIsNone(grad["message"])
+        ordinary = functionalize["after"]
+        self.assertEqual(grad["seen"], ordinary)
         self.assertEqual([row["total"] for row in seen["state"]], [2, 2])
         ones, poisoned = seen["cotangents"][0]["lanes"], seen["cotangents"][2]["lanes"]
         self.assertNotEqual(poisoned[0], ones[0])
         self.assertEqual(poisoned[1], ones[1])
         self.assertIsNone(seen["recorded"][0]["error"])
+        self.assertEqual(len(seen["recorded"][0]["peaks"]), 2)
         self.assertEqual(seen["shared"]["alone"], seen["shared"]["together"])
         self.assertEqual(seen["shared"]["before"], seen["shared"]["after"])
         self.assertEqual(seen["dtypes"][0]["sum_dtype"], "torch.float64")
