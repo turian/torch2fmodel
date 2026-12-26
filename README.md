@@ -1223,8 +1223,8 @@ from the clean checkout used in the study.
 @software{turian_torch2fmodel,
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
-  version = {0.9.6},
-  year = {2026},
+  version = {0.9.7},
+  note = {Development snapshot},
   url = {https://github.com/turian/torch2fmodel}
 }
 ```
