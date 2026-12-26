@@ -475,7 +475,7 @@ and we report each gap with the release.
 ### Record the CUDA evidence for each device
 
 We keep the original worker log and its SHA-256 with each GPU run. From the
-verify2fmodel checkout on an approved worker with the [release tool](https://github.com/turian/verify2fmodel/blob/09c150afcb68505cbbd8cb1aad3158e7966f6ec2/scripts/release.rs#L1363),
+verify2fmodel checkout on an approved worker with the [release tool](https://github.com/turian/verify2fmodel/blob/09c150afcb68505cbbd8cb1aad3158e7966f6ec2/scripts/release.rs#L1385),
 we check the log digest against the run receipt and apply only that GPU's log
 to the matching entry. We use a fresh output path.
 

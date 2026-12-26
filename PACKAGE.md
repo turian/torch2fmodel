@@ -10,8 +10,9 @@ respect to the estimate.
 **In 0.9.8, rounding no longer decides a gradient where two values tie.** On a
 development build with the same scorer code, CPU and CUDA gradients agreed on our
 sustained test signal on all eight GPUs. A signal whose real differences lie near
-the cut can still give two devices different gradients. No score changes. For clean tones a small real change of the signal can still turn
-the gradient, as [the README warns](https://github.com/turian/torch2fmodel/blob/main/README.md#waveform-gradients).
+the limit for a tie (2⁻⁴⁰ of their size) can still give two devices different
+gradients. No score changes. For clean tones a small real change of the signal
+can still turn the gradient, as [the README warns](https://github.com/turian/torch2fmodel/blob/main/README.md#waveform-gradients).
 
 **Release 0.9.7 added `require_score()`, `score_or_nan` and `profile` to the
 details result.** Releases through 0.9.6 lack them. We continue to pass

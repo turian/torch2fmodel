@@ -790,10 +790,11 @@ even at -72 dBFS.
 
 **Through 0.9.7, the batch and single-clip gradients can differ.** With identical
 stereo channels, rounding could give the gradient of the maximum to one channel.
-The derivative along one direction differed by at most 0.2% in our clips, and by
-2.5% on one nearly equal mono clip ([seed 201516](experiments/precision-search/README.md)).
-From 0.9.8 on, tied channels share the gradient, and we found no difference on 216
-clips with identical channels.
+The derivative along one direction differed by at most 0.2% in
+[our study](experiments/precision-search/README.md), and by up to 9% when we reran
+its clips on the 0.9.7 wheel. It differed by 2.5% on one nearly equal mono clip
+(seed 201516). From 0.9.8 on, tied channels share the gradient, and we found no
+difference beyond rounding on 213 clips with identical channels.
 
 **The gradient can change direction after a tiny step on clean tones.**
 One cause is an estimate that repeats every 1,024 samples.
