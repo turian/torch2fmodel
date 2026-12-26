@@ -169,6 +169,17 @@ changes, whereas samplewise CUDA gradients on the sustained fixture still
 differed from scalar gradients at 41,954–46,720 of 131,072 coordinates across
 eight tested GPUs.
 
+**On `main` rounding no longer chooses the side.** We treat two values as
+[tied when they differ by at most 2⁻⁴⁰ of their size](https://github.com/turian/torch2fmodel/pull/694),
+which is 4,096 rounding units. The absolute value then has a zero derivative, the
+temporal maximum gives each side half, and a level difference has no sign. The
+scores keep every bit. On all eight GPUs the sustained gradient had zero failed
+coordinates. On a tone whose first 1,024 samples we halved, the gradient missed the
+score change over steps of 0.001 PCM units by 6.5 × 10⁻⁴, against 1.8 × 10⁻³
+before. A signal whose real differences lie near the cut can still give two devices
+different gradients. When we moved every power value by up to two rounding
+units, these differences moved by at most 8 units, so the cut leaves a wide margin.
+
 For a fresh comparison, enable the optional timing study in the
 [waveform workflow](../.github/workflows/waveform-score.yml).
 The [benchmark](../experiments/batch/timing.py) separates forward and

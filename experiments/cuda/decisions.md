@@ -145,8 +145,17 @@ failures. We keep the `FAIL` and the tolerance.
 
 **What this means for users:** where an estimate nearly equals its reference, or
 repeats from frame to frame, do not rely on individual gradient samples on any device.
-We have not run this comparison on a GPU since 0.9.6, or repeated the sign
-replacement above on that wheel.
+We have not repeated the sign replacement above since 0.9.5.
+
+## What changed after 0.9.7?
+
+The sign replacement showed that rounding alone chose the gradient. We now treat two
+values within 2⁻⁴⁰ of each other as [tied on every device](https://github.com/turian/torch2fmodel/pull/694).
+A tied absolute value has a zero derivative, a tied maximum gives each side half, and a
+tied level difference is exactly zero. On a development wheel all eight GPUs passed the
+sustained gradient with zero failed coordinates and all five frozen cases. The signs in
+the envelope change and the modulation difference still differ between devices, and they
+no longer reach the gradient.
 
 ## Replay
 

@@ -78,6 +78,15 @@ class TieTests(unittest.TestCase):
         tangent = torch.func.jvp(lambda x: temporal._tied_abs(x - one, one), (a.detach(),), (one,))[1]
         self.assertEqual(tangent.tolist(), [0.0, 0.0, 1.0])
 
+    def test_a_small_difference_that_is_not_rounding_keeps_its_derivative(self):
+        # Every scale follows the signal, so a quiet band is not mistaken for a tie.
+        for level in (1.0, 1e-20, 1e-100):
+            ref = torch.tensor([level, level], dtype=torch.float64)
+            test = (ref * torch.tensor([1 + 1e-9, 1 + 2.0**-50], dtype=torch.float64)).requires_grad_()
+            slope, = torch.autograd.grad(modulation._pattern_difference(test, ref, ref, ref).sum(), test)
+            self.assertGreater(slope[0].item(), 0.4)
+            self.assertEqual(slope[1].item(), 0.0)
+
     def test_rounding_does_not_change_the_gradient(self):
         _, expected = _gradient_under_rounding(None)
         self.assertGreater(expected.abs().max().item(), 1e-5)

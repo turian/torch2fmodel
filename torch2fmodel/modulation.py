@@ -217,10 +217,12 @@ class _SafePow03(torch.autograd.Function):
             return _apply(_SafePow03Backward, grad_out, es, out.detach())
 
 
-def _pattern_difference(test: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
-    # A pattern is a change per second over 1 + average / 0.3, so its rounding error scales
-    # with 0.3 times the frame rate even where the pattern itself is almost zero.
-    return _tied_abs(test - ref, 0.3 * (48000 / 1024) * (1 + ref)) / (1 + ref)
+def _pattern_difference(test: torch.Tensor, ref: torch.Tensor, test_average: torch.Tensor,
+                        ref_average: torch.Tensor) -> torch.Tensor:
+    # A pattern is a change per second over 1 + average / 0.3. Rounding moves that change by a
+    # fraction of the average times the frame rate, even where the pattern is almost zero.
+    average = torch.maximum(test_average.detach(), ref_average.detach())
+    return _tied_abs(test - ref, (48000 / 1024) * average / (1 + average / 0.3)) / (1 + ref)
 
 
 def _modulation_stream(es: torch.Tensor, previous: ModulationState,
@@ -244,7 +246,7 @@ def _modulation_detached(ref_es: torch.Tensor, test_es: torch.Tensor,
         relative_level = ref_average / (ref_average + noise_weight)
         weight = relative_level.cumsum(-1)[..., -1]
     test_pattern, next_test = _modulation_stream(test_es, test_state, retention)
-    diff = _pattern_difference(test_pattern, ref_pattern)
+    diff = _pattern_difference(test_pattern, ref_pattern, next_test.average, next_ref.average)
     modulation = (100 / 109) * diff.cumsum(-1)[..., -1]
     return modulation, weight, ref_pattern, test_pattern, next_ref, next_test
 
@@ -252,7 +254,7 @@ def _modulation_detached(ref_es: torch.Tensor, test_es: torch.Tensor,
 def _modulation(es, previous, retention, noise_weight):
     pattern, state = _modulation_stream(es, previous, retention)
     ref, test = pattern.unbind(0)
-    diff = _pattern_difference(test, ref)
+    diff = _pattern_difference(test, ref, state.average[1], state.average[0])
     modulation = (100 / 109) * diff.cumsum(-1)[..., -1]
     ref_average = state.average[0]
     relative_level = ref_average / (ref_average + noise_weight)

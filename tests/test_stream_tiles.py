@@ -90,9 +90,9 @@ class StreamTileTests(unittest.TestCase):
             # Dropping the state carried between tiles must be noticed.
             broken = _by_tile(ref_es, source, temporal, modulation, 16, carry=0)
             self.assertFalse(torch.allclose(broken[1], expected[1], rtol=1e-6, atol=0))
-            # At a tie, torch.maximum splits the gradient. A strict comparison does not.
+            # At a tie, _tied_maximum splits the gradient. A strict comparison does not.
             y = source.clone().requires_grad_()
-            with patch.object(torch, "maximum", lambda a, b: torch.where(a > b, a, b)):
+            with patch.object(batch, "_tied_maximum", lambda a, b: torch.where(a > b, a, b)):
                 strict = _by_tile(ref_es, y, temporal, modulation, 16)
             torch.testing.assert_close(strict[1], expected[1], rtol=1e-13, atol=0)
             self.assertFalse(torch.allclose(gradient(strict, y), wanted, rtol=1e-6, atol=1e-6))
@@ -131,7 +131,7 @@ class StreamTileTests(unittest.TestCase):
         self.assertGreater(tiles.call_count, 2)
         for mistake in (
             ("average / (average + noise_weight)", "ref_change / (ref_change + noise_weight)"),
-            ("tst_pattern, tst_change, _, tst_filtered, tst_state =", "tst_pattern, tst_change, _, _, tst_state ="),
+            ("tst_pattern, tst_change, tst_average, tst_filtered, tst_state =", "tst_pattern, tst_change, tst_average, _, tst_state ="),
         ):
             with self.subTest(mistake=mistake[1]):
                 self.assertFalse(agrees(run(scorer(mistake))))

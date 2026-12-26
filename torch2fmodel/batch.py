@@ -207,10 +207,11 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, st
                     ref_pattern, ref_change, average, ref_filtered, ref_state = _advance_stream(
                         ref_es, ref_filtered, ref_state, temporal_retention, modulation_retention)
                     weight_tile = _sum_bands(average / (average + noise_weight))
-                tst_pattern, tst_change, _, tst_filtered, tst_state = _advance_stream(
+                tst_pattern, tst_change, tst_average, tst_filtered, tst_state = _advance_stream(
                     tst_es, tst_filtered, tst_state, temporal_retention, modulation_retention)
                 patterns = ref_pattern, tst_pattern
-                mod_tile = (100 / 109) * _sum_bands(_pattern_difference(tst_change, ref_change))
+                mod_tile = (100 / 109) * _sum_bands(
+                    _pattern_difference(tst_change, ref_change, tst_average, average))
             else:
                 ref_patterns, tst_patterns, chunk_mod, chunk_weight = [], [], [], []
                 for ref_instant, tst_instant in zip(ref_es.unbind(1), tst_es.unbind(1), strict=True):
