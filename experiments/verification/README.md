@@ -99,8 +99,8 @@ checks the observations against its own expectations.
   weighted mean and the detection step, the results of a first scoring call inside
   `torch.func.hessian`, and gradients at full-scale samples.
 - `draft_export_first.py` runs `torch.export.draft_export` as the first scoring
-  call of its process, then reports the next eager score and a real total that
-  took it in place.
+  call of its process, with a short clip. It then reports the eager score of a
+  longer clip and a real total that took it in place.
 - `selective_checkpoint_first.py` wraps the first scoring call of its process in
   a selective activation checkpoint that saves one operation, then reports that
   gradient, a second one and one without a checkpoint.

@@ -20,24 +20,28 @@ def _noise(samples, seed):
     return torch.rand(samples, generator=torch.Generator().manual_seed(seed)) - 0.5
 
 
+def _pair(recipe, samples):
+    reference = 0.5 * _noise(samples, recipe["reference_seed"])
+    return reference + 0.4 * _noise(samples, recipe["noise_seed"]), reference
+
+
 def observe_recipe(raw):
-    """Score once after draft_export. Call this before anything else scores in the process."""
-    recipe = load_recipe(raw, "draft-export-first-recipe-v1")
-    reference = 0.5 * _noise(recipe["samples"], recipe["reference_seed"])
-    degraded = reference + 0.4 * _noise(recipe["samples"], recipe["noise_seed"])
+    """Export with a short clip, then score another eagerly. Call this before anything else scores in the process."""
+    recipe = load_recipe(raw, "draft-export-first-recipe-v2")
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         logging.disable(logging.WARNING)
         try:
-            torch.export.draft_export(_Score(), (degraded, reference))
+            torch.export.draft_export(_Score(), _pair(recipe, recipe["export_samples"]))
         finally:
             logging.disable(logging.NOTSET)
-    score = two_f_model(degraded, reference)
+    # The exported program takes no other length. We call the scorer itself.
+    score = two_f_model(*_pair(recipe, recipe["samples"]))
     # A real total that takes the score in place, as an evaluation loop would.
     total = torch.zeros((), dtype=torch.float64)
     total += score
     return {
-        **receipt("draft-export-first-observation-v1", raw),
+        **receipt("draft-export-first-observation-v2", raw),
         "results": {"score_type": type(score).__name__, "score": _bits(score), "total": _bits(total)},
     }
 

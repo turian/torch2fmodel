@@ -1,7 +1,6 @@
 """Observe torch2fmodel in unusual surroundings beside the same ordinary calls, without verdicts."""
 import copy
 from hashlib import sha256
-import json
 from pathlib import Path
 import resource
 import sys
@@ -85,8 +84,12 @@ def observe_transforms(recipe, degraded, reference):
     # Functionalize goes first, so that it meets empty tables in a fresh process.
     rows = []
     for name in recipe["transforms"]:
-        seen, error = _attempt(lambda: inside(name))
-        rows.append({"transform": name, "error": error, "seen": seen, "after": ordinary()})
+        seen = error = message = None
+        try:
+            seen = inside(name)
+        except Exception as exc:
+            error, message = type(exc).__name__, str(exc)[:500]
+        rows.append({"transform": name, "error": error, "message": message, "seen": seen, "after": ordinary()})
     return rows
 
 
@@ -174,7 +177,7 @@ def observe_recorded(transform, checkpointed, degraded, reference):
     calls = {"jvp": lambda: FUNC.jvp(backward, (one,), (one,))[1], "jacfwd": lambda: FUNC.jacfwd(backward)(one)}
     seen, error = _attempt(calls[transform])
     return {"transform": transform, "checkpoint": checkpointed, "error": error,
-            "peak": f64_bits(gradient.abs().max()),
+            "peaks": _bits(gradient.abs().amax(-1)),
             "difference": None if seen is None else f64_bits((seen - gradient).abs().max())}
 
 
@@ -259,7 +262,7 @@ def observe(recipe):
 
 def observe_recipe(raw):
     recipe = load_recipe(raw, "scoring-context-recipe-v1")
-    return {**receipt("scoring-context-observation-v1", raw, torchmetrics=torchmetrics.__version__),
+    return {**receipt("scoring-context-observation-v2", raw, torchmetrics=torchmetrics.__version__),
             "observed": observe(recipe)}
 
 
