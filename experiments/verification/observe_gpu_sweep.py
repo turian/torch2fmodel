@@ -44,7 +44,7 @@ def measure(waves):
         (gradient,) = torch.autograd.grad(out.raw.sum(), degraded)
         columns = {name: getattr(out, name).detach().reshape(-1).tolist()
                    for name in ("raw", "clipped", "avg_mod_diff_1b", "adb_b", "active_frames")}
-        columns["slope"] = (gradient * direction).sum(-1).reshape(-1).tolist()
+        columns["slope"] = (gradient.double() * direction).sum(-1).reshape(-1).tolist()
         rows = [dict(zip(columns, values, strict=True)) for values in zip(*columns.values(), strict=True)]
         return str(out.raw.device), rows
 
