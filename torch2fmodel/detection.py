@@ -4,6 +4,7 @@ from typing import NamedTuple
 import torch
 
 from .excitation import _cpu_pow
+from .temporal import _TIED, _tied_maximum
 
 
 class PooledDetection(NamedTuple):
@@ -55,8 +56,12 @@ def _product_with_zero(factors):
 
 
 def _pool_detection(probability, steps):
-    p = probability.amax(dim=-2)
-    q = steps.amax(dim=-2)
+    if probability.size(-2) == 1:
+        p, q = probability[..., 0, :], steps[..., 0, :]
+    else:
+        # A probability is 1 minus a power, so its rounding error is a fraction of 1.
+        p = _tied_maximum(*probability.unbind(-2), torch.ones_like(probability[..., 0, :]))
+        q = _tied_maximum(*steps.unbind(-2))
     # McGill rounds the complement before the reducer's strict Pc > 0.5 test.
     factors = 1 - p
     # PyTorch's forward rule for cumprod divides by each factor, so a probability of exactly 1
@@ -87,6 +92,9 @@ def _detection(reference, test, pool=_pool_detection, *, straight_through=False)
     ref_db = 10 * torch.log10(reference)
     test_db = 10 * torch.log10(test)
     signed_db = ref_db - test_db
+    # Rounding decides the sign of a smaller difference, so devices can disagree about it. Such
+    # a band has zero probability and zero steps either way, so this changes no feature.
+    signed_db = torch.where(signed_db.abs() > 10 * _TIED, signed_db, 0.0)
     ref_louder = signed_db > 0
     level = torch.where(ref_louder, 0.3 * ref_db + 0.7 * test_db, test_db)
     # Give the inactive power expression a positive operand for autograd.

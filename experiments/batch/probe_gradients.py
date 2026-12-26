@@ -59,9 +59,10 @@ def sustained_gate(scalar, multi, branches):
         raise ValueError(f"Unexpected sustained branch changes: {sorted(unexpected)}")
     if metrics["ADBB"]["failed"]:
         raise ValueError("Sustained ADBB gradient changed")
-    if metrics["raw"]["failed"] and not (metrics["AvgModDiff1B"]["failed"] and
-                                         branches.keys() & {"modulation difference", "envelope change"}):
-        raise ValueError("Unexplained sustained raw-gradient difference")
+    # A sign that rounding decides has a zero derivative, so it no longer excuses a difference.
+    for key in ("AvgModDiff1B", "raw"):
+        if metrics[key]["failed"]:
+            raise ValueError(f"Sustained {key} gradient changed: {metrics[key]}")
     return metrics
 
 

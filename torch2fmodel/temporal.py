@@ -9,6 +9,30 @@ from ._basic_bands import BANDS_HZ
 from .reducers import _building_table, _exit_inference, _CudaTableCache, _cuda_device_guard, _is_functorch_wrapped, _normalize_device, _uncached_under_transforms
 
 
+# We treat two values as tied when they differ by less than this fraction of their size.
+# Rounding alone then decides which is larger, so CPUs and GPUs can disagree about it.
+_TIED = 2.0 ** -40
+
+
+def _tied_abs(difference: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
+    """Return difference.abs(), with a zero derivative where the two terms are tied."""
+    magnitude = difference.abs()
+    return torch.where(magnitude > _TIED * scale, magnitude, magnitude.detach())
+
+
+def _tied_maximum(a: torch.Tensor, b: torch.Tensor, scale: torch.Tensor | None = None) -> torch.Tensor:
+    """Return torch.maximum(a, b) for a, b >= 0, with half the derivative each where they are tied.
+
+    PyTorch does the same where they are equal. Values are tied within a fraction of scale,
+    or of the maximum by default. The maximum of two nonnegative values is at most twice
+    their mean, so subtracting the mean and adding it again returns the exact maximum.
+    """
+    larger = torch.maximum(a, b)
+    scale = larger if scale is None else scale
+    mean = 0.5 * a + 0.5 * b
+    return torch.where((a - b).abs() > _TIED * scale, larger, mean + (larger - mean).detach())
+
+
 class TemporalSpread(NamedTuple):
     pattern: torch.Tensor
     filtered: torch.Tensor
@@ -109,5 +133,5 @@ def temporal_spread(excitation: torch.Tensor, previous: torch.Tensor,
 def _temporal_spread(excitation, previous, retention):
     filtered = retention * previous + (1.0 - retention) * excitation
     zero_ret_pattern = torch.where(previous > excitation, filtered, excitation)
-    pattern = torch.where(retention == 0, zero_ret_pattern, torch.maximum(filtered, excitation))
+    pattern = torch.where(retention == 0, zero_ret_pattern, _tied_maximum(filtered, excitation))
     return TemporalSpread(pattern, filtered)

@@ -175,7 +175,11 @@ over signed PCM16 samples, from −32,768 to 32,767.
 - **Identical inputs can lose to a changed prediction.** The normalized
   interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
   identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
-- **CUDA batching can change gradients on tie-sensitive signals.** In
+- **In every release so far, CUDA batching can change gradients on tie-sensitive signals.**
+  On `main` we [fixed this and the detector signs below](https://github.com/turian/torch2fmodel/pull/694): a difference that
+  rounding decides now has a zero derivative and no sign, and the sustained gradients
+  and all five frozen cases passed on eight GPUs. Two channels that agree up to rounding
+  now share the gradient of their maximum. In
   [0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6),
   as in 0.9.3 through 0.9.5, full sustained CPU gradients passed with 0 failed coordinates
   and 0 branch changes. Samplewise CUDA gradients differed from scalar
@@ -796,16 +800,21 @@ One cause is an estimate that repeats every 1,024 samples.
 The score takes the absolute value of the change between frames, and an exact
 repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
 10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
+On `main`, two values within 2⁻⁴⁰ of each other count as tied, and the absolute
+value then has a zero derivative. Rounding alone no longer changes these
+gradients, but a real change of the signal above that size still can.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
 vibrato tones, after random noise smaller than one 16-bit step. Broadband
 noise did not. On six sine, harmonic and vibrato signals, we traced this to
 [sign flips in two absolute values and, at larger noise, the squaring of the spectrum](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones).
+The gradient is the correct derivative there. The score has many kinks close together
+in nearly silent bands, so higher precision does not help. At half amplitude, a step of
+10⁻⁶ RMS along the gradient already lowered the score on each of the six.
 Avoid relying on
 individual gradient samples for such signals. For exact repeats, we
 [kept PyTorch's gradient](https://github.com/turian/torch2fmodel/issues/335).
 One alternative took about 2.5 times as long in our instrumented run and still
-jumped. Ignoring near-ties smooths this example, but we have not tested how
-that affects training.
+jumped. We have not tested how our tie rule affects training.
 
 **The gradient does not know pitch.** For 1,000 random pairs of sine tones, it
 pointed toward the target pitch in 50%, the same as guessing. Many audio

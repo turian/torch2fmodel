@@ -54,6 +54,19 @@ def _by_tile(ref_es, tst_es, temporal, modulation, size, *, carry=1):
     return [rp, tp, rc, tc, ra]
 
 
+def tile_scorer(*edits):
+    """Return a copy of batch.py that takes the CUDA branch on every device."""
+    text = Path(batch.__file__).read_text()
+    for old, new in (('if device.type == "cuda" and (_temporal', "if (_temporal"), *edits):
+        if text.count(old) != 1:
+            raise AssertionError(f"expected {old!r} once")
+        text = text.replace(old, new)
+    module = types.ModuleType("torch2fmodel._forced_tiles")
+    module.__package__ = "torch2fmodel"
+    exec(compile(text, "forced_tiles", "exec"), module.__dict__)
+    return module
+
+
 class StreamTileTests(unittest.TestCase):
     def test_tiles_match_the_per_frame_stages(self):
         for device in DEVICES:
@@ -90,27 +103,15 @@ class StreamTileTests(unittest.TestCase):
             # Dropping the state carried between tiles must be noticed.
             broken = _by_tile(ref_es, source, temporal, modulation, 16, carry=0)
             self.assertFalse(torch.allclose(broken[1], expected[1], rtol=1e-6, atol=0))
-            # At a tie, torch.maximum splits the gradient. A strict comparison does not.
+            # At a tie, _tied_maximum splits the gradient. A strict comparison does not.
             y = source.clone().requires_grad_()
-            with patch.object(torch, "maximum", lambda a, b: torch.where(a > b, a, b)):
+            with patch.object(batch, "_tied_maximum", lambda a, b: torch.where(a > b, a, b)):
                 strict = _by_tile(ref_es, y, temporal, modulation, 16)
             torch.testing.assert_close(strict[1], expected[1], rtol=1e-13, atol=0)
             self.assertFalse(torch.allclose(gradient(strict, y), wanted, rtol=1e-6, atol=1e-6))
 
     def test_tile_branch_of_the_scorer_on_cpu(self):
         """Force the CUDA branch on CPU, so that CI without a GPU checks its wiring."""
-        source = Path(batch.__file__).read_text()
-
-        def scorer(*edits):
-            text = source
-            for old, new in (('if device.type == "cuda" and (_temporal', "if (_temporal"), *edits):
-                self.assertEqual(text.count(old), 1, old)
-                text = text.replace(old, new)
-            module = types.ModuleType("torch2fmodel._forced_tiles")
-            module.__package__ = "torch2fmodel"
-            exec(compile(text, "forced_tiles", "exec"), module.__dict__)
-            return module
-
         g = torch.Generator().manual_seed(13)
         reference = torch.randint(-10000, 10001, (2, 2, 1024 * 40 + 2048), dtype=torch.int16, generator=g)
         reference[1, :, 1024 * 30:] = 0  # The second clip ends early and leaves the batch.
@@ -125,16 +126,16 @@ class StreamTileTests(unittest.TestCase):
             return all(torch.allclose(a, e, rtol=1e-6, atol=1e-10) for a, e in zip(actual, expected, strict=True))
 
         expected = run(batch)
-        forced = scorer()
+        forced = tile_scorer()
         with patch.object(forced, "_advance_stream", wraps=forced._advance_stream) as tiles:
             self.assertTrue(agrees(run(forced)))
         self.assertGreater(tiles.call_count, 2)
         for mistake in (
             ("average / (average + noise_weight)", "ref_change / (ref_change + noise_weight)"),
-            ("tst_pattern, tst_change, _, tst_filtered, tst_state =", "tst_pattern, tst_change, _, _, tst_state ="),
+            ("tst_pattern, tst_change, tst_average, tst_filtered, tst_state =", "tst_pattern, tst_change, tst_average, _, tst_state ="),
         ):
             with self.subTest(mistake=mistake[1]):
-                self.assertFalse(agrees(run(scorer(mistake))))
+                self.assertFalse(agrees(run(tile_scorer(mistake))))
 
     def test_replacing_a_stage_routes_every_frame_through_it(self):
         g = torch.Generator().manual_seed(11)

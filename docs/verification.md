@@ -325,8 +325,9 @@ We check NaN, infinity and over-budget rejection separately.
 
 We record the operands at the largest absolute gradient error and at the
 largest excess over the elementwise tolerance. We check both, the peak
-magnitudes and the reported failure count for consistency. An explained
-sustained tie still carries a full-vector `FAIL`. The experiment checks every
+magnitudes and the reported failure count for consistency. Since we gave
+[tied differences a zero derivative](https://github.com/turian/torch2fmodel/pull/694), a changed sign
+no longer excuses a sustained gradient difference, and the experiment fails on one. The experiment checks every
 coordinate and precursor frame. The collector can verify the recorded extrema
 and their limits but cannot reconstruct every element from those summaries.
 The [archived 0.9.4 experiment](https://github.com/turian/torch2fmodel/actions/runs/50313467236/job/155197687268)

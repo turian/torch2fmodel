@@ -55,6 +55,10 @@ checks the observations against its own expectations.
   `torch.export.draft_export` and reports the first and second derivatives of
   the program beside the eager ones. It also emits eager scores at nearby
   points, so the verifier can form a finite difference.
+- `tie_gradients.py` moves every power value by up to two rounding units and reports
+  the score and its gradient each time. It also reports how far this noise moves each
+  difference that the absolute values and maxima of the tie rule read, how many level
+  differences change sign, and scores after finite steps. It does not measure how far two devices differ.
 - `nested_forward_mode.py` emits the Hessian of the weighted mean behind
   `AvgModDiff1B` in all four orders of forward and reverse mode.
 - `pooled_detection.py` emits the Hessians of the pooled detection probability,
