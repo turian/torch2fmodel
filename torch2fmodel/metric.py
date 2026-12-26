@@ -1,5 +1,6 @@
 """Stateful 2f quality metric built on TorchMetrics."""
 
+from collections import OrderedDict
 from collections.abc import Callable, KeysView, Mapping
 from contextlib import AbstractContextManager, nullcontext
 import copy
@@ -54,6 +55,10 @@ def _outside_selective_checkpoint() -> AbstractContextManager[Any]:
     if any(isinstance(mode, _SELECTIVE_CHECKPOINT_MODES) for mode in _get_current_dispatch_mode_stack()):
         return _outside_dispatch_modes()
     return nullcontext()
+
+
+# If a release drops this private helper, assume that a transform is active.
+_transforms_active = getattr(torch._C, "_are_functorch_transforms_active", lambda: True)
 
 
 def _isolated(method: Callable) -> Callable:
@@ -225,6 +230,37 @@ class _ScopedDefaults(dict[str, Any]):
 
     def __reduce__(self) -> tuple[Any, ...]:
         return (_ScopedDefaults, (self._scope, dict(self)))
+
+
+class _CopiedOutsideTransforms(dict[str, Any]):
+    """Metric state that ``copy.deepcopy`` copies outside every ``torch.func`` transform.
+
+    Inside ``torch.func.functionalize`` PyTorch copies a tensor to arbitrary values. We wrap the
+    state because ``__deepcopy__`` on the metric would also run for ``torch.compile(metric)``,
+    which forwards it, and would bypass a subclass's own ``__reduce__``.
+    """
+
+    __slots__ = ("_state",)
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        super().__init__(state)
+        self._state = state
+
+    @_isolated
+    def __deepcopy__(self, memo: dict[int, Any]) -> dict[str, Any]:
+        # We copy our own items, because a subclass may have edited them in place. We leave the
+        # state alone, because it may be the metric's own __dict__, and take only its type.
+        if id(self._state) in memo:
+            return memo[id(self._state)]
+        empty = copy.copy(self._state)
+        empty.clear()
+        result = memo[id(self._state)] = copy.deepcopy(empty, memo)
+        for key, value in self.items():
+            result[copy.deepcopy(key, memo)] = copy.deepcopy(value, memo)
+        return result
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return OrderedDict, (dict(self),)
 
 
 class _RestoreOnError:
@@ -455,6 +491,20 @@ class TwoFModel(Metric):
         super().__setstate__(state)
         # Metrics pickled by 0.9.4 or earlier have plain defaults.
         self._scope_defaults()
+
+    # Compiled code must not trace either copy: before PyTorch 2.12 it can then lose a gradient.
+    @_compiler_disable
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        # clone(), copy.deepcopy() and a parent's copy all take the state from here.
+        reduced = super().__reduce_ex__(protocol)
+        if _transforms_active() and isinstance(reduced, tuple) and len(reduced) > 2 and isinstance(reduced[2], dict):
+            return (*reduced[:2], _CopiedOutsideTransforms(reduced[2]), *reduced[3:])
+        return reduced
+
+    @_compiler_disable
+    @_isolated
+    def state_dict(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return super().state_dict(*args, **kwargs)
 
     def _copy_state_dict(self) -> dict[str, Any]:
         # A snapshot must hold the current totals. Selective checkpointing would

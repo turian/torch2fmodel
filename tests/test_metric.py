@@ -8,6 +8,7 @@ import pickle
 import platform
 import re
 import shutil
+import threading
 import unittest
 from unittest.mock import patch
 import warnings
@@ -111,6 +112,133 @@ class AudioMetric(unittest.TestCase):
                     if not pairs:
                         metric.update(test, ref)
                     self.assertAlmostEqual(metric.compute().numpy().item(), score)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_copies_made_inside_a_transform_hold_the_totals(self):
+        def filled():
+            metric = twof.TwoFModel()
+            metric.persistent(True)
+            metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+            return metric
+
+        def same(copied):
+            return copied
+
+        def loaded(state):
+            parent = torch.nn.ModuleDict({"metric": twof.TwoFModel()})
+            parent.load_state_dict(state)
+            return parent["metric"]
+
+        def parent(metric):
+            return torch.nn.ModuleDict({"metric": metric})
+
+        # What runs inside the transform, and what then makes its result a metric.
+        copies = {
+            "deepcopy": (copy.deepcopy, same),
+            "clone": (lambda m: m.clone(), same),
+            "state_dict": (lambda m: m.state_dict(prefix="metric."), loaded),
+            "parent deepcopy": (lambda m: copy.deepcopy(parent(m))["metric"], same),
+            "parent state_dict": (lambda m: parent(m).state_dict(), loaded),
+            "collection clone": (lambda m: torchmetrics.MetricCollection({"metric": m}).clone()["metric"], same),
+        }
+        one = torch.ones((), dtype=torch.float64)
+        transforms = {
+            "functionalize": lambda f: torch.func.functionalize(f)(one),
+            "grad": lambda f: torch.func.grad(f)(one),
+            "jvp": lambda f: torch.func.jvp(f, (one,), (one,)),
+            "vmap": lambda f: torch.func.vmap(f)(one[None]),
+        }
+        for transform_name, transform in transforms.items():
+            for name, (make, finish) in copies.items():
+                with self.subTest(transform=transform_name, copy=name):
+                    metric, made = filled(), []
+
+                    def body(value):
+                        made.append(make(metric))
+                        return value * 2
+
+                    transform(body)
+                    copied = finish(made[0])
+                    for state in (copied.sum_score, copied.total, *copied._defaults.values()):
+                        self.assertFalse(torch._C._functorch.is_functorch_wrapped_tensor(state))
+                    self.assertEqual((copied.sum_score.item(), copied.total.item()), (150.0, 2))
+                    self.assertEqual([default.item() for default in copied._defaults.values()], [0, 0])
+                    # The copy owns its totals, and works as a metric.
+                    copied.merge_state(metric)
+                    self.assertEqual((metric.total.item(), copied.total.item()), (2, 4))
+                    self.assertEqual(copied.compute().item(), 75.0)
+        first, second = copy.deepcopy([metric, metric])
+        self.assertIs(first, second)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_a_subclass_decides_how_it_is_copied(self):
+        class Locked(twof.TwoFModel):
+            def __init__(self):
+                super().__init__()
+                self.lock = threading.Lock()
+
+            def __reduce__(self):
+                return Locked, ()
+
+        class Tagged(twof.TwoFModel):
+            def __new__(cls, tag):
+                return super().__new__(cls)
+
+            def __init__(self, tag):
+                super().__init__()
+
+            def __getnewargs__(self):
+                return ("tag",)
+
+        class Rebuilt(twof.TwoFModel):
+            def __getstate__(self):
+                return {key: value for key, value in super().__getstate__().items() if key != "lock"}
+
+            def __setstate__(self, state):
+                super().__setstate__({**state, "lock": threading.Lock()})
+
+        class Edited(twof.TwoFModel):
+            def __init__(self):
+                super().__init__()
+                self.lock = threading.Lock()
+
+            def __reduce_ex__(self, protocol):
+                reduced = super().__reduce_ex__(protocol)
+                del reduced[2]["lock"]
+                reduced[2]["mark"] = 1
+                return reduced
+
+        for metric in (Locked(), Tagged("tag"), Rebuilt(), Edited()):
+            metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+            total = 0 if type(metric) is Locked else 2
+            made = [copy.deepcopy(metric)]
+            torch.func.functionalize(lambda value: made.append(copy.deepcopy(metric)) or value)(torch.ones(()))
+            for where, copied in zip(("outside", "inside functionalize"), made):
+                with self.subTest(type(metric).__name__, where=where):
+                    self.assertEqual((type(copied), copied.total.item()), (type(metric), total))
+                    self.assertEqual(hasattr(copied, "lock"), type(metric) not in (Tagged, Edited))
+                    self.assertEqual(hasattr(copied, "mark"), type(metric) is Edited)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_copying_a_live_state_leaves_the_metric_alone(self):
+        class Live(twof.TwoFModel):
+            def __getstate__(self):
+                return self.__dict__
+
+        metric = Live()
+        metric.own_state = metric.__dict__
+        total = torch.tensor(9)
+
+        def body(value):
+            state = metric.__reduce_ex__(4)[2]
+            metric.total = total
+            metric.added = True
+            copied = copy.deepcopy(state)
+            self.assertIs(copied["own_state"], copied)
+            return value
+
+        torch.func.functionalize(body)(torch.ones(()))
+        self.assertEqual((metric.total.item(), hasattr(metric, "added")), (9, True))
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_joint_channels_argument_order_and_backward(self):
