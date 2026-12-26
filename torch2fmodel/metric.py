@@ -1,5 +1,6 @@
 """Stateful 2f quality metric built on TorchMetrics."""
 
+from collections import OrderedDict
 from collections.abc import Callable, KeysView, Mapping
 from contextlib import AbstractContextManager, nullcontext
 import copy
@@ -54,6 +55,10 @@ def _outside_selective_checkpoint() -> AbstractContextManager[Any]:
     if any(isinstance(mode, _SELECTIVE_CHECKPOINT_MODES) for mode in _get_current_dispatch_mode_stack()):
         return _outside_dispatch_modes()
     return nullcontext()
+
+
+# If a release drops this private helper, assume that a transform is active.
+_transforms_active = getattr(torch._C, "_are_functorch_transforms_active", lambda: True)
 
 
 def _isolated(method: Callable) -> Callable:
@@ -225,6 +230,28 @@ class _ScopedDefaults(dict[str, Any]):
 
     def __reduce__(self) -> tuple[Any, ...]:
         return (_ScopedDefaults, (self._scope, dict(self)))
+
+
+class _CopiedOutsideTransforms(dict[str, Any]):
+    """Metric state that ``copy.deepcopy`` copies outside every ``torch.func`` transform.
+
+    Inside ``torch.func.functionalize`` PyTorch copies a tensor to arbitrary values. We wrap the
+    state because ``__deepcopy__`` on the metric would also run for ``torch.compile(metric)``,
+    which forwards it, and would bypass a subclass's own ``__reduce__``.
+    """
+
+    __slots__ = ("_state",)
+
+    def __init__(self, state: dict[str, Any]) -> None:
+        super().__init__(state)
+        self._state = state
+
+    @_isolated
+    def __deepcopy__(self, memo: dict[int, Any]) -> dict[str, Any]:
+        return copy.deepcopy(self._state, memo)
+
+    def __reduce__(self) -> tuple[Any, ...]:
+        return OrderedDict, (dict(self),)
 
 
 class _RestoreOnError:
@@ -456,15 +483,12 @@ class TwoFModel(Metric):
         # Metrics pickled by 0.9.4 or earlier have plain defaults.
         self._scope_defaults()
 
-    # PyTorch copies a tensor to arbitrary values inside torch.func.functionalize, so we
-    # make both copies outside every transform. Without __deepcopy__, copy.deepcopy()
-    # would take the same steps inside it. clone() and a parent's copy come here too.
-    @_isolated
-    def __deepcopy__(self, memo: dict[int, Any]) -> "TwoFModel":
-        copied = type(self).__new__(type(self))
-        memo[id(self)] = copied
-        copied.__setstate__(copy.deepcopy(self.__getstate__(), memo))
-        return copied
+    def __reduce_ex__(self, protocol: Any) -> Any:
+        # clone(), copy.deepcopy() and a parent's copy all take the state from here.
+        reduced = super().__reduce_ex__(protocol)
+        if _transforms_active() and isinstance(reduced, tuple) and len(reduced) > 2 and isinstance(reduced[2], dict):
+            return (*reduced[:2], _CopiedOutsideTransforms(reduced[2]), *reduced[3:])
+        return reduced
 
     @_isolated
     def state_dict(self, *args: Any, **kwargs: Any) -> dict[str, Any]:

@@ -8,6 +8,8 @@ import pickle
 import platform
 import re
 import shutil
+import sys
+import threading
 import unittest
 from unittest.mock import patch
 import warnings
@@ -168,6 +170,61 @@ class AudioMetric(unittest.TestCase):
                     self.assertEqual(copied.compute().item(), 75.0)
         first, second = copy.deepcopy([metric, metric])
         self.assertIs(first, second)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    @unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on 3.15+")
+    def test_a_copied_compiled_metric_stays_compiled(self):
+        metric = twof.TwoFModel()
+        metric.persistent(True)
+        metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+        compiled = torch.compile(metric, backend="eager")
+        parent = torch.nn.ModuleDict({"metric": compiled})
+        with self.subTest("alone"):
+            self.assertIs(type(copy.deepcopy(compiled)), type(compiled))
+        for name, copied in (("parent", copy.deepcopy(parent)),
+                             ("AveragedModel", torch.optim.swa_utils.AveragedModel(parent).module)):
+            with self.subTest(name):
+                self.assertIs(type(copied["metric"]), type(compiled))
+                copied["metric"].reset()
+                copied.load_state_dict(parent.state_dict())
+                self.assertEqual((copied["metric"].total.item(), copied["metric"].compute().item()), (2, 75.0))
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_a_subclass_decides_how_it_is_copied(self):
+        class Locked(twof.TwoFModel):
+            def __init__(self):
+                super().__init__()
+                self.lock = threading.Lock()
+
+            def __reduce__(self):
+                return Locked, ()
+
+        class Tagged(twof.TwoFModel):
+            def __new__(cls, tag):
+                return super().__new__(cls)
+
+            def __init__(self, tag):
+                super().__init__()
+
+            def __getnewargs__(self):
+                return ("tag",)
+
+        class Rebuilt(twof.TwoFModel):
+            def __getstate__(self):
+                return {key: value for key, value in super().__getstate__().items() if key != "lock"}
+
+            def __setstate__(self, state):
+                super().__setstate__({**state, "lock": threading.Lock()})
+
+        for metric in (Locked(), Tagged("tag"), Rebuilt()):
+            metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+            total = 0 if type(metric) is Locked else 2
+            made = [copy.deepcopy(metric)]
+            torch.func.functionalize(lambda value: made.append(copy.deepcopy(metric)) or value)(torch.ones(()))
+            for where, copied in zip(("outside", "inside functionalize"), made):
+                with self.subTest(type(metric).__name__, where=where):
+                    self.assertEqual((type(copied), copied.total.item()), (type(metric), total))
+                    self.assertEqual(hasattr(copied, "lock"), type(metric) is not Tagged)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_joint_channels_argument_order_and_backward(self):
