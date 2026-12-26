@@ -889,6 +889,16 @@ stateful `TwoFModel` module updates running buffers in place, so it is not a
 `torch.func` transform target. Use `two_f_model` or `two_f_model_details` under
 `torch.func` transforms.
 
+`copy.deepcopy(metric)`, `metric.clone()` and `metric.state_dict()` do give the
+right totals inside a transform, alone or through a parent module or
+`MetricCollection`. Up to 0.9.8, such a copy made inside `torch.func.functionalize`
+held arbitrary totals, usually without an error, because PyTorch's own tensor copy
+does there. Indexing a `MetricCollection` that groups equal metrics, or calling its `items()` or
+`values()`,
+[copies their totals in TorchMetrics](https://github.com/Lightning-AI/torchmetrics/blob/v1.9.0/src/torchmetrics/collections.py#L338-L356),
+which we cannot correct, so do that outside the transform. Unpickle a metric outside it too:
+inside, its totals are right but remain tied to the transform.
+
 Use `torch.compile` for the model and leave the scorer as it is. Our scoring
 and its backward pass always run eagerly, so their values match an eager call.
 
@@ -904,7 +914,10 @@ a whole training step that calls `backward()`. PyTorch then compiles the code
 around the scorer and leaves a graph break at our call. Passing the scorer or
 metric itself to `torch.compile` changes nothing, because it still runs eagerly.
 `torch.compile(..., fullgraph=True)` around our call and `torch.export` are not
-supported, and PyTorch raises an error. Second derivatives do not work through a
+supported, and PyTorch raises an error. This includes copying a metric or calling
+`state_dict()` on one, or on a model that holds one: do that outside the compiled
+or exported code. With `strict=False`, `torch.export`
+accepts `state_dict()` while the metric has its default, non-persistent state. Second derivatives do not work through a
 compiled function, because PyTorch does not support them there. With
 `mode="reduce-overhead"` on CUDA, PyTorch reuses the memory of a compiled
 function's outputs, so call `.clone()` on any output you keep for a later step,

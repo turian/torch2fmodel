@@ -679,6 +679,52 @@ assert warm.any() and same_bits(cold, warm), (cold.abs().sum(), warm.abs().sum()
 """
 
 
+_COPIED_METRIC_SCRIPT = r"""
+import copy
+import torch
+import torch2fmodel as twof
+
+metric = twof.TwoFModel()
+metric.persistent(True)
+metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+
+
+def compiled_metric_stays_compiled():
+    compiled = torch.compile(metric, backend="eager")
+    parent = torch.nn.ModuleDict({"metric": compiled})
+    assert type(copy.deepcopy(compiled)) is type(compiled), "alone"
+    for copied in (copy.deepcopy(parent), torch.optim.swa_utils.AveragedModel(parent).module):
+        assert type(copied["metric"]) is type(compiled), "in a parent"
+        copied["metric"].reset()
+        copied.load_state_dict(parent.state_dict())
+        assert (copied["metric"].total.item(), copied["metric"].compute().item()) == (2, 75.0)
+
+
+def compiled_code_keeps_the_totals_and_the_gradient():
+    for transform, expected in ((torch.func.vmap, 1.0), (torch.func.jacrev, 2.0)):
+        for make in (copy.deepcopy, twof.TwoFModel.state_dict):
+            made = []
+
+            def body(value):
+                squared = (value * value).sum()
+                made.append(make(metric))
+                return squared
+
+            torch._dynamo.reset()
+            try:
+                result = torch.compile(lambda value: transform(body)(value), backend="aot_eager")(torch.ones(3))
+            except RuntimeError as error:  # We refuse a pullback that PyTorch before 2.12 would lose.
+                assert "zero gradient" in str(error) and transform is torch.func.jacrev, error
+                continue
+            assert result.tolist() == [expected] * 3, (transform, make, result)
+            assert (made[0]["total"] if isinstance(made[0], dict) else made[0].total).item() == 2
+
+
+import sys
+globals()[sys.argv[1]]()
+"""
+
+
 class TestCompileContract(unittest.TestCase):
     def test_import_and_eager_calls_do_not_load_dynamo_or_mutate_warnings(self):
         _run_compile_subprocess(_IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT)
@@ -791,6 +837,16 @@ class TestCompileContract(unittest.TestCase):
     )
     def test_aot_eager_fullgraph_and_twofmodel_boundary(self):
         _run_compile_subprocess(_AOT_EAGER_AND_FULLGRAPH_SCRIPT)
+
+    @unittest.skipUnless(_HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    @unittest.skipIf(
+        sys.version_info >= (3, 15),
+        "torch.compile is not supported on Python 3.15+",
+    )
+    def test_copied_metric_with_torch_compile(self):
+        for check in ("compiled_metric_stays_compiled", "compiled_code_keeps_the_totals_and_the_gradient"):
+            with self.subTest(check):
+                _run_compile_subprocess(_COPIED_METRIC_SCRIPT, check)
 
     @unittest.skipIf(
         sys.version_info >= (3, 15),
