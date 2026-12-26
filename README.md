@@ -14,10 +14,10 @@ Scoring runs in `float64` on CPU or GPU, accepts batches and provides experiment
 branch-conditioned [waveform gradients](#waveform-gradients).
 [verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies selected discrete rules of the model.
 
-This README describes torch2fmodel 0.9.8, which changes gradients and no scores.
+This README describes torch2fmodel [0.9.8](https://github.com/turian/torch2fmodel/releases/tag/v0.9.8),
+the latest published version, which changes gradients and no scores.
 In 0.9.7 and earlier, [rounding can choose the gradient](docs/support-matrix.md#which-published-results-are-wrong-in-097)
-where two values tie. The [latest qualification report](docs/support-matrix.md) covers
-[0.9.7](https://github.com/turian/torch2fmodel/releases/tag/v0.9.7), and we link the report
+where two values tie. We list [where we tested 0.9.8](docs/support-matrix.md), and we link the report
 of each later version from its [release notes](https://github.com/turian/torch2fmodel/releases).
 
 Since 0.9.7 the details result has `require_score()`, `score_or_nan` and
@@ -137,9 +137,9 @@ verification of their specifications or reference code.
 
 ## Our contribution
 
-In 0.9.7, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
+In 0.9.8, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
 to three decimal places on CPU and on each of eight tested CUDA GPUs.
-Releases 0.9.2 through 0.9.6 matched them too. This match verifies numerical
+Releases 0.9.2 through 0.9.7 matched them too. This match verifies numerical
 parity with the AudioLabs reference table. It does not test generalization
 to unseen audio.
 
@@ -150,9 +150,10 @@ Batch-1 A100 trailed one-thread CPU (`28.1 clips/s`). That study timed no
 native C or Rust scorer.
 
 [Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
-passed with fixed branches. In 0.9.3 through 0.9.7, full sustained CPU gradients
-passed with zero failed coordinates. Sustained CUDA gradients still differed
-beyond tolerance at 41,954–46,720 of 131,072 coordinates across eight GPUs.
+passed with fixed branches. In 0.9.3 through 0.9.8, full sustained CPU gradients
+passed with zero failed coordinates. In 0.9.8, sustained CUDA gradients passed too,
+on all eight GPUs. In 0.9.3 through 0.9.7 they differed
+beyond tolerance at 41,954–46,720 of 131,072 coordinates.
 In 0.9.2, CPU also passed with zero failed coordinates, and CUDA differed at
 46,063–47,412 of 131,072 coordinates.
 
@@ -179,7 +180,10 @@ over signed PCM16 samples, from −32,768 to 32,767.
 - **Through 0.9.7, CUDA batching can change gradients on tie-sensitive signals.**
   In 0.9.8 we [fixed this and the detector signs below](https://github.com/turian/torch2fmodel/pull/694): a difference that
   rounding decides now has a zero derivative and no sign. The sustained gradients
-  and all five frozen cases passed on eight GPUs with a development build of that fix.
+  and all five frozen cases passed on eight GPUs in the
+  [0.9.8 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.8/results/torch2fmodel/0.9.8/cuda.json).
+  A signal whose real differences lie near the limit for a tie can still give two
+  devices different gradients, so the CPU remains our reference.
   Two channels that agree up to rounding now share the gradient of their maximum. In
   [0.9.7](https://github.com/turian/verify2fmodel/tree/v0.9.7/results/torch2fmodel/0.9.7),
   as in 0.9.3 through 0.9.6, full sustained CPU gradients passed with 0 failed coordinates
@@ -1128,17 +1132,19 @@ We implement the [April 2020 AudioLabs recalibration](https://www.audiolabs-erla
 with the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
 v2, 2003; derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in
 2023).
-For [the published 0.9.7 files](https://pypi.org/project/torch2fmodel/0.9.7/#files),
-the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.7/results/torch2fmodel/0.9.7)
+For [the published 0.9.8 files](https://pypi.org/project/torch2fmodel/0.9.8/#files),
+the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.8/results/torch2fmodel/0.9.8)
 identifies both archives, the source and verifier commits, and the tested
 environments. The wheel and source distribution each passed 46 quickstart
-examples and a check of all 17 installed modules. The report does not cover 0.9.8.
+examples and a check of all 17 installed modules.
 
 On CPU, scalar and batch scores differed from McGill by less than 2.14 × 10⁻¹⁴
 points across 182 SASSEC pairs and 210 ODAQ trials. All eight GPUs passed
-SASSEC and six traces. All eight failed the sustained samplewise gradient
-check and three [detector comparisons](#known-limitations-of-torch2fmodel).
+SASSEC, six traces, all five frozen cases and the sustained samplewise gradient
+check, for the first time in a release. That covers three gradients on two signals,
+and [other signals can still differ](#known-limitations-of-torch2fmodel).
 The separate two-L40S run passed 18 device tests. The
+[0.9.7](https://github.com/turian/verify2fmodel/tree/v0.9.7/results/torch2fmodel/0.9.7),
 [0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
 and [0.9.5](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
 reports are separate.
@@ -1155,8 +1161,8 @@ on Torch 2.14.1+cu130. The
 lists the other tested combinations. The installation requirements alone do not
 establish compatibility with every Python and Torch version.
 
-See the [0.9.7 hardware and dependency matrix](docs/support-matrix.md)
-for the tested releases of Torch, driver versions and CUDA gradient failures.
+See the [0.9.8 hardware and dependency matrix](docs/support-matrix.md)
+for the tested releases of Torch, driver versions and CUDA gradient results.
 
 | Qualification check | [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4) | [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3) | [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2) | [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1) | [0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0) |
 | --- | --- | --- | --- | --- | --- |
