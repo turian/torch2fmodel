@@ -392,7 +392,7 @@ both against finite differences.
 Spectral power is calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale
 sine level
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-[`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)). We apply no gain or
+[`torch2fmodel/power.py:16`](torch2fmodel/power.py#L16)). We apply no gain or
 loudness normalization, so a digital gain change shifts masking thresholds and
 scores directly. The return value is clipped to 0–100, with zero gradient on
 the saturation plateau. For raw unclipped scores, per-feature values and
@@ -689,7 +689,7 @@ print(details.has_active_reference.item())  # True when active_frames > 0
   normalization, or downmixing. Spectral power assumes a hardcoded
   **`L_p = 92 dB SPL`** full-scale sine calibration
   ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-  [`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)), so digital gain
+  [`torch2fmodel/power.py:16`](torch2fmodel/power.py#L16)), so digital gain
   directly changes masking thresholds and scores.
 - To start from signed `torch.int16` PCM samples, convert with
   `pcm.to(torch.float64) / 32768.0`. The conversion is exact in IEEE-754
@@ -788,20 +788,19 @@ Above the floor the slope can be tiny, and it can favor silence. The clipped
 score has its own plateau. One example stayed at 0 with zero clipped gradient
 even at -72 dBFS.
 
-**The batch and single-clip gradients can differ.** With identical stereo
-channels, the maximum over channels has a kink, and both gradients are valid
-there. The derivative along one direction differed by at most 0.2% in our clips.
-Rounding also separates the two scorers on one mono clip, by 2.5%
-([seed 201516](experiments/precision-search/README.md), nearly equal to its
-reference). Both derivatives there are more than three times too large, because
-the exact value is close to zero.
+**Through 0.9.7, the batch and single-clip gradients can differ.** With identical
+stereo channels, rounding could give the gradient of the maximum to one channel.
+The derivative along one direction differed by at most 0.2% in our clips, and by
+2.5% on one nearly equal mono clip ([seed 201516](experiments/precision-search/README.md)).
+From 0.9.8 on, tied channels share the gradient, and we found no difference on 216
+clips with identical channels.
 
 **The gradient can change direction after a tiny step on clean tones.**
 One cause is an estimate that repeats every 1,024 samples.
 The score takes the absolute value of the change between frames, and an exact
 repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
 10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
-From 0.9.8 on, two values within 2⁻⁴⁰ of each other count as tied, and the absolute
+From 0.9.8 on, two values within 2⁻⁴⁰ of their size count as tied, and the absolute
 value then has a zero derivative. Rounding alone no longer changes these
 gradients, but a real change of the signal above that size still can.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and

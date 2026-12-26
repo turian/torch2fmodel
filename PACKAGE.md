@@ -7,9 +7,10 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
-**In 0.9.8, rounding no longer decides a gradient where two values tie.** CPU
-and CUDA gradients therefore agree on repeating or near-identical signals. No
-score changes. For clean tones a small real change of the signal can still turn
+**In 0.9.8, rounding no longer decides a gradient where two values tie.** On a
+development build with the same scorer code, CPU and CUDA gradients agreed on our
+sustained test signal on all eight GPUs. A signal whose real differences lie near
+the cut can still give two devices different gradients. No score changes. For clean tones a small real change of the signal can still turn
 the gradient, as [the README warns](https://github.com/turian/torch2fmodel/blob/main/README.md#waveform-gradients).
 
 **Release 0.9.7 added `require_score()`, `score_or_nan` and `profile` to the
@@ -135,7 +136,7 @@ Releases 0.9.2 through 0.9.6 passed an inward gradient here. If you project to
 Spectral power uses a hardcoded
 **`L_p = 92 dB SPL`** full-scale sine calibration
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-[`torch2fmodel/power.py:26`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/power.py#L26))
+[`torch2fmodel/power.py:16`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/power.py#L16))
 with no gain or loudness normalization, so digital gain directly changes
 masking thresholds and scores. Group equal-length clips instead of padding
 shorter clips with trailing zeros. Extra trailing zeros can change the

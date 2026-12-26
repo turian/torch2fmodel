@@ -10,7 +10,7 @@ later superseded by [ITU-R BS.1387-2 (2023)](https://www.itu.int/rec/R-REC-BS.13
 running under GNU Octave with a WAV compatibility adapter. Spectral power is
 calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale sine level
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-[`torch2fmodel/power.py:26`](../torch2fmodel/power.py#L26)) with no gain or
+[`torch2fmodel/power.py:16`](../torch2fmodel/power.py#L16)) with no gain or
 loudness normalization, so digital gain directly shifts masking thresholds and
 scores. The SASSEC corpus (182 ordered pairs sharing 14 references) is the
 AudioLabs / Kastner (2024) calibration table. Reproducing its published scores

@@ -5,10 +5,11 @@ Since 0.9.7 we refuse [some calls that 0.9.6 accepted](PACKAGE.md), because they
 could return a wrong result or lose data. Other scoring code that uses the 0.9.5
 public API needs no migration. **Training code that clamps predictions to 1 gets a
 zero gradient there from 0.9.7 on,** because the score is constant above
-32767/32768. Earlier releases gave such samples an inward gradient. Change the
-clamp to `preds.clamp_(-1, 32767 / 32768)`, as [PACKAGE.md](PACKAGE.md) says. In
-0.9.8 no score changes, but [gradients change where two values tie](PACKAGE.md). We describe how to migrate from 0.9.4 and which versioning
-policy takes effect with `1.0.0`.
+32767/32768. Releases 0.9.2 through 0.9.6 gave such samples an inward gradient.
+Change the clamp to `preds.clamp_(-1, 32767 / 32768)`, as [PACKAGE.md](PACKAGE.md)
+says. In 0.9.8 no score changes, but [gradients change where two values tie](PACKAGE.md).
+We describe how to migrate from 0.9.4 and which versioning policy takes effect
+with `1.0.0`.
 
 > [!WARNING]
 > **torch2fmodel 0.9.5 is a micro release that breaks code written for
