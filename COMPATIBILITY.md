@@ -1,8 +1,10 @@
 # Compatibility and Semantic Versioning Policy
 
-We keep the public API of torch2fmodel 0.9.5 in 0.9.6. Code using the 0.9.5
-public API needs no migration. We describe how to migrate from 0.9.4 and
-which versioning policy takes effect with `1.0.0`.
+We keep the public names and signatures of torch2fmodel 0.9.5 in 0.9.6 and 0.9.7.
+Release 0.9.7 refuses [some calls that 0.9.6 accepted](PACKAGE.md), because they
+could return a wrong result or lose data. Other code using the 0.9.5 public API
+needs no migration. We describe how to migrate from 0.9.4 and which versioning
+policy takes effect with `1.0.0`.
 
 > [!WARNING]
 > **torch2fmodel 0.9.5 is a micro release that breaks code written for

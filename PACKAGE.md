@@ -13,10 +13,19 @@ the estimate first to `two_f_model(preds, target)` and `TwoFModel`. We use
 keyword arguments for `two_f_model_details(reference=target, degraded=preds)`.
 
 **Some calls that 0.9.6 accepted now raise an error,** because they could return
-a wrong result. We refuse `torch.jit.trace`, metric states with a sum above 100
-per example and, before PyTorch 2.12, a compiled Jacobian of the score.
-`load_state_dict()` now raises `RuntimeError` for every invalid state. We list
-[each case](https://github.com/turian/torch2fmodel/blob/main/docs/support-matrix.md).
+a wrong result or lose data without one. The main ones are:
+
+- `torch.jit.trace` of the scorer
+- before PyTorch 2.12, a compiled `torch.func.jacrev` or `torch.func.vjp` of the score
+- loading or merging a metric state whose sum is more than 0.4% above 100 per example
+- `update()`, `merge_state()` and `load_state_dict()` between a manual `sync()`
+  and `unsync()`
+- with `dist_sync_on_step=True`, steps whose ranks are out of step
+
+`load_state_dict()` now raises `RuntimeError` for an invalid state, where 0.9.6
+raised `ValueError` or `TypeError`. The README describes the limits of
+[gradients](https://github.com/turian/torch2fmodel/blob/main/README.md#waveform-gradients) and
+[metrics](https://github.com/turian/torch2fmodel/blob/main/README.md#mixed-precision-distributed-evaluation-and-torchmetrics).
 
 **torch2fmodel 0.9.5 removed the reference-first PCM functions and McGill
 internals from the top-level namespace.** Code written for 0.9.4 that calls
