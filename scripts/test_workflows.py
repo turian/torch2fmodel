@@ -20,9 +20,13 @@ class WorkflowRules(unittest.TestCase):
         # GitHub reports a failure that may continue as a success, and the release checks read that.
         hides = re.compile(r"continue-on-error", re.I)
         self.assertRegex("      - continue-on-error: true\n", hides)
-        for name, text in WORKFLOWS.items():
-            with self.subTest(name):
-                self.assertNotRegex(text, hides)
+        # Composite actions have steps too, and GitHub reads both endings.
+        github = ROOT / ".github"
+        files = [path for path in github.rglob("*.y*ml") if path.parent.parent in (github, github / "actions")]
+        self.assertTrue({"publish.yml", "action.yml"} <= {path.name for path in files})
+        for path in files:
+            with self.subTest(str(path.relative_to(ROOT))):
+                self.assertNotRegex(path.read_text(), hides)
 
     def test_devbox_recipes_name_this_repository(self):
         recipe = (ROOT / "experiments/six-pairs/README.md").read_text()
