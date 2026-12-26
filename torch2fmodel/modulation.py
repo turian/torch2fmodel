@@ -14,7 +14,7 @@ from .reducers import (
     _scale_pow2,
     _scale_pow2_safe,
 )
-from .temporal import mcgill_retention
+from .temporal import _tied_abs, mcgill_retention
 
 
 class ModulationState(NamedTuple):
@@ -217,12 +217,18 @@ class _SafePow03(torch.autograd.Function):
             return _apply(_SafePow03Backward, grad_out, es, out.detach())
 
 
+def _pattern_difference(test: torch.Tensor, ref: torch.Tensor) -> torch.Tensor:
+    # A pattern is a change per second over 1 + average / 0.3, so its rounding error scales
+    # with 0.3 times the frame rate even where the pattern itself is almost zero.
+    return _tied_abs(test - ref, 0.3 * (48000 / 1024) * (1 + ref)) / (1 + ref)
+
+
 def _modulation_stream(es: torch.Tensor, previous: ModulationState,
                        retention: torch.Tensor) -> tuple[torch.Tensor, ModulationState]:
     frames_per_second = 48000 / 1024
     update = 1 - retention
     compressed = _SafePow03.apply(es)
-    difference = (compressed - previous.compressed).abs()
+    difference = _tied_abs(compressed - previous.compressed, torch.maximum(compressed, previous.compressed))
     change = retention * previous.change + (update * frames_per_second) * difference
     average = retention * previous.average + update * compressed
     pattern = change / (1 + average / 0.3)
@@ -238,7 +244,7 @@ def _modulation_detached(ref_es: torch.Tensor, test_es: torch.Tensor,
         relative_level = ref_average / (ref_average + noise_weight)
         weight = relative_level.cumsum(-1)[..., -1]
     test_pattern, next_test = _modulation_stream(test_es, test_state, retention)
-    diff = (test_pattern - ref_pattern).abs() / (1 + ref_pattern)
+    diff = _pattern_difference(test_pattern, ref_pattern)
     modulation = (100 / 109) * diff.cumsum(-1)[..., -1]
     return modulation, weight, ref_pattern, test_pattern, next_ref, next_test
 
@@ -246,7 +252,7 @@ def _modulation_detached(ref_es: torch.Tensor, test_es: torch.Tensor,
 def _modulation(es, previous, retention, noise_weight):
     pattern, state = _modulation_stream(es, previous, retention)
     ref, test = pattern.unbind(0)
-    diff = (test - ref).abs() / (1 + ref)
+    diff = _pattern_difference(test, ref)
     modulation = (100 / 109) * diff.cumsum(-1)[..., -1]
     ref_average = state.average[0]
     relative_level = ref_average / (ref_average + noise_weight)

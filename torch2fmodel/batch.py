@@ -7,7 +7,7 @@ from torch.nn.functional import pad
 
 from .detection import _detection
 from .excitation import _excitation, _excitation_constants
-from .modulation import ModulationState, _SafePow03, _modulation_detached as _modulation
+from .modulation import ModulationState, _SafePow03, _modulation_detached as _modulation, _pattern_difference
 from .power import _calibrated_window, _frame_power
 from .read_plan import McGillReadPlan, _check_sample_rate, mcgill_read_plan
 from .reducers import (
@@ -24,7 +24,7 @@ from .reducers import (
     _uncached_under_transforms,
 )
 from .score import FeatureScore, _compiler_disable, score_from_features
-from .temporal import _basic_retention, _temporal_spread, mcgill_retention
+from .temporal import _basic_retention, _temporal_spread, _tied_abs, _tied_maximum, mcgill_retention
 from .waveform import WaveformFeatures
 
 
@@ -76,7 +76,7 @@ def _advance_stream(es, filtered, state, temporal_retention, modulation_retentio
     update = 1 - modulation_retention
     compressed = _SafePow03.apply(es)
     previous = torch.cat((state.compressed[:, None], compressed[:, :-1]), dim=1)
-    difference = (compressed - previous).abs()
+    difference = _tied_abs(compressed - previous, torch.maximum(compressed, previous))
     inputs = torch.stack(((1.0 - temporal_retention) * es, (update * (48000 / 1024)) * difference,
                           update * compressed), dim=2)
     retention = torch.stack((temporal_retention, modulation_retention, modulation_retention))[:, None]
@@ -87,7 +87,7 @@ def _advance_stream(es, filtered, state, temporal_retention, modulation_retentio
         carries.append(carry)
     spread, change, average = torch.stack(carries, dim=1).unbind(2)
     # Basic retention is positive in every band, so _temporal_spread takes its maximum.
-    pattern = torch.maximum(spread, es)
+    pattern = _tied_maximum(spread, es)
     return (pattern, change / (1 + average / 0.3), average, spread[:, -1],
             ModulationState(compressed[:, -1], change[:, -1], average[:, -1]))
 
@@ -210,7 +210,7 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, st
                 tst_pattern, tst_change, _, tst_filtered, tst_state = _advance_stream(
                     tst_es, tst_filtered, tst_state, temporal_retention, modulation_retention)
                 patterns = ref_pattern, tst_pattern
-                mod_tile = (100 / 109) * _sum_bands((tst_change - ref_change).abs() / (1 + ref_change))
+                mod_tile = (100 / 109) * _sum_bands(_pattern_difference(tst_change, ref_change))
             else:
                 ref_patterns, tst_patterns, chunk_mod, chunk_weight = [], [], [], []
                 for ref_instant, tst_instant in zip(ref_es.unbind(1), tst_es.unbind(1), strict=True):
@@ -316,7 +316,8 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
     with positive totals on eligible rows, finite modulation products and
     finite float64 cumulative sums of weights and products. Supplying private
     precursors such as modulation 1e10 and weight 1e300 exceeds this domain.
-    At ties, rounding in different kernels can select different subgradients.
+    Where rounding alone decides the sign of a difference, its derivative is
+    zero, so that CPUs and GPUs choose the same subgradient.
     Under torch.compile, scoring executes eagerly across a clean graph break.
     """
     rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)

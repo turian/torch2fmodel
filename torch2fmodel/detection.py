@@ -4,6 +4,7 @@ from typing import NamedTuple
 import torch
 
 from .excitation import _cpu_pow
+from .temporal import _TIED
 
 
 class PooledDetection(NamedTuple):
@@ -87,6 +88,9 @@ def _detection(reference, test, pool=_pool_detection, *, straight_through=False)
     ref_db = 10 * torch.log10(reference)
     test_db = 10 * torch.log10(test)
     signed_db = ref_db - test_db
+    # Rounding decides the sign of a smaller difference, so devices can disagree about it. Such
+    # a band has zero probability and zero steps either way, so this changes no feature.
+    signed_db = torch.where(signed_db.abs() > 10 * _TIED, signed_db, 0.0)
     ref_louder = signed_db > 0
     level = torch.where(ref_louder, 0.3 * ref_db + 0.7 * test_db, test_db)
     # Give the inactive power expression a positive operand for autograd.
