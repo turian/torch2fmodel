@@ -74,6 +74,12 @@ checks the observations against its own expectations.
 - `metric_sync_reset.py` reports the means that `TwoFModel` returns around a
   manual `sync()`, its totals after an interrupted `reset()` or `unsync()`, and
   what `update()`, `merge_state()` and `load_state_dict()` do while synced.
+- `scoring_context.py` makes calls in unusual surroundings beside the same
+  ordinary calls: inside `torch.func` transforms of another variable, with
+  extreme cotangents, in forward mode over a recorded backward pass, with one
+  shared reference, on very small degradations, under low-precision default
+  dtypes and with invalid huge views. It also uses and copies a `TwoFModel`
+  inside `functionalize`.
 - `metric_dist_sync.py` starts two `gloo` ranks and reports what `forward()` and
   `compute()` return under `dist_sync_on_step=True` after one rank rejects a
   batch and carries on, beside each pair's own score.
