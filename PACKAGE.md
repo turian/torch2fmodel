@@ -7,12 +7,17 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
-**This version adds `require_score()`, `score_or_nan` and `profile` to the
+**In 0.9.8, rounding no longer decides a gradient where two values tie.** CPU
+and CUDA gradients therefore agree on repeating or near-identical signals. No
+score changes. For clean tones a small real change of the signal can still turn
+the gradient, as [the README warns](https://github.com/turian/torch2fmodel/blob/main/README.md#waveform-gradients).
+
+**Release 0.9.7 added `require_score()`, `score_or_nan` and `profile` to the
 details result.** Releases through 0.9.6 lack them. We continue to pass
 the estimate first to `two_f_model(preds, target)` and `TwoFModel`. We use
 keyword arguments for `two_f_model_details(reference=target, degraded=preds)`.
 
-**Some calls that 0.9.6 accepted now raise an error,** because they could return
+**Since 0.9.7, some calls that 0.9.6 accepted raise an error,** because they could return
 a wrong result or lose data without one. The main ones are:
 
 - `torch.jit.trace` of the scorer
@@ -258,7 +263,7 @@ plateau. For unclipped local gradients, use
 
 **A correct local derivative does not make a useful optimization direction.**
 Inside a `torch.trunc(signed_db)` cell
-([`detection.py:100-104`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/detection.py#L100-L104)),
+([`detection.py:129-133`](https://github.com/turian/torch2fmodel/blob/main/torch2fmodel/detection.py#L129-L133)),
 `trunc_db` has zero local derivative, but the `sensitivity` denominator
 remains differentiable. Autograd can therefore point opposite to genuine
 perceptual improvement.
@@ -276,8 +281,8 @@ complementary losses instead of optimizing torch2fmodel standalone.
 
 `torch2fmodel.experimental.two_f_model_details_straight_through` offers that
 estimator as an explicit option. It returns the same scores with a surrogate
-gradient, which is not the derivative of the score. No release through 0.9.6 has
-it. On 15 held-out ODAQ originals,
+gradient, which is not the derivative of the score. It arrived in
+0.9.7. On 15 held-out ODAQ originals,
 [it raised waveform SNR by 0.40 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
 (95% interval 0.20 to 0.57). That advantage showed only on synthetic damage. On
 ODAQ damage (coding artifacts and dialogue separation) it was inconclusive.
@@ -296,7 +301,7 @@ call. The stateful `TwoFModel` module is not a `torch.func` transform target.
 Use `two_f_model` or `two_f_model_details` instead.
 
 Scoring raises `RuntimeError` under `torch.jit.trace`, which would record one
-input's frame selection as constants. No release through 0.9.6 has this check.
+input's frame selection as constants. Releases through 0.9.6 lack this check.
 
 ## What we checked
 
@@ -309,14 +314,16 @@ fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).
 Scoring needs no model download, MATLAB or Octave.
 
-The [0.9.6 report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
-covers only the [published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files).
-On Linux x86-64 CPU with PyTorch 2.13.0, the score differed from McGill by less
-than 2.85 × 10⁻¹⁴ points across 182 SASSEC pairs and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
+The [0.9.7 report](https://github.com/turian/verify2fmodel/tree/v0.9.7/results/torch2fmodel/0.9.7)
+covers only the [published 0.9.7 files](https://pypi.org/project/torch2fmodel/0.9.7/#files), not 0.9.8.
+We link each later report from its [release notes](https://github.com/turian/torch2fmodel/releases).
+On Linux x86-64 CPU with PyTorch 2.13.0, the 0.9.7 score differed from McGill by less
+than 2.14 × 10⁻¹⁴ points across 182 SASSEC pairs and 210 ODAQ trials. On all eight GPUs, detector decisions differed at frame
 85, band 101 in three frozen cases. Sustained gradients exceeded tolerance
 at 41,954–46,720 of 131,072 samples. The
-[0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
-is separate, and the table covers earlier releases.
+[0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
+and [0.9.5](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+reports are separate, and the table covers earlier releases.
 
 | Check | `0.9.4` | `0.9.3` | `0.9.2` | `0.9.1` | `0.9.0` |
 | --- | --- | --- | --- | --- | --- |
@@ -333,7 +340,7 @@ Reproducing SASSEC verifies numerical parity with the AudioLabs reference table.
 Matching McGill on these two features does not establish ITU-R BS.1387
 conformance, because we have not implemented the remaining PEAQ features. It
 also does not establish unseen perceptual generalization or training utility.
-[verify2fmodel v0.9.6](https://github.com/turian/verify2fmodel/releases/tag/v0.9.6)
+[verify2fmodel v0.9.7](https://github.com/turian/verify2fmodel/releases/tag/v0.9.7)
 and [docs/verification.md](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md)
 link the full qualification records and verifier revisions.
 

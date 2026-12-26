@@ -146,7 +146,7 @@ Public releases require ODAQ evidence through one of two enforced paths.
 ```sh
 set -euo pipefail
 repo=turian/torch2fmodel
-version=${next_version:?approved patch version, e.g. 0.9.6}
+version=${next_version:?approved patch version, e.g. 0.9.8}
 tag=v$version
 test "$(git rev-parse HEAD)" = "${commit:?reviewed Torch SHA}"
 test -z "$(git status --porcelain)"
@@ -232,8 +232,11 @@ release (version below `version`) in verify2fmodel at
 We pass it as `prior_fresh_odaq_version=X.Y.Z:<odaq_json_sha256>`, with the
 digest saved on that release's issue.
 The current verifier requires observer `9e9c095e` on both receipts.
-The archived receipts up to 0.9.6 used earlier observers, so 0.9.7, the first
-release with this one, needs a fresh comparison.
+The archived receipts up to 0.9.6 used earlier observers. The 0.9.7 comparison was
+fresh and used this one, but we saved no answers and its receipt has no
+`answers_sha256`. **0.9.8 therefore needs a fresh comparison.** We run it with
+`ODAQ_SAVE_ANSWERS=true`, so that a later release with the same pins can reuse
+the answers.
 Saved answers bind exact runtime versions (`python`, `torch`, `octave`,
 `ffmpeg`), `runtime.workers` and pinned verifier/observer file digests. For
 example, 24-worker or Octave 8.4.0 answers cannot be reused on 32-worker
@@ -457,8 +460,8 @@ uv --no-config run --python 3.12 --script experiments/cuda/modal_isolation.py \
 These commands do not complete the [shared release matrix](https://github.com/turian/verify2fmodel/issues/239),
 and we report each gap with the release.
 
-- The `cuda.json` reader on verify2fmodel's `main` accepts the 0.9.5 and 0.9.6
-  archives and any later `X.Y.Z` release. For a later release its two-device
+- The `cuda.json` reader on verify2fmodel's `main` accepts the 0.9.5, 0.9.6
+  and 0.9.7 archives and any later `X.Y.Z` release. For a later release its two-device
   entry takes the isolation probe's result from two L40S, with at least 18
   passing tests, and pins that runtime, including driver 620.70.10. A run on
   another driver does not fill the entry.

@@ -1,9 +1,13 @@
 # Compatibility and Semantic Versioning Policy
 
-We keep the public names and signatures of torch2fmodel 0.9.5 in 0.9.6 and 0.9.7.
-Release 0.9.7 refuses [some calls that 0.9.6 accepted](PACKAGE.md), because they
-could return a wrong result or lose data. Other code using the 0.9.5 public API
-needs no migration. We describe how to migrate from 0.9.4 and which versioning
+We keep the public names and signatures of torch2fmodel 0.9.5 in 0.9.6, 0.9.7 and 0.9.8.
+Since 0.9.7 we refuse [some calls that 0.9.6 accepted](PACKAGE.md), because they
+could return a wrong result or lose data. Other scoring code that uses the 0.9.5
+public API needs no migration. **Training code that clamps predictions to 1 gets a
+zero gradient there from 0.9.7 on,** because the score is constant above
+32767/32768. Earlier releases gave such samples an inward gradient. Change the
+clamp to `preds.clamp_(-1, 32767 / 32768)`, as [PACKAGE.md](PACKAGE.md) says. In
+0.9.8 no score changes, but [gradients change where two values tie](PACKAGE.md). We describe how to migrate from 0.9.4 and which versioning
 policy takes effect with `1.0.0`.
 
 > [!WARNING]
@@ -83,7 +87,7 @@ The table maps each 0.9.4 call to its 0.9.5 replacement.
 
 ## Public API surface
 
-In 0.9.5 and 0.9.6, the public namespace consists of exactly the four names
+In 0.9.5 through 0.9.8, the public namespace consists of exactly the four names
 exported in `torch2fmodel.__all__` and the lazily resolved
 `torch2fmodel.__version__` attribute. We omit `__version__` from `__all__` so
 that `from torch2fmodel import *` does not overwrite a caller's `__version__`.
@@ -96,9 +100,9 @@ that `from torch2fmodel import *` does not overwrite a caller's `__version__`.
 | `TwoFModel(fs=48_000, *, channel_dim=None, chunk_frames=16, **kwargs)` | `torchmetrics.Metric` | Stateful metric subclass (`higher_is_better=True`, `is_differentiable=True`, `full_state_update=False`) using `(preds, target)` order in `forward` and `update`. Lazily imported; requires the optional `torch2fmodel[metrics]` extra. |
 | `torch2fmodel.__version__` | `str` (module attribute) | Installed package version string (lazily resolved; not in `__all__`). |
 
-On `main`, `TwoFModelDetails` also has three helpers. **No release through 0.9.6
-has them.** The six tuple fields, their order and their values are unchanged.
-We plan to cover the helpers by the `1.x` policy once a release ships them.
+From 0.9.7 on, `TwoFModelDetails` also has three helpers. **Releases through 0.9.6
+lack them.** The six tuple fields, their order and their values are unchanged.
+We plan to cover the helpers by the `1.x` policy.
 
 | Helper | Contract |
 | --- | --- |
@@ -124,7 +128,7 @@ surrogate gradient. Any release can change or remove it.
 ## Semantic Versioning (`1.x`): API + reference-tolerance SemVer
 
 This policy takes effect with `1.0.0`. Releases before `1.0.0`, including
-0.9.6, carry no compatibility guarantee.
+0.9.8, carry no compatibility guarantee.
 
 Across `1.x` we follow **API + reference-tolerance Semantic Versioning**. A
 version number tracks the public API and agreement with the pinned reference

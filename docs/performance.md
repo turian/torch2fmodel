@@ -169,7 +169,7 @@ changes, whereas samplewise CUDA gradients on the sustained fixture still
 differed from scalar gradients at 41,954–46,720 of 131,072 coordinates across
 eight tested GPUs.
 
-**On `main` two values count as tied when they differ by
+**From 0.9.8 on, two values count as tied when they differ by
 [at most 2⁻⁴⁰ of their size](https://github.com/turian/torch2fmodel/pull/694)**,
 which is 4,096 rounding units. For two probabilities the cut is 2⁻⁴⁰ itself. The
 absolute value then has a zero derivative. The temporal maximum and the maximum over
