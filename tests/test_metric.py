@@ -197,7 +197,18 @@ class AudioMetric(unittest.TestCase):
             def __setstate__(self, state):
                 super().__setstate__({**state, "lock": threading.Lock()})
 
-        for metric in (Locked(), Tagged("tag"), Rebuilt()):
+        class Edited(twof.TwoFModel):
+            def __init__(self):
+                super().__init__()
+                self.lock = threading.Lock()
+
+            def __reduce_ex__(self, protocol):
+                reduced = super().__reduce_ex__(protocol)
+                del reduced[2]["lock"]
+                reduced[2]["mark"] = 1
+                return reduced
+
+        for metric in (Locked(), Tagged("tag"), Rebuilt(), Edited()):
             metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
             total = 0 if type(metric) is Locked else 2
             made = [copy.deepcopy(metric)]
@@ -205,7 +216,8 @@ class AudioMetric(unittest.TestCase):
             for where, copied in zip(("outside", "inside functionalize"), made):
                 with self.subTest(type(metric).__name__, where=where):
                     self.assertEqual((type(copied), copied.total.item()), (type(metric), total))
-                    self.assertEqual(hasattr(copied, "lock"), type(metric) is not Tagged)
+                    self.assertEqual(hasattr(copied, "lock"), type(metric) not in (Tagged, Edited))
+                    self.assertEqual(hasattr(copied, "mark"), type(metric) is Edited)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_joint_channels_argument_order_and_backward(self):
