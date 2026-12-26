@@ -12,7 +12,7 @@ from installation import check_version
 
 class Installation(unittest.TestCase):
     def test_release_and_historical_controls(self):
-        versions = ("0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.10.0")
+        versions = ("0.9.0", "0.9.1", "0.9.2", "0.9.3", "0.9.4", "0.9.5", "0.9.6", "0.9.7", "0.10.0")
         for expected in versions:
             for other in versions:
                 if other == expected:

@@ -404,7 +404,7 @@ wheels = [
 
 [[package]]
 name = "torch2fmodel"
-version = "0.9.6"
+version = "0.9.7"
 source = { editable = "." }
 dependencies = [
     { name = "torch", version = "2.13.0", source = { registry = "https://pypi.org/simple" }, marker = "python_full_version < '3.15' and sys_platform != 'linux'" },
