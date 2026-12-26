@@ -4,7 +4,7 @@ from typing import NamedTuple
 import torch
 
 from .excitation import _cpu_pow
-from .temporal import _TIED
+from .temporal import _TIED, _tied_maximum
 
 
 class PooledDetection(NamedTuple):
@@ -56,8 +56,12 @@ def _product_with_zero(factors):
 
 
 def _pool_detection(probability, steps):
-    p = probability.amax(dim=-2)
-    q = steps.amax(dim=-2)
+    if probability.size(-2) == 1:
+        p, q = probability[..., 0, :], steps[..., 0, :]
+    else:
+        # A probability is 1 minus a power, so its rounding error is a fraction of 1.
+        p = _tied_maximum(*probability.unbind(-2), torch.ones_like(probability[..., 0, :]))
+        q = _tied_maximum(*steps.unbind(-2))
     # McGill rounds the complement before the reducer's strict Pc > 0.5 test.
     factors = 1 - p
     # PyTorch's forward rule for cumprod divides by each factor, so a probability of exactly 1

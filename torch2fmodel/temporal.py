@@ -20,15 +20,17 @@ def _tied_abs(difference: torch.Tensor, scale: torch.Tensor) -> torch.Tensor:
     return torch.where(magnitude > _TIED * scale, magnitude, magnitude.detach())
 
 
-def _tied_maximum(a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+def _tied_maximum(a: torch.Tensor, b: torch.Tensor, scale: torch.Tensor | None = None) -> torch.Tensor:
     """Return torch.maximum(a, b) for a, b >= 0, with half the derivative each where they are tied.
 
-    PyTorch does the same where they are equal. Tied values are within a factor of two of
+    PyTorch does the same where they are equal. Values are tied within a fraction of scale,
+    or of the maximum by default. The maximum of two nonnegative values is at most twice
     their mean, so subtracting the mean and adding it again returns the exact maximum.
     """
     larger = torch.maximum(a, b)
+    scale = larger if scale is None else scale
     mean = 0.5 * a + 0.5 * b
-    return torch.where((a - b).abs() > _TIED * larger, larger, mean + (larger - mean).detach())
+    return torch.where((a - b).abs() > _TIED * scale, larger, mean + (larger - mean).detach())
 
 
 class TemporalSpread(NamedTuple):

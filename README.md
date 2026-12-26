@@ -178,7 +178,8 @@ over signed PCM16 samples, from −32,768 to 32,767.
 - **In every release so far, CUDA batching can change gradients on tie-sensitive signals.**
   On `main` we [fixed this and the detector signs below](https://github.com/turian/torch2fmodel/pull/694): a difference that
   rounding decides now has a zero derivative and no sign, and the sustained gradients
-  and all five frozen cases passed on eight GPUs. In
+  and all five frozen cases passed on eight GPUs. Two channels that agree up to rounding
+  now share the gradient of their maximum. In
   [0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6),
   as in 0.9.3 through 0.9.5, full sustained CPU gradients passed with 0 failed coordinates
   and 0 branch changes. Samplewise CUDA gradients differed from scalar
@@ -806,6 +807,9 @@ gradients, but a real change of the signal above that size still can.
 vibrato tones, after random noise smaller than one 16-bit step. Broadband
 noise did not. On six sine, harmonic and vibrato signals, we traced this to
 [sign flips in two absolute values and, at larger noise, the squaring of the spectrum](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones).
+The gradient is the correct derivative there. The score has many kinks close together
+in nearly silent bands, so higher precision does not help. At half amplitude, a step of
+10⁻⁶ RMS along the gradient already lowered the score on every tone we tried.
 Avoid relying on
 individual gradient samples for such signals. For exact repeats, we
 [kept PyTorch's gradient](https://github.com/turian/torch2fmodel/issues/335).

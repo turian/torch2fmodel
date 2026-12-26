@@ -317,8 +317,10 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
     with positive totals on eligible rows, finite modulation products and
     finite float64 cumulative sums of weights and products. Supplying private
     precursors such as modulation 1e10 and weight 1e300 exceeds this domain.
-    Where rounding alone decides the sign of a difference, its derivative is
-    zero, so that CPUs and GPUs choose the same subgradient.
+    Two values within 2**-40 of each other count as tied. An absolute value
+    then has a zero derivative and a maximum gives each side half, so rounding
+    does not choose a side. Differences near that size can still give two
+    devices different gradients.
     Under torch.compile, scoring executes eagerly across a clean graph break.
     """
     rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)

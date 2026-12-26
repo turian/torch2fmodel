@@ -12,7 +12,7 @@ import sys
 from unittest.mock import patch
 
 import torch
-from torch2fmodel import batch, modulation
+from torch2fmodel import batch, detection, modulation, temporal
 
 
 def _bits(value):
@@ -22,7 +22,7 @@ def _bits(value):
 def _signal(spec, samples):
     time = torch.arange(samples, dtype=torch.float64) / 48000
     wave = sum(a * torch.sin(2 * math.pi * f * time) for f, a in spec["partials"])
-    reference = (wave * 32768).round().to(torch.int16)[None, None]
+    reference = (wave * 32768).round().to(torch.int16).expand(1, spec["channels"], -1).clone()
     estimate = reference.double()
     estimate[..., :spec["changed"]] *= spec["gain"]
     return reference, estimate
@@ -31,7 +31,7 @@ def _signal(spec, samples):
 def _observe(reference, estimate, seed, units):
     """Return the score, its gradient, and each compared difference over its rule's scale."""
     power, tied_abs, tied_maximum = (getattr(module, name, None) for module, name in (
-        (batch, "_frame_power"), (batch, "_tied_abs"), (batch, "_tied_maximum")))
+        (batch, "_frame_power"), (temporal, "_tied_abs"), (temporal, "_tied_maximum")))
     calls, ratios = [0], []
 
     def rounded(frame, window):
@@ -50,17 +50,19 @@ def _observe(reference, estimate, seed, units):
         keep(difference, scale)
         return tied_abs(difference, scale)
 
-    def maximum(a, b):
-        keep(a - b, torch.maximum(a, b))
-        return tied_maximum(a, b)
+    def maximum(a, b, scale=None):
+        keep(a - b, torch.maximum(a, b) if scale is None else scale)
+        return tied_maximum(a, b, scale)
 
     estimate = estimate.clone().requires_grad_()
     with ExitStack() as stack:
         stack.enter_context(patch.object(batch, "_frame_power", rounded))
         if tied_abs is not None:
-            stack.enter_context(patch.object(batch, "_tied_abs", absolute))
-            stack.enter_context(patch.object(modulation, "_tied_abs", absolute))
-            stack.enter_context(patch.object(batch, "_tied_maximum", maximum))
+            # Each module holds its own name for the rule. The CPU path does not use batch's.
+            for module in (batch, modulation):
+                stack.enter_context(patch.object(module, "_tied_abs", absolute))
+            for module in (batch, temporal, detection):
+                stack.enter_context(patch.object(module, "_tied_maximum", maximum))
         score = batch.score_batch(reference, estimate).raw
     gradient, = torch.autograd.grad(score.sum(), estimate)
     return score.item(), gradient.flatten(), ratios
@@ -73,7 +75,7 @@ def _slopes(reference, estimate, gradient, recipe):
         generator = torch.Generator().manual_seed(seed)
         direction = 2 * torch.rand(gradient.numel(), generator=generator, dtype=torch.float64) - 1
         with torch.no_grad():
-            above, below = (batch.score_batch(reference, estimate + sign * step * direction).raw.item()
+            above, below = (batch.score_batch(reference, estimate + sign * step * direction.view_as(estimate)).raw.item()
                             for sign in (1, -1))
         rows.append({"above": _bits(above), "below": _bits(below), "autograd": _bits(gradient @ direction)})
     return rows

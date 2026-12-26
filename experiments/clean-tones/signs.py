@@ -13,15 +13,17 @@ import torch
 import torch2fmodel as twof
 import torch2fmodel.batch as batch
 import torch2fmodel.modulation as modulation
+import torch2fmodel.temporal as temporal
 
 torch.set_num_threads(1)
 SAMPLES = 32768
 t = torch.arange(SAMPLES, dtype=torch.float64) / 48000
-FRAME, STREAM = "(compressed - previous.compressed).abs()", "(test_pattern - ref_pattern).abs()"
-source = inspect.getsource(modulation._modulation_stream) + "\n" + inspect.getsource(modulation._modulation_detached)
+FRAME, STREAM = "_tied_abs(compressed - previous.compressed, ", "_tied_abs(test - ref, "
+source = "\n".join(inspect.getsource(getattr(modulation, name)) for name in (
+    "_pattern_difference", "_modulation_stream", "_modulation_detached"))
 assert source.count(FRAME) == source.count(STREAM) == 1
-source = source.replace(FRAME, "hold(compressed - previous.compressed, 'frame')")
-source = source.replace(STREAM, "hold(test_pattern - ref_pattern, 'stream')")
+source = source.replace(FRAME, "hold('frame', compressed - previous.compressed, ")
+source = source.replace(STREAM, "hold('stream', test - ref, ")
 mode, saved, calls, floor = "save", {}, {}, 0.0
 power_backward = modulation._SafePow03Backward.forward
 
@@ -34,12 +36,16 @@ def floored(scale, es, out):
 modulation._SafePow03Backward.forward = staticmethod(floored)
 
 
-def hold(value, key):
+def hold(key, value, scale):
+    """Apply the package's rule, or keep the signs of the base point. A tied value has sign 0."""
     index = calls[key] = calls.get(key, -1) + 1
     if mode == "save":
-        saved[key, index] = value.detach().sign()
-        return value.abs()
-    return value * saved[key, index] if mode in (key, "both") else value.abs()
+        saved[key, index] = torch.where(value.abs() > temporal._TIED * scale,
+                                        value.sign(), 0.0).detach()
+    if mode in (key, "both"):
+        sign = saved[key, index]
+        return torch.where(sign == 0, value.abs().detach(), value * sign)
+    return modulation._tied_abs(value, scale)
 
 
 namespace = dict(vars(modulation), hold=hold)

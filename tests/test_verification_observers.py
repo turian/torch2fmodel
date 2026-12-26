@@ -36,18 +36,19 @@ class VerificationObserversContractTest(unittest.TestCase):
         mod = _load_observer("tie_gradients")
         # 12 full or padded frames. The last ones repeat the reference, up to rounding.
         recipe = {"schema": "tie-gradient-recipe-v1", "samples": 12288, "seeds": [1], "units": 2, "step": 1e-3,
-                  "directions": 2, "cases": [{"name": "tone", "partials": [[1000, 0.3]], "changed": 1024, "gain": 0.5}]}
+                  "directions": 2, "cases": [{"name": f"{channels} channels", "partials": [[1000, 0.3]], "changed": 1024,
+                                              "gain": 0.5, "channels": channels} for channels in (1, 2)]}
         raw = json.dumps(recipe).encode()
         observed = mod.observe_recipe(raw)
         self.assertEqual(observed["recipe_sha256"], hashlib.sha256(raw).hexdigest())
-        case, = observed["results"]
-        # Each frame compares two envelopes, one pattern pair and one spread excitation.
-        self.assertGreater(case["comparisons"], 0)
-        self.assertEqual(case["comparisons"] % 3, 0)
-        shift = struct.unpack(">d", bytes.fromhex(case["largest_shift"]))[0]
-        self.assertTrue(0 < shift < 2.0**-40)
-        self.assertEqual([len(run["gradient"]) for run in case["runs"]], [16 * 12288] * 2)
-        self.assertEqual(len(case["slopes"]), 2)
+        for channels, case in enumerate(observed["results"], 1):
+            # Each of the 12 frames compares two envelopes, two temporal maxima and one pattern pair.
+            # The one tile compares the probabilities and the steps of two channels.
+            self.assertEqual(case["comparisons"], 12 * 5 + 2 * (channels - 1))
+            shift = struct.unpack(">d", bytes.fromhex(case["largest_shift"]))[0]
+            self.assertTrue(0 < shift < 2.0**-40)
+            self.assertEqual([len(run["gradient"]) for run in case["runs"]], [16 * 12288 * channels] * 2)
+            self.assertEqual(len(case["slopes"]), 2)
 
     def test_window_observer_sees_every_wrapper_run_once(self):
         mod = _load_observer("observe_window")

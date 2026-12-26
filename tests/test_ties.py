@@ -7,6 +7,11 @@ import torch
 
 from torch2fmodel import batch, detection, modulation, temporal
 
+try:
+    from test_stream_tiles import tile_scorer
+except ModuleNotFoundError:
+    from tests.test_stream_tiles import tile_scorer
+
 
 def _random_positive(n, seed):
     generator = torch.Generator().manual_seed(seed)
@@ -20,19 +25,38 @@ def _neighbors(x, steps):
     return x
 
 
+def _pcm(*partials, samples=32768):
+    time = torch.arange(samples, dtype=torch.float64) / 48000
+    wave = sum(amplitude * torch.sin(2 * math.pi * hz * time) for hz, amplitude in partials)
+    return (wave * 32768).round().to(torch.int16)[None, None]
+
+
 def _tone_with_changed_start():
     # After its first frame the estimate equals the reference, so the modulation
     # patterns converge until only rounding separates them.
-    time = torch.arange(32768, dtype=torch.float64) / 48000
-    reference = (0.3 * torch.sin(2 * math.pi * 1000 * time) * 32768).round().to(torch.int16)[None, None]
+    reference = _pcm((1000, 0.3))
     estimate = reference.double()
     estimate[..., :1024] *= 0.5
     return reference, estimate
 
 
-def _gradient_under_rounding(seed):
+def _repeating_tone():
+    # 750 Hz repeats in every frame, so each envelope and its smoothed copy converge.
+    reference = _pcm((750, 0.3))
+    return reference, reference.double() * 0.5
+
+
+def _equal_channels():
+    reference = _pcm((997.3, 0.2), (1411.7, 0.1), (3203.9, 0.05)).expand(1, 2, -1).clone()
+    return reference, reference.double() * 0.8
+
+
+SIGNALS = _tone_with_changed_start, _repeating_tone, _equal_channels
+
+
+def _gradient_under_rounding(signal, seed, scorer=batch):
     """Differentiate the score after moving every power value by at most two rounding units."""
-    power, calls, self_check = batch._frame_power, [0], []
+    power, calls, self_check = scorer._frame_power, [0], []
 
     def rounded(frame, window):
         calls[0] += 1
@@ -45,10 +69,10 @@ def _gradient_under_rounding(seed):
         self_check.append(not torch.equal(moved, value))
         return moved
 
-    reference, estimate = _tone_with_changed_start()
+    reference, estimate = signal()
     estimate.requires_grad_()
-    with patch.object(batch, "_frame_power", rounded):
-        score = batch.score_batch(reference, estimate).raw
+    with patch.object(scorer, "_frame_power", rounded):
+        score = scorer.score_batch(reference, estimate).raw
     if seed is not None and not all(self_check):
         raise AssertionError("The rounding noise did not reach the power values")
     gradient, = torch.autograd.grad(score.sum(), estimate)
@@ -88,22 +112,41 @@ class TieTests(unittest.TestCase):
             self.assertEqual(slope[1].item(), 0.0)
 
     def test_rounding_does_not_change_the_gradient(self):
-        _, expected = _gradient_under_rounding(None)
-        self.assertGreater(expected.abs().max().item(), 1e-5)
-        for seed in range(3):
-            self.assertEqual(_failed(_gradient_under_rounding(seed)[1], expected), 0)
+        for signal in SIGNALS:
+            for scorer in (batch, tile_scorer()):
+                with self.subTest(signal.__name__, scorer=scorer.__name__):
+                    _, expected = _gradient_under_rounding(signal, None, scorer)
+                    self.assertGreater(expected.abs().max().item(), 1e-5)
+                    for seed in range(2):
+                        moved = _gradient_under_rounding(signal, seed, scorer)[1]
+                        self.assertEqual(_failed(moved, expected), 0)
 
     def test_the_rounding_check_sees_each_missing_rule(self):
-        score, _ = _gradient_under_rounding(None)
-        native_abs = lambda difference, scale: difference.abs()  # noqa: E731
-        for name, patches in (
-            ("all", [patch.object(temporal, "_TIED", 0.0)]),
-            ("absolute values", [patch.object(modulation, "_tied_abs", native_abs)]),
+        def native_abs(difference, scale):
+            return difference.abs()
+
+        def native_maximum(a, b, scale=None):
+            return torch.maximum(a, b)
+
+        def native_pattern(test, ref, *averages):
+            return (test - ref).abs() / (1 + ref)
+
+        tone, repeating, stereo = SIGNALS
+        tiles = tile_scorer()
+        for name, signal, scorer, module, attribute, native in (
+            ("pattern difference", tone, batch, modulation, "_pattern_difference", native_pattern),
+            ("envelope change", repeating, batch, modulation, "_tied_abs", native_abs),
+            ("temporal maximum", repeating, batch, temporal, "_tied_maximum", native_maximum),
+            ("envelope change in tiles", repeating, tiles, tiles, "_tied_abs", native_abs),
+            ("temporal maximum in tiles", repeating, tiles, tiles, "_tied_maximum", native_maximum),
+            ("channel maximum", stereo, batch, detection, "_tied_maximum", native_maximum),
         ):
-            with self.subTest(name), patches[0]:
-                old_score, expected = _gradient_under_rounding(None)
-                self.assertTrue(torch.equal(old_score, score))
-                self.assertGreater(_failed(_gradient_under_rounding(0)[1], expected), 1000)
+            with self.subTest(name):
+                score, _ = _gradient_under_rounding(signal, None, scorer)
+                with patch.object(module, attribute, native):
+                    old_score, expected = _gradient_under_rounding(signal, None, scorer)
+                    self.assertTrue(torch.equal(old_score, score))
+                    self.assertGreater(_failed(_gradient_under_rounding(signal, 0, scorer)[1], expected), 1000)
 
     def test_tied_levels_have_no_sign_and_no_effect(self):
         # Cover every level that 16-bit audio can reach, and each side of the tie.
