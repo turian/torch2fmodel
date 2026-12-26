@@ -220,6 +220,27 @@ class AudioMetric(unittest.TestCase):
                     self.assertEqual(hasattr(copied, "mark"), type(metric) is Edited)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_copying_a_live_state_leaves_the_metric_alone(self):
+        class Live(twof.TwoFModel):
+            def __getstate__(self):
+                return self.__dict__
+
+        metric = Live()
+        metric.own_state = metric.__dict__
+        total = torch.tensor(9)
+
+        def body(value):
+            state = metric.__reduce_ex__(4)[2]
+            metric.total = total
+            metric.added = True
+            copied = copy.deepcopy(state)
+            self.assertIs(copied["own_state"], copied)
+            return value
+
+        torch.func.functionalize(body)(torch.ones(()))
+        self.assertEqual((metric.total.item(), hasattr(metric, "added")), (9, True))
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_joint_channels_argument_order_and_backward(self):
         preds, target = self.signals()
         preds.requires_grad_()
