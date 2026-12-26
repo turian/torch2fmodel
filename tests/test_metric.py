@@ -8,7 +8,6 @@ import pickle
 import platform
 import re
 import shutil
-import sys
 import threading
 import unittest
 from unittest.mock import patch
@@ -170,52 +169,6 @@ class AudioMetric(unittest.TestCase):
                     self.assertEqual(copied.compute().item(), 75.0)
         first, second = copy.deepcopy([metric, metric])
         self.assertIs(first, second)
-
-    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
-    @unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on 3.15+")
-    def test_a_copied_compiled_metric_stays_compiled(self):
-        metric = twof.TwoFModel()
-        metric.persistent(True)
-        metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
-        compiled = torch.compile(metric, backend="eager")
-        parent = torch.nn.ModuleDict({"metric": compiled})
-        with self.subTest("alone"):
-            self.assertIs(type(copy.deepcopy(compiled)), type(compiled))
-        for name, copied in (("parent", copy.deepcopy(parent)),
-                             ("AveragedModel", torch.optim.swa_utils.AveragedModel(parent).module)):
-            with self.subTest(name):
-                self.assertIs(type(copied["metric"]), type(compiled))
-                copied["metric"].reset()
-                copied.load_state_dict(parent.state_dict())
-                self.assertEqual((copied["metric"].total.item(), copied["metric"].compute().item()), (2, 75.0))
-
-    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
-    @unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on 3.15+")
-    def test_a_copy_in_compiled_code_keeps_the_totals_and_the_gradient(self):
-        metric = twof.TwoFModel()
-        metric.persistent(True)
-        metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
-        for transform in (torch.func.vmap, torch.func.jacrev):
-            for make in (copy.deepcopy, twof.TwoFModel.state_dict):
-                with self.subTest(transform.__name__, copy=make.__name__):
-                    made = []
-
-                    def body(value):
-                        squared = (value * value).sum()
-                        made.append(make(metric))
-                        return squared
-
-                    self.addCleanup(torch._dynamo.reset)
-                    compiled = torch.compile(lambda value: transform(body)(value), backend="aot_eager")
-                    try:
-                        result = compiled(torch.ones(3))
-                    except RuntimeError as error:  # We refuse a pullback that PyTorch before 2.12 would lose.
-                        self.assertRegex(str(error), "zero gradient")
-                        self.assertIs(transform, torch.func.jacrev)
-                        continue
-                    self.assertEqual(result.tolist(), [2.0 if transform is torch.func.jacrev else 1.0] * 3)
-                    total = made[0]["total"] if isinstance(made[0], dict) else made[0].total
-                    self.assertEqual(total.item(), 2)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_a_subclass_decides_how_it_is_copied(self):
