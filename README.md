@@ -889,6 +889,15 @@ stateful `TwoFModel` module updates running buffers in place, so it is not a
 `torch.func` transform target. Use `two_f_model` or `two_f_model_details` under
 `torch.func` transforms.
 
+`copy.deepcopy(metric)`, `metric.clone()` and `metric.state_dict()` do give the
+right totals inside a transform, alone or through a parent module or
+`MetricCollection`. Up to 0.9.8, such a copy made inside `torch.func.functionalize`
+held arbitrary totals, usually without an error, because PyTorch's own tensor copy
+does there. Indexing or iterating over a `MetricCollection` that groups equal metrics
+[copies their totals in TorchMetrics](https://github.com/Lightning-AI/torchmetrics/blob/v1.9.0/src/torchmetrics/collections.py#L338-L356),
+which we cannot correct, so do that outside the transform. Unpickle a metric outside it too:
+inside, its totals are right but remain tied to the transform.
+
 Use `torch.compile` for the model and leave the scorer as it is. Our scoring
 and its backward pass always run eagerly, so their values match an eager call.
 

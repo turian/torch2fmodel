@@ -113,6 +113,63 @@ class AudioMetric(unittest.TestCase):
                     self.assertAlmostEqual(metric.compute().numpy().item(), score)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_copies_made_inside_a_transform_hold_the_totals(self):
+        def filled():
+            metric = twof.TwoFModel()
+            metric.persistent(True)
+            metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+            return metric
+
+        def same(copied):
+            return copied
+
+        def loaded(state):
+            parent = torch.nn.ModuleDict({"metric": twof.TwoFModel()})
+            parent.load_state_dict(state)
+            return parent["metric"]
+
+        def parent(metric):
+            return torch.nn.ModuleDict({"metric": metric})
+
+        # What runs inside the transform, and what then makes its result a metric.
+        copies = {
+            "deepcopy": (copy.deepcopy, same),
+            "clone": (lambda m: m.clone(), same),
+            "state_dict": (lambda m: m.state_dict(prefix="metric."), loaded),
+            "parent deepcopy": (lambda m: copy.deepcopy(parent(m))["metric"], same),
+            "parent state_dict": (lambda m: parent(m).state_dict(), loaded),
+            "collection clone": (lambda m: torchmetrics.MetricCollection({"metric": m}).clone()["metric"], same),
+        }
+        one = torch.ones((), dtype=torch.float64)
+        transforms = {
+            "functionalize": lambda f: torch.func.functionalize(f)(one),
+            "grad": lambda f: torch.func.grad(f)(one),
+            "jvp": lambda f: torch.func.jvp(f, (one,), (one,)),
+            "vmap": lambda f: torch.func.vmap(f)(one[None]),
+        }
+        for transform_name, transform in transforms.items():
+            for name, (make, finish) in copies.items():
+                with self.subTest(transform=transform_name, copy=name):
+                    metric, made = filled(), []
+
+                    def body(value):
+                        made.append(make(metric))
+                        return value * 2
+
+                    transform(body)
+                    copied = finish(made[0])
+                    for state in (copied.sum_score, copied.total, *copied._defaults.values()):
+                        self.assertFalse(torch._C._functorch.is_functorch_wrapped_tensor(state))
+                    self.assertEqual((copied.sum_score.item(), copied.total.item()), (150.0, 2))
+                    self.assertEqual([default.item() for default in copied._defaults.values()], [0, 0])
+                    # The copy owns its totals, and works as a metric.
+                    copied.merge_state(metric)
+                    self.assertEqual((metric.total.item(), copied.total.item()), (2, 4))
+                    self.assertEqual(copied.compute().item(), 75.0)
+        first, second = copy.deepcopy([metric, metric])
+        self.assertIs(first, second)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_joint_channels_argument_order_and_backward(self):
         preds, target = self.signals()
         preds.requires_grad_()

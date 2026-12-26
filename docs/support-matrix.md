@@ -102,6 +102,10 @@ links to the one for 0.9.6.
   outside the public API.
 - **Ranks out of step.** With `dist_sync_on_step=True` we raise an error when ranks
   call `forward()` differently, but [it can come one step late](https://github.com/turian/torch2fmodel/pull/626).
+- **Metrics copied inside `torch.func.functionalize`.** `copy.deepcopy(metric)`,
+  `metric.clone()` and `metric.state_dict()` there
+  [hold arbitrary totals](https://github.com/turian/torch2fmodel/issues/699), usually
+  without an error. Copy the metric outside it. `main` corrects this.
 
 ## What must the next release repeat?
 

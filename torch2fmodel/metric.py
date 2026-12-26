@@ -456,6 +456,20 @@ class TwoFModel(Metric):
         # Metrics pickled by 0.9.4 or earlier have plain defaults.
         self._scope_defaults()
 
+    # PyTorch copies a tensor to arbitrary values inside torch.func.functionalize, so we
+    # make both copies outside every transform. Without __deepcopy__, copy.deepcopy()
+    # would take the same steps inside it. clone() and a parent's copy come here too.
+    @_isolated
+    def __deepcopy__(self, memo: dict[int, Any]) -> "TwoFModel":
+        copied = type(self).__new__(type(self))
+        memo[id(self)] = copied
+        copied.__setstate__(copy.deepcopy(self.__getstate__(), memo))
+        return copied
+
+    @_isolated
+    def state_dict(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return super().state_dict(*args, **kwargs)
+
     def _copy_state_dict(self) -> dict[str, Any]:
         # A snapshot must hold the current totals. Selective checkpointing would
         # otherwise answer a recomputation's clone with the forward pass's copy.
