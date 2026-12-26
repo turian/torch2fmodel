@@ -127,7 +127,7 @@ Public releases require ODAQ evidence through one of two enforced paths.
    (~19 minutes on GitHub Actions). It builds the immutable `qualified-dist`
    artifact and runs the wheel matrix, reference/census checks and independent
    verifier synthetic replay. We then run `make odaq-release` at pinned
-   `verify2fmodel@8b40b2f47db2df2bf4155c840cee549523fccb1d` on an approved
+   `verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2` on an approved
    32-vCPU Linux worker (`devbox run -workload octave -size 8xlarge`). We copy
    the canonical `odaq.json` and `odaq.sha256` into verify2fmodel's
    `results/torch2fmodel/X.Y.Z/` alongside `record.sha256`, and pass
@@ -146,7 +146,7 @@ Public releases require ODAQ evidence through one of two enforced paths.
 ```sh
 set -euo pipefail
 repo=turian/torch2fmodel
-version=${next_version:?approved patch version, e.g. 0.9.6}
+version=${next_version:?approved patch version, e.g. 0.9.8}
 tag=v$version
 test "$(git rev-parse HEAD)" = "${commit:?reviewed Torch SHA}"
 test -z "$(git status --porcelain)"
@@ -179,7 +179,7 @@ esac
 
 Keep main at this commit through reinstall. We dispatch
 `release-qualification.yml` on GitHub Actions (pinned to
-`verify2fmodel@8b40b2f47db2df2bf4155c840cee549523fccb1d`) with
+`verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2`) with
 `include_odaq=false` (~19 minutes) when supplying an off-GitHub schema-2
 receipt, or with `include_odaq=true` as the hosted fallback while
 [devbox#1386](https://github.com/turian-2027/devbox/issues/1386) and
@@ -193,7 +193,7 @@ Public qualification requires permitted noncommercial research and
 [all 210 ODAQ trials](https://github.com/turian/torch2fmodel/issues/264)
 on this exact wheel in scalar and batch CPU modes. For off-GitHub
 qualification, we run `make odaq-release` at pinned
-`verify2fmodel@8b40b2f47db2df2bf4155c840cee549523fccb1d` on an approved
+`verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2` on an approved
 32-vCPU Linux worker (`devbox run -workload octave -size 8xlarge`, tracked in
 [verify2fmodel#233](https://github.com/turian/verify2fmodel/issues/233) and
 [torch2fmodel#395](https://github.com/turian/torch2fmodel/issues/395)).
@@ -202,7 +202,7 @@ via `CANDIDATE_DIR` or `DEVBOX_DATA_DIR`. It does not require `identity.json`,
 `GITHUB_*` variables or `gh api`. It defaults to `WORKERS=32` and the pinned
 Hugging Face Hub commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b`
 (`turian/ODAQ-Collection`). It observes `verifier_sha`
-(`8b40b2f47db2df2bf4155c840cee549523fccb1d`), `observer_sha`
+(`09c150afcb68505cbbd8cb1aad3158e7966f6ec2`), `observer_sha`
 (`9e9c095ec128376321f7df752b5a6d07e679cd75`) and `historical_product_sha`
 (`f22e46423100923636dc121b35275674caaffcab`) from clean git checkouts, and it
 writes canonical `schema_version: 2` `odaq.json` and `odaq.sha256` to
@@ -232,8 +232,11 @@ release (version below `version`) in verify2fmodel at
 We pass it as `prior_fresh_odaq_version=X.Y.Z:<odaq_json_sha256>`, with the
 digest saved on that release's issue.
 The current verifier requires observer `9e9c095e` on both receipts.
-The archived receipts up to 0.9.6 used earlier observers, so 0.9.7, the first
-release with this one, needs a fresh comparison.
+The archived receipts up to 0.9.6 used earlier observers. The 0.9.7 comparison was
+fresh and used this one, but we saved no answers and its receipt has no
+`answers_sha256`. **0.9.8 therefore needs a fresh comparison.** We run it with
+`ODAQ_SAVE_ANSWERS=true`, so that a later release with the same pins can reuse
+the answers.
 Saved answers bind exact runtime versions (`python`, `torch`, `octave`,
 `ffmpeg`), `runtime.workers` and pinned verifier/observer file digests. For
 example, 24-worker or Octave 8.4.0 answers cannot be reused on 32-worker
@@ -342,7 +345,7 @@ requalify before promotion. A local copy cannot renew the handoff.
 Verify installs the wheel and checks the sdist digest. Test the sdist install
 separately outside the checkout. For `public` releases without hosted
 `include_odaq=true`, run `make odaq-release` at pinned
-`verify2fmodel@8b40b2f47db2df2bf4155c840cee549523fccb1d` against the unpacked
+`verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2` against the unpacked
 `$dest` candidate directory on an approved 32-vCPU Linux worker
 (`devbox run -workload octave -size 8xlarge`). Verify the emitted `odaq.json`
 and `odaq.sha256` offline with `replay_odaq --verify-receipt`. Copy both files
@@ -362,11 +365,11 @@ run completes ([devbox#1386](https://github.com/turian-2027/devbox/issues/1386),
 hosted `include_odaq=true` path remains the working fallback.
 
 ```sh
-# Off-GitHub 32-vCPU qualification at pinned verify2fmodel@8b40b2f47db2df2bf4155c840cee549523fccb1d:
+# Off-GitHub 32-vCPU qualification at pinned verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2:
 odaq_out=$(mktemp -d)
 devbox run -workload octave -size 8xlarge \
   -data-in "$dest" -data-out "$odaq_out" \
-  turian/verify2fmodel@8b40b2f47db2df2bf4155c840cee549523fccb1d -- make odaq-release
+  turian/verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2 -- make odaq-release
 odaq_sha256=$(sha256sum "$odaq_out/odaq.json" | cut -d' ' -f1)
 echo "$odaq_sha256"  # save on the release issue now
 # Verify offline with the pinned replay_odaq binary before committing to verify2fmodel:
@@ -457,8 +460,8 @@ uv --no-config run --python 3.12 --script experiments/cuda/modal_isolation.py \
 These commands do not complete the [shared release matrix](https://github.com/turian/verify2fmodel/issues/239),
 and we report each gap with the release.
 
-- The `cuda.json` reader on verify2fmodel's `main` accepts the 0.9.5 and 0.9.6
-  archives and any later `X.Y.Z` release. For a later release its two-device
+- The `cuda.json` reader on verify2fmodel's `main` accepts the 0.9.5, 0.9.6
+  and 0.9.7 archives and any later `X.Y.Z` release. For a later release its two-device
   entry takes the isolation probe's result from two L40S, with at least 18
   passing tests, and pins that runtime, including driver 620.70.10. A run on
   another driver does not fill the entry.
@@ -472,7 +475,7 @@ and we report each gap with the release.
 ### Record the CUDA evidence for each device
 
 We keep the original worker log and its SHA-256 with each GPU run. From the
-verify2fmodel checkout on an approved worker with the [release tool](https://github.com/turian/verify2fmodel/blob/8b40b2f47db2df2bf4155c840cee549523fccb1d/scripts/release.rs#L1363),
+verify2fmodel checkout on an approved worker with the [release tool](https://github.com/turian/verify2fmodel/blob/09c150afcb68505cbbd8cb1aad3158e7966f6ec2/scripts/release.rs#L1385),
 we check the log digest against the run receipt and apply only that GPU's log
 to the matching entry. We use a fresh output path.
 
@@ -558,7 +561,7 @@ For `public` mode with off-GitHub ODAQ, pass `-f odaq_receipt_ref="$odaq_receipt
 (and `-f prior_fresh_odaq_version="$prior_fresh_odaq_version"` when
 `mcgill.provenance == "reused"`). That commit must already be on verify2fmodel
 `main`. `publish.yml` `preflight` then checks out pinned
-`verify2fmodel@8b40b2f47db2df2bf4155c840cee549523fccb1d`, builds `replay_odaq`,
+`verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2`, builds `replay_odaq`,
 runs `replay_odaq --verify-receipt` and verifies all release bindings in
 `scripts/publish_candidate.py`. When `odaq_receipt_ref` is omitted in `public`
 mode, `preflight` requires the hosted ODAQ job to have succeeded on the same

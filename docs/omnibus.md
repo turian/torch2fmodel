@@ -3,9 +3,9 @@
 We score an estimate against an aligned 48 kHz reference with the
 [installed PyTorch scorer](../README.md#install). This guide maps each question
 about that score to the document that answers it. The latest
-[published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files)
-have a [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.6)
-and a [0.9.6 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
+[published 0.9.7 files](https://pypi.org/project/torch2fmodel/0.9.7/#files)
+have a [matching verifier release](https://github.com/turian/verify2fmodel/releases/tag/v0.9.7)
+and a [0.9.7 qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.7/results/torch2fmodel/0.9.7).
 They keep the public scoring API of 0.9.5.
 The [versioned qualification matrix](verification.md#release-qualification-matrix)
 lists receipts and verifier revisions for earlier releases. Each release needs

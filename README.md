@@ -14,14 +14,15 @@ Scoring runs in `float64` on CPU or GPU, accepts batches and provides experiment
 branch-conditioned [waveform gradients](#waveform-gradients).
 [verify2fmodel](https://github.com/turian/verify2fmodel) formally verifies selected discrete rules of the model.
 
-The latest release is [0.9.6](https://github.com/turian/torch2fmodel/releases/tag/v0.9.6),
-with the public API of 0.9.5 and its own
-[qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6).
-Some [published results of 0.9.6 are wrong](docs/support-matrix.md#which-published-results-are-wrong-in-096)
-and `main` corrects, refuses or only documents each case. This README
-follows `main`, which adds `require_score()`, `score_or_nan` and `profile` to
-the details result. No release has them yet. On 0.9.5 and 0.9.6, check
-`details.has_active_reference` before using `details.clipped`.
+This README describes torch2fmodel 0.9.8, which changes gradients and no scores.
+In 0.9.7 and earlier, [rounding can choose the gradient](docs/support-matrix.md#which-published-results-are-wrong-in-097)
+where two values tie. The [latest qualification report](docs/support-matrix.md) covers
+[0.9.7](https://github.com/turian/torch2fmodel/releases/tag/v0.9.7), and we link the report
+of each later version from its [release notes](https://github.com/turian/torch2fmodel/releases).
+
+Since 0.9.7 the details result has `require_score()`, `score_or_nan` and
+`profile`, and [some calls that 0.9.6 accepted raise an error](PACKAGE.md). On 0.9.5
+and 0.9.6, check `details.has_active_reference` before using `details.clipped`.
 
 > [!WARNING]
 > **torch2fmodel 0.9.5 removed the reference-first PCM functions and McGill
@@ -136,9 +137,9 @@ verification of their specifications or reference code.
 
 ## Our contribution
 
-In 0.9.6, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
+In 0.9.7, torch2fmodel matched all [182 published SASSEC calibration scores](#implementation-status)
 to three decimal places on CPU and on each of eight tested CUDA GPUs.
-Releases 0.9.2 through 0.9.5 matched them too. This match verifies numerical
+Releases 0.9.2 through 0.9.6 matched them too. This match verifies numerical
 parity with the AudioLabs reference table. It does not test generalization
 to unseen audio.
 
@@ -149,7 +150,7 @@ Batch-1 A100 trailed one-thread CPU (`28.1 clips/s`). That study timed no
 native C or Rust scorer.
 
 [Gradient checks](https://github.com/turian/torch2fmodel/blob/main/docs/verification.md#a100-comparisons)
-passed with fixed branches. In 0.9.3 through 0.9.6, full sustained CPU gradients
+passed with fixed branches. In 0.9.3 through 0.9.7, full sustained CPU gradients
 passed with zero failed coordinates. Sustained CUDA gradients still differed
 beyond tolerance at 41,954–46,720 of 131,072 coordinates across eight GPUs.
 In 0.9.2, CPU also passed with zero failed coordinates, and CUDA differed at
@@ -175,23 +176,23 @@ over signed PCM16 samples, from −32,768 to 32,767.
 - **Identical inputs can lose to a changed prediction.** The normalized
   interface rounds only the reference to PCM16. In [one CPU test of 0.9.0](https://github.com/turian/verify2fmodel/issues/167),
   identical inputs scored 96.84. Rounding the prediction too raised the score to 100.
-- **In every release so far, CUDA batching can change gradients on tie-sensitive signals.**
-  On `main` we [fixed this and the detector signs below](https://github.com/turian/torch2fmodel/pull/694): a difference that
-  rounding decides now has a zero derivative and no sign, and the sustained gradients
-  and all five frozen cases passed on eight GPUs. Two channels that agree up to rounding
-  now share the gradient of their maximum. In
-  [0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6),
-  as in 0.9.3 through 0.9.5, full sustained CPU gradients passed with 0 failed coordinates
+- **Through 0.9.7, CUDA batching can change gradients on tie-sensitive signals.**
+  In 0.9.8 we [fixed this and the detector signs below](https://github.com/turian/torch2fmodel/pull/694): a difference that
+  rounding decides now has a zero derivative and no sign. The sustained gradients
+  and all five frozen cases passed on eight GPUs with a development build of that fix.
+  Two channels that agree up to rounding now share the gradient of their maximum. In
+  [0.9.7](https://github.com/turian/verify2fmodel/tree/v0.9.7/results/torch2fmodel/0.9.7),
+  as in 0.9.3 through 0.9.6, full sustained CPU gradients passed with 0 failed coordinates
   and 0 branch changes. Samplewise CUDA gradients differed from scalar
   gradients at 41,954–46,720 of 131,072 samples across eight GPUs
-  ([0.9.6 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.6/results/torch2fmodel/0.9.6/cuda.json)).
+  ([0.9.7 CUDA sweep](https://github.com/turian/verify2fmodel/blob/v0.9.7/results/torch2fmodel/0.9.7/cuda.json)).
   Historically in 0.9.0,
   [batched gradients exceeded tolerance](https://github.com/turian/verify2fmodel/blob/main/docs/comparison.md#what-failed-on-our-wheel)
   at 29,165 samples on CPU and 59,804 on an A100 when compared with
   [individual CPU gradients](https://github.com/turian/torch2fmodel/issues/250).
-- **Detector decisions can differ across devices.** In the
-  [0.9.6 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.6/results/torch2fmodel/0.9.6/cuda.json),
-  as in 0.9.3 through 0.9.5, frozen-challenge cases A–C failed strict `signed_dB` sign
+- **Through 0.9.7, detector decisions can differ across devices.** In the
+  [0.9.7 eight-GPU sweep](https://github.com/turian/verify2fmodel/blob/v0.9.7/results/torch2fmodel/0.9.7/cuda.json),
+  as in 0.9.3 through 0.9.6, frozen-challenge cases A–C failed strict `signed_dB` sign
   comparison at frame 85 (band 101), identically on all eight GPUs.
   Historically in 0.9.0,
   [five synthetic A100 tests](https://github.com/turian/torch2fmodel/issues/256#issuecomment-7734396333)
@@ -258,7 +259,7 @@ Scoring requires no model download, MATLAB or Octave.
 scorers use the historical `mcgill_v1r0_audiolabs2020` rule. The reference
 selects the boundaries. Neither `reference=` nor `return_coverage=True`
 switches profiles. We compare two mono pairs at 48 kHz. Releases through 0.9.6
-lack `profile`, `score_or_nan` and `require_score()`, so this example needs `main`.
+lack `profile`, `score_or_nan` and `require_score()`, so this example needs 0.9.7 or later.
 
 ```pycon
 >>> import torch
@@ -391,7 +392,7 @@ both against finite differences.
 Spectral power is calibrated to a hardcoded **`L_p = 92 dB SPL`** full-scale
 sine level
 ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-[`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)). We apply no gain or
+[`torch2fmodel/power.py:16`](torch2fmodel/power.py#L16)). We apply no gain or
 loudness normalization, so a digital gain change shifts masking thresholds and
 scores directly. The return value is clipped to 0–100, with zero gradient on
 the saturation plateau. For raw unclipped scores, per-feature values and
@@ -409,7 +410,7 @@ disabled boundary rejection for dialogue remixing on silent targets, and
 permits excluding inactive reference frames. torch2fmodel retains McGill’s
 active `DataBounds=1` profile for reference parity.
 
-On `main` (not in 0.9.6), we use `details.require_score()` for a single score or
+From 0.9.7 on, we use `details.require_score()` for a single score or
 `details.require_score().mean()` for an all-pairs mean. Both raise
 `ValueError` if any example retained zero frames. Checking that condition
 synchronizes a CUDA result. For a batch with missing measurements,
@@ -688,7 +689,7 @@ print(details.has_active_reference.item())  # True when active_frames > 0
   normalization, or downmixing. Spectral power assumes a hardcoded
   **`L_p = 92 dB SPL`** full-scale sine calibration
   ([ITU-R BS.1387-1 §2.1.3](https://www.itu.int/dms_pubrec/itu-r/rec/bs/R-REC-BS.1387-1-200111-S%21%21PDF-E.pdf),
-  [`torch2fmodel/power.py:26`](torch2fmodel/power.py#L26)), so digital gain
+  [`torch2fmodel/power.py:16`](torch2fmodel/power.py#L16)), so digital gain
   directly changes masking thresholds and scores.
 - To start from signed `torch.int16` PCM samples, convert with
   `pcm.to(torch.float64) / 32768.0`. The conversion is exact in IEEE-754
@@ -787,20 +788,20 @@ Above the floor the slope can be tiny, and it can favor silence. The clipped
 score has its own plateau. One example stayed at 0 with zero clipped gradient
 even at -72 dBFS.
 
-**The batch and single-clip gradients can differ.** With identical stereo
-channels, the maximum over channels has a kink, and both gradients are valid
-there. The derivative along one direction differed by at most 0.2% in our clips.
-Rounding also separates the two scorers on one mono clip, by 2.5%
-([seed 201516](experiments/precision-search/README.md), nearly equal to its
-reference). Both derivatives there are more than three times too large, because
-the exact value is close to zero.
+**Through 0.9.7, the batch and single-clip gradients can differ.** With identical
+stereo channels, rounding could give the gradient of the maximum to one channel.
+The derivative along one direction differed by at most 0.2% in
+[our study](experiments/precision-search/README.md), and by up to 9% when we reran
+its clips on the 0.9.7 wheel. It differed by 2.5% on one nearly equal mono clip
+(seed 201516). From 0.9.8 on, tied channels share the gradient, and we found no
+difference beyond rounding on 213 clips with identical channels.
 
 **The gradient can change direction after a tiny step on clean tones.**
 One cause is an estimate that repeats every 1,024 samples.
 The score takes the absolute value of the change between frames, and an exact
 repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
 10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
-On `main`, two values within 2⁻⁴⁰ of each other count as tied, and the absolute
+From 0.9.8 on, two values within 2⁻⁴⁰ of their size count as tied, and the absolute
 value then has a zero derivative. Rounding alone no longer changes these
 gradients, but a real change of the signal above that size still can.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
@@ -826,7 +827,7 @@ cover level and Zimtohrli.
 > [!WARNING]
 > **A correct local derivative does not make a useful optimization direction.
 > Autograd can push predictions away from the reference.** Inside a
-> `torch.trunc(signed_db)` cell ([`torch2fmodel/detection.py:100-104`](torch2fmodel/detection.py#L100-L104)),
+> `torch.trunc(signed_db)` cell ([`torch2fmodel/detection.py:129-133`](torch2fmodel/detection.py#L129-L133)),
 > `trunc_db` has zero local derivative, but the denominator `sensitivity`
 > remains differentiable with respect to prediction level. Raising a quieter
 > prediction toward the reference lowers `sensitivity`, raises
@@ -856,7 +857,7 @@ cover level and Zimtohrli.
 [`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
 returns the same scores as `two_f_model_details` with a surrogate gradient that
 passes through the truncation. It is not the derivative of the score. Calling it
-does not affect the gradient of the other functions. **No release through 0.9.6 has it.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
+does not affect the gradient of the other functions. **It arrived in 0.9.7.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
 in excerpts of 15 held-out ODAQ originals, with ODAQ damage (coding artifacts and dialogue
 separation) and three synthetic kinds:
 
@@ -1127,19 +1128,20 @@ We implement the [April 2020 AudioLabs recalibration](https://www.audiolabs-erla
 with the historical McGill `PQevalAudio` Basic v1r0 auditory model (Kabal, 2002;
 v2, 2003; derived from ITU-R BS.1387-1, later superseded by ITU-R BS.1387-2 in
 2023).
-For [the published 0.9.6 files](https://pypi.org/project/torch2fmodel/0.9.6/#files),
-the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
+For [the published 0.9.7 files](https://pypi.org/project/torch2fmodel/0.9.7/#files),
+the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.7/results/torch2fmodel/0.9.7)
 identifies both archives, the source and verifier commits, and the tested
-environments. The wheel and source distribution each passed 41 quickstart
-examples and a check of all 15 installed modules.
+environments. The wheel and source distribution each passed 46 quickstart
+examples and a check of all 17 installed modules. The report does not cover 0.9.8.
 
-On CPU, scalar and batch scores differed from McGill by less than 2.85 × 10⁻¹⁴
+On CPU, scalar and batch scores differed from McGill by less than 2.14 × 10⁻¹⁴
 points across 182 SASSEC pairs and 210 ODAQ trials. All eight GPUs passed
 SASSEC and six traces. All eight failed the sustained samplewise gradient
 check and three [detector comparisons](#known-limitations-of-torch2fmodel).
-The separate two-L40S run passed 16 multi-GPU tests. The
-[0.9.5 report](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
-is separate.
+The separate two-L40S run passed 18 device tests. The
+[0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
+and [0.9.5](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)
+reports are separate.
 
 The table below preserves the earlier results through 0.9.4.
 We tested on Linux x86-64. Cross-platform smoke checks also ran on Linux arm64,
@@ -1153,7 +1155,7 @@ on Torch 2.14.1+cu130. The
 lists the other tested combinations. The installation requirements alone do not
 establish compatibility with every Python and Torch version.
 
-See the [0.9.6 hardware and dependency matrix](docs/support-matrix.md)
+See the [0.9.7 hardware and dependency matrix](docs/support-matrix.md)
 for the tested releases of Torch, driver versions and CUDA gradient failures.
 
 | Qualification check | [0.9.4](https://github.com/turian/verify2fmodel/tree/v0.9.4/results/torch2fmodel/0.9.4) | [0.9.3](https://github.com/turian/verify2fmodel/tree/v0.9.3/results/torch2fmodel/0.9.3) | [0.9.2](https://github.com/turian/verify2fmodel/tree/v0.9.2/results/torch2fmodel/0.9.2) | [0.9.1](https://github.com/turian/verify2fmodel/tree/v0.9.1/results/torch2fmodel/0.9.1) | [0.9.0](https://github.com/turian/verify2fmodel/tree/v0.9.0/results/torch2fmodel/0.9.0) |
@@ -1232,7 +1234,7 @@ from the clean checkout used in the study.
 @software{turian_torch2fmodel,
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
-  version = {0.9.7},
+  version = {0.9.8},
   note = {Development snapshot},
   url = {https://github.com/turian/torch2fmodel}
 }
