@@ -483,6 +483,8 @@ class TwoFModel(Metric):
         # Metrics pickled by 0.9.4 or earlier have plain defaults.
         self._scope_defaults()
 
+    # Compiled code must not trace either copy: before PyTorch 2.12 it can then lose a gradient.
+    @_compiler_disable
     def __reduce_ex__(self, protocol: Any) -> Any:
         # clone(), copy.deepcopy() and a parent's copy all take the state from here.
         reduced = super().__reduce_ex__(protocol)
@@ -490,6 +492,7 @@ class TwoFModel(Metric):
             return (*reduced[:2], _CopiedOutsideTransforms(reduced[2]), *reduced[3:])
         return reduced
 
+    @_compiler_disable
     @_isolated
     def state_dict(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
         return super().state_dict(*args, **kwargs)
