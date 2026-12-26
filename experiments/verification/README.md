@@ -116,21 +116,21 @@ We pin the observer separately from the wheel in verify2fmodel. We set
 including the portable, mutated and restored runs. `installation.py` accepts
 any canonical `X.Y.Z` release pin supplied by the verifier's reviewed release
 or control metadata (exercised across version pins in
-[`test_installation.py`](test_installation.py)). We use **0.9.6** for the
+[`test_installation.py`](test_installation.py)). We use **0.9.7** for the
 candidate and **0.9.0** for the compatibility controls in
-[`verify-candidate.yml`](https://github.com/turian/verify2fmodel/blob/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b/.github/workflows/verify-candidate.yml)
-and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b/.github/workflows/odaq.yml).
-Both workflows use the [same observer revision](https://github.com/turian/torch2fmodel/tree/1be924f9123d69a8c0b8a310e7c750f53eb7ef38/experiments/verification).
+[`verify-candidate.yml`](https://github.com/turian/verify2fmodel/blob/8b40b2f47db2df2bf4155c840cee549523fccb1d/.github/workflows/verify-candidate.yml)
+and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/8b40b2f47db2df2bf4155c840cee549523fccb1d/.github/workflows/odaq.yml).
+Both workflows use the [same observer revision](https://github.com/turian/torch2fmodel/tree/9e9c095ec128376321f7df752b5a6d07e679cd75/experiments/verification).
 The independent [metric and autograd observers](https://github.com/turian/torch2fmodel/tree/d44b8c686d53fb2654c2122bed6b43bf0580b41f/experiments/verification)
-run on the 0.9.6 candidate or the published 0.9.5 control in verifier CI.
-We also replay published PyPI **0.9.4** and **0.9.5** wheels in
-[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/b94d743c3895a2790ea007cdc9e10a8bfbc13f9b/.github/workflows/pinned-claims.yml).
+run on the 0.9.7 candidate or the published 0.9.5 control in verifier CI.
+We also replay published PyPI **0.9.4**, **0.9.5** and **0.9.6** wheels in
+[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/8b40b2f47db2df2bf4155c840cee549523fccb1d/.github/workflows/pinned-claims.yml).
 The installed distribution and any supplied wheel name must both match the
 expected version. In the Torch workflow we omit the variable and use the
 [project version](../../pyproject.toml) from the checkout that built the wheel.
 
 The [0.9.0 control driver](https://github.com/turian/torch2fmodel/blob/491f4d35d0210c5cdd0daead2003980547bd8a46/experiments/odaq/score_stage.py)
-imports a top-level scorer that 0.9.5 removed. For 0.9.6 we use the
+imports a top-level scorer that 0.9.5 removed. From 0.9.6 on we use the
 [candidate driver](https://github.com/turian/torch2fmodel/blob/f22e46423100923636dc121b35275674caaffcab/experiments/odaq/score_stage.py),
 which imports the scorer from `torch2fmodel.score`. Its `wheel_hash` checks
 the installed Python sources against the wheel. We verify the driver
