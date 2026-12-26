@@ -916,8 +916,8 @@ metric itself to `torch.compile` changes nothing, because it still runs eagerly.
 `torch.compile(..., fullgraph=True)` around our call and `torch.export` are not
 supported, and PyTorch raises an error. This includes copying a metric or calling
 `state_dict()` on one, or on a model that holds one: do that outside the compiled
-or exported code. Only strict `torch.export` refuses `state_dict()` on a model
-that holds a metric. With `strict=False` it works. Second derivatives do not work through a
+or exported code. With `strict=False`, `torch.export`
+accepts `state_dict()` while the metric has its default, non-persistent state. Second derivatives do not work through a
 compiled function, because PyTorch does not support them there. With
 `mode="reduce-overhead"` on CUDA, PyTorch reuses the memory of a compiled
 function's outputs, so call `.clone()` on any output you keep for a later step,
