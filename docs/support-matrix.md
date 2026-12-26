@@ -97,15 +97,16 @@ GPUs, and the CUDA gradients.
   `torch.compile` and that then runs inside it.
 - **Scoring first under `torch.export.draft_export`.** Later scores in that process
   [are fake tensors](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-returns-fake-scores-after-draft_export),
-  so adding them to a total changes nothing. An exported program of the score
-  [loses part of its gradient](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-drops-the-adb-gradient-in-draft_export-programs).
+  so adding them to a total changes nothing. Whether or not it came first, an
+  exported program of the score [loses part of its gradient](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-drops-the-adb-gradient-in-draft_export-programs).
 - **Selective checkpointing.** The first scoring call under it
   [can have a zero gradient](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-returns-a-zero-gradient-from-a-first-selective-checkpoint).
   Around `TwoFModel` it can also give
   [wrong gradients and running totals](https://github.com/turian/verify2fmodel/blob/main/docs/reference-bugs.md#torch2fmodel-breaks-backward-under-a-selective-checkpoint-around-its-stateful-metric).
 - **Damaged metric states.** `merge_state()` and `load_state_dict()` accept a sum
-  above 100 per example, so the mean can exceed 100. `main`
-  [refuses it](https://github.com/turian/torch2fmodel/pull/666).
+  above 100 per example, so the mean can exceed 100. `main` refuses a sum
+  [more than 0.4% above that](https://github.com/turian/torch2fmodel/pull/666).
+  The margin allows for states rounded to `bfloat16`.
 
 **Still present on `main`**
 
