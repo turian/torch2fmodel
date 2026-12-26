@@ -16,6 +16,14 @@ class WorkflowRules(unittest.TestCase):
             with self.subTest(name):
                 self.assertNotRegex(text, r"blacksmith-\d+vcpu|turian-2027")
 
+    def test_no_workflow_hides_a_failed_step_or_job(self):
+        # GitHub reports a failure that may continue as a success, and the release checks read that.
+        hides = re.compile(r"continue-on-error", re.I)
+        self.assertRegex("      - continue-on-error: true\n", hides)
+        for name, text in WORKFLOWS.items():
+            with self.subTest(name):
+                self.assertNotRegex(text, hides)
+
     def test_devbox_recipes_name_this_repository(self):
         recipe = (ROOT / "experiments/six-pairs/README.md").read_text()
         self.assertIn('"turian/torch2fmodel@$twof_revision"', recipe)
