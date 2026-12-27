@@ -128,6 +128,7 @@ and refuses `--gpu`. It has never completed a run: our token lacked the
 `job.write` permission and the request failed with HTTP 403. Each test prints
 `STRESS` lines with its measurements before it asserts. The worker prints the
 device, driver, CUDA runtime, Torch build and precision and determinism flags
-first and a `STRESS_RESULT` summary last. The launcher prints a `LEDGER` line
+first and a `STRESS_RESULT` summary last. It fails on any GPU other than the one we
+asked for, and when every test was skipped. The launcher prints a `LEDGER` line
 with the application, start time, exit status and wall time. Record that line and the
 stdout with the catalog.

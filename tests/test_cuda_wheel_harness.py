@@ -4,12 +4,14 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
 import tarfile
 import tempfile
 import tomllib
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -31,6 +33,7 @@ pypi_check = _load("pypi_check_under_test", "experiments/cuda/pypi_check.py")
 decisions = _load("decisions_under_test", "experiments/cuda/decisions.py")
 with patch.dict(sys.modules, modal_wheel=modal_wheel):  # modal_stress imports it as a sibling script
     modal_stress = _load("modal_stress_under_test", "experiments/cuda/modal_stress.py")
+stress_worker = _load("stress_worker_under_test", "experiments/cuda/stress_worker.py")
 
 CU126_IMAGE = "pytorch/pytorch@sha256:6acf597eeb8e376a96580dde4952f37cc017fef732bb40bfc73f28f25e3f64b4"
 CU130_IMAGE = "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d3888e4271367eddf44"
@@ -69,6 +72,47 @@ class ModalStressLauncherTests(unittest.TestCase):
                     modal_stress.main(["--commit", scorer, "--harness", harness])
             stage.assert_not_called()
             self.assertEqual(modal_stress.main(["--commit", local, "--harness", local, "--allow-unpushed"]), 0)
+
+
+    def test_worker_is_told_which_gpu_was_rented(self):
+        for flags, device in (([], "A100-40GB"), (["--gpu", "T4"], "T4"), (["--gpu", "none"], "cpu"),
+                              (["--platform", "hf"], "T4")):
+            told = []
+            with self.subTest(flags=flags), patch.object(modal_stress, "full_commit", lambda _: "c" * 40), \
+                    patch.object(modal_stress, "stage"), contextlib.redirect_stdout(io.StringIO()), \
+                    patch.object(modal_stress, "run_hf", lambda args: told.append(args)), \
+                    patch.object(modal_stress, "run_modal", lambda args, _: told.append(args)):
+                modal_stress.main(["--commit", "HEAD", "--allow-unpushed", "--run", *flags])
+                self.assertEqual(modal_stress.worker_args(told[0])[2], device)
+
+    def test_worker_refuses_another_gpu_and_a_run_that_only_skips(self):
+        import torch
+        import torch2fmodel
+
+        def run(tests, device, *, name="Tesla T4", gib=15, count=1):
+            output = io.StringIO()
+            gpu = patch.multiple(torch.cuda, is_available=lambda: count > 0, device_count=lambda: count,
+                                 get_device_name=lambda _: name,
+                                 get_device_properties=lambda _: SimpleNamespace(total_memory=gib * 2**30))
+            with tempfile.TemporaryDirectory() as tmp, patch.object(stress_worker, "HARNESS", Path(tmp)), \
+                    patch.object(sys, "path", list(sys.path)), patch.dict(sys.modules), patch.dict(os.environ), \
+                    patch("subprocess.check_output", return_value="1"), patch("os.chdir"), gpu, \
+                    contextlib.redirect_stdout(output):
+                Path(tmp, "stress_probe.py").write_text(
+                    "import unittest\nclass T(unittest.TestCase):\n"
+                    "    def test_pass(self): pass\n    def test_skip(self): self.skipTest('no device')\n")
+                code = stress_worker.main(Path(torch2fmodel.__file__).parents[1], "s", "h", device,
+                                          *(f"stress_probe.T.{test}" for test in tests))
+            return code, output.getvalue()
+
+        self.assertEqual(run(["test_pass", "test_skip"], "T4")[0], 0)
+        code, output = run(["test_skip"], "T4")
+        self.assertEqual(code, 1)
+        self.assertIn('"passed": 0', output)
+        self.assertEqual(run(["test_pass"], "cpu", count=0)[0], 0)
+        for case in (dict(name="NVIDIA L4", gib=22), dict(gib=8), dict(count=2), dict(count=0)):
+            with self.subTest(case=case), self.assertRaisesRegex(RuntimeError, "Expected|unavailable"):
+                run(["test_pass"], "T4", **case)
 
 
 class ModalWheelHarnessTests(unittest.TestCase):

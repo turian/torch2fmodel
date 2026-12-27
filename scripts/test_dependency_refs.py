@@ -76,8 +76,11 @@ class DependencyRefs(unittest.TestCase):
 
         check("""cmd = "pip3.12 --version; " + "pip-3.12 install " + " ".join(PACKAGES) + "; echo " + state""")
         check("""cmd = ["/usr/bin/pip3.12"] + ["--version"]""")
+        check('cmd = "pip3 install --require-hashes -r /tmp/octave-fuzz/requirements.lock"')
         for command, message in (
             ('cmd = "pip3.12 install extra==2"', "inline pip-install package"),
+            ('cmd = "pip install -r /tmp/other.txt"', "Un-audited requirements file"),
+            ('cmd = "pip install --requirement requirements.lock"', "Un-audited requirements file"),
             ('cmd = "/usr/bin/pip-3.12 install extra==2"', "inline pip-install package"),
             ('cmd = ["/usr/bin/pip3.12", "install", extra]', "pip-install argv"),
             ('cmd = ["python", "-m", "pip"] + ["install", extra]', "pip-install argv"),

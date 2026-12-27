@@ -8,6 +8,7 @@ import importlib.util
 import math
 import os
 from pathlib import Path
+import re
 import sys
 import tempfile
 import textwrap
@@ -301,7 +302,14 @@ class PersistentWorkerLifecycleTests(unittest.TestCase):
                     worker.eval_pair(cwd / "trigger-eof.wav", cwd / "x.wav")
                 self.assertEqual(worker.restart_count, 4)
 
-                # Still healthy after all four failure modes.
+                # A worker that dies between requests restarts without an error, and is counted.
+                worker._proc.kill()
+                worker._proc.wait()
+                worker.ping()
+                self.assertEqual(worker.unexpected_restart_count, 5)
+                self.assertEqual(worker.unexpected_restart_reasons[-1], "process-exited")
+
+                # Still healthy after all five failure modes.
                 res_final = worker.eval_pair(cwd / "pairA.wav", cwd / "pairA_t.wav")
                 self.assertEqual((res_final.adb_hex, res_final.mod_hex), (res1.adb_hex, res1.mod_hex))
 
@@ -558,8 +566,11 @@ class WorkerScriptGuardrailTests(unittest.TestCase):
         self.assertRegex(modal_fuzz.BASE_IMAGE, r"^ubuntu:24\.04@sha256:[0-9a-f]{64}$")
         self.assertIn("octave=8.4.0-1build5", modal_fuzz.APT_PACKAGES)
         self.assertIn("ffmpeg=7:6.1.1-3ubuntu5", modal_fuzz.APT_PACKAGES)
-        for pkg in ("torch==2.13.0+cpu", "hypothesis==6.177.1", "numpy==2.5.5"):
-            self.assertIn(pkg, modal_fuzz.PIP_COMMAND)
+        lock = (HARNESS / "requirements.lock").read_text(encoding="utf-8")
+        entries = re.findall(r"(?m)^(\S+==\S+) \\\n((?:    --hash=sha256:[0-9a-f]{64}.*\n)+)", lock)
+        self.assertEqual(len(entries), len(re.findall(r"(?m)^[^#\s]", lock)))  # Every entry has a hash.
+        self.assertLessEqual(set(modal_fuzz.PIP_PACKAGES), {spec for spec, _ in entries})
+        self.assertIn("--require-hashes", modal_fuzz.PIP_COMMAND)
 
 
 if __name__ == "__main__":

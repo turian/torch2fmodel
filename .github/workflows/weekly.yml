@@ -65,6 +65,7 @@ jobs:
               --scorer-commit "$GITHUB_SHA" --output-json "$result" < /dev/null > "$log" 2>&1 && code=0 || code=$?
             reason=$(jq -r --argjson code "$code" '
               if ([.hunt, .adversarial | .divergences[]?] | length) > 0 then "divergence from McGill"
+              elif (.worker_metrics.unexpected_restart_count // 0) > 0 then "Octave worker crash"
               elif .hunt.profile == "active" and 2 * .hunt.active_both_examples < .hunt.executed_examples then "low coverage of active features"
               elif $code != 0 then "failed control or incomplete run"
               else "none" end' "$result" 2>/dev/null) ||

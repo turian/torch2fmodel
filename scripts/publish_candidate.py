@@ -2,6 +2,7 @@
 import argparse
 import base64
 import hashlib
+from http.client import HTTPException
 import json
 import os
 from pathlib import Path
@@ -361,13 +362,26 @@ def validate_index(files, hashes):
 SERVED_POLL_DELAYS = (5, 5, 5, 5, 10, 10, 10, 15, 15, 15, 15, 15, 15, 15, 15, 15, 15)
 
 
+def fetch_file(url):
+    """Download one served file, and try twice more after a network or server error."""
+    for delay in (5, 10, None):
+        try:
+            with urlopen(url, timeout=30) as response:
+                return response.read()
+        except (OSError, HTTPException) as error:
+            if isinstance(error, HTTPError) and error.code < 500 or delay is None:
+                raise
+            print("Retrying a download after an error:", error, flush=True)
+            time.sleep(delay)
+
+
 def fetch_served(version, hashes, destination):
     # Allow the immutable release list to propagate past Fastly's negative-cache 404 TTL.
     # Retry server errors and timeouts too, and report the last one if they outlast the window.
     for attempt in range(len(SERVED_POLL_DELAYS) + 1):
         try:
             files = pypi_files(version) or []
-        except OSError as error:
+        except (OSError, HTTPException) as error:
             if isinstance(error, HTTPError) and error.code < 500 or attempt == len(SERVED_POLL_DELAYS):
                 raise
             print("Retrying after a PyPI error:", error, flush=True)
@@ -380,8 +394,8 @@ def fetch_served(version, hashes, destination):
     destination.mkdir()
     for entry in files:
         name = entry["filename"]
-        with urlopen(entry["url"], timeout=30) as response:
-            content = response.read()
+        content = fetch_file(entry["url"])
+        # We check the hash once, outside the retries, so that wrong bytes fail at once.
         require(digest(content) == hashes[name], f"Served bytes differ for {name}")
         (destination / name).write_bytes(content)
 
