@@ -33,8 +33,10 @@ def _pairs(recipe):
 
 
 def _traced(function, example, pairs):
+    # PyTorch 2.16 removed the public name. The tracer itself is still there.
+    trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
     try:
-        traced = torch.jit.trace(function, example, check_trace=False)
+        traced = trace(function, example, check_trace=False)
     except RuntimeError as error:
         return {"error": str(error)}
     return {"scores": {name: f64_bits(traced(*pair).item()) for name, pair in pairs.items()}}
