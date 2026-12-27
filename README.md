@@ -893,8 +893,9 @@ Inside `torch.func.functionalize`, alone or combined with other transforms, plai
 waveforms get the same score as outside it, and the same gradient when you call
 backward outside it. Two uses raise `RuntimeError`:
 
-- Scoring a waveform that a transform wraps there: an argument of the functionalized
-  function, or a tensor made inside it. Use a waveform made outside the function.
+- Scoring a waveform that a transform wraps there, such as an argument of the
+  functionalized function. A tensor made inside it may be wrapped too. Use a waveform
+  made outside the function.
 - Calling backward there on the score of a clip with active frames. PyTorch has no
   rule for custom gradients inside `functionalize`.
 

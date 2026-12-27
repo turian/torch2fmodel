@@ -163,6 +163,10 @@ _transform_levels = getattr(torch._C._functorch, "get_interpreter_stack", lambda
 
 
 def _inside_functionalize() -> bool:
+    # The compiler cannot trace the next line. This answers True only in code that it traces, unlike
+    # is_compiling(), which non-strict torch.export also sets while we run eagerly.
+    if torch.compiler.is_dynamo_compiling():
+        return False
     return any(level.key().name == "Functionalize" for level in _transform_levels() or ())
 
 
@@ -184,8 +188,8 @@ def _outside_functionalize(fn):
         if any(map(_is_functorch_wrapped, values)):
             raise RuntimeError(
                 "torch2fmodel cannot score a tensor that torch.func.functionalize, or a transform with it, "
-                "wraps, such as an argument of the functionalized function or a tensor made inside it; "
-                "use waveforms made outside it, or score outside functionalize"
+                "wraps, such as an argument of the functionalized function; use waveforms made outside it, because "
+                "one made inside may be wrapped too, or score outside functionalize"
             )
         with _outside_func_transforms():
             return fn(*args, **kwargs)

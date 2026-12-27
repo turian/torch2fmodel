@@ -2,11 +2,12 @@
 import subprocess
 import sys
 import unittest
+from unittest import mock
 
 import torch
 from torch.func import functionalize, grad, jvp, vjp, vmap
 
-from torch2fmodel import two_f_model, two_f_model_details
+from torch2fmodel import TwoFModelDetails, two_f_model, two_f_model_details
 from torch2fmodel.batch import features_batch, score_batch
 from torch2fmodel.experimental import two_f_model_details_straight_through
 
@@ -197,6 +198,49 @@ class Functionalize(unittest.TestCase):
                 functionalize(call)(self.one)
         # The refusal leaves the graph usable outside.
         self.assertTrue(torch.equal(backward(self.one), gradient))
+
+
+class _MeanScore(torch.nn.Module):
+    """Read score_or_nan of details that hold these scores."""
+
+    def forward(self, clipped, active):
+        clipped = clipped * 1
+        details = TwoFModelDetails(clipped, clipped, clipped, clipped, active.long(), active)
+        return details.score_or_nan.nanmean()
+
+
+@unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on Python 3.15+")
+class Compiled(unittest.TestCase):
+    """Compiled and exported code that reads score_or_nan, with and without functionalize."""
+
+    def setUp(self):
+        self.arguments = torch.tensor([60.0, 100.0], dtype=torch.float64), torch.tensor([True, False])
+        torch.compiler.reset()
+        self.addCleanup(torch.compiler.reset)
+
+    @unittest.skipIf(torch.torch_version.TorchVersion(torch.__version__) < "2.11",
+                     "older releases cannot trace our custom gradient")
+    def test_a_full_graph_reads_scores(self):
+        compiled = torch.compile(_MeanScore(), backend="eager", fullgraph=True)
+        self.assertEqual(compiled(*self.arguments).item(), 60)
+        exported = torch.export.export(_MeanScore(), self.arguments, strict=True).module()
+        self.assertEqual(exported(*self.arguments).item(), 60)
+
+    def test_wrapped_waveforms_are_refused_around_compiled_code(self):
+        generator = torch.Generator().manual_seed(0)
+        reference = 0.2 * torch.randn(9216, generator=generator, dtype=torch.float64)
+
+        def score(x):
+            return two_f_model(x, reference) * 2
+
+        for call in (functionalize(torch.compile(score, backend="eager")),
+                     torch.compile(lambda x: functionalize(score)(x), backend="eager")):
+            with self.assertRaises(RuntimeError):
+                call(0.8 * reference)
+        # Non-strict export runs us eagerly with this flag set.
+        with mock.patch("torch.compiler.is_compiling", return_value=True):
+            with self.assertRaisesRegex(RuntimeError, WRAPPED):
+                functionalize(score)(0.8 * reference)
 
 
 @unittest.skipUnless(torch.cuda.is_available(), "requires CUDA")
