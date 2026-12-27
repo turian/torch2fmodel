@@ -20,6 +20,7 @@ from .reducers import (
     _check_supported_device,
     _cuda_device_guard,
     _normalize_device,
+    _outside_functionalize,
     _reject_vmap,
     _uncached_under_transforms,
 )
@@ -306,6 +307,7 @@ def _score_details_batch(
 
 
 @_compiler_disable
+@_outside_functionalize
 def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000,
                    chunk_frames: int = 16) -> WaveformFeatures:
     """Return one pair of McGill features per row of aligned [B,C,T] CPU or CUDA waveforms.
@@ -328,6 +330,7 @@ def features_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: 
 
 
 @_compiler_disable
+@_outside_functionalize
 def score_batch(reference: torch.Tensor, test: torch.Tensor, *, sample_rate: int = 48000,
                 chunk_frames: int = 16) -> FeatureScore:
     """Score each pair of aligned [B,C,T] CPU or CUDA waveforms in PCM-count units."""

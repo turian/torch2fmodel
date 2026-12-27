@@ -106,6 +106,10 @@ links to the one for 0.9.6.
   `metric.clone()` and `metric.state_dict()` there
   [hold arbitrary totals](https://github.com/turian/torch2fmodel/issues/699), usually
   without an error. Copy the metric outside it. `main` corrects this.
+- **Scores inside `torch.func.functionalize`.** `two_f_model` and
+  `two_f_model_details` [raise a PyTorch error](https://github.com/turian/torch2fmodel/issues/705)
+  there for any clip with active frames. Score outside it, or use `TwoFModel`. `main` scores plain
+  waveforms there.
 
 ## What must the next release repeat?
 

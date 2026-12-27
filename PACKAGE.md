@@ -300,7 +300,9 @@ support `grad`, `vjp`, `jacrev` and `hessian`. We do not support
 `torch.func.vmap`, and both functions reject `vmap` inputs with a
 `RuntimeError`. For per-example gradients, differentiate `.sum()` on a batched
 call. The stateful `TwoFModel` module is not a `torch.func` transform target.
-Use `two_f_model` or `two_f_model_details` instead.
+Use `two_f_model` or `two_f_model_details` instead. Inside `torch.func.functionalize`,
+both score waveforms made outside it as usual and refuse wrapped ones. Call backward
+outside it.
 
 Scoring raises `RuntimeError` under `torch.jit.trace`, which would record one
 input's frame selection as constants. Releases through 0.9.6 lack this check.

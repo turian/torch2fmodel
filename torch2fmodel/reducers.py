@@ -72,6 +72,11 @@ def _apply(function: type[torch.autograd.Function], *args: Any) -> Any:
     derivative silently vanishes. We apply the Function to the tensors inside the
     wrappers instead, with the batch as their first dimension, and wrap the results.
     """
+    if _inside_functionalize():  # We score with the transforms suspended, so this is a backward pass.
+        raise RuntimeError(
+            "torch2fmodel cannot run a backward pass inside torch.func.functionalize, because PyTorch has "
+            "no rule there for custom gradients; score inside it if you like, but call backward outside it"
+        )
     tensors = [a for a in args if isinstance(a, torch.Tensor)]
     level = max(map(_legacy_level, tensors))
     if level == 0:
@@ -152,6 +157,44 @@ def _outside_func_transforms() -> AbstractContextManager[Any]:
     except ImportError:
         return nullcontext()
     return temporarily_clear_interpreter_stack()
+
+
+_transform_levels = getattr(torch._C._functorch, "get_interpreter_stack", lambda: None)
+
+
+def _inside_functionalize() -> bool:
+    # The compiler cannot trace the next line. This answers True only in code that it traces, unlike
+    # is_compiling(), which non-strict torch.export also sets while we run eagerly.
+    if torch.compiler.is_dynamo_compiling():
+        return False
+    return any(level.key().name == "Functionalize" for level in _transform_levels() or ())
+
+
+def _outside_functionalize(fn):
+    """Give plain waveforms inside ``torch.func.functionalize`` the same score as outside it.
+
+    PyTorch has no functionalize rule for our custom gradients. We change no input, so
+    nothing needs functionalizing, and no transform follows a plain tensor, so we suspend
+    them all. We refuse wrapped waveforms.
+    """
+
+    @wraps(fn)
+    def outside(*args: Any, **kwargs: Any) -> Any:
+        if not _inside_functionalize():
+            return fn(*args, **kwargs)
+        values = (*args, *kwargs.values())
+        # Once we suspend the transforms, any operation on a mapped tensor fails inside PyTorch.
+        _reject_vmap(*values)
+        if any(map(_is_functorch_wrapped, values)):
+            raise RuntimeError(
+                "torch2fmodel cannot score a tensor that torch.func.functionalize, or a transform with it, "
+                "wraps, such as an argument of the functionalized function; use waveforms made outside it, because "
+                "one made inside may be wrapped too, or score outside functionalize"
+            )
+        with _outside_func_transforms():
+            return fn(*args, **kwargs)
+
+    return outside
 
 
 def _cannot_suspend_transforms() -> bool:

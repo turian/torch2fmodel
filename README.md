@@ -889,6 +889,20 @@ stateful `TwoFModel` module updates running buffers in place, so it is not a
 `torch.func` transform target. Use `two_f_model` or `two_f_model_details` under
 `torch.func` transforms.
 
+Inside `torch.func.functionalize`, alone or combined with other transforms, plain
+waveforms get the same score as outside it, and the same gradient when you call
+backward outside it. Two uses raise `RuntimeError`:
+
+- Scoring a waveform that a transform wraps there, such as an argument of the
+  functionalized function. A tensor made inside it may be wrapped too. Use a waveform
+  made outside the function.
+- Calling backward there on the score of a clip with active frames. PyTorch has no
+  rule for custom gradients inside `functionalize`.
+
+Up to 0.9.8, scoring there raised PyTorch's own
+`NYI: Functionalize rule for custom_function_call`, except in `TwoFModel` and for
+silent clips in `two_f_model`.
+
 `copy.deepcopy(metric)`, `metric.clone()` and `metric.state_dict()` do give the
 right totals inside a transform, alone or through a parent module or
 `MetricCollection`. Up to 0.9.8, such a copy made inside `torch.func.functionalize`
