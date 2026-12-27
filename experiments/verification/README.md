@@ -30,9 +30,11 @@ checks the observations against its own expectations.
   or `test`. `calls` holds one power call for the reference and then one for the
   test, each with one FFT input. Its first dimension is the channel, which has
   length one because the input is mono. `features` holds one pair per score.
-- `odaq.py` records batch and scalar calls, intermediate decisions and
-  historical driver outputs. We use `test_observation.py` for the synthetic
-  preflight, including observing calls during an interruption.
+- `odaq.py` records the installed wheel's batch and scalar calls and
+  intermediate decisions. We give it waveforms only. `odaq_original.py` runs
+  the original McGill driver in a separate process that cannot import the
+  wheel. We use `test_observation.py` for the synthetic preflight, including
+  observing calls during an interruption.
 - `metric_state.py` loads verifier-supplied checkpoint state dictionaries into
   an installed `TwoFModel`, optionally runs a silent `update()` and
   `merge_state`, and emits observed dtypes, binary64 values and bit patterns,

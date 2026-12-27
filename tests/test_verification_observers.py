@@ -6,6 +6,7 @@ import io
 import json
 from pathlib import Path
 import struct
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -578,6 +579,22 @@ class ObserverFollowUpTest(unittest.TestCase):
                 for name, row in obs["raw"].items():
                     self.assertEqual(len(row), 218, name)
                     self.assertEqual(len(row[0]["bits"]), 16, name)
+
+    def test_the_original_driver_process_loads_neither_the_package_nor_torch(self):
+        mod = _load_observer("odaq_original")
+        path = OBSERVERS_DIR / "odaq_original.py"
+        # Left -1, 1 and right 0, 32767 at the staged float32 scale, then interleaved.
+        planar = struct.pack("<4f", -1 / 32768, 1 / 32768, -0.0, 32767 / 32768)
+        self.assertEqual(mod.pcm16(planar), struct.pack("<4h", -1, 0, 1, 32767))
+        for wrong in (0.5 / 32768, float("nan"), 1.0):
+            with self.subTest(wrong=wrong), self.assertRaises((ValueError, OverflowError)):
+                mod.pcm16(struct.pack("<2f", 0.0, wrong))
+        code = ("import runpy, sys; runpy.run_path(sys.argv[1]); "
+                "print('torch' in sys.modules, 'torch2fmodel' in sys.modules)")
+        run = subprocess.run([sys.executable, "-I", "-S", "-c", code, path], capture_output=True, text=True)
+        self.assertEqual((run.returncode, run.stdout), (0, "False False\n"), run.stderr)
+        with_packages = subprocess.run([sys.executable, "-I", path, ROOT], input="{}", capture_output=True, text=True)
+        self.assertIn("-I -S", with_packages.stderr)
 
     def test_observations_name_the_build(self):
         wheel_bytes = b"not a real wheel"
