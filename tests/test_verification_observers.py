@@ -209,17 +209,24 @@ class VerificationObserversContractTest(unittest.TestCase):
         seen = mod.observe({
             "seed": 0, "samples": 9216, "ends": [9216, 7000], "refused": ["sample rate", "shape"],
             "huge_rows": 64, "huge_samples": 1 << 20, "transforms": ["functionalize", "grad"],
+            "functionalized": [["two_f_model", "noise"], ["two_f_model_details", "silent"]],
+            "wrapped": [["two_f_model", "both"], ["two_f_model_details", "grad"]],
             "silent_samples": 2048, "state": [["functionalize", "update"], ["functionalize", "load_state_dict"]],
             "cotangents": ["1", "nan"], "recorded": [["jvp", True]], "small_samples": 48000,
             "decibels": [0.1], "step": 1e-7, "dtypes": ["bfloat16"], "updates": 3,
         })
         self.assertEqual([row["error"] for row in seen["refused"]], ["ValueError"] * 2)
         functionalize, grad = seen["transforms"]
-        self.assertEqual(functionalize["error"], "RuntimeError")
-        self.assertIn("custom_function", functionalize["message"])
-        self.assertIsNone(grad["message"])
         ordinary = functionalize["after"]
+        self.assertEqual(functionalize["seen"], ordinary)
+        self.assertIsNone(grad["message"])
         self.assertEqual(grad["seen"], ordinary)
+        for row, fields in zip(seen["functionalized"], (1, 6)):
+            self.assertEqual(row["seen"], row["ordinary"])
+            self.assertEqual(len(row["seen"]["fields"]), fields)
+        for row in (*seen["wrapped"], seen["backward"]):
+            self.assertIsNone(row["seen"])
+            self.assertIn("torch2fmodel cannot", row["message"])
         self.assertEqual([row["total"] for row in seen["state"]], [2, 2])
         ones, poisoned = seen["cotangents"][0]["lanes"], seen["cotangents"][2]["lanes"]
         self.assertNotEqual(poisoned[0], ones[0])

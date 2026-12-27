@@ -93,6 +93,65 @@ def observe_transforms(recipe, degraded, reference):
     return rows
 
 
+SCORERS = {
+    "two_f_model": lambda p, t: (two_f_model(p, t),),
+    "two_f_model_details": lambda p, t: tuple(two_f_model_details(reference=t, degraded=p)),
+}
+
+
+def _outcome(action):
+    """Return the action's value beside its error's type name and message. One side is None."""
+    try:
+        return {"seen": action(), "error": None, "message": None}
+    except Exception as exc:
+        return {"seen": None, "error": type(exc).__name__, "message": str(exc)[:500]}
+
+
+def observe_functionalized(recipe, name, clip, degraded, reference):
+    """Score plain waveforms, noise or silent, while PyTorch functionalizes something else."""
+    if clip == "silent":
+        degraded = reference = torch.zeros(1, recipe["silent_samples"], dtype=torch.float64)
+
+    def scored(surround):
+        x = degraded.clone().requires_grad_()
+        # Times one, so that no wrapper leaves the transform.
+        fields = surround(lambda y: tuple(y * field.double() for field in SCORERS[name](x, reference)))(
+            torch.ones((), dtype=torch.float64))
+        # The clipped score, which follows the raw one in the details.
+        total = fields[len(fields) > 1].sum()
+        return {"score": f64_bits(total), "gradient": _digest(torch.autograd.grad(total, x)[0]),
+                "fields": [_digest(field) for field in fields]}
+
+    return {"scorer": name, "clip": clip, **_outcome(lambda: scored(FUNC.functionalize)),
+            "ordinary": scored(lambda f: f)}
+
+
+def observe_wrapped(name, wrapped, degraded, reference):
+    """Pass waveforms through functionalize, which wraps them."""
+    def total(p, t):
+        return SCORERS[name](p, t)[0].sum()
+
+    calls = {
+        "both": lambda: FUNC.functionalize(total)(degraded, reference),
+        "estimate": lambda: FUNC.functionalize(lambda p: total(p, reference))(degraded),
+        "reference": lambda: FUNC.functionalize(lambda t: total(degraded, t))(reference),
+        "grad": lambda: FUNC.grad(FUNC.functionalize(lambda p: total(p, reference)))(degraded).abs().max(),
+    }
+    return {"scorer": name, "wrapped": wrapped, **_outcome(lambda: f64_bits(calls[wrapped]()))}
+
+
+def observe_backward(degraded, reference):
+    """Call backward inside functionalize on a score from outside it."""
+    x = degraded.clone().requires_grad_()
+    total = _raw(x, reference).sum()
+
+    def backward(y):
+        return torch.autograd.grad(total, x, y, retain_graph=True)[0]
+
+    one = torch.ones((), dtype=torch.float64)
+    return {**_outcome(lambda: _digest(FUNC.functionalize(backward)(one))), "ordinary": _digest(backward(one))}
+
+
 def observe_state(recipe, transform, operation):
     """Use a metric that holds one silent pair inside a transform, then read it outside."""
     clip = torch.zeros(recipe["silent_samples"], dtype=torch.float64)
@@ -251,6 +310,10 @@ def observe(recipe):
     return {
         "refused": refused,
         "transforms": observe_transforms(recipe, degraded, reference),
+        "functionalized": [observe_functionalized(recipe, *row, degraded, reference)
+                           for row in recipe["functionalized"]],
+        "wrapped": [observe_wrapped(*row, degraded, reference) for row in recipe["wrapped"]],
+        "backward": observe_backward(degraded, reference),
         "state": [observe_state(recipe, *row) for row in recipe["state"]],
         "cotangents": observe_cotangents(recipe, degraded, reference),
         "recorded": [observe_recorded(*row, degraded, reference) for row in recipe["recorded"]],
@@ -261,8 +324,8 @@ def observe(recipe):
 
 
 def observe_recipe(raw):
-    recipe = load_recipe(raw, "scoring-context-recipe-v1")
-    return {**receipt("scoring-context-observation-v2", raw, torchmetrics=torchmetrics.__version__),
+    recipe = load_recipe(raw, "scoring-context-recipe-v2")
+    return {**receipt("scoring-context-observation-v3", raw, torchmetrics=torchmetrics.__version__),
             "observed": observe(recipe)}
 
 

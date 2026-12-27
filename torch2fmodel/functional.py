@@ -8,7 +8,7 @@ import torch
 from .batch import _BatchPrecursors, _check_chunk_frames, _score_details_batch, score_batch
 from .read_plan import _check_sample_rate
 from .reducers import (_check_supported_device, _cuda_device_guard, _keep_outer_forward_mode,
-                       _primals, _reject_vmap)
+                       _outside_functionalize, _primals, _reject_vmap)
 from .score import _compiler_disable
 
 
@@ -79,6 +79,11 @@ class _MissingRows(torch.autograd.Function):
         return dclipped.clone()
 
 
+@_outside_functionalize
+def _score_or_nan(clipped: torch.Tensor, has_active_reference: torch.Tensor) -> torch.Tensor:
+    return _NanRows.apply(clipped, ~has_active_reference)
+
+
 class TwoFModelDetails(NamedTuple):
     """Detailed 2f-model scores, features, and reference-activity coverage per example.
 
@@ -120,7 +125,7 @@ class TwoFModelDetails(NamedTuple):
         A loss that reads a NaN entry gets NaN derivatives for that example's
         waveform. Indexing it out, or ``nanmean``, leaves them zero.
         """
-        return _NanRows.apply(self.clipped, ~self.has_active_reference)
+        return _score_or_nan(self.clipped, self.has_active_reference)
 
     def require_score(self) -> torch.Tensor:
         """Return clipped scores only if every example retained at least one frame.
@@ -230,6 +235,7 @@ def _prepare_normalized(
 
 
 @_compiler_disable
+@_outside_functionalize
 def two_f_model(
     preds: torch.Tensor,
     target: torch.Tensor,
@@ -335,6 +341,7 @@ def _details(
 
 
 @_compiler_disable
+@_outside_functionalize
 def two_f_model_details(
     *,
     reference: torch.Tensor,

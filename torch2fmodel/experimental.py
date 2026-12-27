@@ -3,12 +3,14 @@
 import torch
 
 from .functional import TwoFModelDetails, _details
+from .reducers import _outside_functionalize
 from .score import _compiler_disable
 
 __all__ = ["two_f_model_details_straight_through"]
 
 
 @_compiler_disable
+@_outside_functionalize
 def two_f_model_details_straight_through(
     *,
     reference: torch.Tensor,
