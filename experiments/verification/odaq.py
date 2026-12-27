@@ -1,14 +1,12 @@
-"""Stream installed-wheel and original McGill observations over private pipes."""
-from array import array
-from concurrent.futures import ThreadPoolExecutor
+"""Stream the installed wheel's observations over private pipes.
+
+We give this process waveforms only. `odaq_original.py` runs the McGill driver in another one.
+"""
 from contextlib import contextmanager
 import json
 from pathlib import Path
-import subprocess
 import sys
-from tempfile import TemporaryDirectory
 from unittest.mock import patch
-import wave
 
 import torch
 from torch2fmodel import batch, waveform
@@ -16,30 +14,6 @@ from torch2fmodel import batch, waveform
 
 def emit(data):
     print(json.dumps(data, allow_nan=False, separators=(",", ":")), flush=True)
-
-
-def save_wav(path, signal):
-    raw = array("h", signal.T.reshape(-1).tolist()).tobytes()
-    with wave.open(str(path), "wb") as f:
-        f.setparams((2, 2, 48000, 0, "NONE", ""))
-        f.writeframes(raw)
-    with wave.open(str(path), "rb") as f:
-        if f.getnframes() != signal.shape[1] or f.readframes(f.getnframes()) != raw:
-            raise ValueError("WAV round trip")
-
-
-def reference(tool, reader, stage, pair, source, shims, observe):
-    with TemporaryDirectory() as work:
-        root = Path(work)
-        save_wav(root / "pair-ref.wav", tool.pcm(reader, stage, pair, "reference"))
-        save_wav(root / "pair-test.wav", tool.pcm(reader, stage, pair, "estimate"))
-        row, _ = observe("pair", root, source, shims, root)
-        scores = row["features_and_score"]
-        return dict(pair=[pair["reference_sha256"], pair["estimate_sha256"]],
-                    bounds=row["bounds"], warmup=row["warmup"], stored=row["stored"],
-                    reads=row["reads"], detected=row["pc_mask"],
-                    avg_mod_diff_1b=scores["avg_mod_diff1"], adb_b=scores["adb"],
-                    raw=scores["raw"], clipped=scores["clipped"])
 
 
 def plan_data(plan):
@@ -121,36 +95,12 @@ def observe_group(tool, reader, stage, group):
     return result | trace
 
 
-def study(tool, product, request):
-    from evaluate import observe, prepare_observer
-    from trace import ARCHIVES
-
-    stage = Path(request["stage"])
+def study(tool, request):
+    inputs = Path(request["inputs"])
     reader = tool.load_reader(Path("reader.py"))
-    # The authenticated manifest also carries listener ratings. Keep only PCM inputs.
-    fields = ("id", "samples_per_channel", "reference_sha256", "estimate_sha256")
-    pairs = [{key: pair[key] for key in fields}
-             for pair in reader.inventory(stage, request["manifest"])]
-    emit(dict(pairs=pairs, python=sys.version.split()[0], torch=torch.__version__,
-              octave=subprocess.check_output(["octave", "--version"], text=True).splitlines()[0],
-              ffmpeg=json.loads((stage / "manifest.json").read_text())["ffmpeg"],
-              mcgill_archive_sha256=ARCHIVES["mcgill"][0],
-              observer_revision=subprocess.check_output(
-                  ["git", "-C", str(product), "rev-parse", "HEAD"], text=True).strip()))
-
-    with TemporaryDirectory() as tmp, ThreadPoolExecutor(max_workers=request["workers"]) as pool:
-        source, shims = prepare_observer(Path(tmp))
-
-        def original(pair):
-            return reference(tool, reader, stage, pair, source, shims, observe)
-
-        selection = json.loads(input())
-        pending = [pool.submit(original, p) for p in selection["pilot"]]
-        for group in reader.batches(selection["pairs"]):
-            emit(observe_group(tool, reader, stage, group))
-        emit([job.result() for job in pending])
-        for line in sys.stdin:
-            emit(list(pool.map(original, json.loads(line))))
+    emit(dict(torch=torch.__version__))
+    for group in reader.batches(json.loads(input())["pairs"]):
+        emit(observe_group(tool, reader, inputs, group))
 
 
 def main():
@@ -159,9 +109,8 @@ def main():
 
     product, wheel = map(Path, sys.argv[1:])
     check_installation(wheel)
-    # Import the installed scorer first. Only experiment folders join the import path.
-    experiments = product.resolve() / "experiments"
-    sys.path[1:1] = [str(experiments / "odaq"), str(experiments / "frozen-challenge")]
+    # Import the installed scorer first. Only the score adapter's folder joins the import path.
+    sys.path.insert(1, str(product.resolve() / "experiments" / "odaq"))
     import score_stage as tool
     emit(dict(wheel=tool.wheel_hash(wheel), limits=tool.LIMITS))
     request = json.loads(input())
@@ -169,7 +118,7 @@ def main():
         from test_observation import synthetic
         synthetic(tool, sys.modules[__name__])
     else:
-        study(tool, product, request)
+        study(tool, request)
 
 
 if __name__ == "__main__":
