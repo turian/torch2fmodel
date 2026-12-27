@@ -769,18 +769,17 @@ def _suite_sections(record: Any, device_count: int) -> list[str]:
     return []
 
 
-def _worker_run(args: argparse.Namespace) -> int:
+def _gpu_sections(args: argparse.Namespace, record: Any) -> None:
+    """Print the environment and record the sections that measure on the GPU."""
     import torch
     import torch2fmodel as twof
 
     repo_root = Path(__file__).resolve().parents[1]
-    sys.path.insert(0, str(repo_root / "tests"))
     from test_cuda_metric import bitwise_diff, compare_device_constants
 
     if not torch.cuda.is_available():
         raise SystemExit("BLOCKED: CUDA device unavailable")
 
-    total_t0 = time.perf_counter()
     device = torch.device("cuda", torch.cuda.current_device())
     cpu = torch.device("cpu")
 
@@ -819,17 +818,6 @@ def _worker_run(args: argparse.Namespace) -> int:
         ),
     }
     print("CUDA_AUDIT_ENV " + json.dumps(env_info), flush=True)
-
-    sections: dict[str, dict[str, Any]] = {}
-    all_ok = True
-
-    def record(name: str, ok: bool, detail: dict[str, Any]) -> None:
-        nonlocal all_ok
-        if not ok:
-            all_ok = False
-        payload = {"section": name, "ok": ok, **detail}
-        sections[name] = payload
-        print("CUDA_AUDIT_SECTION " + json.dumps(payload), flush=True)
 
     # 1. Device-independent constants parity (strictly 0 ULP, planted negative controls)
     t0 = time.perf_counter()
@@ -1103,6 +1091,24 @@ def _worker_run(args: argparse.Namespace) -> int:
         },
     )
 
+
+def _worker_run(args: argparse.Namespace) -> int:
+    import torch
+
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
+    total_t0 = time.perf_counter()
+    sections: dict[str, dict[str, Any]] = {}
+    all_ok = True
+
+    def record(name: str, ok: bool, detail: dict[str, Any]) -> None:
+        nonlocal all_ok
+        if not ok:
+            all_ok = False
+        payload = {"section": name, "ok": ok, **detail}
+        sections[name] = payload
+        print("CUDA_AUDIT_SECTION " + json.dumps(payload), flush=True)
+
+    _gpu_sections(args, record)
     unmeasured = _suite_sections(record, torch.cuda.device_count())
 
     total_seconds = round(time.perf_counter() - total_t0, 3)

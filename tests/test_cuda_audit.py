@@ -7,6 +7,7 @@ from __future__ import annotations
 import contextlib
 import importlib.util
 import io
+import json
 from pathlib import Path
 import sys
 import types
@@ -127,7 +128,6 @@ class CudaAuditSuiteTests(unittest.TestCase):
                                  [len(tests), *map(tests.count, (skips, fails, breaks))])
                 self.assertEqual(["RuntimeError: broken" in error for error in detail["errors"]], [True] * tests.count(breaks))
 
-
     def test_each_section_records_what_its_suite_found(self):
         names = ("ConstantsParityTests", "TwoFModelDtypeHardeningTests", "TwoFModelCudaLifecycleTests",
                  "MultiGpuNonCurrentDeviceTests")
@@ -144,6 +144,39 @@ class CudaAuditSuiteTests(unittest.TestCase):
                 self.assertEqual(recorded, {
                     "two_f_model_cuda_lifecycle": (broken not in names[:3], 3),
                     "noncurrent_device": (broken != names[3], 1)})
+
+    def test_one_gpu_leaves_the_second_gpu_section_unmeasured(self):
+        case = type("Passing", (unittest.TestCase,), {"test_planted": lambda case: None})
+        names = "ConstantsParityTests", "TwoFModelDtypeHardeningTests", "TwoFModelCudaLifecycleTests"
+        recorded, output = [], io.StringIO()
+        with mock.patch.dict(sys.modules, {"test_cuda_metric": types.SimpleNamespace(**dict.fromkeys(names, case))}), \
+                contextlib.redirect_stdout(output):
+            unmeasured = _load_cuda_audit()._suite_sections(lambda name, *_: recorded.append(name), 1)
+        self.assertEqual(unmeasured, ["noncurrent_device"])
+        self.assertEqual(recorded, ["two_f_model_cuda_lifecycle"])
+        self.assertIn('CUDA_AUDIT_UNMEASURED {"section": "noncurrent_device"', output.getvalue())
+
+    def test_the_worker_runs_every_section_and_fails_if_one_fails(self):
+        mod = _load_cuda_audit()
+        for failed in (None, "gpu", "suites"):
+            def gpu(args, record):
+                record("gpu", failed != "gpu", {})
+
+            def suites(record, device_count):
+                record("suites", failed != "suites", {"device_count": device_count})
+                return ["second"]
+
+            output = io.StringIO()
+            with self.subTest(failed=failed), mock.patch.object(mod, "_gpu_sections", gpu), \
+                    mock.patch.object(mod, "_suite_sections", suites), mock.patch.object(sys, "path", sys.path[:]), \
+                    mock.patch.object(torch.cuda, "device_count", return_value=3), contextlib.redirect_stdout(output):
+                self.assertEqual(mod._worker_run(None), int(failed is not None))
+                lines = output.getvalue().splitlines()
+                self.assertIn('"device_count": 3', lines[1])
+                summary = json.loads(lines[-1].removeprefix("CUDA_AUDIT_SUMMARY "))
+                self.assertIs(summary["all_ok"], failed is None)
+                self.assertEqual(summary["section_results"], {name: name != failed for name in ("gpu", "suites")})
+                self.assertEqual(summary["unmeasured"], ["second"])
 
 
 class CudaAuditNonCurrentDeviceTests(unittest.TestCase):
