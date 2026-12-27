@@ -1,8 +1,11 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
+from collections import OrderedDict
 import copy
+import copyreg
 from functools import partial
 import importlib.util
 import inspect
+import itertools
 import os
 import pickle
 import platform
@@ -218,6 +221,122 @@ class AudioMetric(unittest.TestCase):
                     self.assertEqual((type(copied), copied.total.item()), (type(metric), total))
                     self.assertEqual(hasattr(copied, "lock"), type(metric) not in (Tagged, Edited))
                     self.assertEqual(hasattr(copied, "mark"), type(metric) is Edited)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_a_state_of_another_type_is_copied_the_same_inside_a_transform(self):
+        class KeepsOne(dict):
+            """A state that shares the value of ``kept`` with its copies."""
+
+            def __deepcopy__(self, memo):
+                return KeepsOne({key: value if key == "kept" else copy.deepcopy(value, memo)
+                                 for key, value in self.items()})
+
+        class Linked(dict):
+            """A state whose attribute points back at it."""
+
+            def __init__(self, *args):
+                super().__init__(*args)
+                self.me = self
+
+        class Counted(dict):
+            """A state that counts the calls of ``__copy__`` and ``clear``."""
+
+            calls = 0
+
+            def __copy__(self):
+                type(self).calls += 1
+                return Counted(self)
+
+            def clear(self):
+                type(self).calls += 1
+                super().clear()
+
+        class OwnState(twof.TwoFModel):
+            """A metric that chooses the type of its state, and records the state it gets back."""
+
+            kind = dict
+
+            def __getstate__(self):
+                return self.kind(super().__getstate__())
+
+            def __setstate__(self, state):
+                super().__setstate__(state)
+                self.__dict__["got"] = state
+
+        transforms = (None, torch.func.functionalize, torch.func.vmap, torch.func.grad)
+        kinds = (dict, OrderedDict, KeepsOne, Linked, Counted)
+        for kind, transform in itertools.product(kinds, transforms):
+            with self.subTest(kind=kind.__name__, transform=getattr(transform, "__name__", None)):
+                metric = OwnState()
+                metric.kind, metric.kept = kind, [1]
+                metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+                made = []
+
+                def body(value):
+                    made.append(copy.deepcopy(metric))
+                    return value.sum()
+
+                Counted.calls = 0
+                (transform(body) if transform else body)(torch.ones(1))
+                copied, state = made[0], made[0].got
+                self.assertIs(type(state), kind)
+                self.assertEqual(Counted.calls, 0)
+                self.assertTrue(kind is not Linked or state.me is state)
+                self.assertEqual(copied.kept is metric.kept, kind is KeepsOne)
+                self.assertIsNot(copied.total, metric.total)
+                self.assertEqual((copied.sum_score.item(), copied.total.item()), (150.0, 2))
+                copy.deepcopy(copied)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_an_edit_that_keeps_the_keys_survives_inside_a_transform(self):
+        def reorder(state):
+            state["first"] = state.pop("first")
+
+        def replace(state):
+            state["first"] = "new"
+
+        for edit in (reorder, replace):
+            class Edited(twof.TwoFModel):
+                def __reduce_ex__(self, protocol):
+                    reduced = super().__reduce_ex__(protocol)
+                    edit(reduced[2])
+                    return reduced
+
+            with self.subTest(edit.__name__):
+                metric = Edited()
+                metric.first = "old"
+                metric.last = None
+                made = [copy.deepcopy(metric)]
+                torch.func.functionalize(lambda value: made.append(copy.deepcopy(metric)) or value)(torch.ones(()))
+                outside, inside = made
+                self.assertEqual((outside.first, inside.first), ("new" if edit is replace else "old",) * 2)
+                order = list(inside.__dict__)
+                self.assertEqual(order, list(outside.__dict__))
+                self.assertEqual(order.index("first") > order.index("last"), edit is reorder)
+                self.assertEqual(metric.first, "old")
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_other_ways_to_choose_a_shallow_copy_still_work(self):
+        class Copies:
+            def __copy__(self):
+                return "from the mixin"
+
+        class Mixed(twof.TwoFModel, Copies):
+            pass
+
+        class Registered(twof.TwoFModel):
+            pass
+
+        def body(value):
+            made.extend([copy.copy(Mixed()), copy.copy(Registered())])
+            return value
+
+        with patch.dict(copyreg.dispatch_table, {Registered: lambda metric: (str, ("registered",))}):
+            for run in (body, torch.func.functionalize(body)):
+                made = []
+                run(torch.ones(()))
+                # == on a metric makes a metric.
+                self.assertEqual([str(copied) for copied in made], ["from the mixin", "registered"])
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_copying_a_live_state_leaves_the_metric_alone(self):
