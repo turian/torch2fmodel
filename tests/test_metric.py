@@ -288,14 +288,114 @@ class AudioMetric(unittest.TestCase):
                 copy.deepcopy(copied)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
-    def test_an_edit_that_keeps_the_keys_survives_inside_a_transform(self):
+    def test_a_metric_unpickled_inside_a_transform_is_free_of_it(self):
+        metric = twof.TwoFModel()
+        metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+        metric.compute()
+        saved = pickle.dumps(metric)
+        one = torch.ones(())
+        for name, run in {
+            "grad": lambda body: torch.func.grad(body)(one),
+            "jvp": lambda body: torch.func.jvp(body, (one,), (one,)),
+            "vmap": lambda body: torch.func.vmap(body)(one[None]),
+            "functionalize": lambda body: torch.func.functionalize(body)(one),
+            "grad of functionalize": lambda body: torch.func.grad(torch.func.functionalize(body))(one),
+        }.items():
+            with self.subTest(transform=name):
+                made = []
+                run(lambda value: made.append(pickle.loads(saved)) or value * 2)
+                copied = made[0]
+                for state in (copied.sum_score, copied.total, copied._computed, *copied._defaults.values()):
+                    self.assertFalse(torch._C._functorch.is_functorch_wrapped_tensor(state))
+                self.assertEqual(
+                    (copied.sum_score.item(), copied.total.item(), copied.compute().item()), (150.0, 2, 75.0))
+                copy.deepcopy(copied)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_a_subclass_with_another_state_gets_the_totals_or_an_error(self):
+        class Slotted(twof.TwoFModel):
+            """Keep one tensor in a slot, so the state is a pair of dicts."""
+
+            __slots__ = ("extra",)
+
+            def __getstate__(self):
+                return super().__getstate__(), {"extra": self.extra}
+
+            def __setstate__(self, state):
+                super().__setstate__(state[0])
+                self.extra = state[1]["extra"]
+
+        class NewDict(twof.TwoFModel):
+            def __reduce_ex__(self, protocol):
+                make, args, state, *rest = super().__reduce_ex__(protocol)
+                return make, args, dict(state), *rest
+
+        class OwnReduce(twof.TwoFModel):
+            def __reduce_ex__(self, protocol):
+                return copyreg.__newobj__, (type(self),), self.__getstate__()
+
+        one = torch.ones(())
+        f = torch.func
+        around = {
+            "outside": lambda body: body(one),
+            "vmap": lambda body: f.vmap(body)(one[None]),
+            "grad": lambda body: f.grad(body)(one),
+            "jvp": lambda body: f.jvp(body, (one,), (one,)),
+            "functionalize": lambda body: f.functionalize(body)(one),
+            "grad of functionalize": lambda body: f.grad(f.functionalize(body))(one),
+            "functionalize of vmap": lambda body: f.functionalize(f.vmap(body))(one[None]),
+        }
+        copies = {
+            "deepcopy": copy.deepcopy,
+            "clone": lambda metric: metric.clone(),
+            "parent": lambda metric: copy.deepcopy(torch.nn.ModuleDict({"metric": metric}))["metric"],
+        }
+        for kind, (where, run), (how, make) in itertools.product(
+                (Slotted, NewDict, OwnReduce), around.items(), copies.items()):
+            with self.subTest(kind=kind.__name__, where=where, copy=how):
+                metric = kind()
+                if kind is Slotted:
+                    metric.extra = torch.tensor(7)
+                metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+                metric.compute()  # The cached mean is a tensor of the state too.
+                made = []
+
+                def body(value):
+                    made.append(make(metric))
+                    return value * 2
+
+                if "functionalize" in where and kind is not Slotted:
+                    with self.assertRaisesRegex(
+                            RuntimeError, "cannot copy this metric inside torch.func.functionalize"):
+                        run(body)
+                    self.assertEqual(made, [])
+                    continue
+                run(body)
+                copied = made[0]
+                for state in (copied.sum_score, copied.total, copied._computed, *copied._defaults.values()):
+                    self.assertFalse(torch._C._functorch.is_functorch_wrapped_tensor(state))
+                self.assertEqual(
+                    (copied.sum_score.item(), copied.total.item(), copied.compute().item()), (150.0, 2, 75.0))
+                if kind is Slotted:
+                    self.assertEqual(copied.extra.item(), 7)
+                    self.assertIsNot(copied.extra, metric.extra)
+                copy.deepcopy(copied)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_an_edit_of_the_state_survives_inside_a_transform(self):
         def reorder(state):
             state["first"] = state.pop("first")
 
         def replace(state):
             state["first"] = "new"
 
-        for edit in (reorder, replace):
+        def append(state):
+            state["appended"] = 1
+
+        def drop_last(state):
+            state.popitem()
+
+        for edit in (reorder, replace, append, drop_last):
             class Edited(twof.TwoFModel):
                 def __reduce_ex__(self, protocol):
                     reduced = super().__reduce_ex__(protocol)
@@ -306,6 +406,7 @@ class AudioMetric(unittest.TestCase):
                 metric = Edited()
                 metric.first = "old"
                 metric.last = None
+                metric.dropped = None
                 made = [copy.deepcopy(metric)]
                 torch.func.functionalize(lambda value: made.append(copy.deepcopy(metric)) or value)(torch.ones(()))
                 outside, inside = made
@@ -313,6 +414,8 @@ class AudioMetric(unittest.TestCase):
                 order = list(inside.__dict__)
                 self.assertEqual(order, list(outside.__dict__))
                 self.assertEqual(order.index("first") > order.index("last"), edit is reorder)
+                self.assertEqual("appended" in order, edit is append)
+                self.assertEqual("dropped" in order, edit is not drop_last)
                 self.assertEqual(metric.first, "old")
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")

@@ -632,6 +632,16 @@ global_means = metrics.compute()  # synchronizes float64 sum_score and int64 tot
 metrics.reset()
 ```
 
+On Python 3.11 and 3.12, a rank that uses the `gloo` backend can abort as Python exits,
+after it has its results, with "terminate called without an active exception". A `gloo`
+thread that frees a tensor while Python shuts down ends the process. PyTorch does this
+without our package. We saw it in about one run in ten on two CPUs with PyTorch 2.8 to
+2.16, when `DistributedDataParallel.join()` had run or a reference to the process group
+remained. With Python 3.13 and PyTorch 2.10 the same thread can hang the process
+instead. In 200 runs each of Python 3.13 and 3.14 with PyTorch 2.16 we saw neither. A
+pause of a second before `destroy_process_group` prevented the abort in all 500 runs
+that we tried on Python 3.12.
+
 On CPU with the `gloo` backend, we verified `MetricCollection`,
 mixed-precision preservation, `merge_state()`, two-rank unequal-size
 synchronization and DDP buffer-broadcast isolation. On CUDA, `TwoFModel` passed
@@ -899,6 +909,10 @@ backward outside it. Two uses raise `RuntimeError`:
 - Calling backward there on the score of a clip with active frames. PyTorch has no
   rule for custom gradients inside `functionalize`.
 
+Compiled code that runs inside `functionalize` and reads `details.score_or_nan` with
+gradients also raises, with PyTorch's `NYI: Functionalize rule for custom_function_call`.
+Read it in eager code or outside `functionalize`.
+
 Up to 0.9.8, scoring there raised PyTorch's own
 `NYI: Functionalize rule for custom_function_call`, except in `TwoFModel` and for
 silent clips in `two_f_model`.
@@ -910,12 +924,15 @@ held arbitrary totals, usually without an error, because PyTorch's own tensor co
 does there. Indexing a `MetricCollection` that groups equal metrics, or calling its `items()` or
 `values()`,
 [copies their totals in TorchMetrics](https://github.com/Lightning-AI/torchmetrics/blob/v1.9.0/src/torchmetrics/collections.py#L338-L356),
-which we cannot correct, so do that outside the transform. Unpickle a metric outside it too:
-inside, its totals are right but remain tied to the transform.
+which we cannot correct, so do that outside the transform.
 
-Some rare metric subclasses still see a difference inside a transform. If `__getstate__` returns a
-pair of dicts, or `__reduce_ex__` builds a new dict instead of editing ours, a copy made inside
-`functionalize` holds arbitrary totals, without an error. Copy such a metric outside the transform.
+Some rare metric subclasses still see a difference inside a transform. If `__reduce_ex__` returns a
+new state instead of editing ours, a copy made inside `functionalize` raises `RuntimeError`. Copy
+such a metric outside the transform. Up to 0.9.8, that copy held arbitrary totals, without an error,
+and so did a copy of a subclass whose `__getstate__` returns a pair of dicts, which is now right.
+Tensors that such a subclass adds itself can stay tied to `grad` or `jvp`. We cannot refuse the copy
+if the new state also leaves out `_defaults` or makes it a plain dict. That copy still holds
+arbitrary totals.
 
 Two other differences leave the totals right. A subclass with its own `__setstate__`
 receives a dict type of ours from `copy.copy`, with the same items in the same order. And if a subclass

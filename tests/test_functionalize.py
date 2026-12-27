@@ -226,6 +226,12 @@ class Compiled(unittest.TestCase):
         exported = torch.export.export(_MeanScore(), self.arguments, strict=True).module()
         self.assertEqual(exported(*self.arguments).item(), 60)
 
+    def test_a_compiled_read_works_inside_grad_of_functionalize(self):
+        # A check that finds functionalize from traced code would refuse this read.
+        compiled = torch.compile(_MeanScore(), backend="eager")
+        value = grad(functionalize(lambda y: y * compiled(*self.arguments)))(torch.ones((), dtype=torch.float64))
+        self.assertEqual(value.item(), 60)
+
     def test_wrapped_waveforms_are_refused_around_compiled_code(self):
         generator = torch.Generator().manual_seed(0)
         reference = 0.2 * torch.randn(9216, generator=generator, dtype=torch.float64)
@@ -233,10 +239,38 @@ class Compiled(unittest.TestCase):
         def score(x):
             return two_f_model(x, reference) * 2
 
-        for call in (functionalize(torch.compile(score, backend="eager")),
-                     torch.compile(lambda x: functionalize(score)(x), backend="eager")):
-            with self.assertRaises(RuntimeError):
-                call(0.8 * reference)
+        # PyTorch 2.13 fails on this call itself.
+        with self.assertRaises((RuntimeError, AssertionError)):
+            torch.compile(lambda x: functionalize(score)(x), backend="eager")(0.8 * reference)
+
+        def details(x):
+            return two_f_model_details(reference=reference, degraded=x).score_or_nan * 2
+
+        class Inside(torch.nn.Module):
+            def __init__(self, scorer):
+                super().__init__()
+                self.scorer = scorer
+
+            def forward(self, x):
+                return functionalize(self.scorer)(x)
+
+        x = 0.8 * reference
+        for scorer in (score, details):
+            with self.subTest(scorer=scorer.__name__, export=True), self.assertRaisesRegex(RuntimeError, WRAPPED):
+                torch.export.export(Inside(scorer), (x,), strict=False)
+            for backend in ("eager", "aot_eager"):
+                torch.compiler.reset()
+                compiled = torch.compile(scorer, backend=backend)
+                calls = {
+                    "functionalize of compiled": functionalize(compiled),
+                    "grad of functionalize of compiled": grad(functionalize(lambda x: compiled(x).sum())),
+                    "compiled grad of functionalize": torch.compile(
+                        lambda x: grad(functionalize(lambda x: scorer(x).sum()))(x), backend=backend),
+                }
+                for name, call in calls.items():
+                    with self.subTest(scorer=scorer.__name__, backend=backend, call=name):
+                        with self.assertRaisesRegex(RuntimeError, WRAPPED):
+                            call(x)
         # Non-strict export runs us eagerly with this flag set.
         with mock.patch("torch.compiler.is_compiling", return_value=True):
             with self.assertRaisesRegex(RuntimeError, WRAPPED):
