@@ -898,6 +898,9 @@ does there. Indexing a `MetricCollection` that groups equal metrics, or calling 
 [copies their totals in TorchMetrics](https://github.com/Lightning-AI/torchmetrics/blob/v1.9.0/src/torchmetrics/collections.py#L338-L356),
 which we cannot correct, so do that outside the transform. Unpickle a metric outside it too:
 inside, its totals are right but remain tied to the transform.
+Inside a transform, we do not promise the same copy as outside for a metric subclass that both edits
+the state from our `__reduce_ex__` in place and uses a dict type for it with its own `__deepcopy__`,
+`__copy__`, `clear` or attributes.
 
 Use `torch.compile` for the model and leave the scorer as it is. Our scoring
 and its backward pass always run eagerly, so their values match an eager call.
