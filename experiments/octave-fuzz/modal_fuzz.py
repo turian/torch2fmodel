@@ -36,10 +36,12 @@ APT_PACKAGES = (
     "ca-certificates",
 )
 PIP_PACKAGES = ("torch==2.13.0+cpu", "hypothesis==6.177.1", "numpy==2.5.5")
+# Install only the wheels whose hashes requirements.lock names.
 PIP_COMMAND = (
     "pip3 install --break-system-packages --no-cache-dir "
+    "--require-hashes --no-deps --only-binary=:all: "
     "--extra-index-url https://download.pytorch.org/whl/cpu "
-    + " ".join(PIP_PACKAGES)
+    "-r /tmp/octave-fuzz/requirements.lock"
 )
 DEFAULT_CPU = 8
 DEFAULT_MEMORY_MIB = 16384
@@ -135,6 +137,11 @@ def run_modal(args: argparse.Namespace, directory: Path, scorer_commit: str) -> 
     image = (
         modal.Image.from_registry(BASE_IMAGE, add_python=None)
         .apt_install(*APT_PACKAGES)
+        .add_local_file(
+            directory / "harness" / HARNESS_DIR / "requirements.lock",
+            "/tmp/octave-fuzz/requirements.lock",
+            copy=True,
+        )
         .run_commands(PIP_COMMAND)
         .add_local_dir(directory, remote_path="/inputs")
     )

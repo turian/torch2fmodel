@@ -1456,6 +1456,12 @@ def compute_exit_code(report: Mapping[str, object]) -> int:
             if not isinstance(report.get(stage), Mapping):
                 return 1
 
+    # A worker that died between comparisons restarts without an error, so we count it here.
+    if "worker_metrics" in report or mode in ("all", "planted-controls", "hunt"):
+        metrics = report.get("worker_metrics")
+        if not isinstance(metrics, Mapping) or metrics.get("unexpected_restart_count") != 0:
+            return 1
+
     adversarial = report.get("adversarial")
     if isinstance(adversarial, Mapping):
         if len(adversarial.get("divergences", ())) > 0:
@@ -1590,6 +1596,14 @@ def main(argv=None) -> int:
                         f"divergences={len(report['hunt']['divergences'])}",
                         flush=True,
                     )
+
+                report["worker_metrics"] = {
+                    "eval_count": worker.eval_count,
+                    "restart_count": worker.restart_count,
+                    "restart_reasons": list(worker.restart_reasons),
+                    "unexpected_restart_count": worker.unexpected_restart_count,
+                    "unexpected_restart_reasons": list(worker.unexpected_restart_reasons),
+                }
 
     report["total_wall_seconds"] = round(time.perf_counter() - t_total, 3)
     serialized = json.dumps(finite_json(report), indent=2, allow_nan=False)

@@ -1,6 +1,7 @@
 """Positive and negative handoff controls, without any upload credentials."""
 import base64
-from contextlib import redirect_stdout
+from contextlib import nullcontext, redirect_stdout
+from http.client import IncompleteRead
 from io import BytesIO, StringIO
 import json
 import os
@@ -11,7 +12,7 @@ import sys
 import tempfile
 import tomllib
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 import zipfile
 
@@ -715,9 +716,38 @@ class Handoff(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, "Unexpected PyPI"):
                 validate_index(entries, self.hashes)
         with patch("publish_candidate.pypi_files", return_value=entries), \
-             patch("publish_candidate.urlopen", return_value=BytesIO(b"changed served bytes")):
+             patch("publish_candidate.urlopen", return_value=BytesIO(b"changed served bytes")) as opened, \
+             patch("publish_candidate.time.sleep") as sleeper:
             with self.assertRaisesRegex(ValueError, "Served bytes differ"):
                 fetch_served(self.version, self.hashes, self.tmp / "download")
+        self.assertEqual(opened.call_count, 1)  # Wrong bytes are never fetched again.
+        sleeper.assert_not_called()
+
+    def test_a_served_file_is_fetched_again_only_after_a_network_or_server_error(self):
+        name = self.names[0]
+        entry = dict(filename=name, yanked=False, digests={"sha256": self.hashes[name]},
+                     url=f"https://files.pythonhosted.org/packages/{name}")
+        hashes = {name: self.hashes[name]}
+        server_error, absent = (self.enterContext(HTTPError("", code, "", {}, None)) for code in (503, 404))
+        cut = self.enterContext(BytesIO())
+        cut.read = Mock(side_effect=IncompleteRead(b"part", 9))
+        good, wrong = BytesIO(self.files[name]), BytesIO(b"changed served bytes")
+        for case, (replies, failure, fetches) in enumerate((
+            ((TimeoutError(), server_error, good), None, 3),
+            ((cut, BytesIO(self.files[name])), None, 2),
+            ((ConnectionResetError(), wrong, good), ValueError, 2),
+            ((absent, good), HTTPError, 1),
+            ((TimeoutError(), TimeoutError(), TimeoutError(), good), TimeoutError, 3),
+        )):
+            destination = self.tmp / f"retry-{case}"
+            with self.subTest(case=case), \
+                    patch("publish_candidate.pypi_files", side_effect=[IncompleteRead(b""), [entry]]), \
+                    patch("publish_candidate.urlopen", side_effect=replies) as opened, \
+                    patch("publish_candidate.time.sleep"), redirect_stdout(StringIO()), \
+                    self.assertRaises(failure) if failure else nullcontext():
+                fetch_served(self.version, hashes, destination)
+            self.assertEqual(opened.call_count, fetches)
+            self.assertEqual((destination / name).exists(), failure is None)
 
     def test_served_retry_window_handles_fastly_negative_cache(self):
         self.assertGreaterEqual(sum(SERVED_POLL_DELAYS), 180)

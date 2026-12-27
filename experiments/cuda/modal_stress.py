@@ -42,7 +42,7 @@ def require_pushed(sha):
 
 
 def stage(directory, commit, harness):
-    for name, sha, paths in (("scorer", commit, ["torch2fmodel"]), ("harness", harness, ["tests", "experiments/cuda"])):
+    for name, sha, paths in (("scorer", commit, ["torch2fmodel"]), ("harness", harness, ["tests", "experiments/cuda", "pyproject.toml"])):
         (directory / name).mkdir()
         archive = subprocess.run(["git", "archive", "--format=tar", sha, *paths], cwd=ROOT, check=True,
                                  capture_output=True).stdout
@@ -50,7 +50,8 @@ def stage(directory, commit, harness):
 
 
 def worker_args(args):
-    return [args.commit, args.harness, "cpu" if args.gpu == "none" else "cuda", *args.tests]
+    gpu = "T4" if args.platform == "hf" else args.gpu
+    return [args.commit, args.harness, "cpu" if gpu == "none" else gpu, *args.tests]
 
 
 def utc():

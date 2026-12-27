@@ -52,6 +52,9 @@ _PIP_VALUE_FLAGS = frozenset({
     "-t", "--target", "--prefix", "-f", "--find-links", "--trusted-host",
 })
 
+# The only file a launcher may hand to pip: a lock that inventory() audits by its name.
+_AUDITED_PIP_REQUIREMENTS = "/tmp/octave-fuzz/requirements.lock"
+
 
 def require(ok, message):
     if not ok:
@@ -204,6 +207,12 @@ def _check_inline_pip_string(value, filename, *, joined=False):
                 require(
                     idx < len(tokens) and tokens[idx] == ".",
                     f"Un-audited editable pip-install argument in {filename}: {segment!r}",
+                )
+            elif token in ("-r", "--requirement"):
+                idx += 1
+                require(
+                    idx < len(tokens) and tokens[idx] == _AUDITED_PIP_REQUIREMENTS,
+                    f"Un-audited requirements file in {filename}: {segment!r}",
                 )
             elif token in _PIP_VALUE_FLAGS:
                 idx += 1

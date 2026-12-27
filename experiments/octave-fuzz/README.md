@@ -11,10 +11,10 @@ We compare `torch2fmodel` against the pinned McGill `PQevalAudio` Basic `v1r0` a
 - [`protocol.py`](protocol.py): Standard-library IPC client (`PersistentOctaveWorker`), strict IEEE-754 hex codec, line-protocol parser, and forward/reverse order-permutation gate.
   - Uses POSIX pipe selectors and redirects `stderr` to a temporary file. We reject the line if that file has reached `max_stderr_bytes` when we check it, even when the first read completes the `READY` handshake. A single write can exceed the limit before we check it.
   - Fails closed at startup (`ProtocolError`) unless the worker `READY` handshake reports pinned GNU Octave `8.4.0`.
-  - Verifies exact echoed request IDs on every reply and automatically restarts the worker on any `ERR` reply, protocol desync, timeout, unexpected EOF, or stderr-cap rotation.
+  - Verifies exact echoed request IDs on every reply and automatically restarts the worker on any `ERR` reply, protocol desync, timeout, unexpected EOF, or stderr-cap rotation. The driver exits with code 1 after any restart of the comparison worker except a stderr-cap rotation.
 - [`mcgill.py`](mcgill.py): Downloads and SHA-256-verifies `PQevalAudio-v1r0.tar.gz`, stages Linux/Octave `8.4.0` shims (`wavread.m`, `PQModPatt.m`, `PQSpreadCB.m`), and constructs an isolated contaminated copy of `MOV/PQavgMOVB.m` for the state-leakage negative control.
 - [`fuzz_driver.py`](fuzz_driver.py): Runs the four verification stages inside the Linux container: planted Octave warning triggers, state-leakage gate + planted contamination control, planted `Hypothesis` divergence controls (`ADBB` bias and detection exponent), and the adversarial + 200-example `Hypothesis` differential bug-hunt.
-- [`modal_fuzz.py`](modal_fuzz.py): Stages `torch2fmodel/` from `--scorer-commit` and `experiments/octave-fuzz/` into an ephemeral Modal CPU sandbox. Dry-runs staging unless `--run` is passed.
+- [`modal_fuzz.py`](modal_fuzz.py): Stages `torch2fmodel/` from `--scorer-commit` and `experiments/octave-fuzz/` into an ephemeral Modal CPU sandbox. Dry-runs staging unless `--run` is passed. It installs only the wheels whose hashes [`requirements.lock`](requirements.lock) names.
 
 ## Empirically verified GNU Octave 8.4.0 warning promotions
 

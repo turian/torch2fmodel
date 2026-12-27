@@ -266,6 +266,8 @@ class PersistentOctaveWorker:
         self.eval_count: int = 0
         self.restart_count: int = 0
         self.restart_reasons: list[str] = []
+        self.unexpected_restart_count: int = 0
+        self.unexpected_restart_reasons: list[str] = []
         self.stderr_bytes_peak: int = 0
         self.stderr_bytes_total: int = 0
         self.last_stderr_tail: str = ""
@@ -436,9 +438,12 @@ class PersistentOctaveWorker:
     def close(self) -> None:
         self._cleanup_process(graceful=True)
 
-    def restart(self, reason: str) -> None:
+    def restart(self, reason: str, *, unexpected: bool = True) -> None:
         self.restart_count += 1
         self.restart_reasons.append(reason)
+        if unexpected:
+            self.unexpected_restart_count += 1
+            self.unexpected_restart_reasons.append(reason)
         self._cleanup_process(graceful=False)
         self.start()
 
@@ -549,7 +554,7 @@ class PersistentOctaveWorker:
                 stderr_tail=tail,
             )
         if stderr_size >= self.max_stderr_bytes:
-            self.restart(f"stderr-cap:{stderr_size}")
+            self.restart(f"stderr-cap:{stderr_size}", unexpected=False)
         return response
 
     def ping(self) -> None:

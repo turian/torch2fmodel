@@ -210,6 +210,7 @@ class FuzzDriverFailClosedTests(unittest.TestCase):
                 },
             },
             "subnormals": {"all_finite": True},
+            "worker_metrics": {"unexpected_restart_count": 0},
             "adversarial": {"divergences": []},
             "hunt": {
                 "requested_examples": 10,
@@ -233,6 +234,10 @@ class FuzzDriverFailClosedTests(unittest.TestCase):
             "hunt": {**clean_report["hunt"], "caught_failure": "unexpected failure"},
         }
         self.assertEqual(fuzz_driver.compute_exit_code(bad_caught), 1)
+
+        # A worker that died between comparisons must exit 1.
+        restarted = {**clean_report, "worker_metrics": {"unexpected_restart_count": 1}}
+        self.assertEqual(fuzz_driver.compute_exit_code(restarted), 1)
 
         # Incomplete hunt must exit 1.
         bad_incomplete = {
