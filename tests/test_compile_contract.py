@@ -74,6 +74,10 @@ assert "torch._dynamo" not in sys.modules, "eager functional calls loaded torch.
 assert list(warnings.filters) == filters_before, "eager functional calls mutated warnings.filters"
 
 if importlib.util.find_spec("torchmetrics") is not None:
+    # Importing TorchMetrics loads SciPy when it is installed, and SciPy adds filters.
+    import torchmetrics  # noqa: F401
+
+    filters_before = list(warnings.filters)
     metric = twof.TwoFModel()
     _ = metric(preds, target)
     metric.update(preds, target)
@@ -533,7 +537,7 @@ from torch.func import grad, jacfwd, jvp
 from torch2fmodel.modulation import mcgill_modulation
 from torch2fmodel.reducers import adb_b
 
-# Control: the compiled transform does lose the derivative of a Function that it traces.
+# Control: before PyTorch 2.16 the compiled transform loses the derivative of a Function that it traces.
 class Frozen(torch.autograd.Function):
     generate_vmap_rule = True
 
@@ -554,7 +558,8 @@ def push(x):
 
 x = torch.tensor([2.0], dtype=torch.float64)
 assert push(x).item() != 0
-assert torch.compile(push, backend="eager")(x).item() == 0
+lost = torch.torch_version.TorchVersion(torch.__version__) < "2.16"
+assert torch.compile(push, backend="eager")(x).item() == (0 if lost else push(x).item())
 
 probability = torch.tensor([0.6, 0.7, 0.8], dtype=torch.float64)
 steps = probability * 2
@@ -754,11 +759,13 @@ class TestCompileContract(unittest.TestCase):
         }
         if _HAS_TORCHMETRICS:
             entries["TwoFModel"] = twof.TwoFModel()
+        # PyTorch 2.16 removed the public name. The tracer itself is still there.
+        trace = getattr(torch.jit, "trace", None) or torch.jit._trace.trace
         for name, fn in entries.items():
             with self.subTest(name), warnings.catch_warnings():
                 warnings.simplefilter("ignore")
                 with self.assertRaisesRegex(RuntimeError, "does not support torch.jit.trace"):
-                    torch.jit.trace(fn, (silent, silent), check_trace=False)
+                    trace(fn, (silent, silent), check_trace=False)
 
     @unittest.skipIf(sys.version_info >= (3, 15), "torch.compile is not supported on Python 3.15+")
     def test_compiled_jacobian_is_right_or_refused(self):
