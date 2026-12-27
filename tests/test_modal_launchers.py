@@ -4,6 +4,7 @@ import contextlib
 import hashlib
 import importlib.util
 import io
+import itertools
 from pathlib import Path
 import sys
 import tempfile
@@ -98,16 +99,18 @@ class ModalLauncherTests(unittest.TestCase):
             return LAUNCHERS[name][0](Path(tmp))
 
     def test_an_interrupted_run_stops_and_does_not_pass(self):
-        for name in LAUNCHERS:
+        for name, early in itertools.product(LAUNCHERS, (False, True)):
             modal = _modal(_interrupted())
-            with self.subTest(launcher=name):
+            if early:  # Ctrl-C while Modal is still creating the sandbox.
+                modal.Sandbox.create.side_effect = KeyboardInterrupt
+            with self.subTest(launcher=name, early=early):
                 try:
                     outcome = self._run(name, modal)
                 except KeyboardInterrupt:
                     outcome = "interrupted"
                 self.assertIn(outcome, ("interrupted", 1))
                 self.assertEqual(modal.Sandbox.create.call_count, 1)  # No further GPU is rented.
-                self.assertEqual(modal.Sandbox.create.return_value.terminate.call_count, 1)
+                self.assertEqual(modal.Sandbox.create.return_value.terminate.call_count, int(not early))
 
     def test_a_successful_run_still_passes(self):
         for name, (_, expected) in LAUNCHERS.items():

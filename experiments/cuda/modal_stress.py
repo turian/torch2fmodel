@@ -64,11 +64,11 @@ def run_modal(args, directory):
     image = modal.Image.from_registry(IMAGE).add_local_dir(directory, remote_path="/inputs")
     app = modal.App("torch2fmodel-cuda-stress")
     started, start = time.time(), utc()
+    status = None
     with modal.enable_output(), app.run():
         gpu = None if args.gpu == "none" else args.gpu
         sandbox = modal.Sandbox.create("sleep", "300", app=app, image=image, gpu=gpu,
                                        cpu=(2, 2), memory=(16384, 16384), timeout=300)
-        status = None
         try:
             print(f"app={app.app_id} sandbox={sandbox.object_id} modal={modal.__version__} image={IMAGE} "
                   f"gpu={args.gpu} scorer={args.commit} harness={args.harness}", flush=True)

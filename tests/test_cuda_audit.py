@@ -103,6 +103,27 @@ class CudaAuditDecoupledScheduleTests(unittest.TestCase):
         self.mod._assert_sweep_coverage_complete(tracker, num_batches, require_full_cross_terms=False)
 
 
+class CudaAuditSuiteTests(unittest.TestCase):
+    def test_a_suite_passes_only_if_every_test_runs(self):
+        def skips():
+            raise unittest.SkipTest("no torchmetrics")
+
+        def fails():
+            raise AssertionError("wrong")
+
+        def passes():
+            pass
+
+        run_suite = _load_cuda_audit()._run_suite
+        for tests, expected in (([passes], True), ([passes, skips], False), ([skips], False),
+                                ([passes, fails], False), ([], False)):
+            with self.subTest(tests=[test.__name__ for test in tests]):
+                ok, detail = run_suite(unittest.TestSuite(map(unittest.FunctionTestCase, tests)))
+                self.assertIs(ok, expected)
+                self.assertEqual((detail["tests_run"], len(detail["skipped"]), len(detail["failures"])),
+                                 (len(tests), tests.count(skips), tests.count(fails)))
+
+
 class CudaAuditNonCurrentDeviceTests(unittest.TestCase):
     """The non-current-device section never passes without running its tests."""
 

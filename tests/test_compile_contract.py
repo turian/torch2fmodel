@@ -17,8 +17,7 @@ _HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 
 
 def _run_compile_subprocess(code: str, *args: str) -> None:
-    """Run torch.compile checks in an isolated subprocess so Dynamo weakref caches
-    cannot perturb sys.settrace-based interrupt tests in the main test process."""
+    """Run torch.compile checks in a fresh process."""
     # Inject the same test helper when running outside unittest discovery.
     helper = Path(__file__).with_name("_bitwise.py")
     code = f"import runpy\nsame_bits = runpy.run_path({str(helper)!r})['same_bits']\n" + code
