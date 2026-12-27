@@ -1533,6 +1533,11 @@ def main(argv=None) -> int:
     if Path.cwd() == Path("/"):
         os.chdir(tempfile.gettempdir())
     args = parse_args(argv)
+    if args.output_json is not None:
+        # Delete an older report, so that a run that fails cannot leave it as its result.
+        # The weekly workflow reads the log for the cause when there is no report.
+        args.output_json.parent.mkdir(parents=True, exist_ok=True)
+        args.output_json.unlink(missing_ok=True)
     if args.scorer_dir is not None:
         sys.path.insert(0, str(args.scorer_dir.resolve()))
 
@@ -1608,7 +1613,6 @@ def main(argv=None) -> int:
     report["total_wall_seconds"] = round(time.perf_counter() - t_total, 3)
     serialized = json.dumps(finite_json(report), indent=2, allow_nan=False)
     if args.output_json is not None:
-        args.output_json.parent.mkdir(parents=True, exist_ok=True)
         args.output_json.write_text(serialized + "\n", encoding="utf-8")
     print("FUZZ_REPORT_BEGIN", flush=True)
     print(serialized, flush=True)
