@@ -1345,6 +1345,24 @@ def _modes() -> tuple[bool, bool]:
     return torch.is_inference_mode_enabled(), torch.is_grad_enabled()
 
 
+def _run_traced(trace, call, *args):
+    """Trace one call with the garbage collector paused.
+
+    A collection runs cleanup code for objects that earlier tests left behind. Its
+    trace events would move every later stop, so a replay could end before its stop.
+    A context manager would add events of its own at the end.
+    """
+    was_enabled = gc.isenabled()
+    gc.disable()
+    sys.settrace(trace)
+    try:
+        return call(*args)
+    finally:
+        sys.settrace(None)
+        if was_enabled:
+            gc.enable()
+
+
 def _trace_points(invoke, metric) -> list[tuple[str, str, int, str]]:
     points: list[tuple[str, str, int, str]] = []
 
@@ -1354,11 +1372,7 @@ def _trace_points(invoke, metric) -> list[tuple[str, str, int, str]]:
             points.append((filename, frame.f_code.co_name, frame.f_lineno, event))
         return record
 
-    sys.settrace(record)
-    try:
-        invoke(metric)
-    finally:
-        sys.settrace(None)
+    _run_traced(record, invoke, metric)
     return points
 
 
@@ -1384,13 +1398,10 @@ def _interrupt_raises(invoke, metric, stop: int) -> KeyboardInterrupt | None:
                 raise KeyboardInterrupt
         return interrupt
 
-    sys.settrace(interrupt)
     try:
-        invoke(metric)
+        _run_traced(interrupt, invoke, metric)
     except KeyboardInterrupt as error:
         return error
-    finally:
-        sys.settrace(None)
     return None
 
 
@@ -1728,6 +1739,20 @@ class ForwardAdAndInterruptHardening(unittest.TestCase):
                         self.assertEqual(len(late), 3)
                         raised = [_interrupt_raises(invoke, cls(**kwargs), stop) for stop in late]
                         self.assertEqual(all(raised), cls is not broken, raised)
+
+    def test_tracing_pauses_the_garbage_collector(self):
+        def interrupted(_):
+            enabled.append(gc.isenabled())
+            raise KeyboardInterrupt
+
+        enabled = []
+        self.assertTrue(gc.isenabled())
+        _trace_points(lambda _: enabled.append(gc.isenabled()), None)
+        self.assertEqual(enabled, [False])
+        self.assertTrue(gc.isenabled())
+        self.assertIsNotNone(_interrupt_raises(interrupted, None, 0))
+        self.assertEqual(enabled, [False, False])
+        self.assertTrue(gc.isenabled())
 
     def test_generator_exit_and_abandoned_restore_context(self):
         preds = torch.tensor([0.2, -0.3])
