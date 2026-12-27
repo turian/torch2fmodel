@@ -54,6 +54,7 @@ _PIP_VALUE_FLAGS = frozenset({
 
 # The only file a launcher may hand to pip: a lock that inventory() audits by its name.
 _AUDITED_PIP_REQUIREMENTS = "/tmp/octave-fuzz/requirements.lock"
+_LOCAL_PIP_TARGETS = (".",)
 
 
 def require(ok, message):
@@ -208,18 +209,18 @@ def _check_inline_pip_string(value, filename, *, joined=False):
                     idx < len(tokens) and tokens[idx] == ".",
                     f"Un-audited editable pip-install argument in {filename}: {segment!r}",
                 )
+            elif token in _PIP_VALUE_FLAGS:
+                idx += 1
             elif token in ("-r", "--requirement"):
                 idx += 1
                 require(
                     idx < len(tokens) and tokens[idx] == _AUDITED_PIP_REQUIREMENTS,
                     f"Un-audited requirements file in {filename}: {segment!r}",
                 )
-            elif token in _PIP_VALUE_FLAGS:
-                idx += 1
             elif re.match(r"-[A-Za-z]*[er]|--(ed|requirem)", token):
                 # -r/path, -qe./dir, --requirement=path and abbreviations hide the path.
-                require(False, f"Un-audited attached or abbreviated pip-install option in {filename}: {segment!r}")
-            elif token.startswith("-") or token == "." or (joined and token == "{declared}"):
+                require(False, f"Un-audited pip-install argument. Attached or abbreviated option in {filename}: {segment!r}")
+            elif token.startswith("-") or token in _LOCAL_PIP_TARGETS or (joined and token == "{declared}"):
                 pass
             else:
                 require(
