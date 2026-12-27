@@ -340,6 +340,17 @@ class PersistentWorkerLifecycleTests(unittest.TestCase):
                 self.assertTrue(worker.restart_reasons[-1].startswith("stderr-cap-inflight:"))
                 worker.ping()
 
+    def test_a_full_log_after_the_reply_is_a_planned_restart(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            cwd = Path(tmp)
+            with protocol.PersistentOctaveWorker(self._mock_cmd("clean", stderr_spam=512), cwd=cwd,
+                                                 max_stderr_bytes=512) as worker:
+                # The log passes the limit just after the last check of this request.
+                with patch.object(worker, "_check_inflight_stderr"):
+                    worker.ping()
+                self.assertEqual((worker.restart_count, worker.unexpected_restart_count), (1, 0))
+                self.assertRegex(worker.restart_reasons[-1], r"^stderr-cap:\d+$")
+
     def test_unterminated_stdout_at_eof_is_rejected_and_restarted(self):
         with tempfile.TemporaryDirectory() as tmp:
             cwd = Path(tmp)

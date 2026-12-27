@@ -138,8 +138,11 @@ def measure(args, directory, runtime=None):
                 print(line, end="", flush=True)
             if process.wait() != 0:
                 raise RuntimeError("CUDA qualification failed; see the preceding output")
+            return
         finally:
             sandbox.terminate()
+    # app.run() swallows Ctrl-C, so we get here only after one.
+    raise KeyboardInterrupt
 
 
 def run_rows(gpus, run, advisory=()):

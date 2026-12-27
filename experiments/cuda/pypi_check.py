@@ -127,10 +127,13 @@ def measure(args, directory, wheel, gpu):
                 print(line, end="", flush=True)
             rc = process.wait()
             require(rc == 0, "PyPI check failed; see the preceding output")
+            return
         finally:
             sandbox.terminate()
             print(f"LEDGER app={app.app_id} sandbox={sandbox.object_id} gpu={gpu} modal={modal.__version__} "
                   f"exit={rc}", flush=True)
+    # app.run() swallows Ctrl-C, so we get here only after one.
+    raise KeyboardInterrupt
 
 
 def parse_args(argv=None):
