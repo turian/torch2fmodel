@@ -1,6 +1,7 @@
 """Normalized prediction-first calls against the PCM scorer installed from the wheel."""
 from collections import OrderedDict
 import copy
+import copyreg
 from functools import partial
 import importlib.util
 import inspect
@@ -264,15 +265,15 @@ class AudioMetric(unittest.TestCase):
 
         transforms = (None, torch.func.functionalize, torch.func.vmap, torch.func.grad)
         kinds = (dict, OrderedDict, KeepsOne, Linked, Counted)
-        for kind, make, transform in itertools.product(kinds, (copy.deepcopy, copy.copy), transforms):
-            with self.subTest(kind=kind.__name__, make=make.__name__, transform=getattr(transform, "__name__", None)):
+        for kind, transform in itertools.product(kinds, transforms):
+            with self.subTest(kind=kind.__name__, transform=getattr(transform, "__name__", None)):
                 metric = OwnState()
                 metric.kind, metric.kept = kind, [1]
                 metric.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
                 made = []
 
                 def body(value):
-                    made.append(make(metric))
+                    made.append(copy.deepcopy(metric))
                     return value.sum()
 
                 Counted.calls = 0
@@ -281,10 +282,61 @@ class AudioMetric(unittest.TestCase):
                 self.assertIs(type(state), kind)
                 self.assertEqual(Counted.calls, 0)
                 self.assertTrue(kind is not Linked or state.me is state)
-                self.assertEqual(copied.kept is metric.kept, make is copy.copy or kind is KeepsOne)
-                self.assertEqual(copied.total is metric.total, make is copy.copy)
+                self.assertEqual(copied.kept is metric.kept, kind is KeepsOne)
+                self.assertIsNot(copied.total, metric.total)
                 self.assertEqual((copied.sum_score.item(), copied.total.item()), (150.0, 2))
                 copy.deepcopy(copied)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_an_edit_that_keeps_the_keys_survives_inside_a_transform(self):
+        def reorder(state):
+            state["first"] = state.pop("first")
+
+        def replace(state):
+            state["first"] = "new"
+
+        for edit in (reorder, replace):
+            class Edited(twof.TwoFModel):
+                def __reduce_ex__(self, protocol):
+                    reduced = super().__reduce_ex__(protocol)
+                    edit(reduced[2])
+                    return reduced
+
+            with self.subTest(edit.__name__):
+                metric = Edited()
+                metric.first = "old"
+                metric.last = None
+                made = [copy.deepcopy(metric)]
+                torch.func.functionalize(lambda value: made.append(copy.deepcopy(metric)) or value)(torch.ones(()))
+                outside, inside = made
+                self.assertEqual((outside.first, inside.first), ("new" if edit is replace else "old",) * 2)
+                order = list(inside.__dict__)
+                self.assertEqual(order, list(outside.__dict__))
+                self.assertEqual(order.index("first") > order.index("last"), edit is reorder)
+                self.assertEqual(metric.first, "old")
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_other_ways_to_choose_a_shallow_copy_still_work(self):
+        class Copies:
+            def __copy__(self):
+                return "from the mixin"
+
+        class Mixed(twof.TwoFModel, Copies):
+            pass
+
+        class Registered(twof.TwoFModel):
+            pass
+
+        def body(value):
+            made.extend([copy.copy(Mixed()), copy.copy(Registered())])
+            return value
+
+        with patch.dict(copyreg.dispatch_table, {Registered: lambda metric: (str, ("registered",))}):
+            for run in (body, torch.func.functionalize(body)):
+                made = []
+                run(torch.ones(()))
+                # == on a metric makes a metric.
+                self.assertEqual([str(copied) for copied in made], ["from the mixin", "registered"])
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_copying_a_live_state_leaves_the_metric_alone(self):
