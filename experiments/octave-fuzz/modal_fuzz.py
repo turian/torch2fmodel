@@ -154,8 +154,8 @@ def run_modal(args: argparse.Namespace, directory: Path, scorer_commit: str) -> 
             str(args.timeout),
             app=app,
             image=image,
-            cpu=args.cpu,
-            memory=args.memory,
+            cpu=(args.cpu, args.cpu),  # A single number is a request without an upper limit.
+            memory=(args.memory, args.memory),
             timeout=args.timeout,
         )
         try:

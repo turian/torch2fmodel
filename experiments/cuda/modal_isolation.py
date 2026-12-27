@@ -217,10 +217,13 @@ def launch(args, directory):
                 print(line, end="", flush=True)
             rc = process.wait()
             require(rc == 0, "Isolation worker failed")
+            return
         finally:
             sandbox.terminate()
             print(f"LEDGER app={app.app_id} sandbox={sandbox.object_id} gpu=L40S:2 modal={modal.__version__} "
                   f"image={runtime['image']} exit={rc} wall_seconds={time.monotonic()-start:.2f}", flush=True)
+    # app.run() swallows Ctrl-C, so we get here only after one.
+    raise KeyboardInterrupt
 
 
 if __name__ == "__main__":

@@ -492,6 +492,8 @@ def modal_run(args: argparse.Namespace, archive: Path) -> int:
             return process.wait()
         finally:
             sandbox.terminate()
+    # app.run() swallows Ctrl-C, so we get here only after one.
+    raise KeyboardInterrupt
 
 
 def _run_initcheck_control_child() -> int:
@@ -1092,7 +1094,7 @@ def _worker_run(args: argparse.Namespace) -> int:
     ])
     result = unittest.TestResult()
     suite.run(result)
-    metric_ok = result.wasSuccessful() and result.testsRun > 0
+    metric_ok = result.wasSuccessful() and result.testsRun > 0 and not result.skipped
     record(
         "two_f_model_cuda_lifecycle",
         metric_ok,

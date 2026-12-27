@@ -7,14 +7,16 @@ Hypothesis.
 """
 from __future__ import annotations
 
+import contextlib
 import importlib.util
+import io
 import json
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 import wave
 
 import torch
@@ -248,6 +250,9 @@ class FuzzDriverFailClosedTests(unittest.TestCase):
         restarted = {**clean_report, "worker_metrics": {"unexpected_restart_count": 1}}
         self.assertEqual(fuzz_driver.compute_exit_code(restarted), 1)
 
+        unreported = {key: value for key, value in clean_report.items() if key != "worker_metrics"}
+        self.assertEqual(fuzz_driver.compute_exit_code(unreported), 1)
+
         # Incomplete hunt must exit 1.
         bad_incomplete = {
             **clean_report,
@@ -274,6 +279,28 @@ class FuzzDriverFailClosedTests(unittest.TestCase):
         missing_stage = dict(clean_report)
         del missing_stage["hunt"]
         self.assertEqual(fuzz_driver.compute_exit_code(missing_stage), 1)
+
+
+    def test_driver_reports_the_restarts_of_the_comparison_worker(self):
+        control = {"caught_and_shrunk": True}
+        controls = {"adbb_bias_control": {**control, "matched_reason": "adbb_bias"},
+                    "detection_exponent_control": {**control, "matched_reason": "detection_exponent"}}
+        for reasons, unexpected in (([], []), (["stderr-cap:9"], []), (["process-exited"], ["process-exited"])):
+            worker = MagicMock(eval_count=3, restart_count=len(reasons), restart_reasons=reasons,
+                               unexpected_restart_count=len(unexpected), unexpected_restart_reasons=unexpected)
+            worker.__enter__.return_value = worker
+            with self.subTest(reasons=reasons), tempfile.TemporaryDirectory() as tmp, patch.multiple(
+                    fuzz_driver, collect_environment_versions=dict, ensure_mcgill_archive=lambda _: None,
+                    stage_mcgill=lambda *_: (tmp, tmp), build_octave_command=lambda *_: [],
+                    PersistentOctaveWorker=lambda *_, **__: worker,
+                    run_planted_divergence_controls=lambda *_: controls), \
+                    patch("torch.set_num_threads"), contextlib.redirect_stdout(io.StringIO()):
+                report = Path(tmp) / "report.json"
+                code = fuzz_driver.main(["--mode", "planted-controls", "--output-json", str(report)])
+                self.assertEqual(code, int(bool(unexpected)))
+                self.assertEqual(json.loads(report.read_text())["worker_metrics"], {
+                    "eval_count": 3, "restart_count": len(reasons), "restart_reasons": reasons,
+                    "unexpected_restart_count": len(unexpected), "unexpected_restart_reasons": unexpected})
 
 
 class StateLeakageSuiteAndMutantTests(unittest.TestCase):

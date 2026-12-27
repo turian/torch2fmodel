@@ -56,6 +56,8 @@ PACKAGES = ("torchmetrics==1.9.0", "uv-build==0.13.13", "packaging==26.4")
 
 # Approximate Modal L4 GPU list rate (US$/GPU-second, rounded up in reporting).
 L4_USD_PER_GPU_SEC = 0.000222
+# Spend bound for one Modal allocation.
+MAX_TIMEOUT = 900
 ALL_CELLS = ("P0.1", "P0.2", "P0.3", "P0.4", "P0.5", "P0.6")
 RATE = 48_000
 
@@ -3099,6 +3101,8 @@ def run_modal_ldexp_repro(args: argparse.Namespace) -> int:
                     f"wall_seconds={wall:.2f} l4_seconds={l4_s:.1f} est_usd={est_usd:.2f}",
                     flush=True,
                 )
+        if status is None:  # app.run() swallows Ctrl-C. Do not rent the next pair.
+            raise KeyboardInterrupt
         if status != 0:
             overall = 1
     return overall
@@ -3116,7 +3120,8 @@ def main(argv: list[str] | None = None) -> int:
     p_modal.add_argument("--dry-run", action="store_true", help="Archive the commit without allocating GPUs")
     p_modal.add_argument("--cells", default="all", help="Comma-separated cells (P0.1..P0.6) or 'all'")
     p_modal.add_argument("--image-key", choices=tuple(PINNED_IMAGES), default=DEFAULT_IMAGE_KEY)
-    p_modal.add_argument("--timeout", type=int, default=420)
+    p_modal.add_argument("--timeout", type=int, default=420,
+                         help=f"Modal sandbox timeout seconds, at most {MAX_TIMEOUT}")
     p_modal.add_argument("--also-pytest-audit", action="store_true")
     p_modal.add_argument("--also-existing-multigpu", action="store_true")
 
@@ -3141,6 +3146,8 @@ def main(argv: list[str] | None = None) -> int:
             parser.error(str(exc))
         return run_cells_local(cells)
     if args.cmd == "modal":
+        if not 0 < args.timeout <= MAX_TIMEOUT:
+            parser.error(f"--timeout must be between 1 and {MAX_TIMEOUT} seconds")
         try:
             _parse_cells_arg(args.cells)
         except ValueError as exc:

@@ -727,6 +727,8 @@ class MultiGpuAuditCliAndCellSelectionTests(unittest.TestCase):
             ["run", "--cells", "P0.99"],
             ["modal", "--cells", ""],
             ["modal", "--cells", "P0.1,P0.1"],
+            ["modal", "--dry-run", "--timeout", "901"],
+            ["modal", "--dry-run", "--timeout", "0"],
             ["ldexp-repro", "--versions", ""],
             ["ldexp-repro", "--versions", " , "],
         ]

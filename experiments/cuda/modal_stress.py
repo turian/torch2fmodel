@@ -83,6 +83,8 @@ def run_modal(args, directory):
             sandbox.terminate()
             print(f"LEDGER platform=modal app={app.app_id} sandbox={sandbox.object_id} gpu={args.gpu} "
                   f"start={start} exit={status} wall_seconds={time.time() - started:.1f}", flush=True)
+    if status is None:  # app.run() swallows Ctrl-C.
+        raise KeyboardInterrupt
     return status
 
 
