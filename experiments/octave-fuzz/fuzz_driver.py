@@ -1528,9 +1528,10 @@ def main(argv=None) -> int:
         os.chdir(tempfile.gettempdir())
     args = parse_args(argv)
     if args.output_json is not None:
-        # Empty an older report, so that a run that fails cannot leave it as its result.
+        # Delete an older report, so that a run that fails cannot leave it as its result.
+        # The weekly workflow reads the log for the cause when there is no report.
         args.output_json.parent.mkdir(parents=True, exist_ok=True)
-        args.output_json.write_text("", encoding="utf-8")
+        args.output_json.unlink(missing_ok=True)
     if args.scorer_dir is not None:
         sys.path.insert(0, str(args.scorer_dir.resolve()))
 

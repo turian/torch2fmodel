@@ -70,7 +70,7 @@ class FuzzDriverFailClosedTests(unittest.TestCase):
             with patch.object(fuzz_driver, "collect_environment_versions", side_effect=OSError("planted")):
                 with self.assertRaisesRegex(OSError, "planted"):
                     fuzz_driver.main(["--output-json", str(report)])
-            self.assertEqual(report.read_text(), "")
+            self.assertFalse(report.exists())
 
     def test_planted_control_matches_only_expected_divergence_reason(self):
         witness = {"abs_diff": 0.05}
