@@ -129,7 +129,8 @@ precision-search:
 help: check-workflows-help
 .PHONY: check-workflows-help
 check-workflows-help:
-	@echo "make check-workflows checks the rules every GitHub workflow must keep."
+	@echo "make check-workflows checks the rules every GitHub workflow must keep, and the code shared with torchzimtohrli."
 
 check-workflows:
 	@python3 -B scripts/test_workflows.py
+	@python3 -B tests/test_shared_with_torchzimtohrli.py
