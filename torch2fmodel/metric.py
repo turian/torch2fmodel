@@ -233,6 +233,7 @@ class _ScopedDefaults(dict[str, Any]):
     def copy(self) -> "_ScopedDefaults":
         return _ScopedDefaults(self._scope, self)
 
+    @_compiler_disable  # Traced code cannot see that it runs inside functionalize.
     def __deepcopy__(self, memo: dict[int, Any]) -> "_ScopedDefaults":
         # _CopiedOutsideTransforms suspends the transforms before it copies us. A subclass that
         # returns a state of its own bypasses it, and PyTorch would copy the totals beside us to
@@ -544,7 +545,8 @@ class TwoFModel(Metric):
     def _copy_state_dict(self) -> dict[str, Any]:
         # A snapshot must hold the current totals. Selective checkpointing would
         # otherwise answer a recomputation's clone with the forward pass's copy.
-        with _outside_selective_checkpoint(), _cuda_device_guard(self.sum_score.device), _exit_inference():
+        # PyTorch 2.8 and 2.9 cannot compile a load if the device guard comes first.
+        with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
             return super()._copy_state_dict()
 
     def _detach_state(self) -> None:

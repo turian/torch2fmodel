@@ -167,7 +167,8 @@ def _inside_functionalize() -> bool:
     # The compiler cannot trace the next line. This answers True only in code that it traces, unlike
     # is_compiling(), which non-strict torch.export also sets while we run eagerly. So a compiled read
     # of score_or_nan with gradients raises PyTorch's error inside functionalize. A question that the
-    # compiler can trace fixes that read, but refuses the same read inside grad of functionalize.
+    # compiler can trace fixes that read. But inside grad of functionalize it refuses a read of
+    # details that the caller edited or built, which is right today.
     if torch.compiler.is_dynamo_compiling():
         return False
     return any(level.key().name == "Functionalize" for level in _transform_levels() or ())

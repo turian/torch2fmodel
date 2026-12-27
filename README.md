@@ -929,8 +929,10 @@ which we cannot correct, so do that outside the transform.
 Some rare metric subclasses still see a difference inside a transform. If `__reduce_ex__` returns a
 new state instead of editing ours, a copy made inside `functionalize` raises `RuntimeError`. Copy
 such a metric outside the transform. Up to 0.9.8, that copy held arbitrary totals, without an error,
-and so did a copy of a subclass with `__slots__`, which is now right. Tensors that such a subclass
-adds itself can stay tied to `grad` or `jvp`.
+and so did a copy of a subclass whose `__getstate__` returns a pair of dicts, which is now right.
+Tensors that such a subclass adds itself can stay tied to `grad` or `jvp`. We cannot refuse the copy
+if the new state also leaves out `_defaults` or makes it a plain dict. That copy still holds
+arbitrary totals.
 
 Two other differences leave the totals right. A subclass with its own `__setstate__`
 receives a dict type of ours from `copy.copy`, with the same items in the same order. And if a subclass

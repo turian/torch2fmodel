@@ -689,6 +689,7 @@ assert warm.any() and same_bits(cold, warm), (cold.abs().sum(), warm.abs().sum()
 
 _COPIED_METRIC_SCRIPT = r"""
 import copy
+import copyreg
 import torch
 import torch2fmodel as twof
 
@@ -726,6 +727,45 @@ def compiled_code_keeps_the_totals_and_the_gradient():
                 continue
             assert result.tolist() == [expected] * 3, (transform, make, result)
             assert (made[0]["total"] if isinstance(made[0], dict) else made[0].total).item() == 2
+
+
+def compiled_code_can_load_a_checkpoint():
+    saved = {"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)}
+    for backend in ("eager", "aot_eager"):
+        for prefix in ("", "metric."):
+            loaded = twof.TwoFModel()
+            module = torch.nn.ModuleDict({"metric": loaded}) if prefix else loaded
+
+            def step(value):
+                module.load_state_dict({prefix + key: value for key, value in saved.items()})
+                return value * 2
+
+            torch._dynamo.reset()
+            assert torch.compile(step, backend=backend)(torch.ones(2)).tolist() == [2.0, 2.0]
+            assert (loaded.total.item(), loaded.compute().item()) == (2, 75.0), (backend, prefix)
+
+
+class OwnReduce(twof.TwoFModel):
+    def __reduce_ex__(self, protocol):
+        return copyreg.__newobj__, (type(self),), self.__getstate__()
+
+
+def compiled_code_inside_functionalize_refuses_a_copy_it_would_get_wrong():
+    own = OwnReduce()
+    own.merge_state({"sum_score": torch.tensor(150.0, dtype=torch.float64), "total": torch.tensor(2)})
+    made = []
+
+    def body(value):
+        made.append(copy.deepcopy(own))
+        return value * 2
+
+    try:
+        torch.func.functionalize(torch.compile(body, backend="eager"))(torch.ones(2))
+    except RuntimeError as error:
+        assert "cannot copy this metric inside torch.func.functionalize" in str(error), error
+    else:
+        raise AssertionError(f"copied {made[0].total.item()} examples instead of 2")
+    assert made == []
 
 
 import sys
@@ -854,7 +894,12 @@ class TestCompileContract(unittest.TestCase):
         "torch.compile is not supported on Python 3.15+",
     )
     def test_copied_metric_with_torch_compile(self):
-        for check in ("compiled_metric_stays_compiled", "compiled_code_keeps_the_totals_and_the_gradient"):
+        for check in (
+            "compiled_metric_stays_compiled",
+            "compiled_code_keeps_the_totals_and_the_gradient",
+            "compiled_code_can_load_a_checkpoint",
+            "compiled_code_inside_functionalize_refuses_a_copy_it_would_get_wrong",
+        ):
             with self.subTest(check):
                 _run_compile_subprocess(_COPIED_METRIC_SCRIPT, check)
 
