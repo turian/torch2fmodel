@@ -111,17 +111,39 @@ class CudaAuditSuiteTests(unittest.TestCase):
         def fails():
             raise AssertionError("wrong")
 
+        def breaks():
+            raise RuntimeError("broken")
+
         def passes():
             pass
 
         run_suite = _load_cuda_audit()._run_suite
         for tests, expected in (([passes], True), ([passes, skips], False), ([skips], False),
-                                ([passes, fails], False), ([], False)):
+                                ([passes, fails], False), ([passes, breaks], False), ([], False)):
             with self.subTest(tests=[test.__name__ for test in tests]):
                 ok, detail = run_suite(unittest.TestSuite(map(unittest.FunctionTestCase, tests)))
                 self.assertIs(ok, expected)
-                self.assertEqual((detail["tests_run"], len(detail["skipped"]), len(detail["failures"])),
-                                 (len(tests), tests.count(skips), tests.count(fails)))
+                self.assertEqual([detail["tests_run"], *(len(detail[key]) for key in ("skipped", "failures", "errors"))],
+                                 [len(tests), *map(tests.count, (skips, fails, breaks))])
+                self.assertEqual(["RuntimeError: broken" in error for error in detail["errors"]], [True] * tests.count(breaks))
+
+
+    def test_each_section_records_what_its_suite_found(self):
+        names = ("ConstantsParityTests", "TwoFModelDtypeHardeningTests", "TwoFModelCudaLifecycleTests",
+                 "MultiGpuNonCurrentDeviceTests")
+        for broken in (None, *names):
+            with self.subTest(broken=broken):
+                cases = {name: type(name, (unittest.TestCase,), {
+                    "test_planted": lambda case, wrong=name == broken: case.assertFalse(wrong)}) for name in names}
+                modules = {name: types.SimpleNamespace(**cases) for name in ("test_cuda_metric", "test_cuda_multigpu")}
+                recorded = {}
+                with mock.patch.dict(sys.modules, modules):
+                    unmeasured = _load_cuda_audit()._suite_sections(
+                        lambda name, ok, detail: recorded.update({name: (ok, detail["tests_run"])}), 2)
+                self.assertEqual(unmeasured, [])
+                self.assertEqual(recorded, {
+                    "two_f_model_cuda_lifecycle": (broken not in names[:3], 3),
+                    "noncurrent_device": (broken != names[3], 1)})
 
 
 class CudaAuditNonCurrentDeviceTests(unittest.TestCase):

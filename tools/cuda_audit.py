@@ -748,19 +748,34 @@ def _noncurrent_device_section(device_count: int) -> tuple[bool | None, dict[str
     return _run_suite(unittest.TestLoader().loadTestsFromTestCase(MultiGpuNonCurrentDeviceTests))
 
 
+def _suite_sections(record: Any, device_count: int) -> list[str]:
+    """Record the sections that run unit tests and return the names of those we could not measure."""
+    from test_cuda_metric import ConstantsParityTests, TwoFModelCudaLifecycleTests, TwoFModelDtypeHardeningTests
+
+    # 5. TwoFModel CUDA full lifecycle + dtype-cast hardening unittest suite
+    t0 = time.perf_counter()
+    cases = ConstantsParityTests, TwoFModelDtypeHardeningTests, TwoFModelCudaLifecycleTests
+    ok, detail = _run_suite(unittest.TestSuite(map(unittest.TestLoader().loadTestsFromTestCase, cases)))
+    record("two_f_model_cuda_lifecycle", ok, {"seconds": round(time.perf_counter() - t0, 3), **detail})
+
+    # 6. Inputs on a GPU other than the current one. It changes the current
+    # device, so it runs last.
+    t0 = time.perf_counter()
+    noncurrent_ok, detail = _noncurrent_device_section(device_count)
+    if noncurrent_ok is None:
+        print("CUDA_AUDIT_UNMEASURED " + json.dumps({"section": "noncurrent_device", **detail}), flush=True)
+        return ["noncurrent_device"]
+    record("noncurrent_device", noncurrent_ok, {"seconds": round(time.perf_counter() - t0, 3), **detail})
+    return []
+
+
 def _worker_run(args: argparse.Namespace) -> int:
     import torch
     import torch2fmodel as twof
 
     repo_root = Path(__file__).resolve().parents[1]
     sys.path.insert(0, str(repo_root / "tests"))
-    from test_cuda_metric import (
-        ConstantsParityTests,
-        TwoFModelCudaLifecycleTests,
-        TwoFModelDtypeHardeningTests,
-        bitwise_diff,
-        compare_device_constants,
-    )
+    from test_cuda_metric import bitwise_diff, compare_device_constants
 
     if not torch.cuda.is_available():
         raise SystemExit("BLOCKED: CUDA device unavailable")
@@ -1088,34 +1103,7 @@ def _worker_run(args: argparse.Namespace) -> int:
         },
     )
 
-    # 5. TwoFModel CUDA full lifecycle + dtype-cast hardening unittest suite
-    t0 = time.perf_counter()
-    loader = unittest.TestLoader()
-    suite = unittest.TestSuite([
-        loader.loadTestsFromTestCase(ConstantsParityTests),
-        loader.loadTestsFromTestCase(TwoFModelDtypeHardeningTests),
-        loader.loadTestsFromTestCase(TwoFModelCudaLifecycleTests),
-    ])
-    metric_ok, metric_detail = _run_suite(suite)
-    record(
-        "two_f_model_cuda_lifecycle",
-        metric_ok,
-        {
-            "seconds": round(time.perf_counter() - t0, 3),
-            **metric_detail,
-        },
-    )
-
-    # 6. Inputs on a GPU other than the current one. It changes the current
-    # device, so it runs last.
-    t0 = time.perf_counter()
-    unmeasured = []
-    noncurrent_ok, detail = _noncurrent_device_section(torch.cuda.device_count())
-    if noncurrent_ok is None:
-        unmeasured.append("noncurrent_device")
-        print("CUDA_AUDIT_UNMEASURED " + json.dumps({"section": "noncurrent_device", **detail}), flush=True)
-    else:
-        record("noncurrent_device", noncurrent_ok, {"seconds": round(time.perf_counter() - t0, 3), **detail})
+    unmeasured = _suite_sections(record, torch.cuda.device_count())
 
     total_seconds = round(time.perf_counter() - total_t0, 3)
     summary = {
