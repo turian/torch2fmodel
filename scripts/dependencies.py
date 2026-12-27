@@ -207,6 +207,9 @@ def _check_inline_pip_string(value, filename, *, joined=False):
                 )
             elif token in _PIP_VALUE_FLAGS:
                 idx += 1
+            elif re.match(r"-[A-Za-z]*[er]|--(ed|requirem)", token):
+                # -r/path, -qe./dir, --requirement=path and abbreviations hide the path.
+                require(False, f"Un-audited attached or abbreviated pip-install option in {filename}: {segment!r}")
             elif token.startswith("-") or token == "." or (joined and token == "{declared}"):
                 pass
             else:

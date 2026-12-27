@@ -63,6 +63,15 @@ def _make_result(label: str, adb: float, mod: float):
 
 
 class FuzzDriverFailClosedTests(unittest.TestCase):
+    def test_a_failed_run_leaves_no_older_report(self):
+        with tempfile.TemporaryDirectory() as folder:
+            report = Path(folder) / "report.json"
+            report.write_text('{"mode": "older"}')
+            with patch.object(fuzz_driver, "collect_environment_versions", side_effect=OSError("planted")):
+                with self.assertRaisesRegex(OSError, "planted"):
+                    fuzz_driver.main(["--output-json", str(report)])
+            self.assertEqual(report.read_text(), "")
+
     def test_planted_control_matches_only_expected_divergence_reason(self):
         witness = {"abs_diff": 0.05}
 
