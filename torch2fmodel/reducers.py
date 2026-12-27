@@ -163,8 +163,11 @@ _transform_levels = getattr(torch._C._functorch, "get_interpreter_stack", lambda
 
 
 def _inside_functionalize() -> bool:
+    """Return True where ``torch.func.functionalize`` is one of the active transforms."""
     # The compiler cannot trace the next line. This answers True only in code that it traces, unlike
-    # is_compiling(), which non-strict torch.export also sets while we run eagerly.
+    # is_compiling(), which non-strict torch.export also sets while we run eagerly. So a compiled read
+    # of score_or_nan with gradients raises PyTorch's error inside functionalize. A question that the
+    # compiler can trace fixes that read, but refuses the same read inside grad of functionalize.
     if torch.compiler.is_dynamo_compiling():
         return False
     return any(level.key().name == "Functionalize" for level in _transform_levels() or ())

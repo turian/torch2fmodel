@@ -36,6 +36,7 @@ def _run_compile_subprocess(code: str, *args: str) -> None:
 
 
 _IMPORT_SPEED_AND_LAZY_DYNAMO_SCRIPT = r"""
+import gc
 import importlib.util
 import sys
 import time
@@ -46,9 +47,12 @@ import torch
 assert "torch._dynamo" not in sys.modules, "expected torch._dynamo absent after import torch"
 filters_before = list(warnings.filters)
 
+# A collection of PyTorch's own objects takes about 50 ms, and can fall inside our import.
+gc.disable()
 t0 = time.perf_counter()
 import torch2fmodel as twof
 elapsed_s = time.perf_counter() - t0
+gc.enable()
 
 assert "torch._dynamo" not in sys.modules, "import torch2fmodel eagerly loaded torch._dynamo"
 assert list(warnings.filters) == filters_before, "import torch2fmodel mutated warnings.filters"

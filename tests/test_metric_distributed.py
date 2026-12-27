@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 import traceback
+import time
 import unittest
 from unittest.mock import patch
 import warnings
@@ -32,6 +33,17 @@ if HAS_TORCHMETRICS:
     from torch2fmodel import metric as metric_module
 
 SAMPLES = 4096
+
+
+def _close_group() -> None:
+    """Leave the process group without a race inside PyTorch.
+
+    A gloo thread that frees a tensor while Python exits can abort the process, or hang it on
+    Python 3.13 with PyTorch 2.10. A pause lets the thread finish first.
+    """
+    if torch.__version__ < "2.14" or sys.version_info < (3, 13):
+        time.sleep(1)
+    dist.destroy_process_group()
 
 
 def _stereo_wave(
@@ -734,7 +746,7 @@ def _run_dist_worker(rank: int, store_path: str) -> None:
 
         dist.barrier()
     finally:
-        dist.destroy_process_group()
+        _close_group()
 
 
 class _Gain(torch.nn.Module):
@@ -947,7 +959,7 @@ def _run_dist_uneven_cache_worker(rank: int, store_path: str, backend: str = "gl
 
         dist.barrier()
     finally:
-        dist.destroy_process_group()
+        _close_group()
 
 
 def _run_dist_out_of_step_worker(rank: int, store_path: str) -> None:
@@ -1036,7 +1048,7 @@ def _run_dist_out_of_step_worker(rank: int, store_path: str) -> None:
         assert default.total.item() == 1
         dist.barrier()
     finally:
-        dist.destroy_process_group()
+        _close_group()
 
 
 @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")

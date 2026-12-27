@@ -183,6 +183,19 @@ class VerificationObserversContractTest(unittest.TestCase):
         self.assertEqual([len(word) for word in observed["results"]["example"].values()], [16] * 11)
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_metric_copies_observer(self):
+        rows = [[kind, transform]
+                for kind in ("slots", "new_dict") for transform in ("none", "grad", "functionalize")]
+        raw = json.dumps({"schema": "metric-copies-recipe-v1", "sum": 1.5, "total": 2, "copies": rows}).encode()
+        seen = _load_observer("metric_copies").observe_recipe(raw)["copies"]
+        self.assertEqual([[row["kind"], row["transform"]] for row in seen], rows)
+        for row in seen[:-1]:
+            self.assertIsNone(row["error"], row)
+            self.assertEqual(row["state"], {"sum": "3ff8000000000000", "total": 2, "wrapped": False}, row)
+        self.assertIsNone(seen[-1]["state"])
+        self.assertIn("torch2fmodel cannot copy this metric inside torch.func.functionalize", seen[-1]["error"])
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_metric_sync_reset_observer(self):
         mod = _load_observer("metric_sync_reset")
         observed = mod.observe({

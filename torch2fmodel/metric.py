@@ -34,6 +34,8 @@ from .reducers import (
     _check_supported_device,
     _cuda_device_guard,
     _exit_inference,
+    _get_unwrapped,
+    _inside_functionalize,
     _is_functorch_wrapped,
     _outside_dispatch_modes,
     _outside_func_transforms,
@@ -59,6 +61,15 @@ def _outside_selective_checkpoint() -> AbstractContextManager[Any]:
 
 # If a release drops this private helper, assume that a transform is active.
 _transforms_active = getattr(torch._C, "_are_functorch_transforms_active", lambda: True)
+
+
+def _unwrapped(value: Any) -> Any:
+    while isinstance(value, Tensor) and _is_functorch_wrapped(value):
+        inner = _get_unwrapped(value)
+        if inner is None:  # A release without the unwrapper keeps the tensor.
+            break
+        value = inner
+    return value
 
 
 def _isolated(method: Callable) -> Callable:
@@ -97,7 +108,8 @@ _INTEGER_STATE_DTYPES = (
 )
 _INT64_MAX = (1 << 63) - 1
 # Clipped scores are at most 100. A bfloat16 checkpoint can round a sum up by 2^-8.
-_MAX_SUM_PER_EXAMPLE = 100.0 * (1 + 2**-8)
+_MAX_PER_EXAMPLE = 100
+_MAX_SUM_PER_EXAMPLE = _MAX_PER_EXAMPLE * (1 + 2**-8)
 
 
 def _scalar_float(value: Tensor) -> float:
@@ -122,7 +134,7 @@ def _distributed_available(metric: "TwoFModel") -> bool:
 def _validate_state_pair(sum_score: Tensor, total: Tensor, *, context: str) -> None:
     if sum_score.device != total.device:
         raise RuntimeError(
-            f"{context.capitalize()} state_dict leaves 'sum_score' on {sum_score.device} and "
+            f"{context.capitalize()} state leaves 'sum_score' on {sum_score.device} and "
             f"'total' on {total.device}"
         )
     if sum_score.is_meta or total.is_meta:
@@ -135,14 +147,14 @@ def _validate_state_pair(sum_score: Tensor, total: Tensor, *, context: str) -> N
         )
     if total_val < 0:
         raise ValueError(f"Expected non-negative {context} 'total' state, got {total_val}")
-    if total_val == 0 and sum_val != 0.0:
+    if total_val == 0 and sum_val > 0.0:
         raise ValueError(
             f"Inconsistent {context} state: 'sum_score' ({sum_val}) must be 0 when 'total' is 0"
         )
     if sum_val > _MAX_SUM_PER_EXAMPLE * total_val:
         raise ValueError(
-            f"Inconsistent {context} state: 'sum_score' ({sum_val}) must be at most 100 per "
-            f"example, but 'total' is {total_val}"
+            f"Inconsistent {context} state: 'sum_score' ({sum_val}) must be at most "
+            f"{_MAX_PER_EXAMPLE} per example, but 'total' is {total_val}"
         )
 
 
@@ -222,6 +234,15 @@ class _ScopedDefaults(dict[str, Any]):
         return _ScopedDefaults(self._scope, self)
 
     def __deepcopy__(self, memo: dict[int, Any]) -> "_ScopedDefaults":
+        # _CopiedOutsideTransforms suspends the transforms before it copies us. A subclass that
+        # returns a state of its own bypasses it, and PyTorch would copy the totals beside us to
+        # arbitrary values.
+        if _inside_functionalize():
+            raise RuntimeError(
+                "torch2fmodel cannot copy this metric inside torch.func.functionalize, because its class "
+                "replaces the state that TwoFModel.__reduce_ex__ returns, and PyTorch would copy the "
+                "totals to arbitrary values; edit that state in place, or copy the metric outside functionalize"
+            )
         copied = _ScopedDefaults(self._scope)
         memo[id(self)] = copied
         for key, value in self.items():
@@ -493,6 +514,11 @@ class TwoFModel(Metric):
 
     def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
+        # A subclass that builds its own state gets copies tied to an active grad or jvp.
+        for values in (self.__dict__, self._defaults):
+            for name in (*self._defaults, "_computed", "_forward_cache"):
+                if name in values:
+                    values[name] = _unwrapped(values[name])
         # Metrics pickled by 0.9.4 or earlier have plain defaults.
         self._scope_defaults()
 
@@ -501,9 +527,14 @@ class TwoFModel(Metric):
     def __reduce_ex__(self, protocol: Any) -> Any:
         # clone(), copy.deepcopy() and a parent's copy all take the state from here.
         reduced = super().__reduce_ex__(protocol)
-        if _transforms_active() and isinstance(reduced, tuple) and len(reduced) > 2 and isinstance(reduced[2], dict):
-            return (*reduced[:2], _CopiedOutsideTransforms(reduced[2]), *reduced[3:])
-        return reduced
+        if not (_transforms_active() and isinstance(reduced, tuple) and len(reduced) > 2):
+            return reduced
+        state = reduced[2]
+        if isinstance(state, dict):
+            state = _CopiedOutsideTransforms(state)
+        elif type(state) is tuple:  # A class with __slots__ can return (__dict__, slots).
+            state = tuple(_CopiedOutsideTransforms(part) if isinstance(part, dict) else part for part in state)
+        return (*reduced[:2], state, *reduced[3:])
 
     @_compiler_disable
     @_isolated
@@ -513,11 +544,11 @@ class TwoFModel(Metric):
     def _copy_state_dict(self) -> dict[str, Any]:
         # A snapshot must hold the current totals. Selective checkpointing would
         # otherwise answer a recomputation's clone with the forward pass's copy.
-        with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        with _outside_selective_checkpoint(), _cuda_device_guard(self.sum_score.device), _exit_inference():
             return super()._copy_state_dict()
 
     def _detach_state(self) -> None:
-        with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
+        with _outside_selective_checkpoint(), _cuda_device_guard(self.sum_score.device), _exit_inference():
             primal_sum = torch.autograd.forward_ad.unpack_dual(self.sum_score).primal
             self.sum_score = primal_sum.detach().clone()
             self.total = self.total.detach().clone()
@@ -526,7 +557,7 @@ class TwoFModel(Metric):
     @_isolated
     def reset(self) -> None:
         # An interrupted reset must not leave a zero sum beside the old count.
-        with _exit_inference(), _cuda_device_guard(self.sum_score.device), self._restore_on_error():
+        with _cuda_device_guard(self.sum_score.device), _exit_inference(), self._restore_on_error():
             super().reset()
 
     def _check_call_inputs(self, preds: Tensor, target: Tensor) -> None:
@@ -662,8 +693,10 @@ class TwoFModel(Metric):
         if _is_functorch_wrapped(value):
             raise RuntimeError(f"Cannot {verb} functorch-wrapped tensor into {key!r} state")
         if value.is_nested or value.layout != torch.strided:
+            # A nested tensor can report the strided layout, so we name it.
+            kind = "a nested tensor" if value.is_nested else value.layout
             raise TypeError(
-                f"Expected {noun} {key!r} state to be a dense torch.strided tensor, got {value.layout}"
+                f"Expected {noun} {key!r} state to be a dense torch.strided tensor, got {kind}"
             )
         if not allow_autograd:
             if torch.autograd.forward_ad.unpack_dual(value).tangent is not None:
@@ -706,7 +739,9 @@ class TwoFModel(Metric):
                     f"({current.device} <- {value.device}); pass assign=True to replace meta state"
                 )
             raise RuntimeError(
-                f"Cannot merge state across dataless meta device ({current.device} <- {value.device})"
+                f"Cannot merge state {key!r} on {value.device} into TwoFModel on "
+                f"{current.device}: dataless meta tensors cannot be transferred "
+                f"across devices"
             )
         target_device = value.device if assign else current.device
         if target_device.type != "meta":
