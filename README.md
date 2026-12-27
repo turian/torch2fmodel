@@ -806,8 +806,11 @@ The score takes the absolute value of the change between frames, and an exact
 repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
 10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
 From 0.9.8 on, two values within 2⁻⁴⁰ of their size count as tied, and the absolute
-value then has a zero derivative. Rounding alone no longer changes these
-gradients, but a real change of the signal above that size still can.
+value then has a zero derivative. That makes a gradient set by rounding rare, but
+it can still happen: a gap close to that limit can fall on either side of it. In 3
+of 11,589 comparisons, CPU and CUDA gradients of the same input still differed, by
+up to 2 × 10⁻², while the scores agreed. A real change of the signal above that size
+can change these gradients too.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
 vibrato tones, after random noise smaller than one 16-bit step. Broadband
 noise did not. On six sine, harmonic and vibrato signals, we traced this to
