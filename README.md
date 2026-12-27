@@ -873,7 +873,7 @@ on 400 held-out FSD50K recordings, half of the damage from MP3, AAC and Opus. Ra
   gradient changed SNR by -0.09 dB (-0.12 to -0.06) on all damage and +0.28 dB (0.24 to 0.32) on codecs. It made
   band error about 1 dB worse on both.
 - The straight-through one changed SNR by +0.03 dB (-0.01 to 0.07) and +0.40 dB (0.34 to 0.46). It lowered band error by
-  0.20 dB (0.12 to 0.29) and 0.44 dB (0.32 to 0.56).
+  0.20 dB (0.12 to 0.29) and 0.43 dB (0.32 to 0.56).
 - On codecs, both combinations still lost SNR against the untouched audio, by 0.28 and 0.16 dB.
 - That STFT loss alone raised SNR by 1.01 dB on all damage, but lowered it by 0.55 dB on codecs. We
   recommend none of these losses.

@@ -19,7 +19,7 @@ def two_f_model_details_straight_through(
     channel_dim: int | None = None,
     chunk_frames: int = 16,
 ) -> TwoFModelDetails:
-    """Return the ``two_f_model_details`` scores with a surrogate gradient for training.
+    """Return the ``two_f_model_details`` scores with a surrogate gradient.
 
     The scores and features are the released ones. Only the backward pass
     differs. 2f truncates each level difference to a whole dB, which has zero
