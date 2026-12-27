@@ -1348,8 +1348,9 @@ def _modes() -> tuple[bool, bool]:
 def _run_traced(trace, call, *args):
     """Trace one call with the garbage collector paused.
 
-    A collection runs cleanup code for objects that earlier tests left behind. Its
-    trace events would move every later stop, so a replay could end before its stop.
+    A collection runs cleanup code for discarded objects, mostly metrics from earlier
+    cases of the same test. Its trace events would move every later stop, so a replay
+    could end before its stop.
     A context manager would add events of its own at the end.
     """
     was_enabled = gc.isenabled()

@@ -727,21 +727,25 @@ def _eval_fwd_vjp_hvp(preds: Any, target: Any, tangent: Any, *, chunk_frames: in
     return y.detach(), g1.detach(), hvp.detach()
 
 
+def _run_suite(suite: unittest.TestSuite) -> tuple[bool, dict[str, Any]]:
+    """Run tests that must all execute. A skipped test is not a pass."""
+    result = unittest.TestResult()
+    suite.run(result)
+    return result.wasSuccessful() and result.testsRun > 0 and not result.skipped, {
+        "tests_run": result.testsRun,
+        "failures": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.failures],
+        "errors": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.errors],
+        "skipped": [f"{t}: {reason}" for t, reason in result.skipped],
+    }
+
+
 def _noncurrent_device_section(device_count: int) -> tuple[bool | None, dict[str, Any]]:
     """Score inputs on cuda:1 while cuda:0 is current. ``None`` means unmeasured."""
     if device_count < 2:
         return None, {"reason": f"needs two visible GPUs, found {device_count}"}
     from test_cuda_multigpu import MultiGpuNonCurrentDeviceTests
 
-    result = unittest.TestResult()
-    unittest.TestLoader().loadTestsFromTestCase(MultiGpuNonCurrentDeviceTests).run(result)
-    ok = result.wasSuccessful() and result.testsRun > 0 and not result.skipped
-    return ok, {
-        "tests_run": result.testsRun,
-        "failures": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.failures],
-        "errors": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.errors],
-        "skipped": [f"{t}: {reason}" for t, reason in result.skipped],
-    }
+    return _run_suite(unittest.TestLoader().loadTestsFromTestCase(MultiGpuNonCurrentDeviceTests))
 
 
 def _worker_run(args: argparse.Namespace) -> int:
@@ -1092,18 +1096,13 @@ def _worker_run(args: argparse.Namespace) -> int:
         loader.loadTestsFromTestCase(TwoFModelDtypeHardeningTests),
         loader.loadTestsFromTestCase(TwoFModelCudaLifecycleTests),
     ])
-    result = unittest.TestResult()
-    suite.run(result)
-    metric_ok = result.wasSuccessful() and result.testsRun > 0 and not result.skipped
+    metric_ok, metric_detail = _run_suite(suite)
     record(
         "two_f_model_cuda_lifecycle",
         metric_ok,
         {
             "seconds": round(time.perf_counter() - t0, 3),
-            "tests_run": result.testsRun,
-            "failures": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.failures],
-            "errors": [f"{t}: {tb.splitlines()[-1]}" for t, tb in result.errors],
-            "skipped": [f"{t}: {reason}" for t, reason in result.skipped],
+            **metric_detail,
         },
     )
 
