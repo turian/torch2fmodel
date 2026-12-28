@@ -1038,7 +1038,7 @@ def _replay_entries(aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]]) -
         addends = [t.cuda() for t in addends]
     entries.append({"op": "aten.add_.Tensor", "args": tuple(addends), "kwargs": {}})
 
-    # Python 3.12, which the CUDA image uses, cannot pickle a memory format, so name each one.
+    # Not every Python version can pickle a memory format, so name each one.
     def name(x: Any) -> Any:
         if isinstance(x, torch.memory_format):
             return _MEMORY_FORMAT + str(x).removeprefix("torch.")

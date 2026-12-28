@@ -18,10 +18,10 @@ def _command(path, body):
 
 @unittest.skipUnless(os.name == "posix" and shutil.which("bash"), "needs bash on a POSIX system")
 class SourceVisibilityTests(unittest.TestCase):
-    def run_script(self, work, anonymous, *args):
+    def run_script(self, work, anonymous, *args, visibility="public"):
         _command(work / "gh", f'''case "$*" in
     *commits/main*) echo {SHA} ;;
-    *) echo "turian/torch2fmodel main public" ;;
+    *) echo "turian/torch2fmodel main {visibility}" ;;
 esac
 ''')
         # ``env -i`` drops the environment, so the log path is written into the stand-in.
@@ -45,7 +45,15 @@ esac
                 seen = (work / "anonymous.env").read_text()
                 self.assertNotIn("stand-in-credential", seen)
                 self.assertIn("HOME=/dev/null\n", seen)
-                self.assertIn("https://github.com/turian/torch2fmodel.git", (work / "anonymous.args").read_text())
+                self.assertIn("GIT_CONFIG_NOSYSTEM=1\n", seen)
+                self.assertEqual((work / "anonymous.args").read_text().split(),
+                                 ["-C", "/", "ls-remote", "https://github.com/turian/torch2fmodel.git", "refs/heads/main"])
+
+    def test_a_private_repository_fails(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = self.run_script(Path(directory), "exit 128", "check", visibility="private")
+        self.assertEqual(result.returncode, 1)
+        self.assertIn("has not converged", result.stderr)
 
     def test_failed_anonymous_readback_prints_no_receipt(self):
         for anonymous, args, message in (

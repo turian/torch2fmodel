@@ -522,8 +522,12 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         ones = torch.ones(2, 3, dtype=torch.float64)
         self.assertNotEqual(self.mod._signature("aten.neg.default", (zero,), {}),
                             self.mod._signature("aten.neg.default", (ones,), {}))
+        wide = torch._efficientzerotensor((3, 2), dtype=torch.float64)
+        self.assertNotEqual(self.mod._signature("aten.neg.default", (zero,), {}),
+                            self.mod._signature("aten.neg.default", (wide,), {}))
         (copy,), _ = self.mod._clone_call((zero,), {})
         self.assertTrue(torch.equal(copy, torch.zeros_like(ones)) and not copy._is_zerotensor())
+        self.assertEqual(copy.dtype, torch.float64)
 
     def test_profiler_ops_accept_helpers_but_only_the_engine_may_write_in_place(self):
         engine = SimpleNamespace(name="autograd::engine::evaluate_function: SomeBackward0", cpu_parent=None)
@@ -547,7 +551,7 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
             self.assertEqual(missed("aten::add_", parent), ["aten::add_"])
 
     def test_replay_that_dies_later_reports_the_earlier_failures(self):
-        ops = ["aten.add.Tensor", "aten.mul.Tensor"]
+        ops = ["aten.add.Tensor", "aten.mul.Tensor", "aten.sub.Tensor"]
 
         def fake_run(command, **_):
             cell = command[command.index("_cell") + 1]
@@ -557,8 +561,9 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
             elif cell.startswith("P0.2_ctrl_"):
                 out = "CTRL_RESULT " + json.dumps({"caught": True, "passed": True})
             elif command[-1] == "0":
-                out = f"TRY_IDX 0 {ops[0]}\nREPLAY_ROW " + json.dumps(
-                    {"op": ops[0], "status": "FAILED_EXCEPTION", "error": "device lost"})
+                rows = ({"op": ops[0], "status": "OK"},
+                        {"op": ops[1], "status": "FAILED_EXCEPTION", "error": "device lost"})
+                out = "".join(f"TRY_IDX {i} {row['op']}\nREPLAY_ROW {json.dumps(row)}\n" for i, row in enumerate(rows))
                 code = 2
             else:
                 code = 1
@@ -568,8 +573,9 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         self.mod.subprocess = SimpleNamespace(run=fake_run)
         self.addCleanup(setattr, self.mod, "subprocess", original)
         with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(
-                RuntimeError, "(?s)cannot load.*Earlier failures.*device lost"):
+                RuntimeError, "(?s)cannot load.*Earlier failures.*device lost") as raised:
             self.mod.run_p0_2_orchestrated(Path(tmp))
+        self.assertNotIn(ops[0], str(raised.exception))
 
     def test_replay_that_dies_before_its_first_call_stops_the_cell(self):
         replays = []

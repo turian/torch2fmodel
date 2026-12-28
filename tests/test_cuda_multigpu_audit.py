@@ -268,19 +268,33 @@ def _is_normalize_call(node: ast.AST) -> bool:
     return isinstance(node, ast.Call) and (_dotted_name(node.func) or "").rsplit(".", 1)[-1] == "_normalize_device"
 
 
-def _normalizes_before(fn: ast.AST | None, lineno: int) -> bool:
-    return fn is not None and any(_is_normalize_call(sub) and sub.lineno <= lineno for sub in ast.walk(fn))
-
-
 def _normalized_names(fn: ast.AST, lineno: int) -> set[str]:
-    """Return the names that hold a normalized device before this line."""
-    return {
-        target.id
-        for sub in ast.walk(fn)
-        if isinstance(sub, ast.Assign) and _is_normalize_call(sub.value) and sub.lineno < lineno
-        for target in sub.targets
-        if isinstance(target, ast.Name)
-    }
+    """Return the names that hold a normalized device, or a key made from one, before this line."""
+    raw = _device_params(fn)
+    found: set[str] = set()
+    assigned = [n for n in ast.walk(fn) if isinstance(n, (ast.Assign, ast.AnnAssign)) and n.lineno < lineno]
+    for node in sorted(assigned, key=lambda n: n.lineno):
+        targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+        names = {t.id for t in targets if isinstance(t, ast.Name)}
+        parts = {e.id for e in getattr(node.value, "elts", ()) if isinstance(e, ast.Name)}
+        clean = _is_normalize_call(node.value) or (parts & found and not parts & (raw - found))
+        found = found | names if clean else found - names
+    return found
+
+
+def _device_index(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
+    params = [arg.arg for arg in (*fn.args.posonlyargs, *fn.args.args)]
+    devices = _device_params(fn)
+    return next((i for i, name in enumerate(params) if name in devices), len(params))
+
+
+def _passes_normalized(call: ast.Call, index: int, fn: ast.AST | None) -> bool:
+    """Whether a call to a private cache passes a name that holds a normalized device."""
+    passed = call.args[index:index + 1] or [kw.value for kw in call.keywords if kw.arg == "device"]
+    return (
+        fn is not None and bool(passed) and isinstance(passed[0], ast.Name)
+        and passed[0].id in _normalized_names(fn, call.lineno)
+    )
 
 
 def _raw_device_key_line(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int | None:
@@ -329,21 +343,17 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
     def report(lineno: int, message: str) -> None:
         violations.append(f"{filename}:{lineno}: {message}")
 
-    def device_index(fn: ast.FunctionDef | ast.AsyncFunctionDef) -> int:
-        params = _device_params(fn)
-        return next((i for i, a in enumerate(fn.args.args) if a.arg in params), len(fn.args.args))
-
     for fn in fns:
         name = fn.name
         if _device_params(fn) and any(_is_cache_decorator(d) for d in fn.decorator_list):
             cached_nodes.add(fn)
-            cached_device_fns[name] = device_index(fn)
+            cached_device_fns[name] = _device_index(fn)
             if not name.startswith("_"):
                 report(fn.lineno, f"public cached function {name!r} takes raw device")
         lineno = _raw_device_key_line(fn)
         if lineno is not None:
             cached_nodes.add(fn)
-            cached_device_fns[name] = device_index(fn)
+            cached_device_fns[name] = _device_index(fn)
             if not name.startswith("_"):
                 report(lineno, f"{name!r} keys a dict cache by an un-normalized torch.device")
 
@@ -367,47 +377,24 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
         if not takes_device:
             continue
         if name.startswith("_"):
-            cached_device_fns[name] = device_index(takes_device[0])
+            cached_device_fns[name] = _device_index(takes_device[0])
         else:
             report(node.lineno, f"public or unnamed cache wraps device-taking {wrapped!r}")
 
-    # Every call site to a device-keyed cache helper in the module must pass
-    # a variable produced by _normalize_device(...) in the enclosing function.
+    # Every call site to a device-keyed cache helper in the module must pass a
+    # variable that _normalize_device(...) produced earlier in the enclosing function.
     for node in fns:
         if node in cached_nodes:  # its callers must normalize instead
             continue
-        normalized_vars: set[str] = set()
-        for inner in ast.walk(node):
-            if isinstance(inner, ast.Assign) and isinstance(inner.value, ast.Call):
-                chain = _call_attr_chain(inner.value.func)
-                if chain and chain[-1] == "_normalize_device":
-                    for target in inner.targets:
-                        if isinstance(target, ast.Name):
-                            normalized_vars.add(target.id)
-            elif isinstance(inner, ast.AnnAssign) and isinstance(inner.value, ast.Call):
-                chain = _call_attr_chain(inner.value.func)
-                if chain and chain[-1] == "_normalize_device" and isinstance(inner.target, ast.Name):
-                    normalized_vars.add(inner.target.id)
-
         for inner in ast.walk(node):
             if not isinstance(inner, ast.Call):
                 continue
             chain = _call_attr_chain(inner.func)
             if chain and chain[-1] in cached_device_fns:
-                fn_name = chain[-1]
-                dev_idx = cached_device_fns[fn_name]
-                dev_expr: ast.AST | None = None
-                if dev_idx < len(inner.args):
-                    dev_expr = inner.args[dev_idx]
-                else:
-                    for kw in inner.keywords:
-                        if kw.arg == "device":
-                            dev_expr = kw.value
-                            break
-                if not (isinstance(dev_expr, ast.Name) and dev_expr.id in normalized_vars):
+                if not _passes_normalized(inner, cached_device_fns[chain[-1]], node):
                     violations.append(
-                        f"{filename}:{inner.lineno}: call to device cache {fn_name}() passes "
-                        f"un-normalized device {ast.unparse(dev_expr) if dev_expr else '<missing>'!r}"
+                        f"{filename}:{inner.lineno}: call to device cache {chain[-1]}() passes "
+                        f"an un-normalized device: {ast.unparse(inner)}"
                     )
             elif (
                 (len(chain) == 1 and chain[0] in cuda_table_caches)
@@ -418,7 +405,7 @@ def lint_unnormalized_device_lru_cache(source: str, filename: str = "<memory>") 
                 )
             ):
                 dev_expr = inner.args[-1] if inner.args else None
-                if not (isinstance(dev_expr, ast.Name) and dev_expr.id in normalized_vars):
+                if not (isinstance(dev_expr, ast.Name) and dev_expr.id in _normalized_names(node, inner.lineno)):
                     violations.append(
                         f"{filename}:{inner.lineno}: call to _CudaTableCache {'.'.join(chain)}() passes "
                         f"un-normalized device {ast.unparse(dev_expr) if dev_expr else '<missing>'!r}"
@@ -487,6 +474,20 @@ _WIDENED_CONTROLS = (
                    "    device = _normalize_device(device)\n    _cache[key] = device\n"),
         ([], "_cache = {}\ndef probe(device):\n    device = _normalize_device(device)\n"
              "    key = (device, 1)\n    _cache[key] = 1\n"),
+        ([_CACHE], "_cache = {}\ndef probe(device, raw_device):\n    device = _normalize_device(device)\n"
+                   "    device = raw_device\n    _cache[device] = 1\n"),
+        # So does passing the raw device to a private cache, or normalizing it too late.
+        ([_CACHE], "_cache = {}\ndef _probe(size, device):\n    return _cache.get(device)\n"
+                   "def f(device):\n    fixed = _normalize_device(device)\n    return _probe(fixed, device)\n"),
+        ([_CACHE], "_cache = {}\ndef _probe(device):\n    return _cache.get(device)\n"
+                   "def f(device):\n    found = _probe(device)\n    device = _normalize_device(device)\n"
+                   "    return found, device\n"),
+        ([_CACHE], "_cache = {}\ndef _probe(key: tuple[torch.device, int]):\n    return _cache.get(key)\n"
+                   "def f(device, other):\n    fixed = _normalize_device(other)\n"
+                   "    key = (fixed, device)\n    return _probe(key)\n"),
+        ([], "_cache = {}\ndef _probe(key: tuple[torch.device, int]):\n    return _cache.get(key)\n"
+             "def f(device):\n    fixed = _normalize_device(device)\n    key = (fixed, 1)\n"
+             "    return _probe(key)\n"),
         ([_CACHE], "_cache = {}\ndef probe(device, walk):\n    key = (device, walk)\n"
                    "    return _cache.get(key)\n"),
         ([_CACHE], "_cache = {}\ndef _probe(device):\n    return _cache.get(device)\n"

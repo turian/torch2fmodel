@@ -97,6 +97,8 @@ class DependencyRefs(unittest.TestCase):
             ('cmd = "pip --quiet install extra==2"', "inline pip-install package"),
             ('cmd = "pip3.13t install extra==2"', "inline pip-install package"),
             ('cmd = "pip.exe install extra==2"', "inline pip-install package"),
+            ('cmd = f"pip install{flag} {package}  # install"', "inline pip-install package"),
+            ('cmd = "pip install " + other.join(PACKAGES)', "pip-install expression"),
             ('cmd = ["pip3.13t", "install", extra]', "pip-install argv"),
             (r'cmd = ["C:\\Python\\Scripts\\pip.exe", "install", extra]', "pip-install argv"),
         ):
