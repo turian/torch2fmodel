@@ -41,7 +41,8 @@ def two_f_model_details_straight_through(
     - It reduced band error by 0.37 dB more (0.21 to 0.52). On codecs the
       difference was inconclusive.
     - Adding it to a multi-resolution STFT loss was not shown to help.
-    - In 17% of runs the 2f score rose while SNR fell.
+    - In 17% of its runs the 2f score rose while SNR fell, against 9% with the
+      released gradient.
     - We ran no listening test and did not train a model.
 
     Methods and limits:

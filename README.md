@@ -964,7 +964,7 @@ on 400 held-out FSD50K recordings, half of the damage from MP3, AAC and Opus. Ra
 - On codecs, both combinations still lost SNR against the untouched audio, by 0.28 and 0.16 dB.
 - That STFT loss alone raised SNR by 1.01 dB on all damage, but lowered it by 0.55 dB on codecs. We
   recommend none of these losses.
-- In 17% of runs the 2f score rose while SNR fell. We ran no listening test and trained no model.
+- In 17% of its runs the 2f score rose while SNR fell, against 9% with the released gradient. We ran no listening test and trained no model.
 
 An [earlier, smaller study](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md) on 15 ODAQ originals had found an advantage of 0.40 dB SNR.
 

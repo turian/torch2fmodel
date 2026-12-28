@@ -109,4 +109,4 @@ Without Octave, `python experiments/blind-spots/replay.py` checks our half again
 
 ## Limits
 
-We used synthetic signals derived from one reference, about one second long or shorter. Other references and levels can move the edges. We ran McGill once, on CPU.
+We used synthetic signals derived from one reference, about one second long or shorter. Other references and levels can move the edges. We ran McGill twice, on CPU: first on 103 pairs, then on all 115.

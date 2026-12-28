@@ -9,7 +9,7 @@ import torch
 
 from .batch import _BatchPrecursors, _check_chunk_frames, _score_details_batch, score_batch
 from .read_plan import _check_sample_rate
-from .reducers import (MODULATION_DELAY_FRAMES, _check_supported_device, _cuda_device_guard, _keep_outer_forward_mode,
+from .reducers import (_check_supported_device, _cuda_device_guard, _keep_outer_forward_mode,
                        _outside_functionalize, _primals, _reject_vmap)
 from .score import _compiler_disable
 
@@ -182,25 +182,6 @@ def _analysis_coverage(rows: _BatchPrecursors, raw: torch.Tensor, degraded: torc
     )
 
 
-class _ShortClipText(str):
-    """Text that Python's warning registry takes for the same message at every clip length.
-
-    Python shows a warning once per calling line and text. Our text names the clip length, so
-    without this a loop over clips of many lengths would show it again for each one.
-    """
-
-    __slots__ = ()
-
-    def __eq__(self, other):
-        return isinstance(other, _ShortClipText) or str.__eq__(self, other)
-
-    def __ne__(self, other):
-        return not self == other
-
-    def __hash__(self):
-        return hash(_ShortClipText)
-
-
 class ShortClipWarning(UserWarning):
     """The clip is shorter than 2 seconds, so AvgModDiff1B skips more than a quarter of it.
 
@@ -209,11 +190,15 @@ class ShortClipWarning(UserWarning):
     with ``warnings.filterwarnings("ignore", category=torch2fmodel.ShortClipWarning)``.
     """
 
-    def __str__(self) -> str:
-        return _ShortClipText(super().__str__())
-
 
 _SHORT_CLIP_SAMPLES = 96_000
+# One text for every length, so that Python shows it once per calling line.
+_SHORT_CLIP_TEXT = (
+    "Short clip, below 2 seconds: one of the two 2f features, AvgModDiff1B, skips the first 0.512 s "
+    "(24,576 samples) of a file, so an early flaw can cost less than a late one. Below 25,600 samples that feature "
+    "sees nothing. The score still matches McGill's program. "
+    "See https://github.com/turian/torch2fmodel#the-good-the-bad-and-the-ugly"
+)
 
 
 def _warn_short_clip(samples: int) -> None:
@@ -221,20 +206,12 @@ def _warn_short_clip(samples: int) -> None:
     # torch.export passes a symbol for a length that may vary. Comparing it would fix the length.
     if type(samples) is not int or samples >= _SHORT_CLIP_SAMPLES:
         return
-    skipped = MODULATION_DELAY_FRAMES * 1024
-    # Frame 24 exists once its first 1,024 samples do.
-    left = f"only the last {(samples - skipped) / 48_000:.2f} s" if samples >= skipped + 1024 else "nothing"
     # warnings.warn(skip_file_prefixes=...) needs Python 3.12.
     level, frame = 1, sys._getframe()
     while frame.f_back and str(frame.f_globals.get("__name__")).partition(".")[0] in (
             "torch2fmodel", "torch", "torchmetrics"):
         level, frame = level + 1, frame.f_back
-    # As a Warning, not a string: the registry then reads our __str__.
-    warnings.warn(ShortClipWarning(
-        f"Short clip of {samples / 48_000:.2f} s ({samples:,} samples): one of the two 2f features, AvgModDiff1B, "
-        f"skips the first 0.51 s of a file, which leaves it {left} here. The score still matches McGill's program. See "
-        "https://github.com/turian/torch2fmodel#the-good-the-bad-and-the-ugly"
-    ), stacklevel=level)
+    warnings.warn(_SHORT_CLIP_TEXT, ShortClipWarning, stacklevel=level)
 
 
 def _check_fs(fs: int) -> None:

@@ -294,7 +294,7 @@ gradient, which is not the derivative of the score. It arrived in
 [it raised waveform SNR by only 0.16 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/fsd50k.md)
 (98.75% interval 0.11 to 0.19), and by 0.06 dB less on MP3, AAC and Opus.
 It was not shown to improve a multi-resolution STFT loss either.
-In 17% of runs the 2f score rose while SNR fell. We ran no listening test.
+In 17% of its runs the 2f score rose while SNR fell, against 9% with the released gradient. We ran no listening test.
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support

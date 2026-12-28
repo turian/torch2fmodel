@@ -1,6 +1,8 @@
 """Check when we warn that a clip is short, where the warning points, and what it leaves alone."""
 import importlib.util
 import inspect
+import marshal
+import pickle
 import subprocess
 import sys
 import unittest
@@ -10,6 +12,7 @@ import torch
 import torch2fmodel as twof
 from torch.utils.checkpoint import checkpoint
 from torch2fmodel.experimental import two_f_model_details_straight_through
+from torch2fmodel.reducers import MODULATION_DELAY_FRAMES
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 LIMIT = 96_000
@@ -51,18 +54,48 @@ def entry_points():
 
 
 class ShortClipWarnings(unittest.TestCase):
-    def test_warns_below_two_seconds_and_names_what_is_left(self):
-        for samples, left in ((25_599, "leaves it nothing"), (25_600, "only the last 0.02 s"),
-                              (48_000, "only the last 0.49 s"), (LIMIT - 1, "only the last 1.49 s"), (LIMIT, None)):
-            with self.subTest(samples=samples):
-                p, t = pair(samples)
-                found = caught(lambda: twof.two_f_model(p, t))
-                self.assertEqual(len(found), left is not None)
-                if left:
-                    self.assertIn(left, str(found[0].message))
-                    self.assertIn(f"({samples:,} samples)", str(found[0].message))
-                    _, coverage = twof.two_f_model_details(reference=t, degraded=p, return_coverage=True)
-                    self.assertEqual(coverage.modulation_eligible_frames.item() == 0, "nothing" in left)
+    def test_warns_below_two_seconds_whatever_the_batch_and_channels(self):
+        for samples in (25_599, 25_600, LIMIT - 1, LIMIT):
+            p, t = pair(samples)
+            for shape, channel_dim in (((), None), ((3,), None), ((2,), -2), ((3, 2), -2), ((3, 2), -1)):
+                with self.subTest(samples=samples, shape=shape, channel_dim=channel_dim):
+                    x, y = (a.expand(*shape, samples) for a in (p, t))
+                    if channel_dim == -1:
+                        x, y = x.movedim(-1, -2), y.movedim(-1, -2)
+                    found = caught(lambda: twof.two_f_model(x, y, channel_dim=channel_dim))
+                    self.assertEqual(len(found), samples < LIMIT)
+
+    def test_the_text_states_what_the_scorer_does(self):
+        warning, = caught(lambda: twof.two_f_model(*pair()))
+        text = str(warning.message)
+        for part in ("Short clip, below 2 seconds", "AvgModDiff1B", "0.512 s (24,576 samples)", "Below 25,600 samples",
+                     "still matches McGill", "https://github.com/turian/torch2fmodel#the-good"):
+            self.assertIn(part, text)
+        self.assertEqual(MODULATION_DELAY_FRAMES * 1024, 24_576)
+        for samples, frames in ((25_599, 0), (25_600, 1)):
+            p, t = pair(samples)
+            _, coverage = twof.two_f_model_details(reference=t, degraded=p, return_coverage=True)
+            self.assertEqual(coverage.modulation_eligible_frames.item(), frames)
+
+    def test_the_warning_can_be_sent_to_another_process(self):
+        # pytest-xdist sends str(warning) and accepts only a plain str, as marshal does.
+        message = caught(lambda: twof.two_f_model(*pair()))[0].message
+        text = str(message)
+        self.assertIs(type(text), str)
+        self.assertEqual(marshal.loads(marshal.dumps(text)), text)
+        self.assertIn(text, {"" + text[:1] + text[1:]})
+        again = pickle.loads(pickle.dumps(message))
+        self.assertIs(type(again), twof.ShortClipWarning)
+        self.assertEqual((again.args, str(again)), (message.args, text))
+
+    def test_it_names_a_package_whose_name_starts_like_ours(self):
+        p, t = pair()
+        for name in ("torch_tools.scores", "torch2fmodel_extras", "torchmetrics_plus"):
+            scope = {"__name__": name, "score": twof.two_f_model, "p": p, "t": t}
+            code = compile("def run():\n    return score(p, t)\n", name, "exec")
+            exec(code, scope)
+            warning, = caught(scope["run"])
+            self.assertEqual((warning.filename, warning.lineno), (name, 2))
 
     def test_each_entry_point_names_the_line_of_its_caller(self):
         p, t = pair()
@@ -75,7 +108,7 @@ class ShortClipWarnings(unittest.TestCase):
 
     def test_one_line_warns_once_and_a_filter_still_sees_each_call(self):
         def loop():
-            for samples in (2048, 4096, 30_000):  # Each length has its own text.
+            for samples in (2048, 4096, 30_000):
                 twof.two_f_model(*pair(samples))
 
         def two_lines():
@@ -84,10 +117,7 @@ class ShortClipWarnings(unittest.TestCase):
 
         self.assertEqual(len(caught(loop)), 1)
         self.assertEqual(len(caught(two_lines)), 2)
-        every = [str(w.message) for w in caught(loop, "always")]
-        self.assertEqual(len(every), 3)
-        for text, samples in zip(every, ("(2,048 samples)", "(4,096 samples)", "(30,000 samples)"), strict=True):
-            self.assertIn(samples, text)
+        self.assertEqual(len(caught(loop, "always")), 3)
 
     def test_a_script_prints_one_message_and_a_filter_silences_it(self):
         code = ("import warnings, torch, torch2fmodel as twof\n{}\n"
