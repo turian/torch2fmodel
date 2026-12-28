@@ -545,7 +545,7 @@ class TwoFModel(Metric):
     def _copy_state_dict(self) -> dict[str, Any]:
         # A snapshot must hold the current totals. Selective checkpointing would
         # otherwise answer a recomputation's clone with the forward pass's copy.
-        # PyTorch 2.8 and 2.9 cannot compile a load if the device guard comes first.
+        # PyTorch 2.4.0 to 2.9.0 cannot compile a load if the device guard comes first.
         with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
             return super()._copy_state_dict()
 
