@@ -429,7 +429,7 @@ by default.
 | `H200` | 9.0 | NVIDIA H200 | `cu126` | required |
 | `B200` | 10.0 | NVIDIA B200 | `cu130` | required |
 | `RTX-PRO-6000` | 12.0 | NVIDIA RTX PRO 6000 Blackwell Server Edition | `cu130` | required |
-| `B300` | 10.3 | NVIDIA B300 SXM6 AC | `cu130` | advisory |
+| `B300` | 10.3 | NVIDIA B300 SXM6 AC or PC | `cu130` | advisory |
 
 The [`cuda.json` reader](https://github.com/turian/verify2fmodel/blob/main/scripts/cuda_matrix.rs)
 is stricter than the list. It requires all eight rows, including `B300`, and
