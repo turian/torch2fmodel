@@ -8,6 +8,7 @@ import importlib.util
 import inspect
 import math
 from io import StringIO
+import os
 from pathlib import Path
 import re
 import runpy
@@ -695,6 +696,44 @@ class RunnableExamplesSmoke(unittest.TestCase):
             f"distributed_eval.py failed\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}",
         )
         self.assertIn("Distributed active-reference 2f mean (2 ranks):", result.stdout)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_distributed_eval_sets_cuda_device_before_nccl_init(self):
+        ns = runpy.run_path(str(REPO_ROOT / "examples/distributed_eval.py"), run_name="distributed_eval_test")
+        events: list[tuple[str, object]] = []
+
+        class _StopAfterInit(RuntimeError):
+            pass
+
+        def fake_set_device(device: torch.device) -> None:
+            events.append(("set_device", device))
+
+        def fake_init_process_group(*, backend: str) -> None:
+            events.append(("init_process_group", backend))
+            raise _StopAfterInit()
+
+        original_threads = torch.get_num_threads()
+        try:
+            with (
+                patch.dict(os.environ, {"LOCAL_RANK": "1"}),
+                patch.object(torch.cuda, "is_available", return_value=True),
+                patch.object(torch.cuda, "set_device", side_effect=fake_set_device),
+                patch.object(dist, "init_process_group", side_effect=fake_init_process_group),
+                self.assertRaises(_StopAfterInit),
+            ):
+                ns["run_rank"](1, 2)
+        finally:
+            torch.set_num_threads(original_threads)
+
+        self.assertEqual(torch.get_num_threads(), original_threads)
+
+        self.assertEqual(
+            events,
+            [
+                ("set_device", torch.device("cuda", 1)),
+                ("init_process_group", "nccl"),
+            ],
+        )
 
 
 def _score_or_nan(degraded, reference, **kwargs):

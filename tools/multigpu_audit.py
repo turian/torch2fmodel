@@ -901,7 +901,7 @@ def _signature(op_name: str, args: Any, kwargs: Any) -> tuple[Any, ...]:
         if isinstance(x, (list, tuple)):
             return (type(x).__name__, tuple(item(i) for i in x))
         if isinstance(x, torch.device):
-            return ("D", x.type)
+            return ("D", x.type, x.index is None)  # without an index it means the current device
         if isinstance(
             x, (bool, int, float, str, type(None), torch.dtype, torch.layout, torch.memory_format)
         ):
@@ -1003,12 +1003,16 @@ def _backward_in_place_replays(aten_samples: dict[tuple[Any, ...], tuple[Any, An
 
 
 def _retarget_devices(value: Any, device: Any) -> Any:
-    """Point every recorded CUDA ``torch.device`` argument at the replay device."""
+    """Point every recorded ``cuda:N`` argument at the replay device.
+
+    A bare ``cuda`` means the current device, so the replay must see it unchanged.
+    """
     import torch
     from torch.utils._pytree import tree_map
 
     return tree_map(
-        lambda x: device if isinstance(x, torch.device) and x.type == "cuda" else x, value
+        lambda x: device if isinstance(x, torch.device) and x.type == "cuda" and x.index is not None else x,
+        value,
     )
 
 
@@ -1034,16 +1038,13 @@ def _replay_entries(aten_samples: dict[tuple[Any, ...], tuple[Any, Any, Any]]) -
         addends = [t.cuda() for t in addends]
     entries.append({"op": "aten.add_.Tensor", "args": tuple(addends), "kwargs": {}})
 
-    # torch.save of a memory format raised on the CUDA image (PyTorch 2.14.1+cu130), so name each one.
+    # Python 3.12, which the CUDA image uses, cannot pickle a memory format, so name each one.
     def name(x: Any) -> Any:
         if isinstance(x, torch.memory_format):
             return _MEMORY_FORMAT + str(x).removeprefix("torch.")
         return x
 
     return tree_map(name, entries)
-
-
-_MEMORY_FORMAT = "memory_format:torch."
 
 
 def _restore_storage(storage: Any, location: str, device: Any) -> Any:
@@ -1436,8 +1437,10 @@ def run_p0_2_orchestrated(workdir: Path) -> dict[str, Any]:
             elif line.startswith("REPLAY_ROW "):
                 got_rows.append(json.loads(line.removeprefix("REPLAY_ROW ")))
         if bp.returncode != 0 and last_try < 0:
-            # No call started, so no op is to blame; skipping one per process would take hours.
-            raise RuntimeError(f"P0.2 replay died before its first call (rc={bp.returncode}):\n{bp.stderr[-2000:]}")
+            # No call started, so no op is to blame, and skipping one per process would take about an hour.
+            earlier = [r for r in replay_results if r["status"] != "OK"]
+            raise RuntimeError(f"P0.2 replay died before its first call (rc={bp.returncode}):\n{bp.stderr[-2000:]}"
+                               f"\nEarlier failures: {earlier}")
         replay_results.extend(got_rows)
         if len(got_rows) == len(non_ldexp_ops) - offset and bp.returncode == 0:
             break
@@ -2523,9 +2526,9 @@ def run_p0_5_orchestrated() -> dict[str, Any]:
 
 
 def _free_port() -> int:
-    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as s:
-        s.bind(("127.0.0.1", 0))
-        return int(s.getsockname()[1])
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as sock:
+        sock.bind(("127.0.0.1", 0))
+        return int(sock.getsockname()[1])
 
 
 def _p0_6_worker(rank: int, world_size: int, port: int, out_path: str) -> None:

@@ -507,6 +507,69 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
         self.mod._load_entries(Path("unused"), "cuda:1")
         self.assertEqual([(type(i), i) for i in seen], [(int, 1)])
 
+    def test_replay_keys_separate_a_bare_device_and_undefined_gradients(self):
+        def key(device):
+            return self.mod._signature("aten.zeros.default", ([2],), {"device": device})
+
+        # A bare "cuda" means the current device, so an indexed call must not stand in for it.
+        self.assertNotEqual(key(torch.device("cuda")), key(torch.device("cuda", 1)))
+        self.assertEqual(key(torch.device("cuda", 0)), key(torch.device("cuda", 1)))
+        bare = {"device": torch.device("cuda")}
+        self.assertEqual(self.mod._retarget_devices(bare, torch.device("cuda", 1)), bare)
+
+        # Double backward passes a tensor without storage for an undefined gradient.
+        zero = torch._efficientzerotensor((2, 3), dtype=torch.float64)
+        ones = torch.ones(2, 3, dtype=torch.float64)
+        self.assertNotEqual(self.mod._signature("aten.neg.default", (zero,), {}),
+                            self.mod._signature("aten.neg.default", (ones,), {}))
+        (copy,), _ = self.mod._clone_call((zero,), {})
+        self.assertTrue(torch.equal(copy, torch.zeros_like(ones)) and not copy._is_zerotensor())
+
+    def test_profiler_ops_accept_helpers_but_only_the_engine_may_write_in_place(self):
+        engine = SimpleNamespace(name="autograd::engine::evaluate_function: SomeBackward0", cpu_parent=None)
+        node = SimpleNamespace(name="SomeBackward0", cpu_parent=engine)
+        caller = SimpleNamespace(name="caller", cpu_parent=None)
+
+        def missed(name, parent):
+            event = SimpleNamespace(name=name, cpu_parent=parent)
+            return self.mod._unrecorded_profiler_ops([event], set(self.mod._BACKWARD_IN_PLACE))
+
+        for name in self.mod._IDLE_PROFILER_OPS:
+            self.assertEqual(missed(name, None), [], name)
+        for name, _ in self.mod._BACKWARD_IN_PLACE.values():
+            self.assertEqual(missed(f"aten::{name}", node), [], name)
+            for parent in (None, caller):
+                self.assertEqual(missed(f"aten::{name}", parent), [f"aten::{name}"], name)
+        # The engine accumulates gradients itself, so an add_ inside a backward node is ordinary.
+        self.assertEqual(missed("aten::add_", engine), [])
+        for parent in (None, caller, node):
+            self.assertEqual(missed("aten::add_", parent), ["aten::add_"])
+
+    def test_replay_that_dies_later_reports_the_earlier_failures(self):
+        ops = ["aten.add.Tensor", "aten.mul.Tensor"]
+
+        def fake_run(command, **_):
+            cell = command[command.index("_cell") + 1]
+            out, code = "", 0
+            if cell == "P0.2_census":
+                Path(command[-1]).write_text(json.dumps({"replay_ops": ops}))
+            elif cell.startswith("P0.2_ctrl_"):
+                out = "CTRL_RESULT " + json.dumps({"caught": True, "passed": True})
+            elif command[-1] == "0":
+                out = f"TRY_IDX 0 {ops[0]}\nREPLAY_ROW " + json.dumps(
+                    {"op": ops[0], "status": "FAILED_EXCEPTION", "error": "device lost"})
+                code = 2
+            else:
+                code = 1
+            return subprocess.CompletedProcess(command, code, out, "RuntimeError: cannot load")
+
+        original = self.mod.subprocess
+        self.mod.subprocess = SimpleNamespace(run=fake_run)
+        self.addCleanup(setattr, self.mod, "subprocess", original)
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaisesRegex(
+                RuntimeError, "(?s)cannot load.*Earlier failures.*device lost"):
+            self.mod.run_p0_2_orchestrated(Path(tmp))
+
     def test_replay_that_dies_before_its_first_call_stops_the_cell(self):
         replays = []
 
