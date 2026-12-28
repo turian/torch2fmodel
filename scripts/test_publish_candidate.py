@@ -560,9 +560,11 @@ class Handoff(unittest.TestCase):
         base = f"results/{PROJECT}"
         ours = {f"{base}/{self.version}/odaq.json": receipt, f"{base}/{self.version}/odaq.sha256": sidecar}
 
-        def at(folder, answers_sha256=pin, provenance="fresh"):
-            prior = canonical_receipt_pair(self.make_odaq_receipt(
-                version=prior_version, provenance=provenance, answers_sha256=answers_sha256))
+        def at(folder, answers_sha256=pin, provenance="fresh", mode="public", more_files=()):
+            made = self.make_odaq_receipt(
+                version=prior_version, provenance=provenance, answers_sha256=answers_sha256, mode=mode)
+            made["mcgill"]["files_sha256"] |= dict(more_files)
+            prior = canonical_receipt_pair(made)
             return prior[0], {f"{folder}/odaq.json": prior[0], f"{folder}/odaq.sha256": prior[1]}
 
         def verify(prior, files):
@@ -583,6 +585,10 @@ class Handoff(unittest.TestCase):
             verify(*at("results/mcgill-answers", answers_sha256="c" * 64))
         with self.assertRaisesRegex(ValueError, "must have mcgill.provenance == 'fresh'"):
             verify(*at("results/mcgill-answers", provenance="reused"))
+        with self.assertRaisesRegex(ValueError, "candidate identity mismatch"):
+            verify(*at("results/mcgill-answers", mode="private"))
+        with self.assertRaisesRegex(ValueError, "changed since the prior fresh ODAQ receipt: only-there.m"):
+            verify(*at("results/mcgill-answers", more_files={"only-there.m": "a" * 64}))
 
     def test_verifier_process_gets_only_path(self):
         # Run a real child process: it fails if it can see anything beyond PATH.
