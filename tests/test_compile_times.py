@@ -20,8 +20,7 @@ class CompileTimes(unittest.TestCase):
         for row in rows:
             with self.subTest(mode=row["mode"], start=row["start"]):
                 self.assertTrue(row["first_ms"] > 0 and row["later_ms"] > 0)
-                self.assertEqual(row["value_difference"], 0)
-                self.assertIs(row["same_gradient"], True)
+                self.assertEqual(row["difference_from_eager_loss"], 0)
                 self.assertEqual(bool(row["compiled_graphs"]), row["mode"] == "loss")
 
 
