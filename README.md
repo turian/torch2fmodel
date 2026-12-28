@@ -1193,31 +1193,33 @@ the score, by 8 × 10⁻¹⁰.
 
 | Device | Clips | Call | First call | Later calls | First call, compiled loss | Same, second start | Later calls, compiled loss |
 | --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
-| CPU, 1 thread | 1 × 1 s | Score | 68 ms | 59 ms | 9,549 ms | 1,755 ms | 58 ms |
-| CPU, 1 thread | 1 × 1 s | Score and `backward()` | 106 ms | 91 ms | 10,144 ms | 1,851 ms | 101 ms |
-| CPU, 8 threads | 1 × 1 s | Score | 51 ms | 35 ms | 9,633 ms | 1,705 ms | 39 ms |
-| CPU, 8 threads | 1 × 1 s | Score and `backward()` | 91 ms | 62 ms | 10,011 ms | 1,592 ms | 53 ms |
-| NVIDIA L4 | 1 × 1 s | Score | 637 ms | 28 ms | 4,793 ms | 3,186 ms | 28 ms |
-| NVIDIA L4 | 1 × 1 s | Score and `backward()` | 775 ms | 50 ms | 5,507 ms | 3,213 ms | 54 ms |
-| NVIDIA L4 | 8 × 5 s | Score | 585 ms | 71 ms | 3,038 ms | 1,579 ms | 72 ms |
-| NVIDIA L4 | 8 × 5 s | Score and `backward()` | 735 ms | 135 ms | 3,511 ms | 1,751 ms | 145 ms |
+| CPU, 1 thread | 1 × 1 s | Score | 107 ms | 104 ms | 24,492 ms | 5,202 ms | 108 ms |
+| CPU, 1 thread | 1 × 1 s | Score and `backward()` | 207 ms | 136 ms | 24,994 ms | 5,206 ms | 160 ms |
+| CPU, 8 threads | 1 × 1 s | Score | 88 ms | 70 ms | 23,728 ms | 5,030 ms | 69 ms |
+| CPU, 8 threads | 1 × 1 s | Score and `backward()` | 132 ms | 100 ms | 25,436 ms | 5,274 ms | 102 ms |
+| NVIDIA L4 | 1 × 1 s | Score | 635 ms | 27 ms | 9,129 ms | 6,826 ms | 28 ms |
+| NVIDIA L4 | 1 × 1 s | Score and `backward()` | 796 ms | 50 ms | 9,326 ms | 6,588 ms | 52 ms |
+| NVIDIA L4 | 8 × 5 s | Score | 722 ms | 110 ms | 9,037 ms | 6,634 ms | 108 ms |
+| NVIDIA L4 | 8 × 5 s | Score and `backward()` | 1,031 ms | 207 ms | 9,696 ms | 6,901 ms | 206 ms |
 
 **MEASURED** for torch2fmodel 0.9.9 with `48 kHz` mono clips. The NVIDIA L4 ran in Modal containers
 with four CPU threads and PyTorch 2.14.1. The CPU rows come from one rented AMD EPYC (Genoa) machine with
-PyTorch 2.13.0. Each row is one run. In an earlier run on other L4 hosts, the later calls
-for eight clips took about 1.5 times as long.
+PyTorch 2.13.0. Each row is one run. An earlier run on other machines of the same types took as little as
+half as long for some calls.
 
-- **First call:** the first in a new process, without the time to import PyTorch and move the clips.
+- **First call:** the first in a new process, without the time to import PyTorch and move the clips. With
+  `torch.compile` it includes that call itself, which spent 2.3 to 3.9 s loading the compiler.
 - **Later calls:** the median of the next five.
 - **Compiled loss:** a small function that changes the estimate and calls our scorer, passed to
   `torch.compile` with its default compiler. A larger model takes longer to compile.
 - **Second start:** a new process that finds what PyTorch compiled and saved in the first one.
 
-Passing the scorer itself to `torch.compile` compiles nothing. Its first and later calls took about as long as
-without it. On a CPU the default compiler needs `g++` and Python's header files (`python3-dev` on Debian).
+Passing the scorer itself to `torch.compile` compiles nothing, so its later calls took about as long as
+without it. Its first call still waited for the compiler to load. On a CPU the default compiler needs `g++`
+and Python's header files (`python3-dev` on Debian).
 `make compile-times` repeats the CPU rows. For the L4 rows we ran
-[the same script](https://github.com/turian/torch2fmodel/blob/4dfd2b0c59c12c696104b0956278397dc8e84bab/benchmarks/compile_times.py) with
-`--device cuda --threads 4`.
+[the same script](https://github.com/turian/torch2fmodel/blob/e4ccce172680ee8669201f7c3269c48e6fe063c3/benchmarks/compile_times.py) with
+`--device cuda --threads 4`, and `--batch 8 --seconds 5` for eight clips.
 
 ## Psychoacoustic blind spots and cross-corpus summary
 
