@@ -76,6 +76,8 @@ class DependencyRefs(unittest.TestCase):
 
         check("""cmd = "pip3.12 --version; " + "pip-3.12 install " + " ".join(PACKAGES) + "; echo " + state""")
         check("""cmd = ["/usr/bin/pip3.12"] + ["--version"]""")
+        check('cmd = "pip " + verb + "; echo install " + extra')
+        check('cmd = f"pip3 install --extra-index-url {shlex.quote(url)} {shlex.join(PACKAGES)}"')
         check('cmd = "pip3 install --require-hashes -r /tmp/octave-fuzz/requirements.lock"')
         for command, message in (
             ('cmd = "pip3.12 install extra==2"', "inline pip-install package"),
@@ -90,6 +92,15 @@ class DependencyRefs(unittest.TestCase):
             ('cmd = f"pip install " + extra', "inline pip-install package"),
             ('cmd = "pip install " + " ".join(PACKAGES) + " extra"', "inline pip-install package"),
             ('cmd = "pip install " + " ".join(PACKAGES) + extra', "inline pip-install package"),
+            ('cmd = "pip " + verb + " install " + extra', "inline pip-install package"),
+            ('cmd = f"pip {options} install {extra}"', "inline pip-install package"),
+            ('cmd = "pip --quiet install extra==2"', "inline pip-install package"),
+            ('cmd = "pip3.13t install extra==2"', "inline pip-install package"),
+            ('cmd = "pip.exe install extra==2"', "inline pip-install package"),
+            ('cmd = f"pip install{flag} {package}  # install"', "inline pip-install package"),
+            ('cmd = "pip install " + other.join(PACKAGES)', "pip-install expression"),
+            ('cmd = ["pip3.13t", "install", extra]', "pip-install argv"),
+            (r'cmd = ["C:\\Python\\Scripts\\pip.exe", "install", extra]', "pip-install argv"),
         ):
             with self.subTest(command=command), self.assertRaisesRegex(SystemExit, message):
                 check(command)
@@ -214,31 +225,52 @@ class DependencyRefs(unittest.TestCase):
         self.assertIn(("PyPI", "tool-x", "1.2.3"), dependencies.extract_script_packages(valid, "launcher.py"))
         joined = valid + """cmd = f"pip install {' '.join(PACKAGES)}; echo {state}" """
         self.assertIn(("PyPI", "tool-x", "1.2.3"), dependencies.extract_script_packages(joined, "launcher.py"))
-        for change in (
-            valid + 'cmd = [sys.executable, "-m", "pip", "install", "extra==2"]',
-            valid + 'cmd = ("/bin/pip3", "--isolated", "install", extra)',
-            valid + 'image.pip_install_from_requirements("requirements.txt")',
-            valid + 'def worker():\n    PACKAGES = ("extra==2",)\n',
-            header + 'def worker():\n    PACKAGES = ("extra==2",)\n    image.pip_install(*PACKAGES)',
-            valid + 'cmd = f"pip install {extra}"',
-            valid + 'cmd = f"pip3 install -q {extra}; echo done"',
-            valid + 'cmd = "pip install " + extra',
-            valid.replace("*PACKAGES", '"extra==2"'), valid.replace("*PACKAGES", '*PACKAGES, "extra==2"'),
-            valid.replace("*PACKAGES", '*PACKAGES, extra_options="extra==2"'),
-            valid.replace("*PACKAGES", '*PACKAGES, requirements="untracked"'),
-            valid.replace("pip_install(*PACKAGES)", 'uv_pip_install("extra==2")'),
-            valid + 'EXTRA_PACKAGES = ["extra==2"]', valid + 'PACKAGES += ("extra==2",)',
-            valid + 'PACKAGES.append("extra==2")', valid + 'cmd = "pip3 install extra==2"',
-            valid + 'cmd = "python -m pip install -e git+https://example.invalid"',
-            valid + 'cmd = "pip install -r/tmp/other.txt"', valid + 'cmd = "pip install -qe./other"',
-            valid + 'cmd = "pip install --requirement=/tmp/other.txt"',
-            valid + 'cmd = "pip install --editable=./other"', valid + 'cmd = "pip install --requirem=other.txt"',
-            valid.replace("==1.2.3+cpu", ">=1.2"), valid.replace("==1.2.3+cpu", ""),
-            header + "PACKAGES = get_packages()\n" + call, header + "PACKAGES = ()\n" + call,
-            header + packages + packages + call, header + call, packages + call,
+        for message, changes in (
+            ("Un-audited pip-install argv", (
+                valid + 'cmd = [sys.executable, "-m", "pip", "install", "extra==2"]',
+                valid + 'cmd = ("/bin/pip3", "--isolated", "install", extra)',
+            )),
+            ("Un-audited pip_install_from_requirements", (
+                valid + 'image.pip_install_from_requirements("requirements.txt")',
+            )),
+            ("Rebound PACKAGES", (
+                valid + 'def worker():\n    PACKAGES = ("extra==2",)\n',
+                header + 'def worker():\n    PACKAGES = ("extra==2",)\n    image.pip_install(*PACKAGES)',
+                valid + 'PACKAGES += ("extra==2",)',
+            )),
+            ("Indirect access to PACKAGES", (valid + 'PACKAGES.append("extra==2")',)),
+            ("Duplicate PACKAGES", (header + packages + packages + call,)),
+            ("Un-audited inline pip-install package", (
+                valid + 'cmd = f"pip install {extra}"',
+                valid + 'cmd = f"pip3 install -q {extra}; echo done"',
+                valid + 'cmd = "pip3 install extra==2"',
+            )),
+            ("Un-audited pip-install expression", (valid + 'cmd = "pip install " + extra',)),
+            ("Un-audited pip_install", (
+                valid.replace("*PACKAGES", '"extra==2"'), valid.replace("*PACKAGES", '*PACKAGES, "extra==2"'),
+                valid.replace("*PACKAGES", '*PACKAGES, extra_options="extra==2"'),
+                valid.replace("*PACKAGES", '*PACKAGES, requirements="untracked"'),
+            )),
+            ("Un-audited uv_pip_install", (valid.replace("pip_install(*PACKAGES)", 'uv_pip_install("extra==2")'),)),
+            ("Un-audited launcher package list EXTRA_PACKAGES", (valid + 'EXTRA_PACKAGES = ["extra==2"]',)),
+            ("Un-audited editable pip-install", (
+                valid + 'cmd = "python -m pip install -e git+https://example.invalid"',
+            )),
+            ("Attached or abbreviated option", (
+                valid + 'cmd = "pip install -r/tmp/other.txt"', valid + 'cmd = "pip install -qe./other"',
+                valid + 'cmd = "pip install --requirement=/tmp/other.txt"',
+                valid + 'cmd = "pip install --editable=./other"', valid + 'cmd = "pip install --requirem=other.txt"',
+            )),
+            ("exact pinned package", (valid.replace("==1.2.3+cpu", ">=1.2"), valid.replace("==1.2.3+cpu", ""))),
+            ("non-empty static tuple or list", (
+                header + "PACKAGES = get_packages()\n" + call, header + "PACKAGES = ()\n" + call,
+            )),
+            ("Un-audited pip_install", (header + call,)),
+            ("must pin modal", (packages + call,)),
         ):
-            with self.subTest(change=change), self.assertRaises(SystemExit):
-                dependencies.extract_script_packages(change, "launcher.py")
+            for change in changes:
+                with self.subTest(change=change), self.assertRaisesRegex(SystemExit, message):
+                    dependencies.extract_script_packages(change, "launcher.py")
 
     def test_only_the_published_package_check_installs_unpinned(self):
         path = "experiments/cuda/pypi_check.py"
@@ -264,7 +296,7 @@ class DependencyRefs(unittest.TestCase):
         self.assertEqual(remote_ref("actions/checkout@" + sha), ("actions/checkout", False, sha))
         for ref in (workflow + "@main", workflow + "@v1.0.0", workflow + "@" + sha[:12],
                     "org/reader/verify.yml@" + sha, "actions/checkout@v7"):
-            with self.subTest(ref=ref), self.assertRaises(SystemExit):
+            with self.subTest(ref=ref), self.assertRaisesRegex(SystemExit, "Expected an exact action"):
                 remote_ref(ref)
 
     def test_setup_uv_checksum_accepts_literal_and_matrix_pins(self):
@@ -585,6 +617,12 @@ class DependencyRefs(unittest.TestCase):
                 workflow_path.write_text(json.dumps(misaligned_workflow))
                 with self.assertRaisesRegex(SystemExit, "Align action pins across workflows"):
                     inventory(root)
+
+                for version in ({}, {"version": 0.13}):
+                    step = {"uses": f"astral-sh/setup-uv@{sha}", "with": {"checksum": valid_checksum, **version}}
+                    workflow_path.write_text(json.dumps({"jobs": {"ci": {"steps": [step]}}}))
+                    with self.subTest(version=version), self.assertRaisesRegex(SystemExit, "Missing setup-uv version"):
+                        inventory(root)
 
 
 if __name__ == "__main__":

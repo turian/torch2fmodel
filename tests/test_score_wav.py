@@ -107,7 +107,7 @@ def _corrupt_witnesses():
     return {
         "riff_sentinel_u32max": (bytes(riff_sentinel), r"0xFFFFFFFF sentinel"),
         "trailing_garbage": (trailing_garbage, r"RIFF size mismatch"),
-        "odd_bytes_pcm16": (odd_bytes_pcm16, r"partial audio frame"),
+        "odd_bytes_pcm16": (odd_bytes_pcm16, r"incomplete PCM16 frame"),
         "header_only_0samples": (header_only_0samples, r"empty WAV data"),
         "truncated_data": (bytes(truncated_data), r"truncated data chunk"),
     }
@@ -201,7 +201,7 @@ class ScoreWavGuard(unittest.TestCase):
                     self.assertTrue(torch.equal(extensible, plain))
 
     def test_other_extensible_variants_are_rejected(self):
-        pcm16 = r"expected 48 kHz mono or stereo PCM16"
+        pcm16 = r"expected uncompressed mono or stereo PCM16"
         header = r"invalid extensible fmt chunk"
         valid_bits = r"valid bits differ"
         cases = [
@@ -228,7 +228,7 @@ class ScoreWavGuard(unittest.TestCase):
                         score_wav["read_pcm"](path)
             # An extensible header must pass the same checks as a plain one.
             for name, fields, pattern in (
-                ("sample_rate", {"sample_rate": 44100}, pcm16),
+                ("sample_rate", {"sample_rate": 44100}, r"expected 48000 Hz"),
                 ("channels", {"channels": 3}, pcm16),
                 ("block_align", {"block_align": 2, "byte_rate": 192000}, r"inconsistent fmt block_align"),
                 ("byte_rate", {"byte_rate": 12345}, r"inconsistent fmt byte_rate"),
@@ -361,7 +361,7 @@ class ScoreWavGuard(unittest.TestCase):
         cases = [
             ("duplicate_fmt", duplicate_fmt, r"duplicate fmt chunk"),
             ("conflicting_fmt_after_data", conflicting_fmt_after_data, r"duplicate fmt chunk"),
-            ("format_tag_3_with_16_bits", _build_wav(mono_data, channels=1, format_tag=3), r"expected 48 kHz"),
+            ("format_tag_3_with_16_bits", _build_wav(mono_data, channels=1, format_tag=3), r"expected uncompressed mono or stereo PCM16"),
             ("fmt_20_bytes", _build_wav(mono_data, channels=1, fmt_extra=bytes(4)), r"invalid fmt chunk size 20"),
             ("plain_fmt_40_bytes", _build_wav(mono_data, channels=1, fmt_extra=_extensible()), r"invalid fmt chunk size 40"),
             ("fmt_14_bytes", short_fmt, r"invalid fmt chunk size 14"),
@@ -377,17 +377,17 @@ class ScoreWavGuard(unittest.TestCase):
             ("corrupt_wave_header", bad_wave, r"invalid WAVE header"),
             ("data_sentinel_u32max", bytes(data_sentinel), r"0xFFFFFFFF sentinel"),
             ("truncated_file_outer", truncated_outer, r"RIFF size mismatch"),
-            ("even_partial_frame_stereo", _build_wav(b"\x00" * 6, channels=2), r"partial audio frame"),
+            ("even_partial_frame_stereo", _build_wav(b"\x00" * 6, channels=2), r"incomplete PCM16 frame"),
             ("nonzero_pad_byte", bytes(nonzero_pad), r"non-zero RIFF pad byte"),
             ("missing_pad_byte", missing_pad, r"missing RIFF pad byte"),
             ("data_before_fmt", data_before_fmt, r"data chunk appeared before fmt"),
             ("duplicate_data", duplicate_data, r"duplicate data chunk"),
             ("duplicate_fact_same", duplicate_fact_same, r"duplicate fact chunk"),
             ("duplicate_fact_bad_then_good", duplicate_fact_bad_then_good, r"duplicate fact chunk"),
-            ("unsupported_sr_44100", _build_wav(_pcm16_bytes([0, 0]), channels=1, sample_rate=44100), r"expected 48 kHz"),
-            ("unsupported_ch_3", _build_wav(_pcm16_bytes([0, 0, 0]), channels=3), r"expected 48 kHz"),
-            ("unsupported_pcm24", _build_wav(b"\x00" * 6, channels=1, bits_per_sample=24), r"expected 48 kHz"),
-            ("unsupported_float32", _build_wav(b"\x00" * 8, channels=1, format_tag=3, bits_per_sample=32), r"expected 48 kHz"),
+            ("unsupported_sr_44100", _build_wav(_pcm16_bytes([0, 0]), channels=1, sample_rate=44100), r"expected 48000 Hz"),
+            ("unsupported_ch_3", _build_wav(_pcm16_bytes([0, 0, 0]), channels=3), r"expected uncompressed mono or stereo PCM16"),
+            ("unsupported_pcm24", _build_wav(b"\x00" * 6, channels=1, bits_per_sample=24), r"expected uncompressed mono or stereo PCM16"),
+            ("unsupported_float32", _build_wav(b"\x00" * 8, channels=1, format_tag=3, bits_per_sample=32), r"expected uncompressed mono or stereo PCM16"),
             ("nonzero_cbsize", _build_wav(_pcm16_bytes([0, 0]), channels=1, fmt_extra=b"\x02\x00"), r"non-zero cbSize"),
             ("inconsistent_block_align", _build_wav(_pcm16_bytes([0, 0]), channels=1, block_align=4, byte_rate=96000), r"inconsistent fmt block_align"),
             ("inconsistent_byte_rate", _build_wav(_pcm16_bytes([0, 0]), channels=1, byte_rate=12345), r"inconsistent fmt byte_rate"),
