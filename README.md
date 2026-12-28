@@ -475,12 +475,14 @@ one synthetic one-second clip, at 0.05 to 0.45 s and at 0.55 to 0.95 s:
 
 | Flaw | AvgModDiff1B, early | late | Score, early | late |
 | --- | ---: | ---: | ---: | ---: |
-| Noise at -15 dB | 0.06 | 25.6 | 51.1 | 35.6 |
-| 20 Hz flutter | 0.02 | 48.0 | 74.1 | 55.0 |
-| 20 dB quieter | 0.05 | 74.3 | 32.1 | 5.9 |
+| Noise at -15 dB | 0.05 | 25.6 | 51.1 | 35.6 |
+| 20 Hz flutter | 0.01 | 48.0 | 74.1 | 55.0 |
+| 20 dB quieter | 0.04 | 74.3 | 32.2 | 5.9 |
 
 An identical clip has AvgModDiff1B of 0. The small early values come from the smoothing over time, which
-carries a trace of the flaw past the skip. [`tests/test_band_limits.py`](tests/test_band_limits.py) checks this on CPU.
+carries a trace of the flaw past the skip. McGill's
+program [gives the same numbers](experiments/blind-spots/README.md#does-mcgill-also-count-an-early-flaw-less) for these files.
+[`tests/test_band_limits.py`](tests/test_band_limits.py) checks the effect on CPU.
 
 **Below 2 seconds we give a `ShortClipWarning`** (after 0.9.8), because the skip then covers more than a quarter
 of the clip. It gives the clip length and what the skip leaves. It depends on the shape alone,
