@@ -111,6 +111,24 @@ class TieTests(unittest.TestCase):
             self.assertGreater(slope[0].item(), 0.4)
             self.assertEqual(slope[1].item(), 0.0)
 
+    def test_probabilities_tie_within_a_fraction_of_one(self):
+        # A probability is 1 minus a power, so its rounding error does not shrink with it.
+        def shares(first, second):
+            probability = torch.zeros(2, 109, dtype=torch.float64)
+            probability[0, 0], probability[1, 0] = first, second
+            probability.requires_grad_()
+            pooled = detection.pool_detection(probability, torch.zeros_like(probability))
+            return torch.autograd.grad(pooled.pc, probability)[0][:, 0].tolist()
+
+        cut = 2.0**-40
+        for base in (0.0, 1e-20, 2.0**-20, 0.5):
+            with self.subTest(base):
+                close, apart = shares(base + cut / 2, base), shares(base + 2 * cut, base)
+                self.assertAlmostEqual(close[0], 0.5, delta=1e-9)
+                self.assertAlmostEqual(close[1], 0.5, delta=1e-9)
+                self.assertAlmostEqual(apart[0], 1.0, delta=1e-9)
+                self.assertEqual(apart[1], 0.0)
+
     def test_rounding_does_not_change_the_gradient(self):
         for signal in SIGNALS:
             for scorer in (batch, tile_scorer()):

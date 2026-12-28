@@ -48,11 +48,13 @@ assert "torch._dynamo" not in sys.modules, "expected torch._dynamo absent after 
 filters_before = list(warnings.filters)
 
 # A collection of PyTorch's own objects takes about 50 ms, and can fall inside our import.
-gc.disable()
+# We leave them out and still count what the collector spends on ours.
+gc.collect()
+gc.freeze()
 t0 = time.perf_counter()
 import torch2fmodel as twof
 elapsed_s = time.perf_counter() - t0
-gc.enable()
+gc.unfreeze()
 
 assert "torch._dynamo" not in sys.modules, "import torch2fmodel eagerly loaded torch._dynamo"
 assert list(warnings.filters) == filters_before, "import torch2fmodel mutated warnings.filters"

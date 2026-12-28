@@ -1,8 +1,8 @@
-"""CUDA stress battery and the ambient default-device check that CPU CI runs.
+"""CUDA stress battery, and the ambient default-device check that needs no device.
 
 Catalog: https://github.com/turian/torch2fmodel/issues/347.
 `CudaStress` runs when CUDA is available, or on the device named by
-TORCH2FMODEL_STRESS_DEVICE (`cpu` gives a dry run of the same code). Each check
+TORCH2FMODEL_STRESS_DEVICE. One CPU CI job sets it to `cpu`, a dry run of the same code. Each check
 prints one `STRESS {json}` line before it asserts, so a run records its
 measurements even when a check fails. experiments/cuda/modal_stress.py runs it.
 """

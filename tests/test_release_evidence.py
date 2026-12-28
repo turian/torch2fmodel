@@ -269,25 +269,25 @@ class ReleaseEvidence(unittest.TestCase):
                 reject([3, 'cross_chunk', index, field], value)
             reject([3, 'cross_chunk', index, 'scores', 0, 0], 0)
 
-    def test_backward_record_keeps_tie_disagreement(self):
-        sustained = evidence.rows(experiments()['gradients.log'])[0]
-        def change(key, delta):
-            sustained['gradients'][key].update(scalar=0., batch=delta, max_abs=delta, worst=[0., delta], failed=3)
-        change('raw', 1e-6)
-        sustained['full_gradient_trial'] = 'FAIL'
-        with self.assertRaisesRegex(ValueError, 'Unexplained'):
-            evidence.vector(sustained, 'sustained', 0)
-        change('AvgModDiff1B', 1e-6)
-        with self.assertRaisesRegex(ValueError, 'Unexplained'):
-            evidence.vector(sustained, 'sustained', 0)
-        sustained['branch_changes'] = {'modulation difference':
-                                       dict(first=[0, 0, 0], count=1, baseline=0., other=1e-16)}
-        evidence.vector(sustained, 'sustained', 0)
-        for key in ('AvgModDiff1B', 'raw'):
-            change(key, 5e-6)
-            with self.assertRaisesRegex(ValueError, 'ceiling'):
-                evidence.vector(sustained, 'sustained', 0)
-            change(key, 1e-6)
+    def test_no_sustained_difference_is_accepted(self):
+        original = evidence.rows(experiments()['gradients.log'])[0]
+        original['branch_changes'] = {'modulation difference':
+                                      dict(first=[0, 0, 0], count=1, baseline=0., other=1e-16)}
+        evidence.vector(original, 'sustained', 0)
+        for keys, delta, message in ((['raw'], 1e-6, 'gradient changed'),
+                                     (['AvgModDiff1B'], 1e-6, 'gradient changed'),
+                                     (['AvgModDiff1B', 'raw'], 1e-6, 'gradient changed'),
+                                     (['ADBB'], 1e-6, 'ADBB failure'),
+                                     (['AvgModDiff1B'], 5e-6, 'ceiling'), (['raw'], 5e-6, 'ceiling')):
+            sustained = copy.deepcopy(original)
+            for key in keys:
+                sustained['gradients'][key].update(scalar=0., batch=delta, max_abs=delta, worst=[0., delta], failed=3)
+            sustained['full_gradient_trial'] = 'FAIL' if 'raw' in keys else 'PASS'
+            # A changed sign excuses nothing, and a difference without one is refused too.
+            for changes in (original['branch_changes'], {}):
+                sustained['branch_changes'] = changes
+                with self.subTest(keys=keys, delta=delta, changes=changes), self.assertRaisesRegex(ValueError, message):
+                    evidence.vector(sustained, 'sustained', 0)
 
     def test_standalone_release_versions(self):
         with tempfile.TemporaryDirectory() as tmp:
