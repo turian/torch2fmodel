@@ -49,6 +49,10 @@ class ModalStressLauncherTests(unittest.TestCase):
             job.assert_not_called()
             resolve.assert_not_called()
 
+    def test_an_unknown_revision_names_the_fetch_that_helps(self):
+        with self.assertRaisesRegex(ValueError, "fetch it first, e.g. git fetch origin pull/N/head:refs/remotes"):
+            modal_stress.full_commit("no-such-revision")
+
     def test_hugging_face_route_refuses_unpushed_commits(self):
         errors = io.StringIO()
         with patch.object(modal_stress, "run_hf") as job, patch.object(modal_stress, "full_commit") as resolve, \

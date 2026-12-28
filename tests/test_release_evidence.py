@@ -269,7 +269,7 @@ class ReleaseEvidence(unittest.TestCase):
                 reject([3, 'cross_chunk', index, field], value)
             reject([3, 'cross_chunk', index, 'scores', 0, 0], 0)
 
-    def test_a_changed_sign_excuses_no_sustained_difference(self):
+    def test_no_sustained_difference_is_accepted(self):
         original = evidence.rows(experiments()['gradients.log'])[0]
         original['branch_changes'] = {'modulation difference':
                                       dict(first=[0, 0, 0], count=1, baseline=0., other=1e-16)}
@@ -277,13 +277,17 @@ class ReleaseEvidence(unittest.TestCase):
         for keys, delta, message in ((['raw'], 1e-6, 'gradient changed'),
                                      (['AvgModDiff1B'], 1e-6, 'gradient changed'),
                                      (['AvgModDiff1B', 'raw'], 1e-6, 'gradient changed'),
+                                     (['ADBB'], 1e-6, 'ADBB failure'),
                                      (['AvgModDiff1B'], 5e-6, 'ceiling'), (['raw'], 5e-6, 'ceiling')):
             sustained = copy.deepcopy(original)
             for key in keys:
                 sustained['gradients'][key].update(scalar=0., batch=delta, max_abs=delta, worst=[0., delta], failed=3)
             sustained['full_gradient_trial'] = 'FAIL' if 'raw' in keys else 'PASS'
-            with self.subTest(keys=keys, delta=delta), self.assertRaisesRegex(ValueError, message):
-                evidence.vector(sustained, 'sustained', 0)
+            # A changed sign excuses nothing, and a difference without one is refused too.
+            for changes in (original['branch_changes'], {}):
+                sustained['branch_changes'] = changes
+                with self.subTest(keys=keys, delta=delta, changes=changes), self.assertRaisesRegex(ValueError, message):
+                    evidence.vector(sustained, 'sustained', 0)
 
     def test_standalone_release_versions(self):
         with tempfile.TemporaryDirectory() as tmp:

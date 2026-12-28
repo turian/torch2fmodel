@@ -198,6 +198,8 @@ class CudaAuditSuiteTests(unittest.TestCase):
                     and ast.unparse(node.value.func) == "record"]
         self.assertEqual(recorded, [
             "constants_parity", "sanitizer_initcheck", "deterministic_nan_fill", "heterogeneous_200_batches"])
+        self.assertFalse([node.lineno for node in ast.walk(sections) if isinstance(node, ast.Return)],
+                         "an early return would skip the later sections")
 
 
 class CudaAuditNonCurrentDeviceTests(unittest.TestCase):

@@ -24,7 +24,7 @@ WORKER = "experiments/cuda/stress_worker.py"
 
 
 def full_commit(revision):
-    sha = subprocess.run(["git", "rev-parse", "--verify", f"{revision}^{{commit}}"], cwd=ROOT, check=True,
+    sha = subprocess.run(["git", "rev-parse", "--verify", f"{revision}^{{commit}}"], cwd=ROOT,
                          capture_output=True, text=True).stdout.strip()
     if not re.fullmatch("[0-9a-f]{40}", sha):
         raise ValueError(f"Cannot resolve {revision}; fetch it first, e.g. git fetch origin pull/N/head:refs/remotes/origin/pr/N")

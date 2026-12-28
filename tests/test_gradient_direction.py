@@ -4,6 +4,7 @@ Expected failures name the issue that tracks each defect. Each has a passing
 control that shows the same assertion can hold.
 """
 import math
+import sys
 import unittest
 from unittest.mock import patch
 
@@ -240,9 +241,12 @@ class DeadZones(unittest.TestCase):
                 self.assertTrue(torch.equal(grads[1][~top], grads[0][~top]))
 
 
-def _wider_tie(difference, scale):
-    """Apply the scorer's rule for an absolute value with a cut of 1e-9, wider than the 1e-12 perturbation."""
-    return temporal._tied_abs(difference, 1e-9 / temporal._TIED * scale)
+def _wider_tie(function):
+    """Give the absolute value in one function a cut of 1e-9, wider than the 1e-12 perturbation."""
+    def tied_abs(difference, scale):
+        wider = sys._getframe(1).f_code.co_name == function
+        return temporal._tied_abs(difference, 1e-9 / temporal._TIED * scale if wider else scale)
+    return tied_abs
 
 
 class HopPeriodic(unittest.TestCase):
@@ -276,10 +280,12 @@ class HopPeriodic(unittest.TestCase):
         self.assertGreater(_cosine(here, nearby), 0.99)
         target = (0.3 * torch.sin(2 * math.pi * 750 * self.t) * 32768).round() / 32768
         product = _score(target * 0.5, target)
-        with patch.object(modulation, "_tied_abs", _wider_tie):
-            self.assertEqual(_score(target * 0.5, target), product)
-            here, nearby = self._gradients(750.0)
-        self.assertGreater(_cosine(here, nearby), 0.99)
+        # A wider cut at either absolute value is enough.
+        for function in ("_modulation_stream", "_pattern_difference"):
+            with self.subTest(function), patch.object(modulation, "_tied_abs", _wider_tie(function)):
+                self.assertEqual(_score(target * 0.5, target), product)
+                here, nearby = self._gradients(750.0)
+                self.assertGreater(_cosine(here, nearby), 0.99)
 
 
 class ChannelTies(unittest.TestCase):
