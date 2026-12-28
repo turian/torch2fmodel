@@ -166,6 +166,23 @@ class BandLimits(unittest.TestCase):
             details = twof.two_f_model_details(reference=self.x * gain, degraded=(self.x + noise) * gain)
             self.assertTrue(low <= details.require_score().item() <= high, details.clipped)
 
+    def test_a_wrong_100_can_have_a_high_signal_to_noise_ratio(self):
+        # So the ratio does not show every quiet clip or every early noise. A higher level does show the quiet clip.
+        tone = torch.sin(2 * math.pi * 1000 * torch.arange(T, dtype=torch.float64) / 48000)
+        tone /= tone.square().mean().sqrt()
+        noise = torch.randn(T, generator=torch.Generator().manual_seed(5), dtype=torch.float64)
+        noise *= 10 ** (-30 / 20) / noise.square().mean().sqrt()
+        for level, low, high in ((-51, 100, 100), (-15, 0, 20)):
+            gain = 10 ** (level / 20)
+            score = two_f_model((tone + noise) * gain, tone * gain).item()
+            self.assertTrue(low <= score <= high, score)
+        target = torch.nn.functional.pad(self.x, (T, 0))
+        preds = target.clone()
+        preds[:T // 2] += 1e-3 * noise[:T // 2] / noise.square().mean().sqrt()
+        ratio = 10 * math.log10(target.square().sum() / (preds - target).square().sum())
+        self.assertGreater(ratio, 45)
+        self.assertEqual(two_f_model(preds, target).item(), 100)
+
 
 if __name__ == "__main__":
     unittest.main()

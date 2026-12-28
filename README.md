@@ -28,7 +28,7 @@ We match McGill's program, its limits included, and fix only plain faults such a
 
 - **One of the two features skips the first 0.512 s,** which is half of a one-second clip. We made such a clip 20 dB
   quieter for 0.4 s. It scored 32 with the drop in its first half and 6 with the same drop in its second half. To notice, look for our
-  `ShortClipWarning` below 2 seconds (after 0.9.8), or read `coverage.modulation_eligible_frames`.
+  `ShortClipWarning` below 2 seconds (from 0.9.9 on), or read `coverage.modulation_eligible_frames`.
   [More on short clips](#short-clips-and-the-first-half-second).
 - **Sound above 18 kHz does not count, and sound near 0 Hz hardly does.** A 20 kHz tone with more power than the whole
   reference scored 100. To notice, compare those bands yourself. [What we measured](#psychoacoustic-blind-spots-and-cross-corpus-summary).
@@ -51,13 +51,17 @@ We match McGill's program, its limits included, and fix only plain faults such a
   from 100 to 61), where random noise of the same power left 117.
   [What we measured](#psychoacoustic-blind-spots-and-cross-corpus-summary).
 
-**One check shows all five: compute the signal-to-noise ratio too.** For each wrong 100 above it was 20 dB or less. So look closer at a
-100 with a low ratio, and at a low score with a high one.
+**One check shows the cases listed here: compute the signal-to-noise ratio too.** For each wrong 100 above it was 20 dB or less. So look
+closer at a 100 with a low ratio, and at a low score with a high one. **It does not show every case of the same kind.** A tone with noise
+at 30 dB scored 100 at a level of -51 dBFS RMS and 3 at -15. Quiet noise before the first sound scored 100 at 48 dB. For quiet audio,
+raising the level is the better check.
 
-This README describes torch2fmodel [0.9.8](https://github.com/turian/torch2fmodel/releases/tag/v0.9.8),
-the latest published version, which changes gradients and no scores.
-In 0.9.7 and earlier, [rounding can choose the gradient](docs/support-matrix.md#which-published-results-are-wrong-in-097)
-where two values tie. We list [where we tested 0.9.8](docs/support-matrix.md), and we link the report
+This README describes torch2fmodel 0.9.9, which [scores plain waveforms and copies metrics
+correctly](#waveform-gradients) inside `torch.func.functionalize`, with a few refusals and one rare
+exception, and gives a [`ShortClipWarning`](#short-clips-and-the-first-half-second) below 2 seconds. Ordinary
+calls return the scores and gradients of 0.9.8. In 0.9.7 and earlier, [rounding can choose the gradient](docs/support-matrix.md#which-published-results-are-wrong-in-097)
+where two values tie. The [latest qualification report](docs/support-matrix.md) covers
+[0.9.8](https://github.com/turian/torch2fmodel/releases/tag/v0.9.8), and we link the report
 of each later version from its [release notes](https://github.com/turian/torch2fmodel/releases).
 
 Since 0.9.7 the details result has `require_score()`, `score_or_nan` and
@@ -554,7 +558,7 @@ carries a trace of the flaw past the skip. McGill's
 program [gives the same numbers](experiments/blind-spots/README.md#does-mcgill-also-count-an-early-flaw-less) for these files.
 [`tests/test_band_limits.py`](tests/test_band_limits.py) checks the effect on CPU.
 
-**Below 2 seconds we give a `ShortClipWarning`** (after 0.9.8), because the skip then covers more than a quarter
+**Below 2 seconds we give a `ShortClipWarning`** (from 0.9.9 on), because the skip then covers more than a quarter
 of the clip. It depends on the shape alone,
 appears once per calling line on standard error, and changes no score. To silence it:
 
@@ -1283,7 +1287,7 @@ For [the published 0.9.8 files](https://pypi.org/project/torch2fmodel/0.9.8/#fil
 the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.8/results/torch2fmodel/0.9.8)
 identifies both archives, the source and verifier commits, and the tested
 environments. The wheel and source distribution each passed 46 quickstart
-examples and a check of all 17 installed modules.
+examples and a check of all 17 installed modules. The report does not cover 0.9.9.
 
 On CPU, scalar and batch scores differed from McGill by less than 2.14 × 10⁻¹⁴
 points across 182 SASSEC pairs and 210 ODAQ trials. All eight GPUs passed
@@ -1387,7 +1391,7 @@ from the clean checkout used in the study.
 @software{turian_torch2fmodel,
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
-  version = {0.9.8},
+  version = {0.9.9},
   note = {Development snapshot},
   url = {https://github.com/turian/torch2fmodel}
 }

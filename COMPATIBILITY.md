@@ -1,13 +1,16 @@
 # Compatibility and Semantic Versioning Policy
 
-We keep the public names and signatures of torch2fmodel 0.9.5 in 0.9.6, 0.9.7 and 0.9.8.
+We keep the public names and signatures of torch2fmodel 0.9.5 in 0.9.6 through 0.9.9, and
+0.9.9 adds one name, `ShortClipWarning`.
 Since 0.9.7 we refuse [some calls that 0.9.6 accepted](PACKAGE.md), because they
 could return a wrong result or lose data. Other scoring code that uses the 0.9.5
 public API needs no migration. **Training code that clamps predictions to 1 gets a
 zero gradient there from 0.9.7 on,** because the score is constant above
 32767/32768. Releases 0.9.2 through 0.9.6 gave such samples an inward gradient.
 Change the clamp to `preds.clamp_(-1, 32767 / 32768)`, as [PACKAGE.md](PACKAGE.md)
-says. In 0.9.8 no score changes, but [gradients change where two values tie](PACKAGE.md).
+says. In 0.9.8 no score changed, but [gradients changed where two values tie](PACKAGE.md).
+In 0.9.9 ordinary calls keep their scores and gradients. Clips shorter than 2 seconds now give a
+`ShortClipWarning`, which stops a program that turns warnings into errors.
 We describe how to migrate from 0.9.4 and which versioning policy takes effect
 with `1.0.0`.
 
@@ -89,8 +92,9 @@ The table maps each 0.9.4 call to its 0.9.5 replacement.
 ## Public API surface
 
 In 0.9.5 through 0.9.8, the public namespace consists of exactly the four names
-exported in `torch2fmodel.__all__` and the lazily resolved
-`torch2fmodel.__version__` attribute. We omit `__version__` from `__all__` so
+in the table below and the lazily resolved `torch2fmodel.__version__` attribute.
+In 0.9.9 we add [`ShortClipWarning`](#short-clip-warning). `torch2fmodel.__all__` lists every public name except
+`__version__`. We omit `__version__` from `__all__` so
 that `from torch2fmodel import *` does not overwrite a caller's `__version__`.
 
 | Symbol | Kind | Contract |
@@ -114,7 +118,9 @@ We plan to cover the helpers by the `1.x` policy.
 Code that must run on 0.9.5 or 0.9.6 can use `details.has_active_reference` with
 `details.clipped`.
 
-After 0.9.8 we add a fifth name, `ShortClipWarning`. It is a subclass of `UserWarning`. The scoring functions and
+<a id="short-clip-warning"></a>
+
+In 0.9.9 we add a fifth name, `ShortClipWarning`. It is a subclass of `UserWarning`. The scoring functions and
 `TwoFModel` give it for clips shorter than 2 seconds. Its text and its limit can change in any release.
 
 Submodules under `torch2fmodel.*` (including `torch2fmodel.batch`,
@@ -132,7 +138,7 @@ surrogate gradient. Any release can change or remove it.
 ## Semantic Versioning (`1.x`): API + reference-tolerance SemVer
 
 This policy takes effect with `1.0.0`. Releases before `1.0.0`, including
-0.9.8, carry no compatibility guarantee.
+0.9.9, carry no compatibility guarantee.
 
 Across `1.x` we follow **API + reference-tolerance Semantic Versioning**. A
 version number tracks the public API and agreement with the pinned reference

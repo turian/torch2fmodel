@@ -4,7 +4,7 @@
 eight devices matched the 182 published SASSEC targets and, for the first time in a
 release, passed the strict branch and sustained gradient checks. That covers
 three gradients on two signals. We qualify only the configurations and comparisons
-below. Other combinations remain unmeasured.
+below. Other combinations remain unmeasured. These results do not cover 0.9.9.
 
 We recorded [this release](https://github.com/turian/torch2fmodel/releases/tag/v0.9.8)
 in [verify2fmodel](https://github.com/turian/verify2fmodel/tree/v0.9.8/results/torch2fmodel/0.9.8).
@@ -105,10 +105,11 @@ links to the one for 0.9.6.
 - **Metrics copied inside `torch.func.functionalize`.** `copy.deepcopy(metric)`,
   `metric.clone()` and `metric.state_dict()` there
   [hold arbitrary totals](https://github.com/turian/torch2fmodel/issues/699), usually
-  without an error. Copy the metric outside it. `main` corrects this.
+  without an error. Copy the metric outside it. 0.9.9 corrects this, apart from
+  [one rare kind of subclass](../README.md#waveform-gradients).
 - **Scores inside `torch.func.functionalize`.** `two_f_model` and
   `two_f_model_details` [raise a PyTorch error](https://github.com/turian/torch2fmodel/issues/705)
-  there for any clip with active frames. Score outside it, or use `TwoFModel`. `main` scores plain
+  there for any clip with active frames. Score outside it, or use `TwoFModel`. 0.9.9 scores plain
   waveforms there.
 
 ## What must the next release repeat?
