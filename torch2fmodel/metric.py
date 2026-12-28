@@ -516,7 +516,7 @@ class TwoFModel(Metric):
     def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
         # A subclass that builds its own state gets copies tied to an active grad or jvp.
-        for values in (self.__dict__, self._defaults):
+        for values in (self.__dict__, self._defaults, self.__dict__.get("_cache") or {}):
             for name in (*self._defaults, "_computed", "_forward_cache"):
                 if name in values:
                     values[name] = _unwrapped(values[name])

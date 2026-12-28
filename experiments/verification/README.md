@@ -139,8 +139,8 @@ and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/09c150afcb68505cbb
 Both workflows use the [same observer revision](https://github.com/turian/torch2fmodel/tree/9e9c095ec128376321f7df752b5a6d07e679cd75/experiments/verification).
 The independent [metric and autograd observers](https://github.com/turian/torch2fmodel/tree/d44b8c686d53fb2654c2122bed6b43bf0580b41f/experiments/verification)
 run on the 0.9.8 candidate or the published 0.9.5 control in verifier CI.
-We also replay published PyPI **0.9.4**, **0.9.5**, **0.9.6** and **0.9.7** wheels in
-[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/09c150afcb68505cbbd8cb1aad3158e7966f6ec2/.github/workflows/pinned-claims.yml).
+We also replay published PyPI **0.9.4**, **0.9.5**, **0.9.6**, **0.9.7** and **0.9.8** wheels in
+[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/0dfc7716a3b78dc3070357b435b1c1ad7eba95b5/.github/workflows/pinned-claims.yml).
 The installed distribution and any supplied wheel name must both match the
 expected version. In the Torch workflow we omit the variable and use the
 [project version](../../pyproject.toml) from the checkout that built the wheel.

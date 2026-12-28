@@ -4,6 +4,7 @@ Regression coverage for https://github.com/turian/torch2fmodel/issues/480.
 """
 from __future__ import annotations
 
+import ast
 import contextlib
 import importlib.util
 import io
@@ -177,6 +178,26 @@ class CudaAuditSuiteTests(unittest.TestCase):
                 self.assertIs(summary["all_ok"], failed is None)
                 self.assertEqual(summary["section_results"], {name: name != failed for name in ("gpu", "suites")})
                 self.assertEqual(summary["unmeasured"], ["second"])
+
+
+    def test_the_gpu_sections_need_a_gpu(self):
+        mod = _load_cuda_audit()
+        needed = types.SimpleNamespace(bitwise_diff=None, compare_device_constants=None)
+        with mock.patch.dict(sys.modules, {"test_cuda_metric": needed}), \
+                mock.patch.object(torch.cuda, "is_available", return_value=False), \
+                self.assertRaisesRegex(SystemExit, "BLOCKED: CUDA device unavailable"):
+            mod._gpu_sections(None, None)
+
+    def test_no_gpu_section_has_disappeared(self):
+        # These sections need a GPU, so here we only read which ones the source records.
+        source = ast.parse(Path(_load_cuda_audit().__file__).read_text())
+        sections, = (node for node in source.body if getattr(node, "name", None) == "_gpu_sections")
+        # A definite call stands in the function itself, not under a condition.
+        recorded = [ast.literal_eval(node.value.args[0]) for node in sections.body
+                    if isinstance(node, ast.Expr) and isinstance(node.value, ast.Call)
+                    and ast.unparse(node.value.func) == "record"]
+        self.assertEqual(recorded, [
+            "constants_parity", "sanitizer_initcheck", "deterministic_nan_fill", "heterogeneous_200_batches"])
 
 
 class CudaAuditNonCurrentDeviceTests(unittest.TestCase):

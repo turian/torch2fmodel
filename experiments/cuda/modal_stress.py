@@ -27,7 +27,7 @@ def full_commit(revision):
     sha = subprocess.run(["git", "rev-parse", "--verify", f"{revision}^{{commit}}"], cwd=ROOT, check=True,
                          capture_output=True, text=True).stdout.strip()
     if not re.fullmatch("[0-9a-f]{40}", sha):
-        raise ValueError(f"Cannot resolve {revision}; fetch it first, e.g. git fetch origin pull/N/head")
+        raise ValueError(f"Cannot resolve {revision}; fetch it first, e.g. git fetch origin pull/N/head:refs/remotes/origin/pr/N")
     return sha
 
 
@@ -119,6 +119,8 @@ def main(argv=None):
     if args.platform == "hf" and args.gpu is not None:
         parser.error("--platform hf always rents one t4-small GPU and takes no --gpu; "
                      "use --platform modal --gpu none for a CPU dry run")
+    if args.platform == "hf" and args.allow_unpushed:
+        parser.error("--platform hf downloads both commits from GitHub, so push them first")
     args.gpu = args.gpu or "A100-40GB"
     args.commit, args.harness = full_commit(args.commit), full_commit(args.harness)
     if not args.allow_unpushed:

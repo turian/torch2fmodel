@@ -310,6 +310,15 @@ class AudioMetric(unittest.TestCase):
                 self.assertEqual(
                     (copied.sum_score.item(), copied.total.item(), copied.compute().item()), (150.0, 2, 75.0))
                 copy.deepcopy(copied)
+        # A synchronized metric also carries its own totals, which unsync() puts back.
+        metric.sync(dist_sync_fn=lambda value, group=None: [value, value], distributed_available=lambda: True)
+        self.assertEqual(metric.total.item(), 4)
+        saved, made = pickle.dumps(metric), []
+        torch.func.grad(lambda value: made.append(pickle.loads(saved)) or value * 2)(one)
+        made[0].unsync()
+        for state in (made[0].sum_score, made[0].total):
+            self.assertFalse(torch._C._functorch.is_functorch_wrapped_tensor(state))
+        self.assertEqual((made[0].sum_score.item(), made[0].total.item()), (150.0, 2))
 
     @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
     def test_a_subclass_with_another_state_gets_the_totals_or_an_error(self):

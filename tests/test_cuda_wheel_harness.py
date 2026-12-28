@@ -49,6 +49,15 @@ class ModalStressLauncherTests(unittest.TestCase):
             job.assert_not_called()
             resolve.assert_not_called()
 
+    def test_hugging_face_route_refuses_unpushed_commits(self):
+        errors = io.StringIO()
+        with patch.object(modal_stress, "run_hf") as job, patch.object(modal_stress, "full_commit") as resolve, \
+                contextlib.redirect_stderr(errors), self.assertRaises(SystemExit):
+            modal_stress.main(["--commit", "HEAD", "--platform", "hf", "--allow-unpushed", "--run"])
+        self.assertIn("push them first", errors.getvalue())
+        job.assert_not_called()
+        resolve.assert_not_called()
+
     def test_unpushed_commit_or_harness_is_refused(self):
         with tempfile.TemporaryDirectory() as tmp, patch.object(modal_stress, "ROOT", Path(tmp)), \
                 patch.object(modal_stress, "stage") as stage, contextlib.redirect_stdout(io.StringIO()):
@@ -79,10 +88,10 @@ class ModalStressLauncherTests(unittest.TestCase):
                               (["--platform", "hf"], "T4")):
             told = []
             with self.subTest(flags=flags), patch.object(modal_stress, "full_commit", lambda _: "c" * 40), \
-                    patch.object(modal_stress, "stage"), contextlib.redirect_stdout(io.StringIO()), \
+                    patch.object(modal_stress, "require_pushed"), patch.object(modal_stress, "stage"), contextlib.redirect_stdout(io.StringIO()), \
                     patch.object(modal_stress, "run_hf", lambda args: told.append(args)), \
                     patch.object(modal_stress, "run_modal", lambda args, _: told.append(args)):
-                modal_stress.main(["--commit", "HEAD", "--allow-unpushed", "--run", *flags])
+                modal_stress.main(["--commit", "HEAD", "--run", *flags])
                 self.assertEqual(modal_stress.worker_args(told[0])[2], device)
 
     def test_worker_refuses_another_gpu_and_a_run_that_only_skips(self):

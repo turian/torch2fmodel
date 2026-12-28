@@ -18,7 +18,7 @@ HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 # trunc(signed_db) or signed_db > 0) can move by several points; the margin
 # guard below asserts that both stereo and mono fixtures stay far from all
 # three boundaries. The smallest headroom measured on Linux x86-64 and macOS was 3.5
-# times that bound (signed_db 3.46e-6 from zero).
+# times MIN_DECISION_MARGIN (signed_db 3.46e-6 from zero).
 ATOL = 4e-8
 MIN_DECISION_MARGIN = 1e-6
 T = 8192

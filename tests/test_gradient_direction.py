@@ -10,7 +10,7 @@ from unittest.mock import patch
 import torch
 
 import torch2fmodel as twof
-from torch2fmodel import batch, modulation
+from torch2fmodel import batch, modulation, temporal
 
 DECIBEL = 10 ** (1 / 20)
 
@@ -240,26 +240,9 @@ class DeadZones(unittest.TestCase):
                 self.assertTrue(torch.equal(grads[1][~top], grads[0][~top]))
 
 
-def _tie_aware_modulation(ref_es, test_es, ref_state, test_state, retention, noise_weight):
-    # Variant of modulation._modulation_detached whose test-stream envelope abs
-    # passes no gradient at a near tie. The forward value is unchanged.
-    with torch.no_grad():
-        ref_pattern, next_ref = modulation._modulation_stream(ref_es, ref_state, retention)
-        ref_average = next_ref.average
-        weight = (ref_average / (ref_average + noise_weight)).cumsum(-1)[..., -1]
-    frames_per_second = 48000 / 1024
-    update = 1 - retention
-    compressed = test_es.pow(0.3)
-    delta = compressed - test_state.compressed
-    tie = delta.abs() <= 1e-9 * compressed
-    difference = torch.where(tie, delta.abs().detach(), delta.abs())
-    change = retention * test_state.change + (update * frames_per_second) * difference
-    average = retention * test_state.average + update * compressed
-    test_pattern = change / (1 + average / 0.3)
-    next_test = modulation.ModulationState(compressed, change, average)
-    diff = (test_pattern - ref_pattern).abs() / (1 + ref_pattern)
-    value = (100 / 109) * diff.cumsum(-1)[..., -1]
-    return value, weight, ref_pattern, test_pattern, next_ref, next_test
+def _wider_tie(difference, scale):
+    """Apply the scorer's rule for an absolute value with a cut of 1e-9, wider than the 1e-12 perturbation."""
+    return temporal._tied_abs(difference, 1e-9 / temporal._TIED * scale)
 
 
 class HopPeriodic(unittest.TestCase):
@@ -293,7 +276,7 @@ class HopPeriodic(unittest.TestCase):
         self.assertGreater(_cosine(here, nearby), 0.99)
         target = (0.3 * torch.sin(2 * math.pi * 750 * self.t) * 32768).round() / 32768
         product = _score(target * 0.5, target)
-        with patch.object(batch, "_modulation", _tie_aware_modulation):
+        with patch.object(modulation, "_tied_abs", _wider_tie):
             self.assertEqual(_score(target * 0.5, target), product)
             here, nearby = self._gradients(750.0)
         self.assertGreater(_cosine(here, nearby), 0.99)
