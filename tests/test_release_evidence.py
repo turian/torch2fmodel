@@ -322,6 +322,8 @@ class ReleaseEvidence(unittest.TestCase):
                 ("0.9.7", "0.9.6"),
                 ("0.9.7", "0.9.8"),
                 ("0.9.8", "0.9.7"),
+                ("0.9.8", "0.9.9"),
+                ("0.9.9", "0.9.8"),
             ):
                 with self.subTest(version=version, other=other):
                     (root / "pyproject.toml").write_text(f'[project]\nname = "torch2fmodel"\nversion = "{version}"\n')

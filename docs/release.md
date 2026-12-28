@@ -146,7 +146,7 @@ Public releases require ODAQ evidence through one of two enforced paths.
 ```sh
 set -euo pipefail
 repo=turian/torch2fmodel
-version=${next_version:?approved patch version, e.g. 0.9.8}
+version=${next_version:?approved patch version, e.g. 0.9.9}
 tag=v$version
 test "$(git rev-parse HEAD)" = "${commit:?reviewed Torch SHA}"
 test -z "$(git status --porcelain)"
@@ -231,10 +231,9 @@ release (version below `version`) in verify2fmodel at
 `mcgill.provenance == "fresh"` and the exact same `mcgill.answers_sha256`.
 We pass it as `prior_fresh_odaq_version=X.Y.Z:<odaq_json_sha256>`, with the
 digest saved on that release's issue.
-The current verifier requires observer `9e9c095e` on both receipts.
-The archived receipts up to 0.9.6 used earlier observers. The 0.9.7 and 0.9.8
-comparisons were fresh and used this one, but we saved no answers and their receipts
-have no `answers_sha256`. **The next release therefore needs a fresh comparison.** We run it with
+The current verifier requires observer `904aae7d` on both receipts. Every archived
+receipt, up to 0.9.8, used an earlier observer and saved no answers.
+**0.9.9 therefore needs a fresh comparison.** We run it with
 `ODAQ_SAVE_ANSWERS=true`, so that a later release with the same pins can reuse
 the answers.
 Saved answers bind exact runtime versions (`python`, `torch`, `octave`,
