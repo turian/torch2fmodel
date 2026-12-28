@@ -1183,6 +1183,42 @@ Each cell gives latency, then RTF and, for CUDA, GPU memory.
   takes `631.2 ms` (`7.92x` RTF, `120.6 MiB` GPU memory) and `B = 8 × 5 s`
   takes `633.8 ms` (`63.1x` RTF, `979.1 MiB` GPU memory).
 
+### First and later calls, with and without `torch.compile`
+
+How long does the first call take, and does `torch.compile` change that? It compiles the code around our
+scorer. The scorer itself always runs eagerly, so compiling makes the first call slower and leaves the later
+calls about as fast as before. For the same estimate, our score and its gradient kept the same bits in every
+row. Compiled CPU code can round its own operations differently. Here that moved the estimate, and with it
+the score, by 8 × 10⁻¹⁰.
+
+| Device | Clips | Call | First call | Later calls | First call, compiled loss | Same, second start | Later calls, compiled loss |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: |
+| CPU, 1 thread | 1 × 1 s | Score | 68 ms | 59 ms | 9,549 ms | 1,755 ms | 58 ms |
+| CPU, 1 thread | 1 × 1 s | Score and `backward()` | 106 ms | 91 ms | 10,144 ms | 1,851 ms | 101 ms |
+| CPU, 8 threads | 1 × 1 s | Score | 51 ms | 35 ms | 9,633 ms | 1,705 ms | 39 ms |
+| CPU, 8 threads | 1 × 1 s | Score and `backward()` | 91 ms | 62 ms | 10,011 ms | 1,592 ms | 53 ms |
+| NVIDIA L4 | 1 × 1 s | Score | 637 ms | 28 ms | 4,793 ms | 3,186 ms | 28 ms |
+| NVIDIA L4 | 1 × 1 s | Score and `backward()` | 775 ms | 50 ms | 5,507 ms | 3,213 ms | 54 ms |
+| NVIDIA L4 | 8 × 5 s | Score | 585 ms | 71 ms | 3,038 ms | 1,579 ms | 72 ms |
+| NVIDIA L4 | 8 × 5 s | Score and `backward()` | 735 ms | 135 ms | 3,511 ms | 1,751 ms | 145 ms |
+
+**MEASURED** for torch2fmodel 0.9.9 with `48 kHz` mono clips. The NVIDIA L4 ran in Modal containers
+with four CPU threads and PyTorch 2.14.1. The CPU rows come from one rented AMD EPYC (Genoa) machine with
+PyTorch 2.13.0. Each row is one run. In an earlier run on other L4 hosts, the later calls
+for eight clips took about 1.5 times as long.
+
+- **First call:** the first in a new process, without the time to import PyTorch and move the clips.
+- **Later calls:** the median of the next five.
+- **Compiled loss:** a small function that changes the estimate and calls our scorer, passed to
+  `torch.compile` with its default compiler. A larger model takes longer to compile.
+- **Second start:** a new process that finds what PyTorch compiled and saved in the first one.
+
+Passing the scorer itself to `torch.compile` compiles nothing. Its first and later calls took about as long as
+without it. On a CPU the default compiler needs `g++` and Python's header files (`python3-dev` on Debian).
+`make compile-times` repeats the CPU rows. For the L4 rows we ran
+[the same script](https://github.com/turian/torch2fmodel/blob/4dfd2b0c59c12c696104b0956278397dc8e84bab/benchmarks/compile_times.py) with
+`--device cuda --threads 4`.
+
 ## Psychoacoustic blind spots and cross-corpus summary
 
 We ran `69` deterministic `48 kHz` psychoacoustic probes (`MEASURED` in
