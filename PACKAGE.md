@@ -13,6 +13,9 @@ above 18 kHz does not count. Reversed polarity, noise before the reference's fir
 audio, and anything against a silent reference can score 100. The README lists
 [the good, the bad and the ugly](https://github.com/turian/torch2fmodel#readme).
 
+A program that turns warnings into errors now stops on such a short clip. To silence the warning, call
+`warnings.filterwarnings("ignore", category=torch2fmodel.ShortClipWarning)`.
+
 **In 0.9.9, a `TwoFModel` copied inside `torch.func.functionalize` keeps the right
 totals.** Up to 0.9.8, `copy.deepcopy(metric)`, `metric.clone()` and
 `metric.state_dict()` held arbitrary totals there, usually without an error. If a metric
