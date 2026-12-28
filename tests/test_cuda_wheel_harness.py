@@ -13,7 +13,8 @@ import tempfile
 import tomllib
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import call, patch
+import urllib.error
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -292,6 +293,13 @@ class CheckWheelValidationTests(unittest.TestCase):
                     with self.subTest(bad=bad), self.assertRaisesRegex(RuntimeError, "Expected " + sku):
                         check_wheel.check_cuda_environment(*env, *bad, sku=sku)
 
+    def test_b300_accepts_the_second_card_that_modal_gives(self):
+        # Modal gave us this name with these bytes. Nothing has been measured on that card.
+        check_wheel.check_device("B300", "NVIDIA B300 SXM6 PC", 287438405632)
+        for name, size in (("NVIDIA B300 SXM6 PC", 144 * 2**30), ("NVIDIA B300 SXM6", 287438405632)):
+            with self.subTest(name=name, size=size), self.assertRaisesRegex(RuntimeError, "Expected B300"):
+                check_wheel.check_device("B300", name, size)
+
     def test_reject_type_substitutions_with_same_compute_capability(self):
         for sku, name, memory, cc in (
             ("A100-40GB", "NVIDIA A100-SXM4-80GB", 80, "8.0"),
@@ -433,6 +441,36 @@ class PyPICheckTests(unittest.TestCase):
         ):
             with self.subTest(reason=reason), self.assertRaisesRegex(RuntimeError, reason):
                 serve(rows, payload)
+
+    def test_wait_for_a_new_version_only_on_404_and_only_so_long(self):
+        def answers(*codes):
+            replies = iter(codes)
+
+            def urlopen(url, timeout):
+                code = next(replies)
+                if code != 200:
+                    raise urllib.error.HTTPError(url, code, "planted", {}, None)
+                return io.BytesIO(b'{"urls": ["file"]}')
+            return urlopen
+
+        limit = pypi_check.WAITS
+        for codes, waits, error in (
+            ([200], 0, None),
+            ([404, 404, 200], 2, None),
+            ([404] * limit + [200], limit, None),
+            ([404] * (limit + 1), limit, 404),  # One request more would end the iterator.
+            ([503, 200], 0, 503),
+            ([404, 403, 200], 1, 403),
+        ):
+            with self.subTest(codes=codes), patch.object(pypi_check.time, "sleep") as sleep, \
+                    contextlib.redirect_stdout(io.StringIO()):
+                if error is None:
+                    self.assertEqual(pypi_check.listed_files("0.9.9", answers(*codes)), ["file"])
+                else:
+                    with self.assertRaises(urllib.error.HTTPError) as caught:
+                        pypi_check.listed_files("0.9.9", answers(*codes))
+                    self.assertEqual(caught.exception.code, error)
+                self.assertEqual(sleep.call_args_list, [call(pypi_check.WAIT_SECONDS)] * waits)
 
     def test_staging_archives_every_file_the_worker_reads(self):
         commit = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
