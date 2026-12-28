@@ -336,6 +336,12 @@ check `sample_rate`, then layout, a supported device, dtype, shape and a shared
 device, and only then
 `chunk_frames` and sample range.
 
+`update`, `forward`, `merge_state` and `reset` are all-or-nothing on one process. If one raises,
+including through a `KeyboardInterrupt`, the metric either took the whole change or keeps its
+earlier local sum, count and cached results, and PyTorch's grad mode is restored. A caller inside
+`torch.inference_mode()` keeps that mode until its own block ends, and an interrupt does not leave
+the thread in it afterwards. A second interrupt during that restoration can skip it.
+
 `TwoFModel` does not double-count under `torch.utils.checkpoint.checkpoint`.
 This holds for `use_reentrant=True` and `use_reentrant=False`, including
 `early_stop=False`, `dist_sync_on_step=True`, downstream operations that save
@@ -820,7 +826,8 @@ value then has a zero derivative. Rounding alone no longer changes these
 gradients, but a real change of the signal above that size still can.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
 vibrato tones, after random noise smaller than one 16-bit step. Broadband
-noise did not. On six sine, harmonic and vibrato signals, we traced this to
+noise did not. On six sine, harmonic and vibrato signals, we traced this
+in the modulation feature, not in the complete score, to
 [sign flips in two absolute values and, at larger noise, the squaring of the spectrum](experiments/clean-tones/README.md#why-does-the-2f-gradient-jump-on-clean-tones).
 The gradient is the correct derivative there. The score has many kinks close together
 in nearly silent bands, so higher precision does not help. At half amplitude, a step of

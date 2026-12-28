@@ -157,7 +157,9 @@ path left 1.00, and holding both signs restored 1.00.
 
 The slopes that matter for a tone are steadier. For the complete raw score at
 10⁻⁵, the pitch and phase slopes moved by less than 3%. Gain moved by 5 to 38%
-for the sine tones and harmonics, and by less than 2% with vibrato. Most of the
+for the sine tones and harmonics, and by less than 2% with vibrato. Here a phase
+step is a small time shift of the whole signal, and a pitch step stretches time,
+so with vibrato it also changes the vibrato rate. Most of the
 scrambled gradient lies in directions that barely affect the signal.
 
 This is an answer for 2f on these signals to a question the paper leaves open,

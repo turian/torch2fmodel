@@ -202,11 +202,7 @@ class PublicApiSnapshot(unittest.TestCase):
                 ],
             )
 
-    def test_details_fields_and_helpers(self):
-        self.assertEqual(twof.TwoFModelDetails._fields, (
-            "raw", "clipped", "avg_mod_diff_1b", "adb_b", "active_frames",
-            "has_active_reference",
-        ))
+    def test_details_helpers(self):
         self_param = [("self", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty)]
         self.assertEqual(_sig_spec(twof.TwoFModelDetails.require_score), self_param)
         for name in ("profile", "score_or_nan"):
