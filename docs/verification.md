@@ -287,7 +287,7 @@ requires the selected mode to match the checkout.
      verifier and observer pins. Whenever `mcgill.provenance == "reused"`, it
      also requires an earlier fresh receipt with matching `answers_sha256`.
   2. The hosted `include_odaq=true` job succeeding on the same qualification
-     attempt. We retain this fallback until an end-to-end devbox run completes.
+     attempt. We keep this as a fallback.
 
 Before building, we check [candidate version and archive guards](https://github.com/turian/torch2fmodel/issues/276),
 the citation date and the `pypi` environment rule. For a new version we

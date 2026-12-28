@@ -9,7 +9,7 @@ on:
         options: [private, public]
         default: private
       include_odaq:
-        description: Run the hosted ODAQ noncommercial research comparison (fallback until devbox make odaq-release completes end to end)
+        description: Run the hosted ODAQ noncommercial research comparison (fallback for devbox make odaq-release)
         type: boolean
         default: false
 

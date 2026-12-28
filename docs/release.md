@@ -93,6 +93,10 @@ hosted tests and approved CPU and GPU capacity before the one-day artifact windo
    reviewed verify2fmodel SHA. At every bump, match the caller's
    `TORCH2FMODEL_EXPECTED_VERSION` in the pinned `verify-candidate.yml` to the
    new package version. Refresh the verifier pin and receipt checks together.
+   `PINNED_OBSERVER_SHA` in `scripts/publish_candidate.py` must name the observer that
+   the pinned verifier checks out. An older one makes the publisher refuse the ODAQ receipt.
+   The pinned verifier also holds the SHA-256 of our `pyproject.toml` and `uv.lock` with the
+   new version, so neither file may change between that verifier commit and the build.
    Check both [observer checkouts](../experiments/verification/README.md#which-installation-do-we-expect)
    and the metric and autograd replay. The candidate version applies to the
    product caller. The verifier controls retain their historical versions.
@@ -133,13 +137,10 @@ Public releases require ODAQ evidence through one of two enforced paths.
    `results/torch2fmodel/X.Y.Z/` alongside `record.sha256`, and pass
    `odaq_receipt_ref=<verify2fmodel_commit_sha>:<odaq_json_sha256>` to
    `publish.yml` (and `--odaq-receipt-ref` to `scripts/release.py`).
-2. **Hosted ODAQ fallback (`include_odaq=true`).** No end-to-end devbox run
-   has completed yet (tracked in
-   [devbox#1386](https://github.com/turian-2027/devbox/issues/1386) and
-   [verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238)).
-   Until an end-to-end devbox run completes, the hosted `include_odaq=true`
-   job in `release-qualification.yml` remains available as the working
-   fallback. For the final public handoff without `odaq_receipt_ref`, both
+   We used this path for 0.9.7 and 0.9.8, in about 42 minutes each on a devbox.
+2. **Hosted ODAQ fallback (`include_odaq=true`).** The hosted job in
+   `release-qualification.yml` remains available if no devbox can run the
+   comparison. For the final public handoff without `odaq_receipt_ref`, both
    `scripts/publish_candidate.py` and `scripts/release.py` require that
    hosted ODAQ job to have succeeded on the same qualification attempt.
 
@@ -160,7 +161,7 @@ gh workflow view publish.yml -R "$repo" --ref "$commit" --yaml
 case "${mode:?public or private}" in
   public)
     # Use include_odaq=false when supplying odaq_receipt_ref from make odaq-release,
-    # or include_odaq=true as the hosted fallback until devbox#1386 completes end to end.
+    # or include_odaq=true as the hosted fallback if no devbox can run it.
     odaq=${include_odaq:-false}
     gh api "repos/$repo/environments/pypi" | jq -e '
       select(.deployment_branch_policy.custom_branch_policies) |
@@ -181,10 +182,8 @@ Keep main at this commit through reinstall. We dispatch
 `release-qualification.yml` on GitHub Actions (pinned to
 `verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2`) with
 `include_odaq=false` (~19 minutes) when supplying an off-GitHub schema-2
-receipt, or with `include_odaq=true` as the hosted fallback while
-[devbox#1386](https://github.com/turian-2027/devbox/issues/1386) and
-[verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238) are
-open. We use `scripts/release.py --acquire-only` to obtain the public candidate
+receipt, or with `include_odaq=true` as the hosted fallback.
+We use `scripts/release.py --acquire-only` to obtain the public candidate
 when the hosted ODAQ caller explicitly skipped replay. Both the final archive
 handoff and publication still require ODAQ evidence. Every path checks that
 any hosted ODAQ comparison succeeded on the same attempt.
@@ -233,9 +232,10 @@ We pass it as `prior_fresh_odaq_version=X.Y.Z:<odaq_json_sha256>`, with the
 digest saved on that release's issue.
 The current verifier requires observer `904aae7d` on both receipts. Every archived
 receipt, up to 0.9.8, used an earlier observer and saved no answers.
-**0.9.9 therefore needs a fresh comparison.** We run it with
-`ODAQ_SAVE_ANSWERS=true`, so that a later release with the same pins can reuse
-the answers.
+**0.9.9 therefore needs a fresh comparison.** `ODAQ_SAVE_ANSWERS=true` should keep the
+answers for a later release with the same pins, but **no release has used it.** On the
+octave workload devbox admits only `make odaq-release` without arguments, so it refuses
+the option there.
 Saved answers bind exact runtime versions (`python`, `torch`, `octave`,
 `ffmpeg`), `runtime.workers` and pinned verifier/observer file digests. For
 example, 24-worker or Octave 8.4.0 answers cannot be reused on 32-worker
@@ -358,16 +358,25 @@ Both `scripts/release.py` and the publisher therefore require the SHA-256 of
 `odaq.json` from us. We compute it from the devbox output as soon as the run
 ends and save it on the release issue with the devbox run. Never copy it from
 verify2fmodel. The publisher cannot tell where we obtained it, and it does not
-read the devbox run receipt. Until an end-to-end devbox
-run completes ([devbox#1386](https://github.com/turian-2027/devbox/issues/1386),
-[verify2fmodel#238](https://github.com/turian/verify2fmodel/issues/238)), the
-hosted `include_odaq=true` path remains the working fallback.
+read the devbox run receipt.
+
+The unpacked archives alone are not enough input, because the worker cannot reach
+GitHub, Hugging Face or the PyTorch index. We stage one private directory on the
+laptop that holds the approved ODAQ copy, and check each part before we start:
+
+- `qualified-dist/`: the unpacked candidate, which passes its `checksums.sha256`.
+- `candidate-runtime/`: `pyproject.toml` and `uv.lock` from `$commit`, and the pinned
+  Torch CPU wheel split into `torch.whl.aa` and `torch.whl.ab`.
+- `observers/` and `product/`: clean clones at the `observer_sha` and
+  `historical_product_sha` above. A wrong commit stops the run after we pay for the box.
+- `extras/mcgill.tar.gz`, `reader.py` and `stage/`, unchanged from the last release.
 
 ```sh
 # Off-GitHub 32-vCPU qualification at pinned verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2:
-odaq_out=$(mktemp -d)
-devbox run -workload octave -size 8xlarge \
-  -data-in "$dest" -data-out "$odaq_out" \
+odaq_out=$(mktemp -d)/odaq  # devbox creates this directory
+# The run takes about 45 minutes, which is also devbox's default timeout.
+devbox run -provider hetzner -workload octave -cold -size 8xlarge -timeout 2h \
+  -data-in "${odaq_in:?staged private directory}" -data-out "$odaq_out" \
   turian/verify2fmodel@09c150afcb68505cbbd8cb1aad3158e7966f6ec2 -- make odaq-release
 odaq_sha256=$(sha256sum "$odaq_out/odaq.json" | cut -d' ' -f1)
 echo "$odaq_sha256"  # save on the release issue now
