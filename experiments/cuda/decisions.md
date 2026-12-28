@@ -153,7 +153,8 @@ The sign replacement showed that rounding alone chose the gradient. We now treat
 values within 2⁻⁴⁰ of each other as [tied on every device](https://github.com/turian/torch2fmodel/pull/694).
 A tied absolute value has a zero derivative, a tied maximum gives each side half, and a
 tied level difference is exactly zero. On a development wheel all eight GPUs passed the
-sustained gradient with zero failed coordinates and all five frozen cases. The signs in
+sustained gradient with zero failed coordinates and all five frozen cases, and so did the
+[published 0.9.8 wheel](https://github.com/turian/verify2fmodel/blob/v0.9.8/results/torch2fmodel/0.9.8/cuda.json). The signs in
 the envelope change and the modulation difference still differ between devices, and they
 no longer reach the gradient.
 

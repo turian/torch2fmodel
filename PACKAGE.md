@@ -7,6 +7,12 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
+**We match McGill's program, its limits included, and fix only plain faults such as crashes.** One of the
+two features skips the first 0.512 s, so from 0.9.9 on we give a `ShortClipWarning` below 2 seconds. Sound
+above 18 kHz does not count. Reversed polarity, noise before the reference's first sound or after its last, very quiet
+audio, and anything against a silent reference can score 100. The README lists
+[the good, the bad and the ugly](https://github.com/turian/torch2fmodel#readme).
+
 **In 0.9.9, a `TwoFModel` copied inside `torch.func.functionalize` keeps the right
 totals.** Up to 0.9.8, `copy.deepcopy(metric)`, `metric.clone()` and
 `metric.state_dict()` held arbitrary totals there, usually without an error. If a metric
@@ -105,7 +111,7 @@ scores, features, and reference-activity coverage, use keyword-only
 import torch
 import torch2fmodel as twof
 
-samples = torch.arange(32768, dtype=torch.float64)
+samples = torch.arange(96_000, dtype=torch.float64)
 target = (12000 * torch.sin(2 * torch.pi * 440 * samples / 48000)).round() / 32768
 preds = (0.7 * target).requires_grad_()
 details, coverage = twof.two_f_model_details(
@@ -292,16 +298,11 @@ complementary losses instead of optimizing torch2fmodel standalone.
 `torch2fmodel.experimental.two_f_model_details_straight_through` offers that
 estimator as an explicit option. It returns the same scores with a surrogate
 gradient, which is not the derivative of the score. It arrived in
-0.9.7. On 15 held-out ODAQ originals,
-[it raised waveform SNR by 0.40 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
-(95% interval 0.20 to 0.57). That advantage showed only on synthetic damage. On
-ODAQ damage (coding artifacts and dialogue separation) it was inconclusive.
-Larger steps may explain some or all of it, because we tuned the two gradients
-separately and they chose 3e-4, the largest rate we tried, and 1e-4. Overall the
-option did not improve on a plain multi-resolution STFT loss, alone or combined.
-In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
-The experiment gave samples above 32767/32768 an inward gradient. The option now
-gives them zero, and we have not repeated the experiment.
+0.9.7. On 400 held-out FSD50K recordings,
+[it raised waveform SNR by only 0.16 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/fsd50k.md)
+(98.75% interval 0.11 to 0.19), and by 0.06 dB less on MP3, AAC and Opus.
+It was not shown to improve a multi-resolution STFT loss either.
+In 17% of its runs the 2f score rose while SNR fell, against 9% with the released gradient. We ran no listening test.
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support

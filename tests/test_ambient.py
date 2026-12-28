@@ -1,4 +1,5 @@
 """Ambient process state: settings that must not change a score, and state a call must not change."""
+import ast
 import gc
 import itertools
 import math
@@ -7,6 +8,7 @@ import sys
 import unittest
 import warnings
 from contextlib import nullcontext
+from pathlib import Path
 
 import torch
 
@@ -175,18 +177,35 @@ class AmbientState(unittest.TestCase):
             for stop in itertools.count(1):
                 with context():
                     entry = modes()
+                    # A no_grad that the traceback keeps alive shows only when released in here.
+                    _, kept = run(stop)
+                    kept = None
+                    gc.collect(0)
+                    released = modes()
                     seen, kept = run(stop)
                     inside = modes()
                 if seen < stop:
                     break
                 with self.subTest(context=context.__name__, stop=stop):
                     self.assertIsNotNone(kept)
-                    self.assertEqual(inside, entry)
+                    self.assertEqual((released, inside), (entry, entry))
                     self.assertEqual(modes(), (False, True))
                     kept = None
                     gc.collect()
                     self.assertEqual(modes(), (False, True))
             self.assertGreater(stop, 50)  # The sweep reached inside the table build.
+
+    def test_every_table_builder_leaves_inference_mode_first(self):
+        # A builder that forgets would cache inference tensors, which no later backward pass can save.
+        builders = 0
+        for path in Path(twof.__file__).parent.glob("*.py"):
+            for node in ast.walk(ast.parse(path.read_text())):
+                if isinstance(node, ast.With):
+                    entered = [ast.unparse(item.context_expr) for item in node.items]
+                    if "_building_table()" in entered:
+                        builders += 1
+                        self.assertEqual(entered[:2], ["_exit_inference()", "_building_table()"], path.name)
+        self.assertGreater(builders, 4)
 
     def test_fresh_interpreter_import_and_single_threads(self):
         # Inter-op thread count (which can only be set before parallel work) and process-state

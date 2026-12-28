@@ -1,4 +1,5 @@
-"""Characterize errors that the scorer cannot see: out-of-band tones, polarity and hop phase.
+"""Characterize errors that the scorer cannot see, or counts less: out-of-band tones, polarity, hop phase
+and the first half second.
 
 These pin values measured on torch2fmodel for the historical model. McGill gives
 the same scores on PCM16 copies (experiments/blind-spots). The model analyzes
@@ -6,6 +7,8 @@ the same scores on PCM16 copies (experiments/blind-spots). The model analyzes
 behavior; see https://github.com/turian/torch2fmodel/issues/325.
 """
 import math
+from pathlib import Path
+import runpy
 import unittest
 
 import torch
@@ -18,6 +21,7 @@ try:
 except ModuleNotFoundError:
     from tests.test_metamorphic import assert_decision_margins
 
+replay = runpy.run_path(str(Path(__file__).resolve().parents[1] / "experiments/blind-spots/replay.py"))
 T = 48000  # One second engages the 24-frame modulation delay.
 IDENTITY_RAW = 118.53089282462454  # Raw score with both features exactly zero.
 
@@ -122,6 +126,63 @@ class BandLimits(unittest.TestCase):
         scores = two_f_model(preds, target)
         torch.testing.assert_close(scores[0], two_f_model(y, x), rtol=0, atol=4e-8)
         self.assertGreater((scores.max() - scores.min()).item(), 0.25)
+
+    def test_the_first_half_second_moves_only_one_feature(self):
+        # AvgModDiff1B skips 24 frames, so it misses a flaw in 0.05-0.45 s and counts the same flaw in
+        # 0.55-0.95 s. ADBB sees both. A lead-in of 24 silent frames uses up the skip and evens them out.
+        rows = replay["half_second_pairs"](self.x)
+        found = {}
+        for name, preds, target, _ in rows:
+            found[name] = twof.two_f_model_details(reference=target, degraded=preds)
+        early = [name for name in found if name.startswith("early")]
+        self.assertEqual(len(early), 6)
+        for name in early:
+            first, last = found[name], found[name.replace("early", "late")]
+            with self.subTest(name):
+                self.assertLess((first.adb_b - last.adb_b).abs().item(), 0.2)
+                self.assertGreater(last.avg_mod_diff_1b.item(), 10)
+                ratio = (first.avg_mod_diff_1b / last.avg_mod_diff_1b).item()
+                if "lead-in" in name:
+                    self.assertTrue(0.8 < ratio < 1.25, ratio)
+                    self.assertLess((first.raw - last.raw).abs().item(), 5)
+                else:
+                    self.assertLess(ratio, 0.005)  # Smoothing carries a trace into frame 24.
+                    self.assertGreater((first.raw - last.raw).item(), 10)
+
+    def test_noise_before_the_reference_and_quiet_audio_score_100(self):
+        # Neither shows in the coverage fields or in require_score(). Each has a control that scores far lower.
+        noise = torch.rand(T, generator=torch.Generator().manual_seed(3), dtype=torch.float64) - 0.5
+        target = torch.nn.functional.pad(self.x, (T, 0))
+        for stop, low, high in ((T // 2, 100, 100), (T, 0, 50)):
+            preds = target.clone()
+            preds[:stop] += noise[:stop]
+            details, coverage = twof.two_f_model_details(reference=target, degraded=preds, return_coverage=True)
+            self.assertTrue(low <= details.require_score().item() <= high, details.clipped)
+            self.assertEqual(coverage.unexamined_prediction_energy.item(), 0)
+        noise = torch.randn(T, generator=torch.Generator().manual_seed(5), dtype=torch.float64)
+        noise *= 0.1 * self.x.square().mean().sqrt() / noise.square().mean().sqrt()
+        for level, low, high in ((-63, 100, 100), (-15, 0, 60)):
+            gain = 10 ** (level / 20) / self.x.square().mean().sqrt()
+            details = twof.two_f_model_details(reference=self.x * gain, degraded=(self.x + noise) * gain)
+            self.assertTrue(low <= details.require_score().item() <= high, details.clipped)
+
+    def test_a_wrong_100_can_have_a_high_signal_to_noise_ratio(self):
+        # So the ratio does not show every quiet clip or every early noise. A higher level does show the quiet clip.
+        tone = torch.sin(2 * math.pi * 1000 * torch.arange(T, dtype=torch.float64) / 48000)
+        tone /= tone.square().mean().sqrt()
+        noise = torch.randn(T, generator=torch.Generator().manual_seed(5), dtype=torch.float64)
+        noise *= 10 ** (-30 / 20) / noise.square().mean().sqrt()
+        for level, low, high in ((-51, 100, 100), (-15, 0, 20)):
+            gain = 10 ** (level / 20)
+            score = two_f_model((tone + noise) * gain, tone * gain).item()
+            self.assertTrue(low <= score <= high, score)
+        target = torch.nn.functional.pad(self.x, (T, 0))
+        preds = target.clone()
+        preds[:T // 2] += 1e-3 * noise[:T // 2] / noise.square().mean().sqrt()
+        ratio = 10 * math.log10(target.square().sum() / (preds - target).square().sum())
+        self.assertGreater(ratio, 45)
+        self.assertEqual(two_f_model(preds, target).item(), 100)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,4 +1,4 @@
-"""Check the straight-through surrogate gradient against the experiment that supports it.
+"""Check the straight-through surrogate gradient against the experiment that defined it.
 
 https://github.com/turian/torch2fmodel/issues/550
 """

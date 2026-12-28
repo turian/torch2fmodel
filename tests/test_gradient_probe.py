@@ -10,6 +10,8 @@ import types
 import unittest
 from unittest.mock import patch
 
+import torch
+
 from torch2fmodel import batch
 
 EXPERIMENTS = Path(__file__).resolve().parents[1] / "experiments" / "batch"
@@ -59,6 +61,16 @@ class TiledProbeTests(unittest.TestCase):
         with self.plant_in_tiles(lambda es, filtered, state: (es ** 1.001, filtered, state)), \
                 self.assertRaisesRegex(ValueError, "branch-stable steps"):
             probe.sweep(reference, test, 0, baseline, slope)
+
+    def test_a_changed_sign_excuses_no_sustained_difference(self):
+        gradients = {name: torch.full((2, 4), 1e-3, dtype=torch.float64) for name in ("AvgModDiff1B", "ADBB", "raw")}
+        signs = {name: {} for name in ("modulation difference", "envelope change", "signed dB")}
+        probe.sustained_gate(gradients, gradients, signs)
+        for name in gradients:
+            # Far more than the comparison allows, and still below the ceiling for one element.
+            moved = {**gradients, name: gradients[name] + 1e-6}
+            with self.subTest(name), self.assertRaisesRegex(ValueError, f"{name} gradient changed"):
+                probe.sustained_gate(gradients, moved, signs)
 
     def test_each_feature_gradient_of_the_ordinary_call_is_checked(self):
         reference, test = probe.asymmetric()

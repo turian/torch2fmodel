@@ -23,7 +23,7 @@ import torch2fmodel as twof
 FS = 48_000
 
 
-def make_dataset(samples: int = 4096) -> tuple[torch.Tensor, torch.Tensor]:
+def make_dataset(samples: int = 2 * FS) -> tuple[torch.Tensor, torch.Tensor]:
     """Return 5 aligned stereo pairs [5, 2, T] including one silent-reference pair."""
     t = torch.arange(samples, dtype=torch.float32) / FS
     base_l = 0.25 * torch.sin(2.0 * torch.pi * 440.0 * t)
@@ -46,6 +46,7 @@ def run_rank(rank: int, world_size: int, *, store_path: str | None = None) -> fl
         )
     torch.set_num_threads(1)
     if store_path is not None:
+        device = torch.device("cpu")
         store = dist.FileStore(store_path, world_size)
         dist.init_process_group(
             backend="gloo",
@@ -56,14 +57,14 @@ def run_rank(rank: int, world_size: int, *, store_path: str | None = None) -> fl
         )
     else:
         backend = "nccl" if torch.cuda.is_available() else "gloo"
+        if backend == "nccl":
+            device = torch.device("cuda", int(os.environ.get("LOCAL_RANK", rank)))
+            torch.cuda.set_device(device)
+        else:
+            device = torch.device("cpu")
         dist.init_process_group(backend=backend)
 
     try:
-        device = (
-            torch.device("cuda", int(os.environ.get("LOCAL_RANK", rank)))
-            if dist.get_backend() == "nccl"
-            else torch.device("cpu")
-        )
         preds, target = make_dataset()
         # Deliberately uneven split across ranks (rank 0 gets 2 pairs, rank 1 gets 3).
         if world_size == 2:
@@ -119,12 +120,15 @@ def main() -> None:
     cmd = [sys.executable, *(["-I"] if sys.flags.isolated else [])]
     with tempfile.TemporaryDirectory() as work:
         store_path = os.path.join(work, "dist_eval_store")
-        procs = [
-            subprocess.Popen([*cmd, script, "--worker", str(rank), store_path], env=env)
-            for rank in range(2)
-        ]
+        procs: list[subprocess.Popen[bytes]] = []
         try:
+            for rank in range(2):
+                procs.append(
+                    subprocess.Popen([*cmd, script, "--worker", str(rank), store_path], env=env)
+                )
             codes = [proc.wait(timeout=60) for proc in procs]
+            if any(code != 0 for code in codes):
+                raise SystemExit(f"Distributed worker exited non-zero: {codes}")
         finally:
             for proc in procs:
                 if proc.poll() is None:
@@ -135,9 +139,7 @@ def main() -> None:
                         proc.wait(timeout=5)
                     except subprocess.TimeoutExpired:
                         proc.kill()
-                        proc.wait()
-        if any(code != 0 for code in codes):
-            raise SystemExit(f"Distributed worker exited non-zero: {codes}")
+                        proc.wait(timeout=5)
 
 
 if __name__ == "__main__":

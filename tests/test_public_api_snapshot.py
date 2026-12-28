@@ -8,6 +8,7 @@ import importlib.util
 import inspect
 import math
 from io import StringIO
+import os
 from pathlib import Path
 import re
 import runpy
@@ -28,6 +29,7 @@ HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 EXPECTED_ALL = [
+    "ShortClipWarning",
     "TwoFModel",
     "TwoFModelDetails",
     "two_f_model",
@@ -156,6 +158,8 @@ class PublicApiSnapshot(unittest.TestCase):
             [(name, pos_or_kw, empty) for name in twof.TwoFModelDetails._fields],
         )
 
+        self.assertEqual(twof.ShortClipWarning.__mro__[1], UserWarning)
+
         if HAS_TORCHMETRICS:
             cls = twof.TwoFModel
             self.assertIs(cls.higher_is_better, True)
@@ -202,11 +206,7 @@ class PublicApiSnapshot(unittest.TestCase):
                 ],
             )
 
-    def test_details_fields_and_helpers(self):
-        self.assertEqual(twof.TwoFModelDetails._fields, (
-            "raw", "clipped", "avg_mod_diff_1b", "adb_b", "active_frames",
-            "has_active_reference",
-        ))
+    def test_details_helpers(self):
         self_param = [("self", inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.empty)]
         self.assertEqual(_sig_spec(twof.TwoFModelDetails.require_score), self_param)
         for name in ("profile", "score_or_nan"):
@@ -695,6 +695,44 @@ class RunnableExamplesSmoke(unittest.TestCase):
             f"distributed_eval.py failed\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}",
         )
         self.assertIn("Distributed active-reference 2f mean (2 ranks):", result.stdout)
+
+    @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+    def test_distributed_eval_sets_cuda_device_before_nccl_init(self):
+        ns = runpy.run_path(str(REPO_ROOT / "examples/distributed_eval.py"), run_name="distributed_eval_test")
+        events: list[tuple[str, object]] = []
+
+        class _StopAfterInit(RuntimeError):
+            pass
+
+        def fake_set_device(device: torch.device) -> None:
+            events.append(("set_device", device))
+
+        def fake_init_process_group(*, backend: str) -> None:
+            events.append(("init_process_group", backend))
+            raise _StopAfterInit()
+
+        original_threads = torch.get_num_threads()
+        try:
+            with (
+                patch.dict(os.environ, {"LOCAL_RANK": "3"}),
+                patch.object(torch.cuda, "is_available", return_value=True),
+                patch.object(torch.cuda, "set_device", side_effect=fake_set_device),
+                patch.object(dist, "init_process_group", side_effect=fake_init_process_group),
+                self.assertRaises(_StopAfterInit),
+            ):
+                ns["run_rank"](1, 2)
+        finally:
+            torch.set_num_threads(original_threads)
+
+        self.assertEqual(torch.get_num_threads(), original_threads)
+
+        self.assertEqual(
+            events,
+            [
+                ("set_device", torch.device("cuda", 3)),
+                ("init_process_group", "nccl"),
+            ],
+        )
 
 
 def _score_or_nan(degraded, reference, **kwargs):

@@ -3,6 +3,7 @@ import argparse
 from array import array
 import errno
 import os
+from pathlib import Path
 import stat
 import struct
 import sys
@@ -14,22 +15,20 @@ _SENTINEL_SIZE = 0xFFFFFFFF
 _WAVE_FORMAT_PCM = 1
 _WAVE_FORMAT_EXTENSIBLE = 0xFFFE
 _PCM_SUBFORMAT = bytes.fromhex("0100000000001000800000aa00389b71")
+_SAMPLE_RATE = 48_000
 _MAX_FILE_BYTES = 512 * 1024 * 1024
 
 
-def _format_chunk_id(chunk_id):
+def _format_chunk_id(chunk_id: bytes) -> str:
     if all(0x20 <= byte <= 0x7E for byte in chunk_id):
         return chunk_id.decode("ascii")
     return "0x" + chunk_id.hex()
 
 
-def _read_regular_bytes(path):
-    """Read raw bytes from a regular, non-symlink file up to _MAX_FILE_BYTES.
+def _read_regular_bytes(path: Path | str) -> bytes:
+    """Read raw bytes from a regular, non-symlink file without following a final symlink.
 
-    Uses os.lstat, POSIX O_NOFOLLOW | O_NONBLOCK when available, os.fstat, and
-    a bounded read. We check only the final path component for symlinks.
     Windows lacks O_NOFOLLOW, so only os.lstat rejects a symlink there.
-    os.fstat rechecks regular-file status and size after opening.
     """
     lstat = os.lstat(path)
     if stat.S_ISLNK(lstat.st_mode):
@@ -68,7 +67,8 @@ def _read_regular_bytes(path):
     return raw
 
 
-def read_pcm(path):
+def _read_pcm16_samples(path: Path | str) -> tuple[array, int]:
+    """Return the interleaved samples and the channel count, or refuse the file."""
     raw = _read_regular_bytes(path)
     size = len(raw)
     if size == 0:
@@ -90,9 +90,9 @@ def read_pcm(path):
 
     view = memoryview(raw)
     offset = 12
-    fmt = None
-    data = None
-    fact_samples = None
+    fmt: tuple[int, int] | None = None
+    data: memoryview | None = None
+    fact_samples: int | None = None
     while offset < size:
         if size - offset < 8:
             raise ValueError(f"{path}: truncated chunk header at byte {offset}")
@@ -143,13 +143,10 @@ def read_pcm(path):
                     format_tag = _WAVE_FORMAT_PCM
             elif format_tag == _WAVE_FORMAT_PCM and chunk_size not in (16, 18):
                 raise ValueError(f"{path}: invalid fmt chunk size {chunk_size}")
-            if (
-                format_tag != _WAVE_FORMAT_PCM
-                or sample_rate != 48000
-                or channels not in (1, 2)
-                or bits_per_sample != 16
-            ):
-                raise ValueError(f"{path}: expected 48 kHz mono or stereo PCM16")
+            if format_tag != _WAVE_FORMAT_PCM or channels not in (1, 2) or bits_per_sample != 16:
+                raise ValueError(f"{path}: expected uncompressed mono or stereo PCM16")
+            if sample_rate != _SAMPLE_RATE:
+                raise ValueError(f"{path}: expected {_SAMPLE_RATE} Hz")
             if chunk_size == 18 and struct.unpack_from("<H", payload, 16)[0] != 0:
                 raise ValueError(f"{path}: non-zero cbSize in PCM fmt chunk")
             expected_block_align = channels * 2
@@ -183,13 +180,13 @@ def read_pcm(path):
     if data is None:
         raise ValueError(f"{path}: missing data chunk")
     channels, block_align = fmt
-    if len(data) == 0:
-        raise ValueError(f"{path}: empty WAV data chunk (0 samples)")
     if len(data) % block_align != 0:
         raise ValueError(
-            f"{path}: partial audio frame (data length {len(data)} not divisible by block_align {block_align})"
+            f"{path}: incomplete PCM16 frame (data length {len(data)} not divisible by block_align {block_align})"
         )
     frames = len(data) // block_align
+    if frames == 0:
+        raise ValueError(f"{path}: empty WAV data chunk (0 samples)")
     if fact_samples is not None and fact_samples != frames:
         raise ValueError(
             f"{path}: fact chunk declares {fact_samples} frames, data chunk has {frames}"
@@ -199,6 +196,11 @@ def read_pcm(path):
     samples.frombytes(data)
     if sys.byteorder != "little":
         samples.byteswap()
+    return samples, channels
+
+
+def read_pcm(path: Path | str) -> torch.Tensor:
+    samples, channels = _read_pcm16_samples(path)
     return torch.tensor(samples, dtype=torch.int16).reshape(-1, channels).T
 
 
@@ -214,7 +216,7 @@ def main():
         details = twof.two_f_model_details(
             reference=reference,
             degraded=degraded,
-            fs=48_000,
+            fs=_SAMPLE_RATE,
             channel_dim=0,
         )
     count = details.active_frames.item()

@@ -250,7 +250,6 @@ def vector(record, fixture, active):
     if fixture == 'asymmetric':
         require(not changes, 'Asymmetric branch mismatch')
         return
-    # Preserve an explained sustained tie as a full-vector FAIL, never relabel it PASS.
     allowed = {'modulation difference': [64, 2, 109], 'envelope change': [64, 2, 2, 109],
                'signed dB': [63, 2, 109]}
     require(changes.keys() <= allowed.keys(), 'Unexpected sustained branch mismatch')
@@ -261,9 +260,8 @@ def vector(record, fixture, active):
         a, b = number(change['baseline']), number(change['other'])
         require((a > 0) != (b > 0) or (name != 'signed dB' and (a < 0) != (b < 0)),
                 'Branch witness did not change decision')
-    if failed:
-        require(metrics['AvgModDiff1B']['failed'] and changes.keys() & {'modulation difference', 'envelope change'},
-                'Unexplained sustained raw-gradient difference')
+    # A sign that rounding decides has a zero derivative, so a changed sign excuses no difference.
+    require(not failed and not metrics['AvgModDiff1B']['failed'], 'Sustained gradient changed')
 
 
 def cross_chunk(record):

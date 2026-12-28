@@ -43,9 +43,12 @@ _FRESH_INSTALLS = {
     "experiments/cuda/pypi_check.py":
         'pip_install(f"torch2fmodel[metrics]=={args.version}", force_build=True)',
 }
-# Installers also ship as pip3, pip3.12 and pip-3.12.
-_PIP = r"pip(?:-?\d+(?:\.\d+)*)?"
-_INLINE_PIP_INSTALL_RE = re.compile(rf"\b{_PIP}\s+install\b")
+# Installers also ship as pip3, pip3.12, pip-3.12, pip3.13t and pip.exe.
+_PIP = r"pip(?:-?\d+(?:\.\d+)*t?)?(?:\.exe)?"
+# Options, or a part that we cannot read, may stand between pip and install. The group is lazy,
+# so that a later word "install" cannot hide what follows the first one.
+_INLINE_PIP_INSTALL_RE = re.compile(
+    rf"\b{_PIP}(?:\s+(?:-|[^\s;&|]*\{{dynamic\}})[^;&|\n]*?)??\s+install\b")
 _INLINE_PIP_STOP_RE = re.compile(r"(?:&&|\|\||[;\n])")
 _PIP_VALUE_FLAGS = frozenset({
     "-i", "--index-url", "--extra-index-url", "--python",
@@ -232,10 +235,13 @@ def _check_inline_pip_string(value, filename, *, joined=False):
 
 
 def _package_join(node, declared):
-    return (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
-            and node.func.attr == "join" and isinstance(node.func.value, ast.Constant)
-            and node.func.value.value == " " and not node.keywords and len(node.args) == 1
-            and isinstance(node.args[0], ast.Name) and node.args[0].id in declared)
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr == "join" and not node.keywords and len(node.args) == 1
+            and isinstance(node.args[0], ast.Name) and node.args[0].id in declared):
+        return False
+    receiver = node.func.value
+    return ((isinstance(receiver, ast.Constant) and receiver.value == " ")
+            or (isinstance(receiver, ast.Name) and receiver.id == "shlex"))
 
 
 def _added_terms(node):
@@ -263,7 +269,7 @@ def _check_pip_argv(items, filename):
     words = [item.value if isinstance(item, ast.Constant) and isinstance(item.value, str)
              else None for item in items]
     for i, word in enumerate(words):
-        if word and re.fullmatch(_PIP, word.rsplit("/", 1)[-1]):
+        if word and re.fullmatch(_PIP, re.split(r"[/\\]", word)[-1]):
             require("install" not in words[i+1:], f"Un-audited pip-install argv in {filename}")
 
 
@@ -547,7 +553,9 @@ def inventory(root):
                     actions.add((repository_lower, commit))
                     if repository_lower == "astral-sh/setup-uv":
                         require_setup_uv_checksum(step, job, filename)
-                        packages.add(("PyPI", "uv", step["with"]["version"]))
+                        version = step["with"].get("version")
+                        require(isinstance(version, str) and bool(version), f"Missing setup-uv version in {filename}")
+                        packages.add(("PyPI", "uv", version))
             packages.update(("PyPI", name.lower(), v) for name, v in re.findall(r"--with ([\w-]+)==([\w.]+)", text))
         elif path.suffix == ".py" and not filename.startswith(("tests/", "scripts/test_")):
             packages.update(extract_script_packages(

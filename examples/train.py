@@ -14,7 +14,7 @@ import torch2fmodel as twof
 FS = 48_000
 
 
-def run_training_demo(steps: int = 6, samples: int = 32_768) -> dict[str, float]:
+def run_training_demo(steps: int = 6, samples: int = 2 * FS) -> dict[str, float]:
     """Optimize a residual-interference suppression weight on a 48 kHz tone."""
     t = torch.arange(samples, dtype=torch.float64) / FS
     target = 0.25 * torch.sin(2.0 * torch.pi * 440.0 * t)

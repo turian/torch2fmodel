@@ -516,7 +516,7 @@ class TwoFModel(Metric):
     def __setstate__(self, state: dict[str, Any]) -> None:
         super().__setstate__(state)
         # A subclass that builds its own state gets copies tied to an active grad or jvp.
-        for values in (self.__dict__, self._defaults):
+        for values in (self.__dict__, self._defaults, self.__dict__.get("_cache") or {}):
             for name in (*self._defaults, "_computed", "_forward_cache"):
                 if name in values:
                     values[name] = _unwrapped(values[name])
@@ -545,7 +545,7 @@ class TwoFModel(Metric):
     def _copy_state_dict(self) -> dict[str, Any]:
         # A snapshot must hold the current totals. Selective checkpointing would
         # otherwise answer a recomputation's clone with the forward pass's copy.
-        # PyTorch 2.8 and 2.9 cannot compile a load if the device guard comes first.
+        # PyTorch 2.4.0 to 2.9.0 cannot compile a load if the device guard comes first.
         with _outside_selective_checkpoint(), _exit_inference(), _cuda_device_guard(self.sum_score.device):
             return super()._copy_state_dict()
 
