@@ -284,16 +284,11 @@ complementary losses instead of optimizing torch2fmodel standalone.
 `torch2fmodel.experimental.two_f_model_details_straight_through` offers that
 estimator as an explicit option. It returns the same scores with a surrogate
 gradient, which is not the derivative of the score. It arrived in
-0.9.7. On 15 held-out ODAQ originals,
-[it raised waveform SNR by 0.40 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
-(95% interval 0.20 to 0.57). That advantage showed only on synthetic damage. On
-ODAQ damage (coding artifacts and dialogue separation) it was inconclusive.
-Larger steps may explain some or all of it, because we tuned the two gradients
-separately and they chose 3e-4, the largest rate we tried, and 1e-4. Overall the
-option did not improve on a plain multi-resolution STFT loss, alone or combined.
-In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
-The experiment gave samples above 32767/32768 an inward gradient. The option now
-gives them zero, and we have not repeated the experiment.
+0.9.7. On 400 held-out FSD50K recordings,
+[it raised waveform SNR by only 0.16 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/fsd50k.md)
+(98.75% interval 0.11 to 0.19), and by 0.06 dB less on MP3, AAC and Opus.
+It was not shown to improve a multi-resolution STFT loss either.
+In 17% of runs the 2f score rose while SNR fell. We ran no listening test.
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support
