@@ -36,7 +36,7 @@ DEVICES = {
     "H100!": (("NVIDIA H100 80GB HBM3", "NVIDIA H100 PCIe"), 77, 81),
     "H200": (("NVIDIA H200",), 137, 142),
     "B200": (("NVIDIA B200",), 176, 192),
-    "B300": (("NVIDIA B300 SXM6 AC",), 264, 288),
+    "B300": (("NVIDIA B300 SXM6 AC", "NVIDIA B300 SXM6 PC"), 264, 288),
     "RTX-PRO-6000": (("NVIDIA RTX PRO 6000 Blackwell Server Edition",), 93, 96),
 }
 

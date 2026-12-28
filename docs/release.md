@@ -137,7 +137,7 @@ Public releases require ODAQ evidence through one of two enforced paths.
    `results/torch2fmodel/X.Y.Z/` alongside `record.sha256`, and pass
    `odaq_receipt_ref=<verify2fmodel_commit_sha>:<odaq_json_sha256>` to
    `publish.yml` (and `--odaq-receipt-ref` to `scripts/release.py`).
-   We used this path for 0.9.7 and 0.9.8, in about 42 minutes each on a devbox.
+   We used this path for 0.9.7, 0.9.8 and 0.9.9, in 42 to 43 minutes each on a devbox.
 2. **Hosted ODAQ fallback (`include_odaq=true`).** The hosted job in
    `release-qualification.yml` remains available if no devbox can run the
    comparison. For the final public handoff without `odaq_receipt_ref`, both
@@ -147,7 +147,7 @@ Public releases require ODAQ evidence through one of two enforced paths.
 ```sh
 set -euo pipefail
 repo=turian/torch2fmodel
-version=${next_version:?approved patch version, e.g. 0.9.9}
+version=${next_version:?approved patch version, e.g. 0.9.10}
 tag=v$version
 test "$(git rev-parse HEAD)" = "${commit:?reviewed Torch SHA}"
 test -z "$(git status --porcelain)"
@@ -440,6 +440,12 @@ accepts no substitute device. The launcher also offers `H100!`, and the list
 tolerates an H100 or an 80 GB A100 with a warning, but neither completes a
 release record.
 
+**Modal may give us another B300.** Four runs for 0.9.9 received a card named
+`NVIDIA B300 SXM6 PC`, with the same memory, and our probe stopped at the name.
+The probe now accepts both names. **Nothing has been measured on the PC card:** no comparison ran there.
+The shared list and the reader still name only the AC card, so a run on the PC card
+gives us a log but does not fill the `B300` row. We report it and run the row again.
+
 We run all eight rows from the reviewed checkout, with the Modal SDK login
 set up. The launcher attempts every row once, one sandbox of at most 300
 seconds each. It saves each row's output to `<GPU>.log` in the `--logs`
@@ -474,7 +480,7 @@ These commands do not complete the [shared release matrix](https://github.com/tu
 and we report each gap with the release.
 
 - The `cuda.json` reader on verify2fmodel's `main` accepts the 0.9.5 through
-  0.9.8 archives and any later `X.Y.Z` release. For a later release its two-device
+  0.9.9 archives and any later `X.Y.Z` release. For a later release its two-device
   entry takes the isolation probe's result from two L40S, with at least 18
   passing tests, and pins that runtime, including driver 620.70.10. A run on
   another driver does not fill the entry.
@@ -518,7 +524,9 @@ For public releases check export clearance, independent review, the recorded
 off-GitHub `results/torch2fmodel/X.Y.Z/odaq.json` receipt in verify2fmodel,
 and both verify2fmodel proof receipts at the final `verify_release` SHA. Stop
 on any failed or missing required gate. After approval of the targets, notes
-and hashes, recheck the live qualification and push the Torch tag first. On
+and hashes, recheck the live qualification and push the Torch tag first.
+**The order is our tag, then the verifier's release check on its `main`, then the
+verifier's tag.** That check looks for our tag and fails until it exists. On
 interruption, verify existing targets and resume only missing steps. Never
 replace a tag. Write the approved tag message to a file first, including any
 notable release and verification timings. We pass `--cleanup=whitespace` because
@@ -535,8 +543,8 @@ git push "https://github.com/$repo.git" "refs/tags/$tag"
 test "$commit" = "$(gh api "repos/$repo/commits/refs/tags/$tag" --jq .sha)"
 ```
 
-Follow the [verifier procedure](https://github.com/turian/verify2fmodel/blob/main/docs/release.md)
-for the public Git consumer checks, annotated tag and release. Repeat from
+Follow the [verifier procedure](https://github.com/turian/verify2fmodel/blob/main/docs/release.md#check-the-merged-revision)
+for the release check, the public Git consumer checks, annotated tag and release. Repeat from
 the published tag with a valid and a wrong submission and an independent
 Lake import and proof. Keep Verify off PyPI and the workspace off crates.io.
 
@@ -616,6 +624,25 @@ gh release edit "$tag" -R "$repo" --notes-file "${notes:?approved Torch notes wi
 ```
 
 ## Check the served files
+
+**For a few minutes after an upload some PyPI servers can still answer 404 for the
+version's JSON page.** The two scripts below wait for it: the served check for about
+3 minutes, and [`pypi_check.py`](../experiments/cuda/pypi_check.py) for up to 10. Before any
+other check, such as a clean install, we wait for five 200 answers in a row.
+
+```sh
+(
+  ok=0
+  for _ in $(seq 40); do
+    code=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/torch2fmodel/$version/json")
+    if test "$code" = 200; then ok=$((ok + 1)); else ok=0; fi
+    test "$ok" -lt 5 || exit 0
+    sleep 15
+  done
+  echo "PyPI still gives no steady answer" >&2
+  exit 1
+)
+```
 
 Use the two approved hashes from qualification, independent of PyPI. Start
 with no `dist/` in this checkout. The [served check](../scripts/publish_candidate.py)
