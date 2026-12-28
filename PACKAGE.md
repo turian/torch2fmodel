@@ -7,6 +7,12 @@ When frames are retained, higher scores indicate better predicted quality
 batches, and experimental, branch-conditioned local waveform gradients with
 respect to the estimate.
 
+**We match McGill's program, its limits included, and fix only plain faults such as crashes.** One of the
+two features skips the first 0.512 s, so we give a `ShortClipWarning` below 2 seconds. Sound
+above 18 kHz does not count. Reversed polarity, noise after the reference goes quiet, and anything
+against a silent reference can score 100. The README lists
+[the good, the bad and the ugly](https://github.com/turian/torch2fmodel#the-good-the-bad-and-the-ugly).
+
 **In 0.9.8, rounding no longer decides a gradient where two values tie.** On a
 development build with the same scorer code, CPU and CUDA gradients agreed on our
 sustained test signal on all eight GPUs. A signal whose real differences lie near
@@ -97,7 +103,7 @@ scores, features, and reference-activity coverage, use keyword-only
 import torch
 import torch2fmodel as twof
 
-samples = torch.arange(32768, dtype=torch.float64)
+samples = torch.arange(96_000, dtype=torch.float64)
 target = (12000 * torch.sin(2 * torch.pi * 440 * samples / 48000)).round() / 32768
 preds = (0.7 * target).requires_grad_()
 details, coverage = twof.two_f_model_details(

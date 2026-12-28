@@ -61,7 +61,7 @@ def report(preds, target):
 
 def main():
     # Identity, wrong tone, silence, leakage, tiny target, isolated activity.
-    t = torch.arange(4410) / 44100
+    t = torch.arange(88200) / 44100
     tone = 0.25 * torch.sin(2 * torch.pi * 440 * t)
     other = 0.25 * torch.sin(2 * torch.pi * 880 * t)
     silence = torch.zeros_like(tone)

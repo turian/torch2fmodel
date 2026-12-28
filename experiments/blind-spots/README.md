@@ -31,9 +31,43 @@ MEASURED in [one GitHub Actions run](https://github.com/turian/torch2fmodel/acti
 
 The harness computes the raw score from McGill's two features with the 2020 AudioLabs formula. McGill itself does not produce a 2f score.
 
+## Does McGill also count an early flaw less?
+
+**Our half is measured and frozen. McGill's half has not run yet.** McGill's `PQavgMOVB.m` skips
+`Ndel = max (0, N500ms - Nwup)` stored frames, so `AvgModDiff1B` ignores the first 24 frames, 0.512 s, of the file. We know
+that both programs apply this rule to the same frames. We had not measured what it does to a flaw.
+
+We put the same three flaws, each 0.4 s long, at 0.05 to 0.45 s and at 0.55 to 0.95 s of the one-second reference.
+Then we repeat all six after 24,576 zeros in front of both files, which use up the skip.
+
+| Input | Our `ADBB` | Our `AvgModDiff1B` | Our raw | McGill `AvgModDiff1B` | McGill raw |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Noise at -15 dB, early | 2.4837 | 0.0455 | 51.0686 | _to fill_ | _to fill_ |
+| Noise at -15 dB, late | 2.4570 | 25.6230 | 35.6345 | _to fill_ | _to fill_ |
+| 20 Hz flutter, early | 1.6368 | 0.0078 | 74.0938 | _to fill_ | _to fill_ |
+| 20 Hz flutter, late | 1.5044 | 48.0404 | 54.9996 | _to fill_ | _to fill_ |
+| Drop of 20 dB, early | 3.1807 | 0.0366 | 32.1573 | _to fill_ | _to fill_ |
+| Drop of 20 dB, late | 3.1765 | 74.3006 | 5.8830 | _to fill_ | _to fill_ |
+| Noise after a lead-in, early | 2.4824 | 11.7151 | 42.1272 | _to fill_ | _to fill_ |
+| Noise after a lead-in, late | 2.4570 | 12.2108 | 42.5021 | _to fill_ | _to fill_ |
+| Flutter after a lead-in, early | 1.6358 | 22.0086 | 59.4876 | _to fill_ | _to fill_ |
+| Flutter after a lead-in, late | 1.5044 | 22.8939 | 62.6522 | _to fill_ | _to fill_ |
+| Drop after a lead-in, early | 3.1794 | 36.1738 | 12.3960 | _to fill_ | _to fill_ |
+| Drop after a lead-in, late | 3.1765 | 35.4083 | 12.6993 | _to fill_ | _to fill_ |
+
+- **An early flaw leaves `AvgModDiff1B` almost at 0,** its value for identical files. The rest is a trace that the smoothing
+  over time carries past the skip. The same flaw later gives 26 to 74.
+- **`ADBB` sees both.** It differs by at most 0.14 between the two places.
+- **A silent lead-in evens them out,** to within 3.2 points of raw score. It also changes the score, so it is no longer McGill's score for
+  the original file.
+
+We predict that McGill gives the same numbers within the tolerances below. MEASURED for our half on Linux x86-64 with PyTorch
+2.13.0 on CPU. McGill run: _link to fill_.
+
 ## Inputs
 
-[`replay.py`](replay.py) rebuilds 103 mono or stereo pairs from the two scripts in the issue:
+[`replay.py`](replay.py) rebuilds 115 mono or stereo pairs. Twelve are the early and late flaws above. The other 103
+come from the two scripts in the issue, and the recorded run covers only those:
 
 - the 48 added tones and offsets, and the reference against itself
 - five polarity and time-reversal pairs, and the stereo pair `[x, -x]` against `[x, x]`

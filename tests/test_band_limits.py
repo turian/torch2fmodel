@@ -1,4 +1,5 @@
-"""Characterize errors that the scorer cannot see: out-of-band tones, polarity and hop phase.
+"""Characterize errors that the scorer cannot see, or counts less: out-of-band tones, polarity, hop phase
+and the first half second.
 
 These pin values measured on torch2fmodel for the historical model. McGill gives
 the same scores on PCM16 copies (experiments/blind-spots). The model analyzes
@@ -6,6 +7,8 @@ the same scores on PCM16 copies (experiments/blind-spots). The model analyzes
 behavior; see https://github.com/turian/torch2fmodel/issues/325.
 """
 import math
+from pathlib import Path
+import runpy
 import unittest
 
 import torch
@@ -18,6 +21,7 @@ try:
 except ModuleNotFoundError:
     from tests.test_metamorphic import assert_decision_margins
 
+replay = runpy.run_path(str(Path(__file__).resolve().parents[1] / "experiments/blind-spots/replay.py"))
 T = 48000  # One second engages the 24-frame modulation delay.
 IDENTITY_RAW = 118.53089282462454  # Raw score with both features exactly zero.
 
@@ -122,6 +126,28 @@ class BandLimits(unittest.TestCase):
         scores = two_f_model(preds, target)
         torch.testing.assert_close(scores[0], two_f_model(y, x), rtol=0, atol=4e-8)
         self.assertGreater((scores.max() - scores.min()).item(), 0.25)
+
+    def test_the_first_half_second_moves_only_one_feature(self):
+        # AvgModDiff1B skips 24 frames, so it misses a flaw in 0.05-0.45 s and counts the same flaw in
+        # 0.55-0.95 s. ADBB sees both. A lead-in of 24 silent frames uses up the skip and evens them out.
+        rows = replay["half_second_pairs"](self.x)
+        found = {}
+        for name, preds, target, _ in rows:
+            found[name] = twof.two_f_model_details(reference=target, degraded=preds)
+        early = [name for name in found if name.startswith("early")]
+        self.assertEqual(len(early), 6)
+        for name in early:
+            first, last = found[name], found[name.replace("early", "late")]
+            with self.subTest(name):
+                self.assertLess((first.adb_b - last.adb_b).abs().item(), 0.2)
+                self.assertGreater(last.avg_mod_diff_1b.item(), 10)
+                ratio = (first.avg_mod_diff_1b / last.avg_mod_diff_1b).item()
+                if "lead-in" in name:
+                    self.assertTrue(0.8 < ratio < 1.25, ratio)
+                    self.assertLess((first.raw - last.raw).abs().item(), 5)
+                else:
+                    self.assertLess(ratio, 0.005)  # Smoothing carries a trace into frame 24.
+                    self.assertGreater((first.raw - last.raw).item(), 10)
 
 if __name__ == "__main__":
     unittest.main()

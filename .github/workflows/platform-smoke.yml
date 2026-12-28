@@ -219,7 +219,7 @@ jobs:
           # files then run as two halves side by side. The five patterns cover each test_*.py
           # file once.
           suite() {
-            "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "$1" -v
+            "$FLOOR_PYTHON" -I -W default -W "ignore:Short clip" -m unittest discover -s "$GITHUB_WORKSPACE/tests" -p "$1" -v
           }
           suite 'test_c*.py'
           suite 'test_m*.py'
@@ -246,4 +246,4 @@ jobs:
           assert torchmetrics.__version__ != '1.7.0', 'TorchMetrics was not upgraded'
           print('latest metrics:', torch.__version__, torchmetrics.__version__)
           "
-          "$FLOOR_PYTHON" -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+          "$FLOOR_PYTHON" -I -W default -W "ignore:Short clip" -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
