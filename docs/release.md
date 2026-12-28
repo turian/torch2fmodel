@@ -203,7 +203,7 @@ via `CANDIDATE_DIR` or `DEVBOX_DATA_DIR`. It does not require `identity.json`,
 Hugging Face Hub commit `64f2f2e7f8bc43a788d534a6c95a1372eacccf3b`
 (`turian/ODAQ-Collection`). It observes `verifier_sha`
 (`09c150afcb68505cbbd8cb1aad3158e7966f6ec2`), `observer_sha`
-(`9e9c095ec128376321f7df752b5a6d07e679cd75`) and `historical_product_sha`
+(`904aae7d8a3f5460416ad3545c662005d7a37809`) and `historical_product_sha`
 (`f22e46423100923636dc121b35275674caaffcab`) from clean git checkouts, and it
 writes canonical `schema_version: 2` `odaq.json` and `odaq.sha256` to
 `OUT_DIR` (or `DEVBOX_OUT_DIR`). Neither a prior aggregate nor a

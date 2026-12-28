@@ -136,7 +136,7 @@ or control metadata (exercised across version pins in
 candidate and **0.9.0** for the compatibility controls in
 [`verify-candidate.yml`](https://github.com/turian/verify2fmodel/blob/09c150afcb68505cbbd8cb1aad3158e7966f6ec2/.github/workflows/verify-candidate.yml)
 and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/09c150afcb68505cbbd8cb1aad3158e7966f6ec2/.github/workflows/odaq.yml).
-Both workflows use the [same observer revision](https://github.com/turian/torch2fmodel/tree/9e9c095ec128376321f7df752b5a6d07e679cd75/experiments/verification).
+Both workflows use the [same observer revision](https://github.com/turian/torch2fmodel/tree/904aae7d8a3f5460416ad3545c662005d7a37809/experiments/verification).
 The independent [metric and autograd observers](https://github.com/turian/torch2fmodel/tree/d44b8c686d53fb2654c2122bed6b43bf0580b41f/experiments/verification)
 run on the 0.9.9 candidate or the published 0.9.5 control in verifier CI.
 We also replay published PyPI **0.9.4** through **0.9.8** wheels in
