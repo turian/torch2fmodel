@@ -230,8 +230,10 @@ A reused one (`mcgill.provenance == "reused"`) qualifies **only** when verify2fm
 We pass it as `prior_fresh_odaq_version=X.Y.Z:<odaq_json_sha256>`, with the
 digest saved when that run finished. That fresh run can follow the release of its version,
 so we keep its receipt apart from the version's own record.
-The verifier requires the same observer commit on both receipts. **A new observer commit
-therefore needs a new full run** and a new retained receipt.
+The two receipts may name different observer commits. Both list the SHA-256 of every file
+that McGill's process reads (`mcgill.files_sha256`), and those must match. **A new observer
+commit therefore needs no new full run unless one of those files changed.** The refusal names
+the file. Our own receipt must still name the pinned observer commit.
 **0.9.9 needs a fresh comparison**, and no archived receipt saved its answers.
 [The verifier's guide](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#what-the-saved-answers-depend-on)
 lists what the answers depend on. For example, 24-worker or Octave 8.4.0 answers cannot be

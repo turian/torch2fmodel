@@ -285,7 +285,8 @@ requires the selected mode to match the checkout.
      calling pinned `replay_odaq --verify-receipt`. Preflight checks schema,
      verdict, version, source commit, both archive hashes, public mode and
      verifier and observer pins. Whenever `mcgill.provenance == "reused"`, it
-     also requires an earlier fresh receipt with matching `answers_sha256`.
+     also requires an earlier fresh receipt with matching `answers_sha256` and
+     `files_sha256`.
   2. The hosted `include_odaq=true` job succeeding on the same qualification
      attempt. We keep this as a fallback.
 
