@@ -234,7 +234,8 @@ The two receipts may name different observer commits. Both list the SHA-256 of e
 that McGill's process reads (`mcgill.files_sha256`), and those must match. **A new observer
 commit therefore needs no new full run unless one of those files changed.** The refusal names
 the file. Our own receipt must still name the pinned observer commit.
-**0.9.9 needs a fresh comparison**, and no archived receipt saved its answers.
+0.9.9 qualified with a fresh comparison that saved no answers. The first saved set comes from a
+later full run on the published 0.9.9 archives, so its receipt also names version 0.9.9.
 [The verifier's guide](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#what-the-saved-answers-depend-on)
 lists what the answers depend on. For example, 24-worker or Octave 8.4.0 answers cannot be
 reused on 32-worker Octave 9.4.0. Any difference stops the run. To run fresh, we take both
