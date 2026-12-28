@@ -39,7 +39,7 @@ on:
         required: false
         default: ''
       prior_fresh_odaq_version:
-        description: Optional earlier X.Y.Z version in turian/verify2fmodel at odaq_receipt_ref whose fresh ODAQ receipt shares answers_sha256 (required only when mcgill.provenance is reused)
+        description: Optional VERSION:SHA256 of the earlier fresh ODAQ receipt in results/mcgill-answers of turian/verify2fmodel at odaq_receipt_ref that shares answers_sha256 (required only when mcgill.provenance is reused)
         required: false
         default: ''
 
@@ -69,14 +69,14 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/verify2fmodel
-          ref: 196451b85876a20dd7de87c756933cdd3676f7cf
+          ref: e1bc1f938d107897760f4f14222044ca47377552
           path: .verify2fmodel-odaq-verifier
           persist-credentials: false
       - name: Build pinned replay_odaq receipt verifier
         working-directory: .verify2fmodel-odaq-verifier
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "196451b85876a20dd7de87c756933cdd3676f7cf"
+          test "$(git rev-parse HEAD)" = "e1bc1f938d107897760f4f14222044ca47377552"
           rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           rustup toolchain install "$rust" --profile minimal --no-self-update
@@ -164,7 +164,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: turian/verify2fmodel
-          ref: 196451b85876a20dd7de87c756933cdd3676f7cf
+          ref: e1bc1f938d107897760f4f14222044ca47377552
           path: .verify2fmodel-odaq-verifier
           persist-credentials: false
       - name: Build pinned replay_odaq receipt verifier
@@ -172,7 +172,7 @@ jobs:
         working-directory: .verify2fmodel-odaq-verifier
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = "196451b85876a20dd7de87c756933cdd3676f7cf"
+          test "$(git rev-parse HEAD)" = "e1bc1f938d107897760f4f14222044ca47377552"
           rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)
           [[ "$rust" =~ ^[0-9]+[.][0-9]+[.][0-9]+$ ]]
           rustup toolchain install "$rust" --profile minimal --no-self-update

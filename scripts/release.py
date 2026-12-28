@@ -126,8 +126,8 @@ if __name__ == "__main__":
                         help="COMMIT:SHA256: turian/verify2fmodel commit with off-GitHub schema-2 odaq.json and odaq.sha256, "
                              "and the SHA-256 of odaq.json saved from the devbox run")
     parser.add_argument("--prior-fresh-odaq-version", default="",
-                        help="VERSION:SHA256: earlier release whose fresh ODAQ receipt shares answers_sha256, "
-                             "and the SHA-256 recorded for it then")
+                        help="VERSION:SHA256: earlier version whose fresh ODAQ receipt in results/mcgill-answers "
+                             "shares answers_sha256, and the SHA-256 recorded for it then")
     parser.add_argument("--odaq-verifier-bin", default="",
                         help="path to pinned verify2fmodel replay_odaq binary (defaults to ODAQ_VERIFIER_BIN)")
     args = parser.parse_args()

@@ -23,7 +23,7 @@ PROJECT = "torch2fmodel"
 WORKFLOW = ".github/workflows/release-qualification.yml"
 ODAQ_JOB = "ODAQ full-reference replay / ODAQ original-driver comparison"
 ODAQ_CALLER_JOB = "ODAQ full-reference replay"
-PINNED_VERIFIER_SHA = "196451b85876a20dd7de87c756933cdd3676f7cf"
+PINNED_VERIFIER_SHA = "e1bc1f938d107897760f4f14222044ca47377552"
 PINNED_OBSERVER_SHA = "904aae7d8a3f5460416ad3545c662005d7a37809"
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -111,7 +111,7 @@ def check_receipt_sidecar(receipt_bytes, sha256_bytes, filename="odaq.json"):
     return actual
 
 
-def run_odaq_verifier(receipt_bytes, sha256_bytes, verifier_cmd):
+def run_odaq_verifier(receipt_bytes, sha256_bytes, verifier_cmd, *options):
     require(bool(verifier_cmd), "Missing pinned verify2fmodel replay_odaq verifier command")
     with tempfile.TemporaryDirectory() as tmp:
         tmp_dir = Path(tmp)
@@ -119,7 +119,8 @@ def run_odaq_verifier(receipt_bytes, sha256_bytes, verifier_cmd):
         sha256_path = tmp_dir / "odaq.sha256"
         receipt_path.write_bytes(receipt_bytes)
         sha256_path.write_bytes(sha256_bytes)
-        cmd = [*verifier_cmd, "--verify-receipt", str(receipt_path), "--receipt-sha256", str(sha256_path)]
+        cmd = [*verifier_cmd, "--verify-receipt", str(receipt_path), "--receipt-sha256", str(sha256_path),
+               *options]
         # The offline receipt check reads only its two files, so pass nothing beyond PATH.
         result = subprocess.run(cmd, capture_output=True, text=True, env={"PATH": os.environ.get("PATH", os.defpath)})
         detail = (result.stderr or result.stdout or "").strip()
@@ -212,7 +213,13 @@ def verify_odaq_receipt(receipt_bytes, sha256_bytes, *, version, source_sha, whe
                 "Prior ODAQ receipt must have mcgill.provenance == 'fresh'")
         require(prior_mcgill.get("answers_sha256") == answers_sha256,
                 "Prior fresh ODAQ receipt answers_sha256 does not match reused receipt")
-        run_odaq_verifier(prior_bytes, prior_sha_bytes, verifier_cmd)
+        files, prior_files = mcgill.get("files_sha256"), prior_mcgill.get("files_sha256")
+        require(isinstance(files, dict) and isinstance(prior_files, dict), "Missing ODAQ receipt files_sha256")
+        changed = sorted(name for name in files.keys() | prior_files.keys()
+                         if files.get(name) != prior_files.get(name))
+        require(not changed, f"McGill files changed since the prior fresh ODAQ receipt: {', '.join(changed)}")
+        # The commits that held those files may differ, so the verifier checks the files instead.
+        run_odaq_verifier(prior_bytes, prior_sha_bytes, verifier_cmd, "--saved-answers")
 
     return receipt_digest, receipt
 
@@ -229,7 +236,9 @@ def verify_off_github_odaq(odaq_receipt_ref, *, version, source_sha, wheel_sha25
     prior_ver = prior_fresh_version or None
     if prior_ver is not None:
         parse_release_version(prior_ver)
-        prior_base = f"results/{PROJECT}/{prior_ver}"
+        # This fresh run saved the reused answers. It may have followed the release of its version,
+        # whose own record cannot change, so verify2fmodel keeps it in a folder of its own.
+        prior_base = "results/mcgill-answers"
         prior_receipt = (
             fetch_verifier_file(odaq_receipt_ref, f"{prior_base}/odaq.json"),
             fetch_verifier_file(odaq_receipt_ref, f"{prior_base}/odaq.sha256"),

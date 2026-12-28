@@ -1,5 +1,6 @@
 """Positive and negative handoff controls, without any upload credentials."""
 import base64
+import copy
 from contextlib import nullcontext, redirect_stdout
 from http.client import IncompleteRead
 from io import BytesIO, StringIO
@@ -33,6 +34,46 @@ from publish_candidate import (
     verify_odaq_receipt,
     verify_off_github_odaq,
 )
+
+# The files that the pinned verifier lists in MCGILL_FILES.
+MCGILL_FILES = {
+    "experiments/first-slice/mcgill/PQtraceState.m":
+        "c97b787ec8d2664c917b40b3e19b95756c08115a00f2c5856711aa9b50456761",
+    "experiments/first-slice/mcgill/capture_reductions.m":
+        "597ea73da278fc02460c361b7c2e6a8ea2f53efd3ab97031e6e236b1a2da6ff9",
+    "experiments/first-slice/mcgill/eof.py":
+        "8a711afaf18b80239bc613b7e37926c5f0441628321bbad3c7393e7de7609ba0",
+    "experiments/first-slice/mcgill/probe.py":
+        "136af720b5c448de9119b0cc172d47c74b0e7ab56a35158af87906868358d953",
+    "experiments/first-slice/mcgill/trace.m":
+        "17846287d50c3cbeaa970a13e50191b855bba911dc7510ca51f6a9bb919ee81d",
+    "experiments/first-slice/mcgill/trace.py":
+        "e5694e810dddb1c447606bb9d280f1b94eb0ec6e82c95c9d7033ddf493dc1099",
+    "experiments/frozen-challenge/evaluate.py":
+        "a77e849e1c98b1e358307bc918c8fc56e986665a8954c388d3f760469f6c2238",
+    "experiments/frozen-challenge/inputs.py":
+        "e8235b9dd4f5349ee1ae1e47331dba0a7dc9f8766002e229032484cb3b829959",
+    "experiments/six-pairs/alternatives.py":
+        "15ab52596ba495bd68281f2365fa3c36724022d0d35b1429979fa2b2d4daaf86",
+    "experiments/six-pairs/boundary.py":
+        "b13c3fb96ed7b16a9e3c1382711a17f5a613503f5e06479e3f9992bc11f9d50d",
+    "experiments/six-pairs/compare.py":
+        "bc97fc13bdea58e177755b1e22d555945363348a3c785087604b0be6f3693d53",
+    "experiments/six-pairs/inputs.json":
+        "26ceca51b6b3509e443de5ffafcc693df76b89d08dc198f4a334906c1e0f20ab",
+    "experiments/six-pairs/mcgill_compat.m":
+        "75e022edba8c9bd99e91524a76b5122562f30a05967268432bf05d5f7dddec83",
+    "experiments/six-pairs/stage.py":
+        "8d4c5a6b488d9ef71ff1705be85257429cdf4c8431b2fde33bdd9dde3d332f8a",
+    "experiments/six-pairs/wavread.m":
+        "5365e39dc719c0a21507c90780e5300ce87912e84c19a014a65ce2699463ac07",
+    "experiments/verification/odaq_original.py":
+        "615a4476ca92bbddf81df304e245095d82c6e47dd8c8d9bed04df278f38e6182",
+    "mcgill.tar.gz":
+        "3ea1d0d6edc72ca5a13566369e011c35a485c81d72b0d4812e6025252a175b7a",
+    "reader.py":
+        "0a48b80c61e71ab6cda813679a7c699a1bc679565fdb717f8be33a63c7ee37c3",
+}
 
 
 def canonical_receipt_pair(receipt):
@@ -194,6 +235,8 @@ class Handoff(unittest.TestCase):
                 "provenance": provenance,
                 "reused_pairs": 190,
             }
+        if mcgill["answers_sha256"]:
+            mcgill |= {"answers_cpu_model": "AMD EPYC-Milan Processor", "files_sha256": dict(MCGILL_FILES)}
         return {
             "budgets": {"adb_b": 1e-09, "avg_mod_diff_1b": 1e-08, "clipped": 4e-08, "raw": 4e-08},
             "candidate": {
@@ -400,7 +443,30 @@ class Handoff(unittest.TestCase):
             run_mock.reset_mock()
             check(reused_bytes, reused_sha, prior_fresh_receipt=(prior_bytes, prior_sha),
                   prior_fresh_version=prior_ver)
-            self.assertEqual(run_mock.call_count, 2)
+            self.assertEqual(["--saved-answers" in call.args[0] for call in run_mock.call_args_list], [False, True])
+
+            # The earlier run may have used another observer commit, but not another McGill file.
+            moved = copy.deepcopy(prior_fresh)
+            moved["observer_sha"] = "1" * 40
+            moved_pair = canonical_receipt_pair(moved)
+            check(reused_bytes, reused_sha, prior_fresh_receipt=moved_pair, prior_fresh_version=prior_ver)
+            for name in MCGILL_FILES:
+                changed = copy.deepcopy(moved)
+                changed["mcgill"]["files_sha256"][name] = "0" * 64
+                with self.subTest(file=name), self.assertRaisesRegex(ValueError, f"files changed.*: {name}$"):
+                    check(reused_bytes, reused_sha, prior_fresh_receipt=canonical_receipt_pair(changed),
+                          prior_fresh_version=prior_ver)
+            unnamed = copy.deepcopy(moved)
+            del unnamed["mcgill"]["files_sha256"]
+            with self.assertRaisesRegex(ValueError, "Missing ODAQ receipt files_sha256"):
+                check(reused_bytes, reused_sha, prior_fresh_receipt=canonical_receipt_pair(unnamed),
+                      prior_fresh_version=prior_ver)
+            # This release's own receipt still needs the pinned observer commit.
+            ours_moved = copy.deepcopy(reused)
+            ours_moved["observer_sha"] = "1" * 40
+            with self.assertRaisesRegex(ValueError, "observer_sha mismatch"):
+                check(*canonical_receipt_pair(ours_moved), prior_fresh_receipt=moved_pair,
+                      prior_fresh_version=prior_ver)
 
             # The earlier fresh receipt needs its own supplied digest.
             for pin in (None, "0" * 64):
@@ -488,6 +554,42 @@ class Handoff(unittest.TestCase):
                 verify("main")
             run.assert_not_called()
 
+    def test_reused_answers_need_the_retained_fresh_receipt(self):
+        pin, prior_version = "d" * 64, self.prior_version()
+        receipt, sidecar = canonical_receipt_pair(self.make_odaq_receipt(provenance="reused", answers_sha256=pin))
+        base = f"results/{PROJECT}"
+        ours = {f"{base}/{self.version}/odaq.json": receipt, f"{base}/{self.version}/odaq.sha256": sidecar}
+
+        def at(folder, answers_sha256=pin, provenance="fresh", mode="public", more_files=()):
+            made = self.make_odaq_receipt(
+                version=prior_version, provenance=provenance, answers_sha256=answers_sha256, mode=mode)
+            made["mcgill"]["files_sha256"] |= dict(more_files)
+            prior = canonical_receipt_pair(made)
+            return prior[0], {f"{folder}/odaq.json": prior[0], f"{folder}/odaq.sha256": prior[1]}
+
+        def verify(prior, files):
+            with patch("publish_candidate.subprocess.run", side_effect=ok_subprocess_run), \
+                 patch("publish_candidate.subprocess.check_output",
+                       side_effect=verifier_repo({**ours, **files}, "identical")):
+                return verify_off_github_odaq(
+                    "9" * 40, expected_sha256=digest(receipt), version=self.version, source_sha=self.sha,
+                    wheel_sha256=self.hashes[self.names[1]], sdist_sha256=self.hashes[self.names[0]],
+                    mode="public", verifier_cmd=["fake-replay-odaq"],
+                    prior_fresh_version=prior_version, prior_fresh_sha256=digest(prior))[0]
+
+        self.assertEqual(verify(*at("results/mcgill-answers")), digest(receipt))
+        # The record of the released version did not save these answers, so it cannot vouch for them.
+        with self.assertRaises(KeyError):
+            verify(*at(f"{base}/{prior_version}"))
+        with self.assertRaisesRegex(ValueError, "answers_sha256 does not match"):
+            verify(*at("results/mcgill-answers", answers_sha256="c" * 64))
+        with self.assertRaisesRegex(ValueError, "must have mcgill.provenance == 'fresh'"):
+            verify(*at("results/mcgill-answers", provenance="reused"))
+        with self.assertRaisesRegex(ValueError, "candidate identity mismatch"):
+            verify(*at("results/mcgill-answers", mode="private"))
+        with self.assertRaisesRegex(ValueError, "changed since the prior fresh ODAQ receipt: only-there.m"):
+            verify(*at("results/mcgill-answers", more_files={"only-there.m": "a" * 64}))
+
     def test_verifier_process_gets_only_path(self):
         # Run a real child process: it fails if it can see anything beyond PATH.
         script = self.tmp / "verifier.py"
@@ -514,14 +616,15 @@ class Handoff(unittest.TestCase):
         reused_bytes, reused_sha = canonical_receipt_pair(
             self.make_odaq_receipt(provenance="reused", answers_sha256=answers_pin)
         )
-        prior_bytes, prior_sha = canonical_receipt_pair(
-            self.make_odaq_receipt(version=prior_ver, provenance="fresh", answers_sha256=answers_pin)
-        )
-        verify_odaq_receipt(reused_bytes, reused_sha, version=self.version, source_sha=self.sha,
-                            wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
-                            verifier_cmd=[verifier_bin], prior_fresh_receipt=(prior_bytes, prior_sha),
-                            prior_fresh_version=prior_ver, expected_sha256=digest(reused_bytes),
-                            prior_fresh_sha256=digest(prior_bytes))
+        # The run that saved the answers may have used an earlier observer commit.
+        for observer_sha in (PINNED_OBSERVER_SHA, "1" * 40):
+            prior_bytes, prior_sha = canonical_receipt_pair(self.make_odaq_receipt(
+                version=prior_ver, provenance="fresh", answers_sha256=answers_pin, observer_sha=observer_sha))
+            verify_odaq_receipt(reused_bytes, reused_sha, version=self.version, source_sha=self.sha,
+                                wheel_sha256=wheel_hash, sdist_sha256=sdist_hash, mode="public",
+                                verifier_cmd=[verifier_bin], prior_fresh_receipt=(prior_bytes, prior_sha),
+                                prior_fresh_version=prior_ver, expected_sha256=digest(reused_bytes),
+                                prior_fresh_sha256=digest(prior_bytes))
 
         # Even a consistent receipt and sidecar must fail with the legacy driver.
         legacy = self.make_odaq_receipt()
