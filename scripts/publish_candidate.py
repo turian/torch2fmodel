@@ -229,7 +229,9 @@ def verify_off_github_odaq(odaq_receipt_ref, *, version, source_sha, wheel_sha25
     prior_ver = prior_fresh_version or None
     if prior_ver is not None:
         parse_release_version(prior_ver)
-        prior_base = f"results/{PROJECT}/{prior_ver}"
+        # This fresh run saved the reused answers. It may have followed the release of its version,
+        # whose own record cannot change, so verify2fmodel keeps it in a folder of its own.
+        prior_base = "results/mcgill-answers"
         prior_receipt = (
             fetch_verifier_file(odaq_receipt_ref, f"{prior_base}/odaq.json"),
             fetch_verifier_file(odaq_receipt_ref, f"{prior_base}/odaq.sha256"),

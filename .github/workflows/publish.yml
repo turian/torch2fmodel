@@ -39,7 +39,7 @@ on:
         required: false
         default: ''
       prior_fresh_odaq_version:
-        description: Optional earlier X.Y.Z version in turian/verify2fmodel at odaq_receipt_ref whose fresh ODAQ receipt shares answers_sha256 (required only when mcgill.provenance is reused)
+        description: Optional VERSION:SHA256 of the earlier fresh ODAQ receipt in results/mcgill-answers of turian/verify2fmodel at odaq_receipt_ref that shares answers_sha256 (required only when mcgill.provenance is reused)
         required: false
         default: ''
 

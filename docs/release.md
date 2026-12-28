@@ -218,29 +218,25 @@ workers may hold temporary copies only. Keep these files out of Git, CI
 storage and public uploads. Check permissions and expiry before use.
 Delete the retained copy by March 16, 2027 at 11:29 a.m. Eastern.
 
-**Reused-answers policy for public promotion.** A fresh `make odaq-release`
-receipt (`mcgill.provenance == "fresh"`, 194 fresh McGill pairs, optionally
-with `ODAQ_SAVE_ANSWERS=true` to record `answers_sha256`) qualifies directly.
-A reused-answers receipt (`mcgill.provenance == "reused"`, 4 fresh Octave
-controls + 190 reused answers + all 210 torch2fmodel scalar and batch CPU
-trials, produced by `make odaq-release` with
-`ODAQ_REUSE_ANSWERS=<SHA256>`) qualifies **only** when an earlier public
-release (version below `version`) in verify2fmodel at
-`odaq_receipt_ref` has a verified passing `schema_version: 2` receipt with
+**Reused-answers policy for public promotion.** `make odaq-release` runs all 194
+McGill pairs and saves the answers in its output directory. When `stage/` holds
+`mcgill-answers.json` and `mcgill-answers.sha256`, and the pinned verifier names the same
+SHA-256, it runs 4 fresh Octave controls, reuses 190 answers and runs all 210 torch2fmodel
+scalar and batch CPU trials. A fresh receipt (`mcgill.provenance == "fresh"`) qualifies directly.
+A reused one (`mcgill.provenance == "reused"`) qualifies **only** when verify2fmodel at
+`odaq_receipt_ref` holds, in `results/mcgill-answers/`, a verified passing
+`schema_version: 2` receipt of an earlier version (below `version`) with
 `mcgill.provenance == "fresh"` and the exact same `mcgill.answers_sha256`.
 We pass it as `prior_fresh_odaq_version=X.Y.Z:<odaq_json_sha256>`, with the
-digest saved on that release's issue.
-The current verifier requires observer `904aae7d` on both receipts. Every archived
-receipt, up to 0.9.8, used an earlier observer and saved no answers.
-**0.9.9 therefore needs a fresh comparison.** `ODAQ_SAVE_ANSWERS=true` should keep the
-answers for a later release with the same pins, but **no release has used it.** On the
-octave workload devbox admits only `make odaq-release` without arguments, so it refuses
-the option there.
-Saved answers bind exact runtime versions (`python`, `torch`, `octave`,
-`ffmpeg`), `runtime.workers` and pinned verifier/observer file digests. For
-example, 24-worker or Octave 8.4.0 answers cannot be reused on 32-worker
-Octave 9.4.0. Any drift fails closed and requires a fresh `make odaq-release`
-run. `qualified-dist` expires after one day, so off-GitHub execution, receipt
+digest saved when that run finished. That fresh run can follow the release of its version,
+so we keep its receipt apart from the version's own record.
+The verifier requires the same observer commit on both receipts. **A new observer commit
+therefore needs a new full run** and a new retained receipt.
+**0.9.9 needs a fresh comparison**, and no archived receipt saved its answers.
+[The verifier's guide](https://github.com/turian/verify2fmodel/blob/main/adapters/odaq/README.md#what-the-saved-answers-depend-on)
+lists what the answers depend on. For example, 24-worker or Octave 8.4.0 answers cannot be
+reused on 32-worker Octave 9.4.0. Any difference stops the run. To run fresh, we take both
+files out of `stage/`. `qualified-dist` expires after one day, so off-GitHub execution, receipt
 commit/review in verify2fmodel, tagging and PyPI preflight must complete
 within that window. Report integrity failures separately.
 
@@ -370,12 +366,15 @@ laptop that holds the approved ODAQ copy, and check each part before we start:
 - `observers/` and `product/`: the `observer_sha` and `historical_product_sha` above, without symbolic
   links, which devbox refuses. [The verifier's guide](https://github.com/turian/verify2fmodel/blob/196451b85876a20dd7de87c756933cdd3676f7cf/docs/release.md#stage-the-inputs-for-a-devbox-replay)
   has the commands. A wrong commit stops the run after we pay for the box.
-- `extras/mcgill.tar.gz`, `reader.py` and `stage/`, unchanged from the last release.
+- `extras/mcgill.tar.gz`, `reader.py` and `stage/`, unchanged from the last release. To reuse
+  McGill's answers, `stage/` also holds the pinned `mcgill-answers.json` and `mcgill-answers.sha256`.
 
 ```sh
 # Off-GitHub 32-vCPU qualification at pinned verify2fmodel@196451b85876a20dd7de87c756933cdd3676f7cf:
-odaq_out=$(mktemp -d)/odaq  # devbox creates this directory
-# The run takes about 45 minutes, which is also devbox's default timeout.
+# A fresh run also writes McGill's private answers here, so this must be a new path inside the
+# approved owner-only application data directory. devbox creates it.
+odaq_out="${odaq_private:?approved private directory}/release-$version-output"
+# A fresh run takes about 45 minutes, which is also devbox's default timeout.
 # Run it from a verify2fmodel checkout.
 devbox run -provider hetzner -workload octave -cold -size 8xlarge -timeout 2h \
   -data-in "${odaq_in:?staged private directory}" -data-out "$odaq_out" \
@@ -386,13 +385,14 @@ echo "$odaq_sha256"  # save on the release issue now
 "${odaq_verifier_bin:?pinned replay_odaq binary}" \
   --verify-receipt "$odaq_out/odaq.json" --receipt-sha256 "$odaq_out/odaq.sha256"
 # Copy $odaq_out/odaq.json and $odaq_out/odaq.sha256 into verify2fmodel
-# results/torch2fmodel/$version/ with record.sha256. The merged commit and the saved
+# results/torch2fmodel/$version/ with record.sha256. Copy nothing else: the
+# mcgill-answers files stay private. The merged commit and the saved
 # digest form odaq_receipt_ref=<commit>:<sha256>.
 ```
 
 After off-GitHub replay, we require a fresh read of the same artifact.
-For reused answers, we set `prior_fresh_odaq_version` to the earlier fresh
-version and digest described above. For fresh answers, we leave it unset.
+For reused answers, we set `prior_fresh_odaq_version` to the version and digest of
+the retained fresh receipt described above. For fresh answers, we leave it unset.
 
 ```sh
 odaq_receipt_ref="${odaq_commit:?merged verify2fmodel SHA}:${odaq_sha256:?digest saved after the run}"

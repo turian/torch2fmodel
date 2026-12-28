@@ -488,6 +488,36 @@ class Handoff(unittest.TestCase):
                 verify("main")
             run.assert_not_called()
 
+    def test_reused_answers_need_the_retained_fresh_receipt(self):
+        pin, prior_version = "d" * 64, self.prior_version()
+        receipt, sidecar = canonical_receipt_pair(self.make_odaq_receipt(provenance="reused", answers_sha256=pin))
+        base = f"results/{PROJECT}"
+        ours = {f"{base}/{self.version}/odaq.json": receipt, f"{base}/{self.version}/odaq.sha256": sidecar}
+
+        def at(folder, answers_sha256=pin, provenance="fresh"):
+            prior = canonical_receipt_pair(self.make_odaq_receipt(
+                version=prior_version, provenance=provenance, answers_sha256=answers_sha256))
+            return prior[0], {f"{folder}/odaq.json": prior[0], f"{folder}/odaq.sha256": prior[1]}
+
+        def verify(prior, files):
+            with patch("publish_candidate.subprocess.run", side_effect=ok_subprocess_run), \
+                 patch("publish_candidate.subprocess.check_output",
+                       side_effect=verifier_repo({**ours, **files}, "identical")):
+                return verify_off_github_odaq(
+                    "9" * 40, expected_sha256=digest(receipt), version=self.version, source_sha=self.sha,
+                    wheel_sha256=self.hashes[self.names[1]], sdist_sha256=self.hashes[self.names[0]],
+                    mode="public", verifier_cmd=["fake-replay-odaq"],
+                    prior_fresh_version=prior_version, prior_fresh_sha256=digest(prior))[0]
+
+        self.assertEqual(verify(*at("results/mcgill-answers")), digest(receipt))
+        # The record of the released version did not save these answers, so it cannot vouch for them.
+        with self.assertRaises(KeyError):
+            verify(*at(f"{base}/{prior_version}"))
+        with self.assertRaisesRegex(ValueError, "answers_sha256 does not match"):
+            verify(*at("results/mcgill-answers", answers_sha256="c" * 64))
+        with self.assertRaisesRegex(ValueError, "must have mcgill.provenance == 'fresh'"):
+            verify(*at("results/mcgill-answers", provenance="reused"))
+
     def test_verifier_process_gets_only_path(self):
         # Run a real child process: it fails if it can see anything beyond PATH.
         script = self.tmp / "verifier.py"
