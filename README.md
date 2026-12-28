@@ -816,8 +816,11 @@ The score takes the absolute value of the change between frames, and an exact
 repeat sits on its kink. For a 750 Hz tone, moving the estimate by a relative
 10⁻¹² left a gradient cosine of 0.11, while the slope along gain agreed.
 From 0.9.8 on, two values within 2⁻⁴⁰ of their size count as tied, and the absolute
-value then has a zero derivative. Rounding alone no longer changes these
-gradients, but a real change of the signal above that size still can.
+value then has a zero derivative. That makes a gradient set by rounding rare, but
+it can still happen: a gap close to that limit can fall on either side of it. In 3
+of 11,589 comparisons, CPU and CUDA gradients of the same input still differed, by
+up to 2 × 10⁻², while the scores agreed. A real change of the signal above that size
+can change these gradients too.
 [Other clean tones](https://github.com/turian/torch2fmodel/issues/552) changed direction too, including harmonic and
 vibrato tones, after random noise smaller than one 16-bit step. Broadband
 noise did not. On six sine, harmonic and vibrato signals, we traced this to
@@ -871,22 +874,25 @@ cover level and Zimtohrli.
 [`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
 returns the same scores as `two_f_model_details` with a surrogate gradient that
 passes through the truncation. It is not the derivative of the score. Calling it
-does not affect the gradient of the other functions. **It arrived in 0.9.7.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md)
-in excerpts of 15 held-out ODAQ originals, with ODAQ damage (coding artifacts and dialogue
-separation) and three synthetic kinds:
+does not affect the gradient of the other functions. **It arrived in 0.9.7.**
 
-- It raised waveform SNR by 0.40 dB more than the released gradient (95%
-  interval 0.20 to 0.57) and reduced band error by 1.03 dB more.
-- The SNR advantage showed only on synthetic damage. On ODAQ damage alone, the
-  difference was inconclusive.
-- Larger steps may explain some or all of the advantage. We tuned the two gradients
-  separately. The surrogate chose 3e-4, the largest rate we tried, and the
-  released gradient 1e-4.
-- Averaged over all damage, it did not improve on a plain multi-resolution STFT
-  loss, alone or combined with it. We would start with that loss.
-- In 16% of runs the 2f score rose while SNR fell. We ran no listening test.
-- The experiment gave samples above 32767/32768 an inward gradient. The option
-  now gives them zero, and we have not repeated the experiment.
+**We found no useful advantage over the released gradient.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/fsd50k.md)
+on 400 held-out FSD50K recordings, half of the damage from MP3, AAC and Opus. Ranges are 98.75% intervals:
+
+- It raised SNR by 0.16 dB more than the released gradient (0.11 to 0.19), below the 0.3 dB that
+  we act on. On codecs alone it did slightly worse, by 0.06 dB (0.004 to 0.14).
+- It reduced band error by 0.37 dB more (0.21 to 0.52). On codecs the difference was inconclusive.
+- Adding 2f to a multi-resolution STFT loss was not shown to help. Against that loss alone, the released
+  gradient changed SNR by -0.09 dB (-0.12 to -0.06) on all damage and +0.28 dB (0.24 to 0.32) on codecs. It made
+  band error about 1 dB worse on both.
+- The straight-through one changed SNR by +0.03 dB (-0.01 to 0.07) and +0.40 dB (0.34 to 0.46). It lowered band error by
+  0.20 dB (0.12 to 0.29) and 0.43 dB (0.32 to 0.56).
+- On codecs, both combinations still lost SNR against the untouched audio, by 0.28 and 0.16 dB.
+- That STFT loss alone raised SNR by 1.01 dB on all damage, but lowered it by 0.55 dB on codecs. We
+  recommend none of these losses.
+- In 17% of runs the 2f score rose while SNR fell. We ran no listening test and trained no model.
+
+An [earlier, smaller study](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/README.md) on 15 ODAQ originals had found an advantage of 0.40 dB SNR.
 
 On `two_f_model` and `two_f_model_details`, we support `torch.func.grad`,
 `torch.func.vjp`, `torch.func.jacrev` and `torch.func.hessian`. We do not
