@@ -534,8 +534,9 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
             event = SimpleNamespace(name=name, cpu_parent=parent)
             return self.mod._unrecorded_profiler_ops([event], set(self.mod._BACKWARD_IN_PLACE))
 
-        for name in self.mod._IDLE_PROFILER_OPS:
-            self.assertEqual(missed(name, None), [], name)
+        for name in ("as_strided", "empty", "to", "detach_", "reshape", "_reshape_alias", "resolve_conj"):
+            self.assertEqual(missed(f"aten::{name}", None), [], name)
+        self.assertEqual(missed("aten::gather", None), ["aten::gather"])
         for name, _ in self.mod._BACKWARD_IN_PLACE.values():
             self.assertEqual(missed(f"aten::{name}", node), [], name)
             for parent in (None, caller):
