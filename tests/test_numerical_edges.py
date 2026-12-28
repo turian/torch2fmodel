@@ -158,7 +158,20 @@ class NumericalEdges(unittest.TestCase):
         first, = torch.autograd.grad(term(m).sum(), m, create_graph=True)
         second, = torch.autograd.grad(first.sum(), m)
         _, forward = torch.func.jvp(term, (m.detach(),), (torch.ones_like(m),))
-        for got, order in ((first, 1), (forward, 1), (second, 2)):
+
+        def reverse(m):
+            return torch.func.grad(lambda x: term(x).sum())(m)
+
+        def tangent(m):
+            return torch.func.jvp(term, (m,), (torch.ones_like(m),))[1]
+
+        point = m.detach()
+        others = {
+            "forward over reverse": torch.func.jvp(reverse, (point,), (torch.ones_like(m),))[1],
+            "reverse over forward": torch.func.grad(lambda x: tangent(x).sum())(point),
+            "forward over forward": torch.func.jvp(tangent, (point,), (torch.ones_like(m),))[1],
+        }
+        for got, order in ((first, 1), (forward, 1), (second, 2), *((value, 2) for value in others.values())):
             want = m.new_tensor([expected(v, order) for v in values])
             # Subnormal results keep only a few digits.
             torch.testing.assert_close(got.detach(), want, rtol=1e-12, atol=1e-322)
