@@ -27,7 +27,7 @@ box-test:
 	test -n "$${UV_PYTHON:-}" || uv python install
 	uv sync --locked --extra metrics
 	@uv run --locked --offline --no-sync python -I -c 'import platform, torch; print("Python", platform.python_version(), "(.python-version $(shell cat .python-version)) Torch", torch.__version__)'
-	OMP_NUM_THREADS="$(OMP_NUM_THREADS)" MKL_NUM_THREADS="$(MKL_NUM_THREADS)" uv run --locked --offline --no-sync python -m unittest discover -s tests $(UNITTEST_ARGS) || { echo "FAIL make box-test: unittest exit $$?" >&2; exit 1; }
+	OMP_NUM_THREADS="$(OMP_NUM_THREADS)" MKL_NUM_THREADS="$(MKL_NUM_THREADS)" uv run --locked --offline --no-sync python -W default -W "ignore:Short clip" -m unittest discover -s tests $(UNITTEST_ARGS) || { echo "FAIL make box-test: unittest exit $$?" >&2; exit 1; }
 
 deploy:
 	@$(error The metric library has no deployable service)

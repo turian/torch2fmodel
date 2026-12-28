@@ -105,6 +105,6 @@ class NormalizedInputs(unittest.TestCase):
         output = StringIO()
         with redirect_stdout(output):
             example["main"]()
-        self.assertIn("Retained frames [4, 4, 0, 0, 0, 0]", output.getvalue())
+        self.assertIn("Retained frames [93, 93, 0, 0, 0, 0]", output.getvalue())
         self.assertIn("Eligible 2/6", output.getvalue())
         self.assertIn("Eligible 0/4   Mean None", output.getvalue())

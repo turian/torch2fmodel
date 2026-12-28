@@ -209,7 +209,7 @@ jobs:
           torch_only() {
             python -I -c "import importlib.util; assert importlib.util.find_spec('torchmetrics') is None"
             check_wheel
-            python -I -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
+            python -I -W default -W "ignore:Short clip" -m unittest discover -s "$GITHUB_WORKSPACE/tests" -v
             python -I "$GITHUB_WORKSPACE/scripts/test_check_installed.py"
           }
           use_metrics() {

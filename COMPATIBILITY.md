@@ -114,6 +114,9 @@ We plan to cover the helpers by the `1.x` policy.
 Code that must run on 0.9.5 or 0.9.6 can use `details.has_active_reference` with
 `details.clipped`.
 
+After 0.9.8 we add a fifth name, `ShortClipWarning`. It is a subclass of `UserWarning`. The scoring functions and
+`TwoFModel` give it for clips shorter than 2 seconds. Its text and its limit can change in any release.
+
 Submodules under `torch2fmodel.*` (including `torch2fmodel.batch`,
 `torch2fmodel.frames`, `torch2fmodel.read_plan`, `torch2fmodel.reducers`,
 `torch2fmodel.score`, `torch2fmodel.temporal`, and `torch2fmodel.waveform`) are

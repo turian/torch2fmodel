@@ -1,4 +1,5 @@
-"""Replay https://github.com/turian/torch2fmodel/issues/325 on pinned McGill and on our scorer.
+"""Replay https://github.com/turian/torch2fmodel/issues/325 on pinned McGill and on our scorer,
+and the same flaw early and late in a clip.
 
 Both programs receive identical PCM16 samples. `--ours OUT` needs no Octave: it checks the
 published scores and writes the predictions. `--mcgill ARCHIVE` replays them in GNU Octave.
@@ -26,6 +27,7 @@ PREDICTIONS = HERE / "predictions.json"
 BUDGET = {"adb": 1e-9, "mod": 1e-8, "raw": 4e-8}
 IDENTITY_RAW = 118.53089282462454
 T, RAMP = 48000, 4096
+LEAD, FLAW = 24576, 19200  # The samples that AvgModDiff1B skips, and 0.4 s.
 OFFSETS = (0, 1, 2, 3, 5, 8, 16, 64, 128, 256, 384, 512, 640, 768, 896, 1023, 1024)
 TONES = ("DC ramped", "DC hard", 10, 20, 40, 80, 160, 1000, 4000, 12000, 17000, 18000, 18500, 20000, 22000, 23500)
 # Clipped scores from the issue, in the order of TONES.
@@ -37,6 +39,25 @@ PUBLISHED = {
 # (samples, seed, level in dB): published score. Seed 0 reproduces the short clips, whose seed the issue omits.
 SEARCHES = {(32768, 0, -60): 100, (32768, 0, -55): 100, (32768, 0, -50): 80.21, (32768, 0, -45): 60.64,
             (32768, 0, -35): 36.60, (48000, 0, -45): 67.00, (48000, 1, -45): 67.10}
+
+
+def half_second_pairs(x):
+    """The same flaws in 0.05-0.45 s and in 0.55-0.95 s of x, then again after a silent lead-in."""
+    n = torch.arange(FLAW, dtype=torch.float64)
+    fade = torch.sin(math.pi * n / FLAW) ** 0.25
+    noise = torch.randn(FLAW, generator=torch.Generator().manual_seed(9), dtype=torch.float64)
+    flaws = {"noise at -15 dB": lambda s: noise * s.square().mean().sqrt() * 10 ** (-15 / 20),
+             "20 Hz flutter": lambda s: 0.2 * s * torch.sin(2 * math.pi * 20 * n / 48000),
+             "drop of 20 dB": lambda s: -0.9 * s}
+    rows = []
+    for lead in (0, LEAD):
+        for name, flaw in flaws.items():
+            for place, start in (("early", 2400), ("late", 26400)):
+                y = x.clone()
+                y[start:start + FLAW] += fade * flaw(x[start:start + FLAW])
+                rows.append((f"{place} {name}" + " after a silent lead-in" * bool(lead),
+                             torch.nn.functional.pad(y, (lead, 0)), torch.nn.functional.pad(x, (lead, 0)), None))
+    return rows
 
 
 def generated():
@@ -72,7 +93,7 @@ def generated():
         for k in OFFSETS:
             rows.append((f"noise {level} after {k} zeros", torch.nn.functional.pad(noisy, (k, 0)),
                          torch.nn.functional.pad(x, (k, 0)), expected.get(k)))
-    return rows
+    return rows + half_second_pairs(x)
 
 
 def search(case):

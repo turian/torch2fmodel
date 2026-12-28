@@ -1,7 +1,9 @@
 """Prediction-first scoring and keyword-only diagnostics for normalized PyTorch waveforms."""
 
 from math import prod
+import sys
 from typing import NamedTuple
+import warnings
 
 import torch
 
@@ -180,6 +182,38 @@ def _analysis_coverage(rows: _BatchPrecursors, raw: torch.Tensor, degraded: torc
     )
 
 
+class ShortClipWarning(UserWarning):
+    """The clip is shorter than 2 seconds, so AvgModDiff1B skips more than a quarter of it.
+
+    One of the two features of the 2f-model skips the first 24 frames, 0.512 s, of every
+    file. We match McGill's program here, so the score is the historical one. Silence this
+    with ``warnings.filterwarnings("ignore", category=torch2fmodel.ShortClipWarning)``.
+    """
+
+
+_SHORT_CLIP_SAMPLES = 96_000
+# One text for every length, so that Python shows it once per calling line.
+_SHORT_CLIP_TEXT = (
+    "Short clip, below 2 seconds: one of the two 2f features, AvgModDiff1B, skips the first 0.512 s "
+    "(24,576 samples) of a file, so an early flaw can cost less than a late one. Below 25,600 samples that feature "
+    "sees nothing. The score still matches McGill's program. "
+    "See https://github.com/turian/torch2fmodel#the-good-the-bad-and-the-ugly"
+)
+
+
+def _warn_short_clip(samples: int) -> None:
+    """Warn at the caller's line. We read the clip length only, never a sample."""
+    # torch.export passes a symbol for a length that may vary. Comparing it would fix the length.
+    if type(samples) is not int or samples >= _SHORT_CLIP_SAMPLES:
+        return
+    # warnings.warn(skip_file_prefixes=...) needs Python 3.12.
+    level, frame = 1, sys._getframe()
+    while frame.f_back and str(frame.f_globals.get("__name__")).partition(".")[0] in (
+            "torch2fmodel", "torch", "torchmetrics"):
+        level, frame = level + 1, frame.f_back
+    warnings.warn(_SHORT_CLIP_TEXT, ShortClipWarning, stacklevel=level)
+
+
 def _check_fs(fs: int) -> None:
     _check_sample_rate(fs, name="fs")
 
@@ -223,6 +257,7 @@ def _prepare_normalized(
     with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         if not ((preds.abs() <= 1).all() & (target.abs() <= 1).all()):
             raise ValueError("Normalized samples must be finite and in [-1, 1]")
+        _warn_short_clip(preds.shape[-1])
 
         shape = tuple(preds.shape[:-2])
         batch = (prod(shape), *preds.shape[-2:])
@@ -278,6 +313,9 @@ def two_f_model(
     (``fullgraph=True`` raises an unsupported graph-break error).
     ``torch.jit.trace`` would record one input's frame selection as constants,
     so scoring raises ``RuntimeError`` while tracing.
+
+    Clips shorter than 2 seconds give a ``ShortClipWarning``, because one of the
+    two features skips the first 0.512 s.
     """
     reference, estimate, shape, device = _prepare_normalized(
         preds,
@@ -375,6 +413,8 @@ def two_f_model_details(
     of squared normalized predictions after it across channels, and the
     raw score's clipping status (-2 below zero, -1 at zero, 0 interior,
     1 at 100, 2 above 100). These diagnostics are detached.
+
+    Clips shorter than 2 seconds give a ``ShortClipWarning``, as in ``two_f_model``.
     """
     if type(return_coverage) is not bool:
         raise TypeError("return_coverage must be a bool")

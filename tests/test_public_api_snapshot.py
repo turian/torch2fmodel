@@ -29,6 +29,7 @@ HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 REPO_ROOT = Path(__file__).resolve().parents[1]
 
 EXPECTED_ALL = [
+    "ShortClipWarning",
     "TwoFModel",
     "TwoFModelDetails",
     "two_f_model",
@@ -156,6 +157,8 @@ class PublicApiSnapshot(unittest.TestCase):
             _sig_spec(twof.TwoFModelDetails),
             [(name, pos_or_kw, empty) for name in twof.TwoFModelDetails._fields],
         )
+
+        self.assertEqual(twof.ShortClipWarning.__mro__[1], UserWarning)
 
         if HAS_TORCHMETRICS:
             cls = twof.TwoFModel

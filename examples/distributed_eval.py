@@ -23,7 +23,7 @@ import torch2fmodel as twof
 FS = 48_000
 
 
-def make_dataset(samples: int = 4096) -> tuple[torch.Tensor, torch.Tensor]:
+def make_dataset(samples: int = 2 * FS) -> tuple[torch.Tensor, torch.Tensor]:
     """Return 5 aligned stereo pairs [5, 2, T] including one silent-reference pair."""
     t = torch.arange(samples, dtype=torch.float32) / FS
     base_l = 0.25 * torch.sin(2.0 * torch.pi * 440.0 * t)
