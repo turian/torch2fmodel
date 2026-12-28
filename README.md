@@ -51,7 +51,7 @@ We match McGill's program, its limits included, and fix only plain faults such a
   from 100 to 61), where random noise of the same power left 117.
   [What we measured](#psychoacoustic-blind-spots-and-cross-corpus-summary).
 
-**One check shows all five: compute the signal-to-noise ratio too.** In each case above that scored 100 it was 20 dB or less. So look closer at a
+**One check shows all five: compute the signal-to-noise ratio too.** For each wrong 100 above it was 20 dB or less. So look closer at a
 100 with a low ratio, and at a low score with a high one.
 
 This README describes torch2fmodel [0.9.8](https://github.com/turian/torch2fmodel/releases/tag/v0.9.8),

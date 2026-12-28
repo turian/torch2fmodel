@@ -149,5 +149,23 @@ class BandLimits(unittest.TestCase):
                     self.assertLess(ratio, 0.005)  # Smoothing carries a trace into frame 24.
                     self.assertGreater((first.raw - last.raw).item(), 10)
 
+    def test_noise_before_the_reference_and_quiet_audio_score_100(self):
+        # Neither shows in the coverage fields or in require_score(). Each has a control that scores far lower.
+        noise = torch.rand(T, generator=torch.Generator().manual_seed(3), dtype=torch.float64) - 0.5
+        target = torch.nn.functional.pad(self.x, (T, 0))
+        for stop, low, high in ((T // 2, 100, 100), (T, 0, 50)):
+            preds = target.clone()
+            preds[:stop] += noise[:stop]
+            details, coverage = twof.two_f_model_details(reference=target, degraded=preds, return_coverage=True)
+            self.assertTrue(low <= details.require_score().item() <= high, details.clipped)
+            self.assertEqual(coverage.unexamined_prediction_energy.item(), 0)
+        noise = torch.randn(T, generator=torch.Generator().manual_seed(5), dtype=torch.float64)
+        noise *= 0.1 * self.x.square().mean().sqrt() / noise.square().mean().sqrt()
+        for level, low, high in ((-63, 100, 100), (-15, 0, 60)):
+            gain = 10 ** (level / 20) / self.x.square().mean().sqrt()
+            details = twof.two_f_model_details(reference=self.x * gain, degraded=(self.x + noise) * gain)
+            self.assertTrue(low <= details.require_score().item() <= high, details.clipped)
+
+
 if __name__ == "__main__":
     unittest.main()
