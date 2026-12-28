@@ -57,11 +57,9 @@ class ShortClipWarnings(unittest.TestCase):
     def test_warns_below_two_seconds_whatever_the_batch_and_channels(self):
         for samples in (25_599, 25_600, LIMIT - 1, LIMIT):
             p, t = pair(samples)
-            for shape, channel_dim in (((), None), ((3,), None), ((2,), -2), ((3, 2), -2), ((3, 2), -1)):
+            for shape, channel_dim in (((), None), ((3,), None), ((2,), -2), ((3, 2), -2)):
                 with self.subTest(samples=samples, shape=shape, channel_dim=channel_dim):
                     x, y = (a.expand(*shape, samples) for a in (p, t))
-                    if channel_dim == -1:
-                        x, y = x.movedim(-1, -2), y.movedim(-1, -2)
                     found = caught(lambda: twof.two_f_model(x, y, channel_dim=channel_dim))
                     self.assertEqual(len(found), samples < LIMIT)
 

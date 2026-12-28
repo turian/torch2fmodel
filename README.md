@@ -28,23 +28,31 @@ We match McGill's program, its limits included, and fix only plain faults such a
 
 - **One of the two features skips the first 0.512 s,** which is half of a one-second clip. We made such a clip 20 dB
   quieter for 0.4 s. It scored 32 with the drop in its first half and 6 with the same drop in its second half. To notice, look for our
-  `ShortClipWarning` below 2 seconds, or read `coverage.modulation_eligible_frames`. [More on short clips](#short-clips-and-the-first-half-second).
-- **Nothing above 18 kHz or near 0 Hz counts.** Loud sound there can score 100. To notice, compare those bands
-  yourself. [What we measured](#psychoacoustic-blind-spots-and-cross-corpus-summary).
-- **An optimizer can be led away from the reference.** In 17% of our runs the score rose while the signal-to-noise
+  `ShortClipWarning` below 2 seconds (after 0.9.8), or read `coverage.modulation_eligible_frames`.
+  [More on short clips](#short-clips-and-the-first-half-second).
+- **Sound above 18 kHz does not count, and sound near 0 Hz hardly does.** A 20 kHz tone with more power than the whole
+  reference scored 100. To notice, compare those bands yourself. [What we measured](#psychoacoustic-blind-spots-and-cross-corpus-summary).
+- **A small delay costs a lot.** A shift of 1 ms scored 87 and one of 10 ms scored 61. Align the clips first.
+- **An optimizer can be led away from the reference.** In 9% of our runs the score rose while the signal-to-noise
   ratio fell. To notice, track a waveform or spectral error as well. [More on gradients](#waveform-gradients).
 
-**Ugly: the first three can score 100**
+**Ugly: the first four can score 100**
 
-- **Noise after the reference goes quiet.** We stop scoring there, as McGill does. To notice, read
-  [`coverage.unexamined_prediction_energy`](#check-coverage-before-averaging).
+- **Noise before the reference's first sound or after its last.** Loud noise scored 100 when it stopped 0.2 s before the first sound, and
+  when it started 0.05 s after the last. [`coverage.unexamined_prediction_energy`](#check-coverage-before-averaging) shows only noise after
+  the end.
+- **Very quiet audio.** One pair at a signal-to-noise ratio of 20 dB scored 48 at a level of -15 dBFS RMS and 100 at -63. To notice, raise
+  both signals by the same gain and score again.
 - **Reversed polarity,** of a whole clip or of one stereo channel. To notice, check the sign of the correlation, or
   compare the mono mixes. [What we measured](#psychoacoustic-blind-spots-and-cross-corpus-summary).
 - **Anything at all against a silent reference.** To notice, call `details.require_score()`, which
   [raises an error](#check-coverage-before-averaging) when no frame was scored.
-- **A small crafted change can cost half the score.** One change 45 dB below the reference cut the raw score from 118 to 61, where
-  random noise of the same power left 117. To notice, compare the score with the signal-to-noise ratio.
+- **A small crafted change can cost a lot.** One change 45 dB below the reference cut the raw score from 118 to 61 (the clipped score
+  from 100 to 61), where random noise of the same power left 117.
   [What we measured](#psychoacoustic-blind-spots-and-cross-corpus-summary).
+
+**One check shows all five: compute the signal-to-noise ratio too.** In each case above that scored 100 it was 20 dB or less. So look closer at a
+100 with a low ratio, and at a low score with a high one.
 
 This README describes torch2fmodel [0.9.8](https://github.com/turian/torch2fmodel/releases/tag/v0.9.8),
 the latest published version, which changes gradients and no scores.
@@ -472,43 +480,9 @@ For example, when activity ends at sample 32,767 of a 65,536-sample clip,
 frames 0–31 use windows through sample 33,791. Full-scale prediction noise
 on the remaining 31,744 samples (48.4%) can coexist with a score of 100.
 
-### Short clips and the first half second
-
-AvgModDiff1B skips the first 24 frames of the file, 24,576 samples or 0.512 s, as McGill's
-program does. ADBB, the other feature, skips nothing. A flaw early in the file
-therefore moves the score less than the same flaw later. We put three flaws, each 0.4 s long, into
-one synthetic one-second clip, at 0.05 to 0.45 s and at 0.55 to 0.95 s:
-
-| Flaw | AvgModDiff1B, early | late | Score, early | late |
-| --- | ---: | ---: | ---: | ---: |
-| Noise at -15 dB | 0.05 | 25.6 | 51.1 | 35.6 |
-| 20 Hz flutter | 0.01 | 48.0 | 74.1 | 55.0 |
-| 20 dB quieter | 0.04 | 74.3 | 32.2 | 5.9 |
-
-An identical clip has AvgModDiff1B of 0. The small early values come from the smoothing over time, which
-carries a trace of the flaw past the skip. McGill's
-program [gives the same numbers](experiments/blind-spots/README.md#does-mcgill-also-count-an-early-flaw-less) for these files.
-[`tests/test_band_limits.py`](tests/test_band_limits.py) checks the effect on CPU.
-
-**Below 2 seconds we give a `ShortClipWarning`** (after 0.9.8), because the skip then covers more than a quarter
-of the clip. It gives the clip length and what the skip leaves. It depends on the shape alone,
-appears once per calling line on standard error, and changes no score. To silence it:
-
-```pycon
->>> import warnings
->>> import torch2fmodel as twof
->>> warnings.filterwarnings("ignore", category=twof.ShortClipWarning)
-
-```
-
-If you turn warnings into errors, the call raises before a `TwoFModel` changes its totals. A clip whose length is
-symbolic in `torch.export` gives no warning.
-
-**A silent lead-in evens out early and late flaws, but gives a different score.** With 24,576 zeros before both
-clips, the early and late scores above differ by at most 3.2 points instead of up to 26. The score is then no longer the one that McGill's
-program gives for your file: the late drop scored 12.7 instead of 5.9. If you use it, do so for every
-clip in a study and give it its own name, such as "2f with a 0.512 s lead-in". We tried it on synthetic
-one-second clips only.
+The same can happen before the reference starts. We put loud noise into the first half second of a clip whose
+reference starts after one second of silence. The score is 100, and no coverage field measures that noise: 94 of 140 frames
+count, as they would without it. To catch both ends, compare the energy of the two signals, or their signal-to-noise ratio, over the whole clip.
 
 On clips shorter than 25,600 samples, no retained frame reaches absolute
 frame 24. Only ADBB can contribute a difference on those clips.
@@ -561,6 +535,44 @@ For the **active-only** statistic, one of the two opening pairs contributes.
 100.0
 
 ```
+
+### Short clips and the first half second
+
+AvgModDiff1B skips the first 24 frames of the file, 24,576 samples or 0.512 s, as McGill's
+program does. ADBB, the other feature, skips nothing. A flaw early in the file
+therefore moves the score less than the same flaw later. We put three flaws, each 0.4 s long, into
+one synthetic one-second clip, at 0.05 to 0.45 s and at 0.55 to 0.95 s:
+
+| Flaw | AvgModDiff1B, early | late | Score, early | late |
+| --- | ---: | ---: | ---: | ---: |
+| Noise at -15 dB | 0.05 | 25.6 | 51.1 | 35.6 |
+| 20 Hz flutter | 0.01 | 48.0 | 74.1 | 55.0 |
+| 20 dB quieter | 0.04 | 74.3 | 32.2 | 5.9 |
+
+These are 16-bit files. Two identical ones have AvgModDiff1B of 0. The small early values come from the smoothing over time, which
+carries a trace of the flaw past the skip. McGill's
+program [gives the same numbers](experiments/blind-spots/README.md#does-mcgill-also-count-an-early-flaw-less) for these files.
+[`tests/test_band_limits.py`](tests/test_band_limits.py) checks the effect on CPU.
+
+**Below 2 seconds we give a `ShortClipWarning`** (after 0.9.8), because the skip then covers more than a quarter
+of the clip. It depends on the shape alone,
+appears once per calling line on standard error, and changes no score. To silence it:
+
+```pycon
+>>> import warnings
+>>> import torch2fmodel as twof
+>>> warnings.filterwarnings("ignore", category=twof.ShortClipWarning)
+
+```
+
+If you turn warnings into errors, the call raises before a `TwoFModel` changes its totals. A clip whose length is
+symbolic in `torch.export` gives no warning.
+
+**A silent lead-in evens out early and late flaws, but gives a different score.** With 24,576 zeros before both
+clips, the early and late scores above differ by at most 3.2 points instead of up to 26. The score is then no longer the one that McGill's
+program gives for your file: the late drop scored 12.7 instead of 5.9. If you use it, do so for every
+clip in a study and give it its own name, such as "2f with a 0.512 s lead-in". We tried it on synthetic
+one-second clips only.
 
 ### Mixed precision, distributed evaluation and TorchMetrics
 
@@ -1225,7 +1237,8 @@ explains where they come from. It does not make them acceptable.
   `20 dB SNR` degraded pair from `0 dBFS` down to `-48 dBFS` shifts the score
   from `21.12` (`0 dBFS`) → `23.50` (`-12 dBFS`) → `29.92` (`-24 dBFS`) →
   `50.82` (`-36 dBFS`) → `100.0000` (`-48 dBFS`) as quiet audio falls below
-  PEAQ's loudness/activity floor.
+  PEAQ's loudness/activity floor. Every frame can still count, so `require_score()` passes. Raise both
+  signals by the same gain and score again.
 - **Severe pure-delay sensitivity (and argument-order asymmetry).** Scores drop
   monotonically past `4` samples (`0.08 ms`): `16` samples (`0.33 ms`) →
   `97.40`, `48` samples (`1.0 ms`) → `87.36`, `240` samples (`5.0 ms`) →

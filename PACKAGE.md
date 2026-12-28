@@ -9,8 +9,8 @@ respect to the estimate.
 
 **We match McGill's program, its limits included, and fix only plain faults such as crashes.** One of the
 two features skips the first 0.512 s, so we give a `ShortClipWarning` below 2 seconds. Sound
-above 18 kHz does not count. Reversed polarity, noise after the reference goes quiet, and anything
-against a silent reference can score 100. The README lists
+above 18 kHz does not count. Reversed polarity, noise before the reference's first sound or after its last, very quiet
+audio, and anything against a silent reference can score 100. The README lists
 [the good, the bad and the ugly](https://github.com/turian/torch2fmodel#readme).
 
 **In 0.9.8, rounding no longer decides a gradient where two values tie.** On a
