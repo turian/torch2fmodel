@@ -13,8 +13,10 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 import unittest
+import urllib.error
 import urllib.request
 
 
@@ -26,6 +28,8 @@ L4 = (("NVIDIA L4",), 21, 24)  # Not a release matrix row, so check_wheel does n
 # Read from the released commit, so the tests match the published package.
 RELEASE_FILES = ["pyproject.toml", "scripts/check_installed.py", "tests/test_cuda_metric.py"]
 PROBE_FILES = ["experiments/cuda/pypi_check.py", "experiments/cuda/check_wheel.py"]
+# Some PyPI servers answer 404 for a new version in the first minutes, so wait up to 10.
+WAITS, WAIT_SECONDS = 20, 30
 
 
 def require(condition, reason):
@@ -33,11 +37,23 @@ def require(condition, reason):
         raise RuntimeError(reason)
 
 
+def listed_files(version, urlopen):
+    """Return PyPI's file list. Wait, up to a limit, while it answers 404, and for nothing else."""
+    for left in range(WAITS, -1, -1):
+        try:
+            with urlopen(f"https://pypi.org/pypi/torch2fmodel/{version}/json", timeout=30) as response:
+                return json.load(response)["urls"]
+        except urllib.error.HTTPError as error:
+            if error.code != 404 or not left:
+                raise
+        print(f"PyPI answers 404 for {version}. Trying again in {WAIT_SECONDS} s, {left} times at most.", flush=True)
+        time.sleep(WAIT_SECONDS)
+
+
 def served_wheel(version, digest, urlopen=urllib.request.urlopen):
     """Return the name and bytes of PyPI's wheel, only if they match the released digest."""
     name = f"torch2fmodel-{version}-py3-none-any.whl"
-    with urlopen(f"https://pypi.org/pypi/torch2fmodel/{version}/json", timeout=30) as response:
-        files = [row for row in json.load(response)["urls"] if row["filename"] == name]
+    files = [row for row in listed_files(version, urlopen) if row["filename"] == name]
     require(len(files) == 1, f"PyPI does not serve exactly one {name}")
     require(not files[0]["yanked"], f"PyPI has yanked {name}")
     require(files[0]["digests"]["sha256"] == digest, f"PyPI lists a different SHA-256 for {name}")
