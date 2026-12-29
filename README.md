@@ -1209,7 +1209,9 @@ PyTorch 2.13.0. Each row is one run. An earlier run on other machines of the sam
 half as long for some calls.
 
 - **First call:** the first in a new process, without the time to import PyTorch and move the clips. With
-  `torch.compile` it includes that call itself, which spent 2.3 to 3.9 s loading the compiler.
+  `torch.compile` it includes that call itself, which spent 2.3 to 3.9 s loading the compiler. The script
+  drops one run before these, so PyTorch's files are already in memory. The first start on a fresh machine
+  is slower.
 - **Later calls:** the median of the next five.
 - **Compiled loss:** a small function that changes the estimate and calls our scorer, passed to
   `torch.compile` with its default compiler. A larger model takes longer to compile.

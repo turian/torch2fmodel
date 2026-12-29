@@ -37,7 +37,8 @@ Verification = "https://github.com/turian/verify2fmodel"
 dev = [{ include-group = "build" }, "packaging==26.4"]
 # A devbox requires hashes for build requirements and reads them from uv.lock.
 build = ["uv-build==0.13.15"]
-# These upstream reducer measurements use the Linux reference interpreter.
+# These upstream reducer measurements use the Linux reference interpreter. We need SciPy and
+# Numba only to import PyEvalAudio's code. measure.py discards the one value that needs SciPy.
 reducers = [
     "numpy==2.1.3; python_version == '3.12' and sys_platform == 'linux'",
     "scipy==1.18.1; python_version == '3.12' and sys_platform == 'linux'",
