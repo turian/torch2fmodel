@@ -513,7 +513,15 @@ class MultiGpuAuditCensusAndReplayTests(unittest.TestCase):
 
         # A bare "cuda" means the current device, so an indexed call must not stand in for it.
         self.assertNotEqual(key(torch.device("cuda")), key(torch.device("cuda", 1)))
-        self.assertEqual(key(torch.device("cuda", 0)), key(torch.device("cuda", 1)))
+        self.assertNotEqual(key(torch.device("cuda", 0)), key(torch.device("cuda", 1)))
+
+        def on(index):
+            # We need no GPU, because the key reads only the device that a tensor names.
+            named = type("Named", (torch.Tensor,), {"device": torch.device("cuda", index)})
+            return self.mod._signature("aten.neg.default", (torch.ones(2).as_subclass(named),), {})
+
+        self.assertEqual(on(0), on(0))
+        self.assertNotEqual(on(0), on(1))
         bare = {"device": torch.device("cuda")}
         self.assertEqual(self.mod._retarget_devices(bare, torch.device("cuda", 1)), bare)
 

@@ -64,36 +64,29 @@ class ModalStressLauncherTests(unittest.TestCase):
         resolve.assert_not_called()
 
     def test_unpushed_commit_or_harness_is_refused(self):
-        with tempfile.TemporaryDirectory() as tmp, patch.object(modal_stress, "ROOT", Path(tmp)), \
+        pushed, local = "a" * 40, "b" * 40
+
+        def serve(request, timeout):
+            if request.full_url.endswith(local):
+                raise urllib.error.HTTPError(request.full_url, 404, "Not Found", None, None)
+            return contextlib.nullcontext()
+
+        with patch("urllib.request.urlopen", serve), patch.object(modal_stress, "full_commit", str), \
                 patch.object(modal_stress, "stage") as stage, contextlib.redirect_stdout(io.StringIO()):
-            def git(*args):
-                return subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.invalid",
-                                       "-c", "commit.gpgsign=false", *args],
-                                      cwd=tmp, check=True, capture_output=True, text=True).stdout.strip()
-
-            def commit():
-                git("commit", "-q", "--allow-empty", "-m", "c")
-                return git("rev-parse", "HEAD")
-
-            git("init", "-q")
-            pushed = commit()
-            git("update-ref", "refs/remotes/origin/main", pushed)
-            local = commit()
             self.assertEqual(modal_stress.main(["--commit", pushed, "--harness", pushed]), 0)
             stage.reset_mock()
             for scorer, harness in ((local, pushed), (pushed, local)):
-                with self.subTest(scorer=scorer == local), self.assertRaisesRegex(ValueError, "No remote ref"):
+                with self.subTest(scorer=scorer == local), self.assertRaisesRegex(SystemExit, "push it first"):
                     modal_stress.main(["--commit", scorer, "--harness", harness])
             stage.assert_not_called()
             self.assertEqual(modal_stress.main(["--commit", local, "--harness", local, "--allow-unpushed"]), 0)
-
 
     def test_worker_is_told_which_gpu_was_rented(self):
         for flags, device in (([], "A100-40GB"), (["--gpu", "T4"], "T4"), (["--gpu", "none"], "cpu"),
                               (["--platform", "hf"], "T4")):
             told = []
             with self.subTest(flags=flags), patch.object(modal_stress, "full_commit", lambda _: "c" * 40), \
-                    patch.object(modal_stress, "require_pushed"), patch.object(modal_stress, "stage"), contextlib.redirect_stdout(io.StringIO()), \
+                    patch.object(modal_stress, "require_public_commit"), patch.object(modal_stress, "stage"), contextlib.redirect_stdout(io.StringIO()), \
                     patch.object(modal_stress, "run_hf", lambda args: told.append(args)), \
                     patch.object(modal_stress, "run_modal", lambda args, _: told.append(args)):
                 modal_stress.main(["--commit", "HEAD", "--run", *flags])
