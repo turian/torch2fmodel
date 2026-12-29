@@ -51,7 +51,7 @@ IMAGE = "pytorch/pytorch@sha256:3c0b174a1339193a5bcc4b37d737c9f5ca3c4782a2293d38
 PACKAGES = (
     "torchmetrics==1.9.0",
     "packaging==26.4",
-    "uv-build==0.13.13",
+    "uv-build==0.13.15",
 )
 RATE = 48_000
 # Largest batched-versus-singleton gradient difference we allow, for both dtypes.

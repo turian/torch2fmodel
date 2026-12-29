@@ -118,7 +118,7 @@ class DependencyRefs(unittest.TestCase):
         modal = ("PyPI", "modal", "1.7.0")
         for tool in ("tools/cuda_audit.py", "tools/multigpu_audit.py"):
             self.assertEqual(pins(tool), {modal, ("PyPI", "torchmetrics", "1.9.0"),
-                                          ("PyPI", "uv-build", "0.13.13"), ("PyPI", "packaging", "26.4")})
+                                          ("PyPI", "uv-build", "0.13.15"), ("PyPI", "packaging", "26.4")})
         self.assertEqual(pins("experiments/octave-fuzz/modal_fuzz.py"),
                          {modal, ("PyPI", "torch", "2.13.0"), ("PyPI", "hypothesis", "6.177.1"),
                           ("PyPI", "numpy", "2.5.5")})
@@ -129,20 +129,20 @@ class DependencyRefs(unittest.TestCase):
     def test_missing_loose_or_duplicated_build_backend_pin_fails(self):
         tracked = subprocess.check_output(["git", "ls-files", "-z"], cwd=dependencies.ROOT, text=True).split("\0")
         files = [name for name in tracked if name.startswith((".github/", "tools/")) or name in ("pyproject.toml", "uv.lock")]
-        pin, project, launcher = "uv-build==0.13.13", "pyproject.toml", "tools/cuda_audit.py"
+        pin, project, launcher = "uv-build==0.13.15", "pyproject.toml", "tools/cuda_audit.py"
         constraints, release = dependencies.BUILD_CONSTRAINTS, dependencies.RELEASE_BUILD
         cases = [
-            (project, '"uv_build==0.13.13"', "", "exactly one uv_build pin"),
-            (project, '"uv_build==0.13.13"', '"uv_build"', "exact pinned package"),
-            (project, '"uv_build==0.13.13"', '"uv_build == 0.13.13"', "exact pinned package"),
-            (project, '"uv_build==0.13.13"', '"uv_build>=0.13.13"', "exact pinned package"),
-            (project, '"uv_build==0.13.13"', '"uv_build==0.13.13", "uv-build==0.13.13"', "exactly one uv_build pin"),
-            (project, "uv_build==0.13.13", "uv_build==0.13.12", constraints),
+            (project, '"uv_build==0.13.15"', "", "exactly one uv_build pin"),
+            (project, '"uv_build==0.13.15"', '"uv_build"', "exact pinned package"),
+            (project, '"uv_build==0.13.15"', '"uv_build == 0.13.15"', "exact pinned package"),
+            (project, '"uv_build==0.13.15"', '"uv_build>=0.13.15"', "exact pinned package"),
+            (project, '"uv_build==0.13.15"', '"uv_build==0.13.15", "uv-build==0.13.15"', "exactly one uv_build pin"),
+            (project, "uv_build==0.13.15", "uv_build==0.13.12", constraints),
             (project, 'build-backend = "uv_build"', 'build-backend = "uv_build"\nbackend-path = ["."]', "build-system"),
-            (project, 'requires = ["uv_build==0.13.13"]\n', "", "build-system"),
+            (project, 'requires = ["uv_build==0.13.15"]\n', "", "build-system"),
             *((name, f'"{pin}",', f'# "{pin}",\n', f"in {name}") for name in (launcher, "tools/multigpu_audit.py")),
             (constraints, pin, "uv-build==0.13.12", "exactly one uv-build pin"),
-            (constraints, pin, "uv-build>=0.13.13", "exact pinned package"),
+            (constraints, pin, "uv-build>=0.13.15", "exact pinned package"),
             (constraints, pin, f"{pin} --hash=sha256:{'0' * 64}\n{pin}", "exactly one uv-build pin"),
             (constraints, "--hash=sha256:", "--hash=md5:", "Expected SHA-256 hashes"),
             ("uv.lock", 'name = "uv-build"\nversion', 'name = "other"\nversion', "uv.lock to record"),
