@@ -112,7 +112,7 @@ wheel launcher. It stages `torch2fmodel/` from `--commit` and the tests from
 `--harness`, which defaults to `HEAD`. A pull request head can therefore be
 checked against these tests before it contains them. Fetch a head first with
 `git fetch origin pull/N/head:refs/remotes/origin/pr/N`. The launcher refuses a
-scorer or harness commit that no remote-tracking ref contains; `--allow-unpushed`
+scorer or harness commit that GitHub does not serve; `--allow-unpushed`
 admits a local mutant on the Modal route. Run from this directory with the Modal SDK:
 
 ~~~sh

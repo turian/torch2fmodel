@@ -12,6 +12,7 @@ Jobs fetches both public commits from GitHub on one T4 with a 10-minute limit.
 import argparse
 from pathlib import Path
 import re
+import runpy
 import subprocess
 import tempfile
 import time
@@ -21,6 +22,8 @@ from modal_wheel import IMAGE
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = "experiments/cuda/stress_worker.py"
+# Both launchers call a commit public if GitHub serves it.
+require_public_commit = runpy.run_path(str(ROOT / "tools/cuda_audit.py"))["require_public_commit"]
 
 
 def full_commit(revision):
@@ -30,15 +33,6 @@ def full_commit(revision):
         raise ValueError(f"Cannot resolve {revision}; fetch it first, e.g. git fetch origin pull/N/head:refs/remotes/origin/pr/N")
     return sha
 
-
-def require_pushed(sha):
-    """Refuse a commit that no remote-tracking ref of this checkout contains."""
-    refs = subprocess.run(["git", "for-each-ref", "--count=1", f"--contains={sha}", "refs/remotes"], cwd=ROOT,
-                          check=True, capture_output=True, text=True).stdout
-    if not refs:
-        raise ValueError(f"No remote ref contains {sha}. Fetch it into one, e.g. "
-                         "git fetch origin pull/N/head:refs/remotes/origin/pr/N, "
-                         "or pass --allow-unpushed to run a local mutant")
 
 
 def stage(directory, commit, harness):
@@ -106,10 +100,10 @@ def run_hf(args):
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--commit", required=True, help="Scorer revision (in a remote ref of this checkout)")
+    parser.add_argument("--commit", required=True, help="Scorer revision, in this checkout and on GitHub")
     parser.add_argument("--harness", default="HEAD", help="Revision that supplies tests/ (default HEAD)")
     parser.add_argument("--allow-unpushed", action="store_true",
-                        help="Accept a --commit or --harness that no remote ref contains, such as a local mutant")
+                        help="Accept a --commit or --harness that GitHub does not have, such as a local mutant")
     parser.add_argument("--gpu", choices=["T4", "A100-40GB", "none"],
                         help="Modal GPU (default A100-40GB; T4 suits a single test class); none runs the battery on CPU as a dry run")
     parser.add_argument("--platform", choices=["modal", "hf"], default="modal")
@@ -124,8 +118,8 @@ def main(argv=None):
     args.gpu = args.gpu or "A100-40GB"
     args.commit, args.harness = full_commit(args.commit), full_commit(args.harness)
     if not args.allow_unpushed:
-        require_pushed(args.commit)
-        require_pushed(args.harness)
+        require_public_commit(args.commit)
+        require_public_commit(args.harness)
     with tempfile.TemporaryDirectory() as tmp:
         stage(Path(tmp), args.commit, args.harness)
         print(f"Staged scorer {args.commit} and harness {args.harness}", flush=True)
