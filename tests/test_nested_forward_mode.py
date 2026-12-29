@@ -10,7 +10,6 @@ import torch
 from torch.func import jacfwd, jacrev, jvp
 
 from torch2fmodel import reducers, two_f_model_details
-from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.modulation import _SafePow03
 from torch2fmodel.reducers import _SafeLog10Mean, _WeightedChannelMean
 
@@ -110,8 +109,6 @@ class NestedForwardMode(unittest.TestCase):
                 score = _score_of(two_f_model_details, output)
                 self.check_reverse(score, self.p)
                 self.check_differences(score, self.p)
-            with self.subTest(output=output, scorer="straight-through"):
-                self.check_reverse(_score_of(two_f_model_details_straight_through, output), self.p)
 
     def test_pytorch_still_needs_our_workaround(self):
         # If this fails, PyTorch keeps forward mode on inside a jvp: simplify _WeightedChannelMean.jvp.

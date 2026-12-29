@@ -298,14 +298,9 @@ historical formula and do not silently replace `torch.trunc` with a
 straight-through estimator. Pair `two_f_model_details(...).raw` with smooth
 complementary losses instead of optimizing torch2fmodel standalone.
 
-`torch2fmodel.experimental.two_f_model_details_straight_through` offers that
-estimator as an explicit option. It returns the same scores with a surrogate
-gradient, which is not the derivative of the score. It arrived in
-0.9.7. On 400 held-out FSD50K recordings,
-[it raised waveform SNR by only 0.16 dB more than the released gradient](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/fsd50k.md)
-(98.75% interval 0.11 to 0.19), and by 0.06 dB less on MP3, AAC and Opus.
-It was not shown to improve a multi-resolution STFT loss either.
-In 17% of its runs the 2f score rose while SNR fell, against 9% with the released gradient. We ran no listening test.
+Releases 0.9.7 to 0.9.9 offered that estimator as
+`torch2fmodel.experimental.two_f_model_details_straight_through`. Version 0.9.10 removes it,
+[because it had no useful advantage over the released gradient](https://github.com/turian/torch2fmodel/blob/main/README.md#waveform-gradients).
 
 For `torch.func` transforms on `two_f_model` and `two_f_model_details`, we
 support `grad`, `vjp`, `jacrev` and `hessian`. We do not support

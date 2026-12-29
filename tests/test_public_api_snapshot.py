@@ -23,7 +23,6 @@ from unittest.mock import patch
 import torch
 import torch.distributed as dist
 import torch2fmodel as twof
-from torch2fmodel.experimental import two_f_model_details_straight_through
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -759,28 +758,26 @@ class MissingRowGradientTests(unittest.TestCase):
 
     def test_reverse_mode_marks_only_the_row_that_the_loss_reads(self):
         reference, degraded = _pair()
-        for scorer in (twof.two_f_model_details, two_f_model_details_straight_through):
-            with self.subTest(scorer=scorer.__name__):
-                x = degraded.clone().requires_grad_()
-                details = scorer(reference=reference, degraded=x)
-                score = details.score_or_nan
-                self.assertEqual(score.isnan().tolist(), [False, True])
-                bad, = torch.autograd.grad(score[1], x, retain_graph=True)
-                self.assert_bad_row(bad)
-                total, = torch.autograd.grad(score.sum(), x, retain_graph=True)
-                self.assertTrue(total[1].isnan().all())
-                # The control: a constant NaN fill, as the property used to be, reads as a zero gradient.
-                filled = details.clipped.masked_fill(~details.has_active_reference, float("nan"))
-                silent, = torch.autograd.grad(filled[1], x, retain_graph=True)
-                self.assertTrue(filled[1].isnan())
-                self.assertEqual(silent.count_nonzero().item(), 0)
-                expected, = torch.autograd.grad(details.clipped[0], x, retain_graph=True)
-                self.assertGreater(expected[0].abs().max().item(), 0)
-                self.assertEqual(expected[1].count_nonzero().item(), 0)
-                for loss in (score[0], score[details.has_active_reference].sum(), score.nanmean(),
-                             torch.where(score.isnan(), 0.0, score).sum()):
-                    kept, = torch.autograd.grad(loss, x, retain_graph=True)
-                    torch.testing.assert_close(kept, expected, rtol=0, atol=0)
+        x = degraded.clone().requires_grad_()
+        details = twof.two_f_model_details(reference=reference, degraded=x)
+        score = details.score_or_nan
+        self.assertEqual(score.isnan().tolist(), [False, True])
+        bad, = torch.autograd.grad(score[1], x, retain_graph=True)
+        self.assert_bad_row(bad)
+        total, = torch.autograd.grad(score.sum(), x, retain_graph=True)
+        self.assertTrue(total[1].isnan().all())
+        # The control: a constant NaN fill, as the property used to be, reads as a zero gradient.
+        filled = details.clipped.masked_fill(~details.has_active_reference, float("nan"))
+        silent, = torch.autograd.grad(filled[1], x, retain_graph=True)
+        self.assertTrue(filled[1].isnan())
+        self.assertEqual(silent.count_nonzero().item(), 0)
+        expected, = torch.autograd.grad(details.clipped[0], x, retain_graph=True)
+        self.assertGreater(expected[0].abs().max().item(), 0)
+        self.assertEqual(expected[1].count_nonzero().item(), 0)
+        for loss in (score[0], score[details.has_active_reference].sum(), score.nanmean(),
+                     torch.where(score.isnan(), 0.0, score).sum()):
+            kept, = torch.autograd.grad(loss, x, retain_graph=True)
+            torch.testing.assert_close(kept, expected, rtol=0, atol=0)
 
     def test_transforms_and_channels(self):
         reference, degraded = _pair()

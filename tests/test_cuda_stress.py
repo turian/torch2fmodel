@@ -22,7 +22,6 @@ from torch.utils.checkpoint import checkpoint
 
 import torch2fmodel as twof
 from torch2fmodel import batch, detection, excitation, modulation, power, temporal, waveform
-from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.read_plan import mcgill_read_plan
 from torch2fmodel.score import score_from_features
 
@@ -868,20 +867,19 @@ class CudaDerivatives(unittest.TestCase):
 
     def test_vmap_refuses_under_other_transforms(self):
         reference, degraded = (x.to(DEVICE) for x in derivative_inputs()["4,096 samples"])
-        for scorer in (twof.two_f_model_details, two_f_model_details_straight_through):
-            def score(x, r):
-                return scorer(reference=r, degraded=x, channel_dim=0).raw
 
-            for name, call in {
-                "vmap": lambda: vmap(score)(degraded, reference),
-                "vmap of grad": lambda: vmap(grad(score))(degraded, reference),
-                "grad of vmap": lambda: grad(lambda x: vmap(score)(x, reference).sum())(degraded),
-                "vmap of jvp": lambda: vmap(lambda x, r: jvp(lambda y: score(y, r), (x,), (x,))[1])(degraded, reference),
-                "vmap of the reference": lambda: vmap(score, in_dims=(None, 0))(degraded[0], reference),
-            }.items():
-                with self.subTest(name, scorer=scorer.__name__), self.assertRaisesRegex(
-                        RuntimeError, r"does not support torch\.func\.vmap"):
-                    call()
+        def score(x, r):
+            return twof.two_f_model_details(reference=r, degraded=x, channel_dim=0).raw
+
+        for name, call in {
+            "vmap": lambda: vmap(score)(degraded, reference),
+            "vmap of grad": lambda: vmap(grad(score))(degraded, reference),
+            "grad of vmap": lambda: grad(lambda x: vmap(score)(x, reference).sum())(degraded),
+            "vmap of jvp": lambda: vmap(lambda x, r: jvp(lambda y: score(y, r), (x,), (x,))[1])(degraded, reference),
+            "vmap of the reference": lambda: vmap(score, in_dims=(None, 0))(degraded[0], reference),
+        }.items():
+            with self.subTest(name), self.assertRaisesRegex(RuntimeError, r"does not support torch\.func\.vmap"):
+                call()
 
 
 if __name__ == "__main__":

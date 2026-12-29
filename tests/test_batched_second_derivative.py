@@ -11,7 +11,6 @@ import torch
 
 import torch2fmodel
 from torch2fmodel import reducers, two_f_model_details
-from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.modulation import _SafePow03
 from torch2fmodel.reducers import _SafeLog10Mean, _WeightedChannelMean
 
@@ -135,13 +134,12 @@ class BatchedDerivatives(unittest.TestCase):
         reference = (0.1 * _noise((2, 1, 27 * 1024), 4)).clamp(-1, 1)
         degraded = (0.6 * reference + 0.01 * _noise(reference.shape, 5)).clamp(-1, 1)
         one_score_per_row = torch.eye(3, dtype=torch.float64)[..., None] * _noise((3, 3, 2), 6)
-        for scorer in (two_f_model_details, two_f_model_details_straight_through):
-            def scores(x):
-                out = scorer(reference=reference, degraded=x, channel_dim=1)
-                return torch.stack((out.raw, out.adb_b, out.avg_mod_diff_1b))
 
-            with self.subTest(scorer=scorer.__name__):
-                self.check(scores, (degraded,), one_score_per_row, [(True, False, False), (False, True, False)])
+        def scores(x):
+            out = two_f_model_details(reference=reference, degraded=x, channel_dim=1)
+            return torch.stack((out.raw, out.adb_b, out.avg_mod_diff_1b))
+
+        self.check(scores, (degraded,), one_score_per_row, [(True, False, False), (False, True, False)])
 
     def test_a_backward_after_a_batched_forward_mode_jacobian(self):
         # PyTorch refuses create_graph=True here, but the Jacobian stays attached to the graph.

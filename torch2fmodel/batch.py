@@ -103,7 +103,7 @@ def _sum_bands(values):
     return torch.stack([frame.cumsum(-1)[..., -1] for frame in frames], -1)
 
 
-def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, straight_through=False):
+def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16):
     _check_sample_rate(sample_rate)
     _reject_vmap(reference, test)
     if not isinstance(reference, torch.Tensor) or reference.layout != torch.strided or reference.is_nested:
@@ -231,7 +231,7 @@ def _batch_precursors(reference, test, *, sample_rate=48000, chunk_frames=16, st
                 patterns = torch.stack(ref_patterns, dim=1), torch.stack(tst_patterns, dim=1)
                 mod_tile = torch.stack(chunk_mod, -1)
                 weight_tile = torch.stack(chunk_weight, -1)
-            det = _detection(*patterns, straight_through=True) if straight_through else _detection(*patterns)
+            det = _detection(*patterns)
             pc_tile, qc_tile = det.pc, det.qc
             if not full:
                 width = end - start
@@ -295,10 +295,8 @@ def _score_details_batch(
     *,
     sample_rate: int = 48000,
     chunk_frames: int = 16,
-    straight_through: bool = False,
 ) -> tuple[FeatureScore, WaveformFeatures, _BatchPrecursors]:
-    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames,
-                             straight_through=straight_through)
+    rows = _batch_precursors(reference, test, sample_rate=sample_rate, chunk_frames=chunk_frames)
     device = rows.steps.device
     with _cuda_device_guard(device), torch.amp.autocast(device_type=device.type, enabled=False):
         feats = _features_from_precursors(rows)

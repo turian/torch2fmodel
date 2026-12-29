@@ -9,7 +9,6 @@ from torch.func import functionalize, grad, jvp, vjp, vmap
 
 from torch2fmodel import TwoFModelDetails, two_f_model, two_f_model_details
 from torch2fmodel.batch import features_batch, score_batch
-from torch2fmodel.experimental import two_f_model_details_straight_through
 
 WRAPPED = "torch2fmodel cannot score a tensor that torch.func.functionalize"
 BACKWARD = "torch2fmodel cannot run a backward pass inside torch.func.functionalize"
@@ -65,7 +64,6 @@ class Functionalize(unittest.TestCase):
             "two_f_model": two_f_model,
             "details": lambda p, t: two_f_model_details(reference=t, degraded=p),
             "coverage": lambda p, t: two_f_model_details(reference=t, degraded=p, return_coverage=True),
-            "straight through": lambda p, t: two_f_model_details_straight_through(reference=t, degraded=p),
         }
 
     def _gradient(self, run):

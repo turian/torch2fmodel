@@ -961,13 +961,12 @@ cover level and Zimtohrli.
 > waveform or spectral losses, and verify the optimization direction on your
 > target task.
 
-**We offer that substitute as an explicit option.**
-[`torch2fmodel.experimental.two_f_model_details_straight_through`](torch2fmodel/experimental.py)
-returns the same scores as `two_f_model_details` with a surrogate gradient that
-passes through the truncation. It is not the derivative of the score. Calling it
-does not affect the gradient of the other functions. **It arrived in 0.9.7.**
+**We tried that substitute and removed it.** Releases 0.9.7 to 0.9.9 offered it as
+`torch2fmodel.experimental.two_f_model_details_straight_through`, with the same scores and a surrogate
+gradient that passes through the truncation. Version 0.9.10 removes the module. For the released gradient, call
+`two_f_model_details` with the same arguments.
 
-**We found no useful advantage over the released gradient.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/fsd50k.md)
+**It had no useful advantage over the released gradient.** We [optimized the waveform directly](https://github.com/turian/torchzimtohrli/blob/main/experiments/real-audio/fsd50k.md)
 on 400 held-out FSD50K recordings, half of the damage from MP3, AAC and Opus. Ranges are 98.75% intervals:
 
 - It raised SNR by 0.16 dB more than the released gradient (0.11 to 0.19), below the 0.3 dB that
