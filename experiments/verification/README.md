@@ -132,15 +132,15 @@ We pin the observer separately from the wheel in verify2fmodel. We set
 including the portable, mutated and restored runs. `installation.py` accepts
 any canonical `X.Y.Z` release pin supplied by the verifier's reviewed release
 or control metadata (exercised across version pins in
-[`test_installation.py`](test_installation.py)). We use **0.9.9** for the
+[`test_installation.py`](test_installation.py)). We use **0.9.10** for the
 candidate and **0.9.0** for the compatibility controls in
-[`verify-candidate.yml`](https://github.com/turian/verify2fmodel/blob/e1bc1f938d107897760f4f14222044ca47377552/.github/workflows/verify-candidate.yml)
-and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/e1bc1f938d107897760f4f14222044ca47377552/.github/workflows/odaq.yml).
+[`verify-candidate.yml`](https://github.com/turian/verify2fmodel/blob/8ea848ee02ba44326794fdea113630b25607eb1c/.github/workflows/verify-candidate.yml)
+and [`odaq.yml`](https://github.com/turian/verify2fmodel/blob/8ea848ee02ba44326794fdea113630b25607eb1c/.github/workflows/odaq.yml).
 Both workflows use the [same observer revision](https://github.com/turian/torch2fmodel/tree/904aae7d8a3f5460416ad3545c662005d7a37809/experiments/verification).
 The independent [metric and autograd observers](https://github.com/turian/torch2fmodel/tree/d44b8c686d53fb2654c2122bed6b43bf0580b41f/experiments/verification)
-run on the 0.9.9 candidate or the published 0.9.5 control in verifier CI.
-We also replay published PyPI **0.9.4** through **0.9.8** wheels in
-[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/0dfc7716a3b78dc3070357b435b1c1ad7eba95b5/.github/workflows/pinned-claims.yml).
+run on the 0.9.10 candidate or the published 0.9.5 control in verifier CI.
+We also replay the published PyPI **0.9.4**, **0.9.5**, **0.9.6**, **0.9.7** and **0.9.9** wheels in
+[`pinned-claims.yml`](https://github.com/turian/verify2fmodel/blob/8ea848ee02ba44326794fdea113630b25607eb1c/.github/workflows/pinned-claims.yml).
 The installed distribution and any supplied wheel name must both match the
 expected version. In the Torch workflow we omit the variable and use the
 [project version](../../pyproject.toml) from the checkout that built the wheel.

@@ -56,12 +56,13 @@ closer at a 100 with a low ratio, and at a low score with a high one. **It does 
 at 30 dB scored 100 at a level of -51 dBFS RMS and 3 at -15. Quiet noise before the first sound scored 100 at 48 dB. For quiet audio,
 raising the level is the better check.
 
-This README describes torch2fmodel [0.9.9](https://github.com/turian/torch2fmodel/releases/tag/v0.9.9),
-the latest published version. It [scores plain waveforms and copies metrics
+This README describes torch2fmodel 0.9.10. It removes [one experimental option](#waveform-gradients) and
+otherwise scores and trains like 0.9.9. Since 0.9.9 torch2fmodel [scores plain waveforms and copies metrics
 correctly](#waveform-gradients) inside `torch.func.functionalize`, with a few refusals and one rare
 exception, and gives a [`ShortClipWarning`](#short-clips-and-the-first-half-second) below 2 seconds. Ordinary
-calls return the scores and gradients of 0.9.8. In 0.9.7 and earlier, [rounding can choose the gradient](docs/support-matrix.md#which-published-results-are-wrong-in-097)
-where two values tie. We list [where we tested 0.9.9](docs/support-matrix.md), and we link the report
+calls still return the scores and gradients of 0.9.8. In 0.9.7 and earlier, [rounding can choose the gradient](docs/support-matrix.md#which-published-results-are-wrong-in-097)
+where two values tie. The [latest qualification report](docs/support-matrix.md) covers
+[0.9.9](https://github.com/turian/torch2fmodel/releases/tag/v0.9.9), and we link the report
 of each later version from its [release notes](https://github.com/turian/torch2fmodel/releases).
 
 Since 0.9.7 the details result has `require_score()`, `score_or_nan` and
@@ -1325,7 +1326,7 @@ For [the published 0.9.9 files](https://pypi.org/project/torch2fmodel/0.9.9/#fil
 the [qualification report](https://github.com/turian/verify2fmodel/tree/v0.9.9/results/torch2fmodel/0.9.9)
 identifies both archives, the source and verifier commits, and the tested
 environments. The wheel and source distribution each passed 49 quickstart
-examples and a check of all 17 installed modules.
+examples and a check of all 17 installed modules. The report does not cover 0.9.10.
 
 On CPU, scalar and batch scores differed from McGill by less than 2.14 × 10⁻¹⁴
 points across 182 SASSEC pairs and 210 ODAQ trials. All eight GPUs passed
@@ -1430,7 +1431,7 @@ from the clean checkout used in the study.
 @software{turian_torch2fmodel,
   author = {Turian, Joseph},
   title = {{torch2fmodel}},
-  version = {0.9.9},
+  version = {0.9.10},
   note = {Development snapshot},
   url = {https://github.com/turian/torch2fmodel}
 }

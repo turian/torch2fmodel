@@ -16,12 +16,15 @@ audio, and anything against a silent reference can score 100. The README lists
 A program that turns warnings into errors now stops on such a short clip. To silence the warning, call
 `warnings.filterwarnings("ignore", category=torch2fmodel.ShortClipWarning)`.
 
-**In 0.9.9, a `TwoFModel` copied inside `torch.func.functionalize` keeps the right
+**Version 0.9.10 removes one experimental option,** the surrogate gradient in `torch2fmodel.experimental`.
+Scores and gradients are those of 0.9.9. [What to call instead](https://github.com/turian/torch2fmodel/blob/main/README.md#waveform-gradients).
+
+**Since 0.9.9, a `TwoFModel` copied inside `torch.func.functionalize` keeps the right
 totals.** Up to 0.9.8, `copy.deepcopy(metric)`, `metric.clone()` and
 `metric.state_dict()` held arbitrary totals there, usually without an error. If a metric
 subclass replaces our state, a copy there raises `RuntimeError`, apart from
 [one rare case](https://github.com/turian/torch2fmodel/blob/main/README.md#waveform-gradients).
-`two_f_model` and `two_f_model_details` now score plain waveforms there too.
+`two_f_model` and `two_f_model_details` score plain waveforms there too.
 Ordinary calls return the scores and gradients of 0.9.8.
 
 **Since 0.9.8, rounding no longer decides a gradient where two values tie.** With the
@@ -325,13 +328,14 @@ fitted on SASSEC ([Kastner, 2024 PhD thesis, §§7.8.1–7.8.3](https://open.fau
 [Torcoli, Kastner & Herre, IEEE/ACM TASLP 2021](https://arxiv.org/abs/2110.11438)).
 Scoring needs no model download, MATLAB or Octave.
 
-The [0.9.8 report](https://github.com/turian/verify2fmodel/tree/v0.9.8/results/torch2fmodel/0.9.8)
-covers only the [published 0.9.8 files](https://pypi.org/project/torch2fmodel/0.9.8/#files), not 0.9.9.
+The [0.9.9 report](https://github.com/turian/verify2fmodel/tree/v0.9.9/results/torch2fmodel/0.9.9)
+covers only the [published 0.9.9 files](https://pypi.org/project/torch2fmodel/0.9.9/#files), not 0.9.10.
 We link each later report from its [release notes](https://github.com/turian/torch2fmodel/releases).
-On Linux x86-64 CPU with PyTorch 2.13.0, the 0.9.8 score differed from McGill by less
+On Linux x86-64 CPU with PyTorch 2.13.0, the 0.9.9 score differed from McGill by less
 than 2.14 × 10⁻¹⁴ points across 182 SASSEC pairs and 210 ODAQ trials. All eight GPUs
 passed SASSEC, six traces, five frozen cases and the sustained gradient check. That
 covers three gradients on two signals, and other signals can still differ. The
+[0.9.8](https://github.com/turian/verify2fmodel/tree/v0.9.8/results/torch2fmodel/0.9.8),
 [0.9.7](https://github.com/turian/verify2fmodel/tree/v0.9.7/results/torch2fmodel/0.9.7),
 [0.9.6](https://github.com/turian/verify2fmodel/tree/v0.9.6/results/torch2fmodel/0.9.6)
 and [0.9.5](https://github.com/turian/verify2fmodel/tree/v0.9.5/results/torch2fmodel/0.9.5)

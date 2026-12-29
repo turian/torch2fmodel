@@ -4,7 +4,7 @@
 eight devices matched the 182 published SASSEC targets and, as in 0.9.8, passed the
 strict branch and sustained gradient checks. That covers three gradients on two
 signals. We qualify only the configurations and comparisons below. Other
-combinations remain unmeasured.
+combinations remain unmeasured. These results do not cover 0.9.10.
 
 We recorded [this release](https://github.com/turian/torch2fmodel/releases/tag/v0.9.9)
 in [verify2fmodel](https://github.com/turian/verify2fmodel/tree/v0.9.9/results/torch2fmodel/0.9.9).
