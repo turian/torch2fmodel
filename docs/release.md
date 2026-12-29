@@ -138,6 +138,7 @@ Public releases require ODAQ evidence through one of two enforced paths.
    `odaq_receipt_ref=<verify2fmodel_commit_sha>:<odaq_json_sha256>` to
    `publish.yml` (and `--odaq-receipt-ref` to `scripts/release.py`).
    We used this path for 0.9.7, 0.9.8 and 0.9.9, in 42 to 43 minutes each on a devbox.
+   For 0.9.10 we reused 190 saved answers, and it took 8 min 36 s.
 2. **Hosted ODAQ fallback (`include_odaq=true`).** The hosted job in
    `release-qualification.yml` remains available if no devbox can run the
    comparison. For the final public handoff without `odaq_receipt_ref`, both
@@ -480,7 +481,7 @@ These commands do not complete the [shared release matrix](https://github.com/tu
 and we report each gap with the release.
 
 - The `cuda.json` reader on verify2fmodel's `main` accepts the 0.9.5 through
-  0.9.9 archives and any later `X.Y.Z` release. For a later release its two-device
+  0.9.10 archives and any later `X.Y.Z` release. For a later release its two-device
   entry takes the isolation probe's result from two L40S, with at least 18
   passing tests, and pins that runtime, including driver 620.70.10. A run on
   another driver does not fill the entry.
@@ -625,24 +626,19 @@ gh release edit "$tag" -R "$repo" --notes-file "${notes:?approved Torch notes wi
 
 ## Check the served files
 
-**For a few minutes after an upload some PyPI servers can still answer 404 for the
-version's JSON page.** The two scripts below wait for it: the served check for about
-3 minutes, and [`pypi_check.py`](../experiments/cuda/pypi_check.py) for up to 10. Before any
-other check, such as a clean install, we wait for five 200 answers in a row.
+**For about 10 minutes after an upload some PyPI servers can still give an old answer.** PyPI
+lets its servers keep each page that long (`cache-control: max-age=600`), and they do not
+all renew it at once.
 
-```sh
-(
-  ok=0
-  for _ in $(seq 40); do
-    code=$(curl -s -o /dev/null -w '%{http_code}' "https://pypi.org/pypi/torch2fmodel/$version/json")
-    if test "$code" = 200; then ok=$((ok + 1)); else ok=0; fi
-    test "$ok" -lt 5 || exit 0
-    sleep 15
-  done
-  echo "PyPI still gives no steady answer" >&2
-  exit 1
-)
-```
+- **The version's JSON page** can answer 404. The two scripts below wait for it: the served check
+  for about 3 minutes, and [`pypi_check.py`](../experiments/cuda/pypi_check.py) for up to 10.
+- **The index that `uv` and `pip` read** can still lack the version. An install then stops with
+  "there is no version of torch2fmodel==X.Y.Z". For 0.9.10 this hit the source archive twice and
+  the wheel once in the first six minutes, while the index looked right from another machine.
+  So a few good answers in a row do not show that every server is ready.
+
+Before any other check, such as a clean install, we wait 12 minutes after the upload. If an install still
+misses the version, we keep its log and repeat the whole check, not only the part that failed.
 
 Use the two approved hashes from qualification, independent of PyPI. Start
 with no `dist/` in this checkout. The [served check](../scripts/publish_candidate.py)
