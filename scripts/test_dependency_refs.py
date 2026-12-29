@@ -77,6 +77,7 @@ class DependencyRefs(unittest.TestCase):
         check("""cmd = "pip3.12 --version; " + "pip-3.12 install " + " ".join(PACKAGES) + "; echo " + state""")
         check("""cmd = ["/usr/bin/pip3.12"] + ["--version"]""")
         check('cmd = "pip " + verb + "; echo install " + extra')
+        check('import shlex\ncmd = "pip install " + shlex.join(PACKAGES)')
         check('cmd = f"pip3 install --extra-index-url {shlex.quote(url)} {shlex.join(PACKAGES)}"')
         check('cmd = "pip3 install --require-hashes -r /tmp/octave-fuzz/requirements.lock"')
         for command, message in (
@@ -97,6 +98,14 @@ class DependencyRefs(unittest.TestCase):
             ('cmd = "pip --quiet install extra==2"', "inline pip-install package"),
             ('cmd = "pip3.13t install extra==2"', "inline pip-install package"),
             ('cmd = "pip.exe install extra==2"', "inline pip-install package"),
+            ('cmd = f"pip{version} install extra"', "inline pip-install package"),
+            ('cmd = f"pip3.{minor} install extra"', "inline pip-install package"),
+            ('cmd = "pip$V install extra"', "inline pip-install package"),
+            ('cmd = "pip $FLAGS install extra"', "inline pip-install package"),
+            *((f'{rebound}\ncmd = "pip install " + shlex.join(PACKAGES)', "Rebound shlex") for rebound in (
+                "shlex = other", "import other as shlex", "from other import shlex", "shlex.join = other",
+                "def shlex(): pass", "def f(shlex): pass", "try: pass\nexcept OSError as shlex: pass",
+            )),
             ('cmd = f"pip install{flag} {package}  # install"', "inline pip-install package"),
             ('cmd = "pip install " + other.join(PACKAGES)', "pip-install expression"),
             ('cmd = ["pip3.13t", "install", extra]', "pip-install argv"),
