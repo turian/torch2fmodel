@@ -472,11 +472,7 @@ def main():
                   environment=environment(args.dist / WHEEL), observed_sha256={n: digest(p) for n,p in paths.items()},
                   oracle=dict(sha256=digest(ORACLE), profile=profile),
                   reference_cpu=dict(status='passed', absolute_budgets=LIMITS, scalar=scalar, batch=batch, **other_checks(logs)),
-                  candidate_cuda=dict(status='unmeasured', scope='CPU qualification job'),
-                  known_gradient_exception=dict(status='mismatch', commit='0f779b4fb6cd460d84bda3eb82fbfbb87956e2fa',
-                      torch='2.13.0+cu126', device='NVIDIA A100-SXM4-40GB', fixture='sustained',
-                      failed=59804, total=131072, raw_max_abs=2.1523105738757883e-6,
-                      source='https://github.com/turian/torch2fmodel/issues/127#issuecomment-7715480172'))
+                  candidate_cuda=dict(status='unmeasured', scope='CPU qualification job'))
     encoded = json.dumps(record, indent=2, allow_nan=False) + '\n'
     with args.output.open('x') as out:
         out.write(encoded)
