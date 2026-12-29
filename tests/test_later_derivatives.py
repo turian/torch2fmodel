@@ -9,7 +9,6 @@ from torch.autograd import forward_ad
 
 from torch2fmodel import two_f_model_details
 from torch2fmodel.detection import mcgill_detection, pool_detection
-from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.modulation import _SafePow03
 from torch2fmodel.reducers import _SafeLog10Mean, _WeightedChannelMean, adb_b, avg_mod_diff_1b
 
@@ -36,7 +35,7 @@ def _by_functional_jvp(function, p):
 class LaterDerivatives(unittest.TestCase):
     p = torch.tensor([0.1, -0.2, 0.05], dtype=torch.float64)
 
-    def check(self, function, third=True):
+    def check(self, function):
         def close(got, want):
             self.assertGreater(want.norm().item(), 1e-6)
             self.assertLess(((got - want).norm() / want.norm()).item(), 1e-6)
@@ -48,24 +47,22 @@ class LaterDerivatives(unittest.TestCase):
 
         second = _hvp(function, self.p)
         h = 1e-5
-        if third:
-            close(second, (gradient(self.p + h * V) - gradient(self.p - h * V)) / (2 * h))
+        close(second, (gradient(self.p + h * V) - gradient(self.p - h * V)) / (2 * h))
         close(_by_functional_jvp(function, self.p), second)
-        if third:
-            u = V.flip(0)
-            p = self.p.clone().requires_grad_()
-            got = torch.autograd.grad(_hvp(function, p, graph=True) @ u, p)[0]
-            steps = torch.eye(3, dtype=torch.float64) * h
-            close(got, torch.stack([(_hvp(function, p + s) - _hvp(function, p - s)) @ u / (2 * h) for s in steps]))
-            # The same through torch.func.
-            nested = torch.func.grad(lambda p: torch.func.grad(lambda p: torch.func.grad(function)(p) @ V)(p) @ u)
-            close(nested(self.p), got)
+        u = V.flip(0)
+        p = self.p.clone().requires_grad_()
+        got = torch.autograd.grad(_hvp(function, p, graph=True) @ u, p)[0]
+        steps = torch.eye(3, dtype=torch.float64) * h
+        close(got, torch.stack([(_hvp(function, p + s) - _hvp(function, p - s)) @ u / (2 * h) for s in steps]))
+        # The same through torch.func.
+        nested = torch.func.grad(lambda p: torch.func.grad(lambda p: torch.func.grad(function)(p) @ V)(p) @ u)
+        close(nested(self.p), got)
 
-            def push(function, direction):
-                return lambda p: torch.func.jvp(function, (p,), (direction,))[1]
+        def push(function, direction):
+            return lambda p: torch.func.jvp(function, (p,), (direction,))[1]
 
-            close(push(push(torch.func.grad(function), V), u)(self.p), got)
-            close(push(push(push(function, V), u), V)(self.p), got @ V)
+        close(push(push(torch.func.grad(function), V), u)(self.p), got)
+        close(push(push(push(function, V), u), V)(self.p), got @ V)
 
     def test_each_function(self):
         x, w, c = _noise((2, 6), 1).abs() + 0.3, _noise((2, 6), 2).abs() + 0.3, _noise((2, 6), 3)
@@ -91,13 +88,11 @@ class LaterDerivatives(unittest.TestCase):
         reference = (0.1 * _noise((1, 1, 27 * 1024), 4)).clamp(-1, 1)
         degraded = (0.6 * reference + 0.01 * _noise(reference.shape, 5)).clamp(-1, 1)
         directions = 0.01 * _noise((3, *reference.shape), 7)
-        # Differences do not apply to the straight-through surrogate, so we check only its second derivative.
-        for scorer, third in ((two_f_model_details, True), (two_f_model_details_straight_through, False)):
-            for output in ("raw", "adb_b", "avg_mod_diff_1b"):
-                with self.subTest(scorer=scorer.__name__, output=output):
-                    self.check(lambda p: getattr(scorer(
-                        reference=reference, degraded=degraded + torch.einsum("i,ibct->bct", p, directions),
-                        channel_dim=1), output).sum(), third=third)
+        for output in ("raw", "adb_b", "avg_mod_diff_1b"):
+            with self.subTest(output=output):
+                self.check(lambda p: getattr(two_f_model_details(
+                    reference=reference, degraded=degraded + torch.einsum("i,ibct->bct", p, directions),
+                    channel_dim=1), output).sum())
 
     def test_zero_factors_keep_their_derivatives(self):
         # A zero weight, and a loss at its exact minimum. The plain formulas are the reference.

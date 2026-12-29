@@ -11,7 +11,6 @@ import warnings
 import torch
 import torch2fmodel as twof
 from torch.utils.checkpoint import checkpoint
-from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.reducers import MODULATION_DELAY_FRAMES
 
 HAS_TORCHMETRICS = importlib.util.find_spec("torchmetrics") is not None
@@ -35,7 +34,6 @@ def entry_points():
     calls = {
         "two_f_model": lambda p, t: twof.two_f_model(p, t),
         "two_f_model_details": lambda p, t: twof.two_f_model_details(reference=t, degraded=p),
-        "straight_through": lambda p, t: two_f_model_details_straight_through(reference=t, degraded=p),
         "torch.func.grad": lambda p, t: torch.func.grad(twof.two_f_model)(p, t),
         "torch.func.jvp": lambda p, t: torch.func.jvp(lambda x: twof.two_f_model(x, t), (p,), (t,)),
         "torch.func.functionalize": lambda p, t: torch.func.functionalize(lambda: twof.two_f_model(p, t) * 1)(),

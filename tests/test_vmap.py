@@ -9,7 +9,6 @@ import torch
 
 import torch2fmodel as twof
 from torch2fmodel.batch import features_batch, score_batch
-from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.waveform import features, score
 
 HELPERS = ("is_functorch_wrapped_tensor", "is_batchedtensor", "get_unwrapped")
@@ -25,7 +24,6 @@ def _details(scorer, reference, degraded):
 NORMALIZED = {
     "two_f_model": lambda r, d: (twof.two_f_model(d, r),),
     "two_f_model_details": partial(_details, twof.two_f_model_details),
-    "straight_through": partial(_details, two_f_model_details_straight_through),
 }
 PCM = {"score_batch": score_batch, "features_batch": features_batch, "score": score, "features": features}
 

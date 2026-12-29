@@ -11,10 +11,7 @@ import unittest
 
 import torch
 import torch2fmodel as twof
-from torch2fmodel.experimental import two_f_model_details_straight_through
 from torch2fmodel.score import score_from_features
-
-SCORERS = (twof.two_f_model_details, two_f_model_details_straight_through)
 
 
 def _zero():
@@ -26,8 +23,8 @@ def _noise(samples, seed, scale=0.1):
     return scale * torch.randn(samples, dtype=torch.float64, generator=generator).clamp(-4, 4)
 
 
-def _raw(degraded, reference, scorer=twof.two_f_model_details):
-    return scorer(reference=reference, degraded=degraded).raw
+def _raw(degraded, reference):
+    return twof.two_f_model_details(reference=reference, degraded=degraded).raw
 
 
 class NoRetainedReferenceFrames(unittest.TestCase):
@@ -44,16 +41,15 @@ class NoRetainedReferenceFrames(unittest.TestCase):
             n = reference.numel()
             for degraded in (reference, _noise(n, 2, 0.25), torch.ones(n, dtype=torch.float64),
                              torch.zeros(n, dtype=torch.float64)):
-                for scorer in SCORERS:
-                    with self.subTest(reference=name, scorer=scorer.__name__):
-                        x = degraded.clone().requires_grad_()
-                        details = scorer(reference=reference, degraded=x)
-                        self.assertEqual(details.active_frames.item(), 0)
-                        self.assertEqual(details.raw.item(), expected.item())
-                        self.assertEqual(details.clipped.item(), 100.0)
-                        for value in (details.raw, details.clipped):
-                            grad, = torch.autograd.grad(value, x, retain_graph=True)
-                            self.assertEqual(grad.count_nonzero().item(), 0)
+                with self.subTest(reference=name):
+                    x = degraded.clone().requires_grad_()
+                    details = twof.two_f_model_details(reference=reference, degraded=x)
+                    self.assertEqual(details.active_frames.item(), 0)
+                    self.assertEqual(details.raw.item(), expected.item())
+                    self.assertEqual(details.clipped.item(), 100.0)
+                    for value in (details.raw, details.clipped):
+                        grad, = torch.autograd.grad(value, x, retain_graph=True)
+                        self.assertEqual(grad.count_nonzero().item(), 0)
 
     def test_forward_and_second_order(self):
         reference = torch.zeros(32, dtype=torch.float64)
@@ -73,16 +69,14 @@ class ShortClipWithoutDetection(unittest.TestCase):
     def check_flat(self, degraded, adb):
         expected = score_from_features(_zero(), torch.tensor(adb, dtype=torch.float64))
         self.assertGreater(expected.raw.item(), 100)
-        for scorer in SCORERS:
-            with self.subTest(scorer=scorer.__name__):
-                x = degraded.clone().requires_grad_()
-                details = scorer(reference=self.reference, degraded=x)
-                self.assertGreater(details.active_frames.item(), 0)
-                self.assertEqual(details.avg_mod_diff_1b.item(), 0.0)
-                self.assertEqual(details.adb_b.item(), adb)
-                self.assertEqual(details.raw.item(), expected.raw.item())
-                grad, = torch.autograd.grad(details.raw, x)
-                self.assertEqual(grad.count_nonzero().item(), 0)
+        x = degraded.clone().requires_grad_()
+        details = twof.two_f_model_details(reference=self.reference, degraded=x)
+        self.assertGreater(details.active_frames.item(), 0)
+        self.assertEqual(details.avg_mod_diff_1b.item(), 0.0)
+        self.assertEqual(details.adb_b.item(), adb)
+        self.assertEqual(details.raw.item(), expected.raw.item())
+        grad, = torch.autograd.grad(details.raw, x)
+        self.assertEqual(grad.count_nonzero().item(), 0)
         # The value is flat, not only its reported derivative.
         for seed in range(5, 8):
             moved = degraded + _noise(8192, seed, 1e-7)

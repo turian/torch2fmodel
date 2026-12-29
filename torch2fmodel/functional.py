@@ -339,7 +339,6 @@ def _details(
     channel_dim: int | None,
     chunk_frames: int,
     return_coverage: bool = False,
-    straight_through: bool = False,
 ) -> TwoFModelDetails | tuple[TwoFModelDetails, _AnalysisCoverage]:
     ref_pcm, est_f64, shape, device = _prepare_normalized(
         degraded,
@@ -356,7 +355,6 @@ def _details(
             est_f64,
             sample_rate=fs,
             chunk_frames=chunk_frames,
-            straight_through=straight_through,
         )
         active_frames = rows.retained_mask.sum(-1)
         clipped = scores.clipped

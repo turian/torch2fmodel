@@ -88,7 +88,7 @@ def mcgill_detection(reference: torch.Tensor, test: torch.Tensor) -> Detection:
     return _detection(reference, test, pool_detection)
 
 
-def _detection(reference, test, pool=_pool_detection, *, straight_through=False):
+def _detection(reference, test, pool=_pool_detection):
     ref_db = 10 * torch.log10(reference)
     test_db = 10 * torch.log10(test)
     signed_db = ref_db - test_db
@@ -127,9 +127,6 @@ def _detection(reference, test, pool=_pool_detection, *, straight_through=False)
     )
     probability = torch.where(negative_roundoff, raw_prob.new_zeros(()), raw_prob)
     trunc_db = torch.trunc(signed_db)
-    if straight_through:
-        # Same magnitude, but backward sees the identity instead of zero.
-        trunc_db = signed_db + (trunc_db - signed_db).detach()
     steps = trunc_db.abs() / sensitivity
     pooled = pool(probability, steps)
     return Detection(signed_db, level, sensitivity, trunc_db, probability, steps,
