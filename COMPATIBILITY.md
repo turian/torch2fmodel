@@ -1,6 +1,6 @@
 # Compatibility and Semantic Versioning Policy
 
-We keep the public names and signatures of torch2fmodel 0.9.5 in 0.9.6 through 0.9.9, and
+We keep the public names and signatures of torch2fmodel 0.9.5 in 0.9.6 through 0.9.10, and
 0.9.9 adds one name, `ShortClipWarning`.
 Since 0.9.7 we refuse [some calls that 0.9.6 accepted](PACKAGE.md), because they
 could return a wrong result or lose data. Other scoring code that uses the 0.9.5
@@ -11,6 +11,8 @@ Change the clamp to `preds.clamp_(-1, 32767 / 32768)`, as [PACKAGE.md](PACKAGE.m
 says. In 0.9.8 no score changed, but [gradients changed where two values tie](PACKAGE.md).
 In 0.9.9 ordinary calls keep their scores and gradients. Clips shorter than 2 seconds now give a
 `ShortClipWarning`, which stops a program that turns warnings into errors.
+In 0.9.10 scores and gradients stay those of 0.9.9. We remove `torch2fmodel.experimental`, which was never part of
+the public API, with its [one option](README.md#waveform-gradients), a surrogate gradient.
 We describe how to migrate from 0.9.4 and which versioning policy takes effect
 with `1.0.0`.
 
@@ -93,7 +95,7 @@ The table maps each 0.9.4 call to its 0.9.5 replacement.
 
 In 0.9.5 through 0.9.8, the public namespace consists of exactly the four names
 in the table below and the lazily resolved `torch2fmodel.__version__` attribute.
-In 0.9.9 we add [`ShortClipWarning`](#short-clip-warning). `torch2fmodel.__all__` lists every public name except
+Since 0.9.9 we have [`ShortClipWarning`](#short-clip-warning). `torch2fmodel.__all__` lists every public name except
 `__version__`. We omit `__version__` from `__all__` so
 that `from torch2fmodel import *` does not overwrite a caller's `__version__`.
 
@@ -134,7 +136,7 @@ including a minor or patch release in `1.x`.
 ## Semantic Versioning (`1.x`): API + reference-tolerance SemVer
 
 This policy takes effect with `1.0.0`. Releases before `1.0.0`, including
-0.9.9, carry no compatibility guarantee.
+0.9.10, carry no compatibility guarantee.
 
 Across `1.x` we follow **API + reference-tolerance Semantic Versioning**. A
 version number tracks the public API and agreement with the pinned reference

@@ -612,6 +612,24 @@ class AudioMetric(unittest.TestCase):
 
 
 @unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
+class SyncingEnds(unittest.TestCase):
+    def test_a_global_mean_does_not_answer_after_syncing_ends(self):
+        syncing = True
+        # The other rank holds the same count and three times the sum, so the global mean is twice ours.
+        metric = twof.TwoFModel(
+            distributed_available_fn=lambda: syncing,
+            dist_sync_fn=lambda value, group=None: [value, 3 * value if value.is_floating_point() else value],
+        )
+        metric.merge_state({"sum_score": torch.tensor(40.0, dtype=torch.float64),
+                            "total": torch.tensor(1, dtype=torch.int64)})
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", UserWarning)  # We merged a state and never called update().
+            self.assertEqual(metric.compute().item(), 80)
+            syncing = False
+            self.assertEqual([metric.compute().item(), metric.compute().item()], [40, 40])
+
+
+@unittest.skipUnless(HAS_TORCHMETRICS, "requires torch2fmodel[metrics]")
 class MetricCheckpointRecomputation(unittest.TestCase):
     @staticmethod
     def _pairs() -> tuple[torch.Tensor, torch.Tensor]:
