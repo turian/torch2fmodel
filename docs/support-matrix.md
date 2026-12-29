@@ -42,7 +42,7 @@ with Python 3.12.12 and Torch 2.13.0, where the same 49 examples passed.
 In the [separate CPU ODAQ replay](https://github.com/turian/verify2fmodel/blob/v0.9.10/results/torch2fmodel/0.9.10/odaq.json),
 scalar and batch scores agreed exactly across 210 trials. Of the 194 distinct
 pairs, four ran fresh through McGill's program. For the other 190 we reused its
-[saved answers](release.md).
+[saved answers](release.md#qualify-once-on-reviewed-torch-main).
 
 ## CUDA
 
@@ -56,6 +56,10 @@ raw gradient coordinates outside tolerance on the sustained signal.
 | --- | --- | --- | ---: |
 | T4 (7.5), A100-SXM4-40GB (8.0), A10 (8.6), L40S (8.9), H200 (9.0) | 2.13.0+cu126 | 12.6 | 0 |
 | B200 (10.0), advisory B300 (10.3), RTX PRO 6000 Blackwell Server Edition (12.0) | 2.14.1+cu130 | 13.0 | 0 |
+
+This L40S reported 50,921,144,320 bytes of memory, and all our earlier ones 47,719,186,432. We
+do not know why. Its results equal those of the L40S in 0.9.9. The verifier's reader accepts the new size
+for 0.9.10 only.
 
 In 0.9.7 every one of these GPUs failed 41,954 or 46,720 coordinates and frozen
 cases A, B and C. The tolerance did not change. The devices still round
